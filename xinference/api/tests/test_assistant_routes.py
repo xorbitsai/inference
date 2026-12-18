@@ -25,6 +25,8 @@ from xinference.core.model_recommendation import (
 )
 from xinference.core.status_guard import InstanceInfo, LaunchStatus, StatusGuardActor
 
+from .deep_json import too_deeply_nested
+
 
 async def call_tool(client, session_id, connector_key, name, arguments):
     response = await client.post(
@@ -1378,3 +1380,33 @@ def test_xagent_setup_checks_version_and_admin_before_creating_resources(
     if supports_pairing:
         expected += [("GET", "/api/auth/setup-status"), ("POST", "/api/auth/login")]
     assert requests == expected
+
+
+@pytest.mark.asyncio
+async def test_assistant_mcp_rejects_a_too_deeply_nested_body(monkeypatch, tmp_path):
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_SHARED_SECRET", "s" * 32)
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_XAGENT_URL", "https://xagent.example")
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_AGENT_ID", "7")
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_XAGENT_API_URL", raising=False)
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_BINDING_FILE", raising=False)
+    auth = AdvancedAuthService(str(tmp_path / "auth.db"), "login-secret", "encryption")
+    app = FastAPI()
+    router = APIRouter()
+    assistant.register_routes(
+        SimpleNamespace(_router=router, _app=app, _auth_service=auth)
+    )
+    app.include_router(router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/assistant/mcp",
+            content=too_deeply_nested(),
+            headers={"Content-Type": "application/json"},
+        )
+    assert response.status_code == 400
+    assert response.json() == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32600, "message": "Invalid request"},
+    }

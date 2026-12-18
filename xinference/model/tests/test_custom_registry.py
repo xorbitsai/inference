@@ -395,6 +395,68 @@ def test_custom_audio_respects_native_image_cache(isolated_cache_home):
         registry.register(family, persist=False)
 
 
+@pytest.mark.parametrize(
+    "owner", ["stable-diffusion-v1.5", "stable-diffusion-xl-base-1.0"]
+)
+def test_custom_audio_cannot_reuse_a_builtin_canny_cache(isolated_cache_home, owner):
+    from ..image.cache_manager import ImageCacheManager
+    from ..image.core import BUILTIN_IMAGE_MODELS
+
+    family = BUILTIN_IMAGE_MODELS[owner][0]
+    canny = next(cn for cn in family.controlnet if cn.model_name == "canny")
+    directory = os.path.basename(ImageCacheManager.get_cache_dir_for_family(canny))
+    registry, audio = _audio("canny", isolated_cache_home)
+    registry.check_cache_identity(audio)
+    audio.cache_name = directory
+    try:
+        with pytest.raises(ValueError, match=f"{owner}.*same cache directory"):
+            registry.register(audio, persist=False)
+    finally:
+        registry.unregister(audio.model_name, raise_error=False, remove_file=False)
+
+
+def test_custom_controlnet_cache_sharing(isolated_cache_home, monkeypatch):
+    registry, first = _image("first-image", isolated_cache_home)
+    monkeypatch.setattr(registry, "models", [])
+    _, shared = _image(first.model_name, isolated_cache_home)
+    shared.model_family = "controlnet"
+    first.controlnet = [shared]
+    second = first.copy(update={"model_name": "second-image"})
+    registry.register(first, persist=False)
+    registry.register(second, persist=False)
+
+    reserved = shared.copy(update={"cache_name": "whisper-base_en"})
+    third = first.copy(update={"model_name": "third-image", "controlnet": [reserved]})
+    with pytest.raises(ValueError, match=r"audio model whisper-base\.en.*same cache"):
+        registry.register(third, persist=False)
+    assert registry.get_custom_models() == [first, second]
+
+
+@pytest.mark.parametrize(
+    "kind,changes",
+    [
+        ("controlnet", {"model_revision": None}),
+        ("controlnet", {"model_hub": "modelscope"}),
+        ("controlnet", {"model_uri": "file:///other-checkpoint"}),
+        ("controlnet", {"cache_config": {"allow_patterns": ["*.json"]}}),
+        ("sensenova_u1", {"model_file_name_template": "alternate.safetensors"}),
+    ],
+    ids=["unpinned", "hub", "local-files", "download-filters", "family-specific-files"],
+)
+def test_custom_controlnet_must_match_builtin_checkpoint(kind, changes):
+    from ..image.core import ImageModelFamilyV2
+    from ..image.custom import CustomImageModelFamilyV2, _same_controlnet_checkpoint
+
+    builtin = ImageModelFamilyV2(
+        model_name="depth",
+        model_family=kind,
+        model_id="test/depth",
+        model_revision="v1",
+    )
+    custom = CustomImageModelFamilyV2.parse_obj({**builtin.dict(), **changes})
+    assert not _same_controlnet_checkpoint(custom, builtin)
+
+
 @pytest.mark.parametrize("make_model", [_image, _llm], ids=["image", "llm"])
 def test_cross_type_cache_check_and_registration_share_a_lock(
     isolated_cache_home, make_model
@@ -452,10 +514,11 @@ def test_unregistering_flexible_preserves_another_models_cache(isolated_cache_ho
     assert os.path.islink(cache_path)
 
 
+@pytest.mark.parametrize("name", ["FLUX_1-dev", "depth"])
 def test_restore_custom_models_after_loading_all_builtin_catalogs(
-    isolated_cache_home, tmp_path
+    isolated_cache_home, tmp_path, name
 ):
-    _, conflict = _audio("FLUX_1-dev", isolated_cache_home)
+    _, conflict = _audio(name, isolated_cache_home)
     _, independent = _audio("registry-startup-audio", isolated_cache_home)
     directory = tmp_path / "model" / "v2" / "audio"
     directory.mkdir(parents=True)

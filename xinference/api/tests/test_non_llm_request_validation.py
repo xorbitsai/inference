@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx
 import pytest
 import xoscar as xo
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from PIL import Image
 
 from ...core.exceptions import InvalidModelRequestError, RequestQueueFullError
@@ -61,6 +61,7 @@ from ...model.video.tests.test_ltx2 import (
 from ...types import Embedding, EmbeddingData, EmbeddingUsage, Video, VideoList
 from ..restful_api import RESTfulAPI
 from ..routers.audio import register_routes as register_audio_routes
+from .deep_json import too_deeply_nested
 from .test_model_request_logging import _app as _logging_app
 
 JSON_ENDPOINTS = [
@@ -782,7 +783,13 @@ async def test_speech_forwards_uploaded_reference_audio(api_client, task, media_
                 "model": "test",
                 "input": "hello",
                 "response_format": "wav",
-                "kwargs": json.dumps({"task": task}),
+                "kwargs": json.dumps(
+                    {
+                        "task": task,
+                        "request_id": "speech-upload",
+                        "_speech_call_id": "untrusted",
+                    }
+                ),
             },
             files={"prompt_speech": ("reference.wav", reference, "audio/wav")},
             headers={"content-type": "multipart/form-data; boundary=SpeechBoundary"},
@@ -791,12 +798,16 @@ async def test_speech_forwards_uploaded_reference_audio(api_client, task, media_
         response = await client.send(request)
 
     assert response.status_code == 200, response.text
+    call_id = api_client.model.speech.await_args.kwargs["_speech_call_id"]
+    assert call_id and call_id not in ("speech-upload", "untrusted")
     api_client.model.speech.assert_awaited_once_with(
         input="hello",
         voice=None,
         response_format="wav",
         speed=1.0,
         stream=False,
+        request_id="speech-upload",
+        _speech_call_id=call_id,
         prompt_speech=reference,
         task=task,
     )
@@ -885,16 +896,25 @@ async def test_media_queue_timeout_returns_retryable_error(api_client, path, met
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path,handler,payload,required", JSON_ENDPOINTS)
-@pytest.mark.parametrize("invalid", ["missing", "invalid", "json", "non-object"])
+@pytest.mark.parametrize(
+    "invalid",
+    ["missing", "invalid", "json", "decoder-recursion", "nested", "non-object"],
+)
 async def test_invalid_outer_request(
-    api_client, path, handler, payload, required, invalid
+    api_client, monkeypatch, path, handler, payload, required, invalid
 ):
     body = dict(payload)
     if invalid == "missing":
         body.pop(required)
     elif invalid == "invalid":
         body[required] = None
+    elif invalid == "decoder-recursion":
+        # Some Python 3.14 builds decode even 100,000 nested arrays.
+        # Exercise the error path independently of the decoder's depth limit.
+        monkeypatch.setattr(Request, "json", AsyncMock(side_effect=RecursionError))
     content = {"json": b"{", "non-object": b"null"}.get(invalid)
+    if invalid == "nested":
+        content = too_deeply_nested(b'{"model": "test", "x": ', b"}")
     async with api_client.client as client:
         if content is None:
             response = await client.post(path, json=body)
@@ -903,6 +923,8 @@ async def test_invalid_outer_request(
                 path, content=content, headers={"content-type": "application/json"}
             )
     _assert_client_error(response, api_client)
+    if invalid in ("decoder-recursion", "nested"):
+        assert response.json() == {"detail": "Request body must be valid JSON"}
     api_client.require_model.assert_not_awaited()
 
 
@@ -1208,6 +1230,46 @@ async def test_minimax_sglang_rejects_masked_edits_before_generation(
     minimax_sglang_generator.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", ("false", "true"))
+@pytest.mark.parametrize("model_name", ("Ideogram-4.6-dev", "renamed-ideogram"))
+async def test_ideogram46_rejects_masked_edits_before_generation(
+    api_client, stream, model_name
+):
+    from ...model.image.core import match_diffusion
+    from ...model.image.custom import CustomImageModelFamilyV2
+
+    spec = match_diffusion("Ideogram-4.6-dev")
+    if model_name != spec.model_name:
+        spec = CustomImageModelFamilyV2.parse_obj(
+            {**spec.dict(), "model_name": model_name, "is_builtin": False}
+        )
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = spec.to_description()
+    api_client.model.inpainting.side_effect = AttributeError("Missing inpainting")
+    body = {"model": "test", "prompt": "a fox", "stream": stream}
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/edits",
+            data=body,
+            files=_uploads(("images", "mask")),
+        )
+        _assert_client_error(response, api_client)
+        assert response.json() == {
+            "detail": "Ideogram-4.6-dev does not support masked editing"
+        }
+        response = await client.post(
+            "/v1/images/edits", data=body, files=_uploads(("images",))
+        )
+    assert response.status_code == 200, response.text
+    if stream == "true":
+        assert "event: complete" in response.text
+    else:
+        assert response.json() == {"data": []}
+    api_client.model.image_to_image.assert_awaited_once()
+    api_client.model.inpainting.assert_not_awaited()
+
+
 def _stub_diffusers_model(api_client):
     """Route image calls through a real ModelActor and DiffusionModel."""
     import contextlib
@@ -1505,6 +1567,170 @@ async def _post_embedding_requests(api_client, engine, requests):
 async def _post_concurrently(api_client, engine, inputs, **options):
     requests = [{"input": value, **options} for value in inputs]
     return await _post_embedding_requests(api_client, engine, requests)
+
+
+@pytest.mark.asyncio
+async def test_sentence_transformers_unknown_prompt_name_does_not_fail_concurrent_requests(
+    api_client,
+):
+    import torch
+    from sentence_transformers import SentenceTransformer, models
+    from sentence_transformers.models.tokenizer import WhitespaceTokenizer
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = match_embedding("bge-small-en-v1.5", "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=4, batch_interval=1
+    )
+    tokenizer = WhitespaceTokenizer(["hello", "query"])
+    words = models.WordEmbeddings(tokenizer, torch.eye(2, 32))
+    engine._model = SentenceTransformer(
+        modules=[words, models.Pooling(32)],
+        prompts={"query": "query ", "document": "document "},
+        device="cpu",
+    )
+    with patch.object(engine._func, "batch", wraps=engine._func.batch) as batch:
+        responses = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                {"input": "hello", "prompt_name": "query"},
+                {"input": "query hello", "prompt_name": "nope", "prompt": ""},
+                {"input": "hello", "prompt_name": "nope"},
+                {"input": "hello", "dimensions": 16},
+            ],
+        )
+
+    batch.assert_called_once()
+    assert [response.status_code for response in responses] == [200, 200, 400, 200], [
+        response.text for response in responses
+    ]
+    named, explicit, bad, reduced = responses
+    assert bad.json()["detail"] == (
+        "Prompt name 'nope' not found in the configured prompts dictionary "
+        "with keys ['query', 'document']."
+    )
+    vector = named.json()["data"][0]["embedding"]
+    assert len(vector) == 32
+    assert vector == pytest.approx(explicit.json()["data"][0]["embedding"])
+    assert reduced.json()["data"][0]["embedding"] == [1.0] + [0.0] * 15
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("invalid_batch_size", "bad_request_count"), [(0, 1), (-1, 2)])
+async def test_sentence_transformers_invalid_batch_size_does_not_fail_concurrent_requests(
+    api_client, invalid_batch_size: int, bad_request_count: int
+) -> None:
+    import torch
+    from sentence_transformers import SentenceTransformer, models
+    from sentence_transformers.models.tokenizer import WhitespaceTokenizer
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = match_embedding("bge-small-en-v1.5", "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0",
+        "unused",
+        family,
+        batch_size=bad_request_count + 4,
+        batch_interval=1,
+    )
+    tokenizer = WhitespaceTokenizer(["hello", "document"])
+    words = models.WordEmbeddings(tokenizer, torch.eye(2, 32))
+    model = SentenceTransformer(modules=[words, models.Pooling(32)], device="cpu")
+    engine._model = model
+    bad_requests = [
+        {"input": "hello", "batch_size": invalid_batch_size}
+    ] * bad_request_count
+    with (
+        patch.object(engine._func, "batch", wraps=engine._func.batch) as batch,
+        patch.object(model, "tokenize", wraps=model.tokenize) as tokenize,
+    ):
+        responses = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                *bad_requests,
+                {"input": "hello"},
+                {"input": "document"},
+                {"input": ["hello", "document"], "batch_size": 1},
+            ],
+        )
+
+    batch.assert_called_once()
+    statuses = [response.status_code for response in responses]
+    assert statuses == [400] * bad_request_count + [200, 200, 200], [
+        response.text for response in responses
+    ]
+    for response in responses[:bad_request_count]:
+        assert response.json()["detail"] == "batch_size must be greater than 0"
+    hello, document, split = responses[bad_request_count:]
+    hello_vector = [1.0] + [0.0] * 31
+    document_vector = [0.0, 1.0] + [0.0] * 30
+    assert hello.json()["data"][0]["embedding"] == hello_vector
+    assert document.json()["data"][0]["embedding"] == document_vector
+    assert [item["embedding"] for item in split.json()["data"]] == [
+        hello_vector,
+        document_vector,
+    ]
+    assert sorted(len(call.args[0]) for call in tokenize.call_args_list) == [1, 1, 2]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("engine_name", "invalid"),
+    [("sentence_transformers", 100), ("transformers", 256.0)],
+)
+async def test_embeddinggemma2_invalid_dimensions_only_fail_their_own_request(
+    api_client, engine_name, invalid
+):
+    import torch
+
+    from ...model.embedding.embeddinggemma2 import TransformersEmbeddingGemma2Model
+    from ...model.embedding.tests.test_embeddinggemma2 import _make_model
+
+    if engine_name == "sentence_transformers":
+        engine = _make_model(batch_size=2, batch_interval=0.1)
+        engine._model.encode.side_effect = lambda inputs, **_: torch.ones(
+            (len(inputs), 768)
+        )
+    else:
+        engine = _make_model(
+            TransformersEmbeddingGemma2Model, batch_size=2, batch_interval=0.1
+        )
+
+        def encode(messages, **kwargs):
+            return [torch.ones(768) for _ in messages], len(messages)
+
+        engine._encode = encode
+
+    with patch.object(engine._func, "batch", wraps=engine._func.batch) as batch:
+        good, bad = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                {"input": "hello", "dimensions": 256},
+                {"input": "hello", "dimensions": invalid},
+            ],
+        )
+
+    assert bad.status_code == 400, bad.text
+    assert bad.json()["detail"] == (
+        f"EmbeddingGemma 2 dimensions must be one of (128, 256, 512, 768), got {invalid}."
+    )
+    assert good.status_code == 200, good.text
+    assert len(good.json()["data"][0]["embedding"]) == 256
+    batch.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
 
 
 @pytest.fixture

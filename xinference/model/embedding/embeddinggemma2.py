@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import torch
 from packaging.version import Version
 
+from ...core.exceptions import InvalidModelRequestError
 from ...device_utils import get_available_device
 from ...types import Embedding, EmbeddingData, EmbeddingUsage
 from ..batch import BatchMixin
@@ -36,7 +37,7 @@ def validate_dimensions(dimensions: Optional[int]) -> None:
         or isinstance(dimensions, bool)
         or dimensions not in MATRYOSHKA_DIMENSIONS
     ):
-        raise ValueError(
+        raise InvalidModelRequestError(
             f"EmbeddingGemma 2 dimensions must be one of {MATRYOSHKA_DIMENSIONS}, "
             f"got {dimensions}."
         )

@@ -268,3 +268,117 @@ def test_image_edits_form_n_sets_the_image_count(monkeypatch, with_mask):
 
     assert call_kwargs["n"] == 1
     assert "num_images_per_prompt" not in call_kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("with_mask", "expected_model", "expected_method"),
+    [
+        (True, "inpaint-capable", "inpainting"),
+        (False, "edit-capable", "image_to_image"),
+    ],
+)
+async def test_image_edits_auto_selects_model_for_required_ability(
+    monkeypatch, with_mask, expected_model, expected_method
+):
+    models = {
+        "edit-capable": {"model_type": "image", "model_ability": ["image2image"]},
+        "inpaint-capable": {
+            "model_type": "image",
+            "model_ability": ["inpainting"],
+        },
+        "unspecified": {"model_type": "image", "model_ability": None},
+    }
+    supervisor = SimpleNamespace(
+        list_models=AsyncMock(return_value=models),
+        describe_model=AsyncMock(return_value={"model_name": "test-image-model"}),
+    )
+    model_ref = SimpleNamespace(
+        uid=b"test-image-rep0",
+        image_to_image=AsyncMock(return_value=b'{"data": []}'),
+        inpainting=AsyncMock(return_value=b'{"data": []}'),
+    )
+    require_model = AsyncMock(return_value=model_ref)
+    monkeypatch.setattr("xinference.api.restful_api.require_model", require_model)
+    api = SimpleNamespace(
+        _get_supervisor_ref=AsyncMock(return_value=supervisor),
+        _report_error_event=AsyncMock(),
+        _set_trace_model=Mock(),
+        _set_trace_model_type=Mock(),
+        _check_model_access=Mock(),
+        _add_running_task=Mock(),
+    )
+
+    response = await RESTfulAPI.create_image_edits(
+        api,
+        request=Mock(),
+        prompt="Edit",
+        images=[_upload_image()],
+        mask=_upload_image() if with_mask else None,
+        model=None,
+        n=1,
+        size="original",
+        response_format="b64_json",
+        stream=False,
+        use_lightning=None,
+        kwargs=None,
+    )
+
+    assert response.status_code == 200
+    assert require_model.await_args.args[1] == expected_model
+    getattr(model_ref, expected_method).assert_awaited_once()
+    other_method = "image_to_image" if with_mask else "inpainting"
+    getattr(model_ref, other_method).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_image_edits_without_compatible_auto_selected_model_returns_400(
+    monkeypatch,
+):
+    supervisor = SimpleNamespace(
+        list_models=AsyncMock(
+            return_value={
+                "edit-only": {
+                    "model_type": "image",
+                    "model_ability": ["image2image"],
+                }
+            }
+        ),
+        describe_model=AsyncMock(return_value={"model_name": "edit-only"}),
+    )
+    model_ref = SimpleNamespace(
+        uid=b"edit-only-rep0",
+        image_to_image=AsyncMock(return_value=b'{"data": []}'),
+        inpainting=AsyncMock(return_value=b'{"data": []}'),
+    )
+    require_model = AsyncMock(return_value=model_ref)
+    monkeypatch.setattr("xinference.api.restful_api.require_model", require_model)
+    api = SimpleNamespace(
+        _get_supervisor_ref=AsyncMock(return_value=supervisor),
+        _report_error_event=AsyncMock(),
+        _get_model_last_error=AsyncMock(side_effect=lambda uid, error: error),
+        handle_request_limit_error=Mock(),
+        _set_trace_model=Mock(),
+        _set_trace_model_type=Mock(),
+        _check_model_access=Mock(),
+        _add_running_task=Mock(),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await RESTfulAPI.create_image_edits(
+            api,
+            request=Mock(),
+            prompt="Edit",
+            images=[_upload_image()],
+            mask=_upload_image(),
+            model=None,
+            n=1,
+            size="original",
+            response_format="b64_json",
+            stream=False,
+            use_lightning=None,
+            kwargs=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    require_model.assert_not_awaited()

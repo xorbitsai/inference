@@ -76,6 +76,7 @@ from starlette.types import Message, Receive, Scope, Send
 from uvicorn import Config, Server
 from xoscar.utils import get_next_port
 
+from .. import inference_diagnostics
 from .._compat import ValidationError
 from ..constants import (
     XINFERENCE_ALLOWED_IPS,
@@ -195,6 +196,8 @@ from .utils import get_request_route_path, require_chat_model, require_model
 
 logger = logging.getLogger(__name__)
 
+_PREFILL_CLEANUPS: set[asyncio.Task] = set()
+
 _MULTIMODAL_PREFLIGHT_OPERATIONS = frozenset(
     {"multimodal_preflight", "anthropic_prepare", "token_count"}
 )
@@ -241,7 +244,8 @@ def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
         return {}
     try:
         parsed_kwargs = json.loads(kwargs)
-    except (TypeError, ValueError) as e:
+    # A value nested past the decoder's depth limit raises RecursionError.
+    except (TypeError, ValueError, RecursionError) as e:
         raise HTTPException(
             status_code=400, detail="kwargs must be a valid JSON object"
         ) from e
@@ -274,10 +278,37 @@ _TOKEN_ROUTER_REQUEST_HEADERS = {
 }
 
 
+async def _read_json(request: Request) -> Any:
+    """``request.json()``, reporting a body nested past the decoder's depth limit
+    as the ``ValueError`` any other malformed body raises, so each route keeps
+    answering it with its usual client error instead of a 500."""
+    try:
+        return await request.json()
+    except RecursionError:
+        raise ValueError("Request body must be valid JSON") from None
+
+
+async def _read_json_object(request: Request) -> dict:
+    """Read a JSON object body, answering 400 for anything else."""
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        # A body nested past the decoder's depth limit raises RecursionError.
+        raise HTTPException(
+            status_code=400, detail="Request body must be valid JSON"
+        ) from None
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=400, detail="Request body must be a JSON object"
+        )
+    return body
+
+
 async def _read_llm_request_body(request: Request) -> dict:
     try:
         raw_body = await request.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
+        # A body nested past the decoder's depth limit raises RecursionError.
         raise InferenceRequestRejected(
             400, "Request body must be valid JSON", reason="invalid_json"
         ) from exc
@@ -512,6 +543,12 @@ class _SSERequestAbortController:
                     )
 
 
+async def _wait_for_disconnect(request: Request) -> None:
+    while True:
+        if (await request.receive())["type"] == "http.disconnect":
+            return
+
+
 async def _run_non_streaming_request(
     request: Request,
     model: Any,
@@ -520,16 +557,15 @@ async def _run_non_streaming_request(
     operation: Awaitable[Any],
     *,
     abort_controller: Optional[_SSERequestAbortController] = None,
+    listener: Optional[asyncio.Task[None]] = None,
 ) -> Response:
     """Race a model call against disconnect and join owned tasks."""
 
-    async def wait_for_disconnect() -> None:
-        while True:
-            if (await request.receive())["type"] == "http.disconnect":
-                return
-
     generation = asyncio.ensure_future(operation)
-    listener = asyncio.create_task(wait_for_disconnect())
+    owned_tasks = [generation]
+    if listener is None:
+        listener = asyncio.create_task(_wait_for_disconnect(request))
+        owned_tasks.append(listener)
     if abort_controller is None:
         abort_controller = _SSERequestAbortController(
             model, request_id, request, kind, abort_timeout=5
@@ -547,11 +583,11 @@ async def _run_non_streaming_request(
             finally:
                 # Non-stream results retain actor-owned serve counts; callers
                 # returning a stream must release it if the response is discarded.
-                # Cancel/join both tasks even if abort fails or times out.
-                for task in (generation, listener):
+                # A caller-supplied listener can span multiple model calls.
+                for task in owned_tasks:
                     if not task.done():
                         task.cancel()
-                await asyncio.gather(generation, listener, return_exceptions=True)
+                await asyncio.gather(*owned_tasks, return_exceptions=True)
 
     try:
         try:
@@ -604,7 +640,12 @@ def _observe_sse_disconnect(
 ) -> None:
     """Attach a disconnect handler across supported sse-starlette versions."""
 
-    if hasattr(response, "client_close_handler_callable"):
+    # sse-starlette 4 runs the close handler after cancelling the stream's
+    # task group. Observe the disconnect in the listener in that case so
+    # async generator cleanup can finish before AnyIO cancels its awaits.
+    if hasattr(response, "client_close_handler_callable") and not hasattr(
+        response, "_run_close_handler"
+    ):
         previous_handler = response.client_close_handler_callable
 
         async def chained_handler(message: Dict[str, Any]) -> None:
@@ -1179,6 +1220,64 @@ def _request_credential(request: Request) -> str:
     return headers.get("x-api-key", "").strip()
 
 
+_CHAT_PREFIX_SAMPLES = (8192, 16384, 32768)
+
+
+def _chat_prefix_hint(
+    request: Request, messages: Optional[list], config: dict
+) -> Optional[str]:
+    """Group long text prompts for placement only. Engines own actual KV keys."""
+    if (
+        not messages
+        or config.get("lora_name")
+        or config.get("truncate_prompt_tokens") is not None
+    ):
+        return None
+    # Use an ordered, bounded sample of the leading instructions, tools and
+    # text. Never fetch media, render templates or tokenize in the API process.
+    leading = []
+    for message in messages[:2]:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list) and len(content) == 1:
+            part = content[0]
+            if isinstance(part, dict) and part.get("type") == "text":
+                content = part.get("text")
+        if not isinstance(content, str):
+            return None
+        leading.append((message.get("role"), content[: _CHAT_PREFIX_SAMPLES[-1]]))
+    if (
+        not config.get("tools")
+        and sum(len(text) for _, text in leading) < _CHAT_PREFIX_SAMPLES[0] // 4
+    ):
+        return None
+    instructions = leading.pop(0) if leading[0][0] in ("system", "developer") else None
+    sample = bytearray()
+    try:
+        parts = [instructions, config.get("tools"), leading]
+        for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(parts):
+            remaining = _CHAT_PREFIX_SAMPLES[-1] - len(sample)
+            sample.extend(chunk[:remaining].encode()[:remaining])
+            if len(sample) == _CHAT_PREFIX_SAMPLES[-1]:
+                break
+    except (TypeError, ValueError, RecursionError):
+        return None  # Unsupported tool metadata cannot prevent a normal request.
+
+    if len(sample) < _CHAT_PREFIX_SAMPLES[0]:
+        return None
+    # Keep the original digest first so shorter, overlapping prefixes still match.
+    scope = json.dumps([_request_credential(request), config.get("cache_salt")])
+    digest = hashlib.sha256(scope.encode())
+    levels = []
+    start = 0
+    for end in _CHAT_PREFIX_SAMPLES:
+        if len(sample) < end:
+            break
+        digest.update(memoryview(sample)[start:end])
+        levels.append(digest.hexdigest())
+        start = end
+    return "".join(levels)
+
+
 def _token_router_request_headers(
     request: Request,
     request_id: str,
@@ -1275,15 +1374,22 @@ def _audio_response_media_type(response_format: Optional[str]) -> str:
 def _encode_embeddings_base64(embedding: Union[bytes, str]) -> str:
     """Encode dense vectors as base64 little-endian float32, as OpenAI does.
 
-    Sparse embeddings (token -> weight dicts) have no base64 form and are
-    returned unchanged.
+    Preserve token boundaries by encoding each row of a multi-vector embedding
+    separately. Sparse embeddings and optional query weights stay unchanged.
     """
+
+    def encode_row(row: List[float]) -> str:
+        packed = struct.pack(f"<{len(row)}f", *row)
+        return base64.b64encode(packed).decode("ascii")
+
     result = json.loads(embedding)
     for item in result.get("data") or []:
         vector = item.get("embedding")
         if isinstance(vector, list):
-            packed = struct.pack(f"<{len(vector)}f", *vector)
-            item["embedding"] = base64.b64encode(packed).decode("ascii")
+            if vector and isinstance(vector[0], list):
+                item["embedding"] = [encode_row(row) for row in vector]
+            else:
+                item["embedding"] = encode_row(vector)
     return json.dumps(result)
 
 
@@ -2492,7 +2598,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request
     ) -> JSONResponse:
         try:
-            body = AutoConfigLLMRequest.parse_obj(await request.json())
+            body = AutoConfigLLMRequest.parse_obj(await _read_json(request))
             from ..model.llm.config_parser import (
                 build_llm_registration_from_local_config,
             )
@@ -2667,7 +2773,8 @@ class RESTfulAPI(CancelMixin):
         self._check_model_access(request, model_uid, "LLM")
         try:
             raw_body = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):
+            # A body nested past the decoder's depth limit raises RecursionError.
             raise HTTPException(400, "Request body must be valid JSON") from None
         session = self._cache_session_tag(request, raw_body, control=True)
         supervisor = await self._get_supervisor_ref()
@@ -2686,7 +2793,7 @@ class RESTfulAPI(CancelMixin):
     async def launch_model(
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
-        payload = await request.json()
+        payload = await _read_json_object(request)
         model_uid = payload.get("model_uid")
         model_name = payload.get("model_name")
         model_engine = payload.get("model_engine")
@@ -2896,7 +3003,7 @@ class RESTfulAPI(CancelMixin):
         from ..model.llm.weight_cache import validate_reload_patch
 
         try:
-            payload = await request.json()
+            payload = await _read_json(request)
             if not isinstance(payload, dict) or set(payload) - {
                 "model_config",
                 "drain_timeout",
@@ -3040,7 +3147,7 @@ class RESTfulAPI(CancelMixin):
                 username = user.get("username", "")
             else:
                 username = getattr(user, "username", "") if user else ""
-            entry = await request.json()
+            entry = await _read_json(request)
             if isinstance(entry, dict):
                 if assistant_claim:
                     entry["_assistant_setup_id"] = entry.get("setup_id") or ""
@@ -3066,7 +3173,7 @@ class RESTfulAPI(CancelMixin):
 
     async def release_assistant_autostart_model(self, request: Request) -> JSONResponse:
         try:
-            payload = await request.json()
+            payload = await _read_json(request)
             owner = payload.get("owner") if isinstance(payload, dict) else None
             if not isinstance(owner, str) or not re.fullmatch(
                 r"(?:setup:[a-f0-9]{32}|launch:[a-f0-9]{64})", owner
@@ -3095,7 +3202,7 @@ class RESTfulAPI(CancelMixin):
     async def launch_model_by_version(
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
-        payload = await request.json()
+        payload = await _read_json_object(request)
         model_uid = payload.get("model_uid")
         model_engine = payload.get("model_engine")
         model_type = payload.get("model_type")
@@ -3629,6 +3736,7 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "generate"
             )
+            null_usage = nulls_choice_usage(raw_body)
 
             async def stream_results():
                 abort_controller.bind_stream_task()
@@ -3652,9 +3760,10 @@ class RESTfulAPI(CancelMixin):
                         failure_origin=FailureOrigin.MODEL_GENERATOR,
                     )
                     async for item in observed_iterator:
-                        yield item
+                        yield null_choice_usage(item) if null_usage else item
                     completed = True
                     abort_controller.mark_completed()
+                    yield "[DONE]"
                 except RequestIdConflictError as ex:
                     if iterator is None:
                         abort_controller.mark_completed()
@@ -3897,7 +4006,12 @@ class RESTfulAPI(CancelMixin):
                 400, f"Unsupported anthropic-version header: {version}", request_id
             )
         try:
-            body = await request.json()
+            try:
+                body = await request.json()
+            except RecursionError:
+                # A body nested past the decoder's depth limit is malformed JSON
+                # too; without this it reaches the catch-all below as a 500.
+                raise ValueError("Request body must be valid JSON") from None
             if not isinstance(body, dict):
                 raise AnthropicProtocolError(
                     400, "invalid_request_error", "Request body must be an object"
@@ -4501,18 +4615,22 @@ class RESTfulAPI(CancelMixin):
         return cls._responses_error(status_code, message, code=code)
 
     @staticmethod
+    def _is_vllm_reasoning_backend(desc: Dict[str, Any], is_vllm_backend: bool) -> bool:
+        # The P/D router reports vLLM compatibility for non-vLLM engines too.
+        return (
+            is_vllm_backend and (desc.get("model_engine") or "vllm").lower() == "vllm"
+        )
+
+    @staticmethod
     def _needs_deepseek_forced_tool_preflight(
         desc: Dict[str, Any], kwargs: Dict[str, Any], is_vllm_backend: bool
     ) -> bool:
         """Whether a request forces a DeepSeek V4.1 tool call on a vLLM engine."""
         from ..model.llm.tool_controls import is_deepseek_v41_forced_tool_choice
 
-        # The P/D router reports vLLM compatibility for non-vLLM engines too.
-        return bool(
-            is_vllm_backend
-            and (desc.get("model_engine") or "vllm").lower() == "vllm"
-            and is_deepseek_v41_forced_tool_choice(kwargs, desc.get("model_family"))
-        )
+        return RESTfulAPI._is_vllm_reasoning_backend(
+            desc, is_vllm_backend
+        ) and is_deepseek_v41_forced_tool_choice(kwargs, desc.get("model_family"))
 
     @staticmethod
     def _load_reasoning_preflight(prepared: Any) -> Dict[str, Any]:
@@ -4909,6 +5027,11 @@ class RESTfulAPI(CancelMixin):
         try:
             payload = await request.json()
             body = CreateEmbeddingRequest.parse_obj(payload)
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -5003,6 +5126,11 @@ class RESTfulAPI(CancelMixin):
         try:
             payload = await request.json()
             body = CreateEmbeddingRequest.parse_obj(payload)
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -5065,6 +5193,12 @@ class RESTfulAPI(CancelMixin):
             )
         except HTTPException:
             raise
+        except ModelNotReadyError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Model is loading, please retry later: {exc}",
+                headers={"Retry-After": "30"},
+            ) from exc
         except InvalidModelRequestError as exc:
             raise HTTPException(status_code=400, detail=exc.client_message) from exc
         except Exception as exc:
@@ -5105,6 +5239,12 @@ class RESTfulAPI(CancelMixin):
             )
         except HTTPException:
             raise
+        except ModelNotReadyError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Model is loading, please retry later: {exc}",
+                headers={"Retry-After": "30"},
+            ) from exc
         except RequestIdConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except NotImplementedError as exc:
@@ -5126,6 +5266,11 @@ class RESTfulAPI(CancelMixin):
         try:
             payload = await request.json()
             body = RerankRequest.parse_obj(payload)
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -5300,6 +5445,11 @@ class RESTfulAPI(CancelMixin):
             else:
                 f = await request.json()
             body = SpeechRequest.parse_obj(f)
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -5307,6 +5457,7 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("audio")
         self._check_model_access(request, model_uid, "audio")
         parsed_kwargs = _parse_kwargs(body.kwargs)
+        parsed_kwargs.pop("_speech_call_id", None)
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
                 raise HTTPException(
@@ -5325,21 +5476,41 @@ class RESTfulAPI(CancelMixin):
                 parsed_kwargs["prompt_speech"] = await prompt_speech.read()
             if prompt_latent is not None:
                 parsed_kwargs["prompt_latent"] = await prompt_latent.read()
-            out = await model.speech(
-                input=body.input,
-                voice=body.voice,
-                response_format=body.response_format,
-                speed=body.speed,
-                stream=body.stream,
-                **parsed_kwargs,
-            )
-            if body.stream:
-                return _SpeechStreamResponse(request, model, out)
-            else:
+
+            async def generate() -> Response:
+                out = await model.speech(
+                    input=body.input,
+                    voice=body.voice,
+                    response_format=body.response_format,
+                    speed=body.speed,
+                    stream=body.stream,
+                    **parsed_kwargs,
+                )
+                if body.stream:
+                    return _SpeechStreamResponse(request, model, out)
                 return Response(
                     media_type=_audio_response_media_type(body.response_format),
                     content=out,
                 )
+
+            if body.stream:
+                return await generate()
+
+            # A disconnect can race ahead of actor admission. Never abort a
+            # public ID that may still belong to another caller.
+            call_id = f"speech-{uuid.uuid4().hex}"
+            if parsed_kwargs.get("request_id"):
+                parsed_kwargs["request_id"] = str(parsed_kwargs["request_id"])
+                parsed_kwargs["_speech_call_id"] = call_id
+            else:
+                parsed_kwargs["request_id"] = call_id
+            return await _run_non_streaming_request(
+                request, model, call_id, "speech", generate()
+            )
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except (InvalidAudioInputError, InvalidModelRequestError) as e:
             logger.warning("Invalid speech request for model %s: %s", model_uid, e)
             raise HTTPException(status_code=400, detail=e.client_message) from e
@@ -5353,6 +5524,11 @@ class RESTfulAPI(CancelMixin):
     async def create_images(self, request: Request) -> Response:
         try:
             body = TextToImageRequest.parse_obj(await request.json())
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -5399,7 +5575,7 @@ class RESTfulAPI(CancelMixin):
     async def _parse_sdapi_request(schema, request, query=False):
         try:
             return schema.parse_obj(
-                request.query_params if query else await request.json()
+                request.query_params if query else await _read_json(request)
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -5471,6 +5647,7 @@ class RESTfulAPI(CancelMixin):
 
     async def sdapi_txt2img(self, request: Request) -> Response:
         body = await self._parse_sdapi_request(SDAPITxt2imgRequst, request)
+        extra_kwargs = _parse_kwargs(body.kwargs or None)
         model_uid = body.model or body.override_settings.get("sd_model_checkpoint")
         self._check_model_access(request, model_uid, "image")
         self._set_trace_model(model_uid)
@@ -5482,7 +5659,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             kwargs = body.dict(exclude_none=True)
-            kwargs.update(json.loads(body.kwargs) if body.kwargs else {})
+            kwargs.update(extra_kwargs)
             image_list = await model.txt2img(
                 **kwargs,
             )
@@ -5507,6 +5684,7 @@ class RESTfulAPI(CancelMixin):
 
     async def sdapi_img2img(self, request: Request) -> Response:
         body = await self._parse_sdapi_request(SDAPIImg2imgRequst, request)
+        extra_kwargs = _parse_kwargs(body.kwargs or None)
         model_uid = body.model or body.override_settings.get("sd_model_checkpoint")
         self._check_model_access(request, model_uid, "image")
         self._set_trace_model(model_uid)
@@ -5518,7 +5696,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             kwargs = body.dict(exclude_none=True)
-            kwargs.update(json.loads(body.kwargs) if body.kwargs else {})
+            kwargs.update(extra_kwargs)
             image_list = await model.img2img(
                 **kwargs,
             )
@@ -5733,6 +5911,23 @@ class RESTfulAPI(CancelMixin):
                     # not a server fault.
                     raise HTTPException(status_code=400, detail=str(ve))
                 return Response(content=result, media_type="application/json")
+
+            async def ocr_page(
+                page: Image.Image, listener: Optional[asyncio.Task[None]] = None
+            ) -> Response:
+                # An RPC can still be sending the image when the client leaves.
+                # Abort by a per-call ID, independent of reusable caller IDs.
+                call_id = f"ocr-{uuid.uuid4().hex}"
+                page_kwargs = dict(parsed_kwargs, _ocr_call_id=call_id)
+                return await _run_non_streaming_request(
+                    request,
+                    model_ref,
+                    call_id,
+                    "ocr",
+                    model_ref.ocr(image=page, **page_kwargs),
+                    listener=listener,
+                )
+
             if is_pdf:
                 pages = parsed_kwargs.pop("pages", None)
                 dpi = parsed_kwargs.pop("dpi", DEFAULT_PDF_OCR_DPI)
@@ -5745,34 +5940,39 @@ class RESTfulAPI(CancelMixin):
                 # Pages are rendered lazily, one at a time, so peak memory
                 # stays at a single page regardless of document size.
                 page_results = []
+                # Page completion wins ties with disconnect. Keep the same
+                # listener so the next page still sees a consumed disconnect.
+                listener = asyncio.create_task(_wait_for_disconnect(request))
                 try:
-                    while True:
+                    while not listener.done():
                         item = await asyncio.to_thread(next, page_iter, None)
                         if item is None:
                             break
                         page_number, page_image = item
                         try:
-                            result = await model_ref.ocr(
-                                image=page_image,
-                                **parsed_kwargs,
-                            )
+                            if listener.done():
+                                break
+                            response = await ocr_page(page_image, listener)
                         finally:
                             page_image.close()
-                        page_results.append((page_number, json.loads(result)))
+                        if response.status_code != 200:
+                            return response
+                        page_results.append((page_number, json.loads(response.body)))
+                    if listener.done():
+                        listener.result()  # Propagate receive errors.
+                        report_client_disconnect(request)
+                        return Response(status_code=499)
                 finally:
-                    page_iter.close()
+                    listener.cancel()
+                    try:
+                        page_iter.close()
+                    finally:
+                        with anyio.CancelScope(shield=True):
+                            await asyncio.gather(listener, return_exceptions=True)
                 body = merge_ocr_page_results(page_results)
                 return Response(content=body, media_type="application/json")
-            im = Image.open(image.file)
-            result = await model_ref.ocr(
-                image=im,
-                **parsed_kwargs,
-            )
-            # ModelActor.ocr always serializes the model's return value to
-            # JSON bytes (_call_wrapper_json), and both REST clients parse
-            # the body with response.json() — declaring text/plain here
-            # breaks aiohttp's content-type check on the async client.
-            return Response(content=result, media_type="application/json")
+            with Image.open(image.file) as im:
+                return await ocr_page(im)
         except asyncio.CancelledError:
             err_str = f"The request has been cancelled: {request_id}"
             logger.error(err_str)
@@ -5894,18 +6094,20 @@ class RESTfulAPI(CancelMixin):
         if not model:
             try:
                 models = await (await self._get_supervisor_ref()).list_models()
+                required_ability = "inpainting" if mask is not None else "image2image"
                 image_models = [
                     name
                     for name, info in models.items()
                     if info.get("model_type") == "image"
-                    and (
-                        "image2image" in info.get("model_ability", [])
-                        or "inpainting" in info.get("model_ability", [])
-                    )
+                    and required_ability in (info.get("model_ability") or [])
                 ]
                 if not image_models:
                     raise HTTPException(
-                        status_code=400, detail="No available image models found"
+                        status_code=400,
+                        detail=(
+                            "No available image models found that support "
+                            f"{required_ability}"
+                        ),
                     )
                 model = image_models[0]
             except HTTPException:
@@ -5934,6 +6136,10 @@ class RESTfulAPI(CancelMixin):
                 model_uid, selected_replica_uid=model_ref.uid.decode()
             )
             model_name = description.get("model_name", "").lower()
+            if mask is not None and description.get("model_family") == "ideogram46":
+                raise InvalidModelRequestError(
+                    "Ideogram-4.6-dev does not support masked editing"
+                )
             if (
                 mask is not None
                 and model_name == "minimax-h3-image"
@@ -6160,7 +6366,11 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model(model_uid)
         self._set_trace_model_type("flexible")
         self._check_model_access(request, model_uid, None)
+        # Launchers such as YOLO take keyword arguments only, so "args" may be
+        # omitted or null.
         args = payload.get("args")
+        if args is None:
+            args = []
 
         exclude = {"model", "args"}
         kwargs = {key: value for key, value in payload.items() if key not in exclude}
@@ -6182,6 +6392,11 @@ class RESTfulAPI(CancelMixin):
     async def create_videos(self, request: Request) -> Response:
         try:
             body = TextToVideoRequest.parse_obj(await request.json())
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -6406,6 +6621,11 @@ class RESTfulAPI(CancelMixin):
                     )
                 raw_body.extend(chunk)
             body = WorldGenerationRequest.parse_obj(json.loads(raw_body))
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=f"Invalid request body: {e}")
         model_uid = body.model
@@ -6507,6 +6727,22 @@ class RESTfulAPI(CancelMixin):
         expected_assistant_setup_id: Optional[str] = None,
     ) -> Response:
         raw_body = await _read_llm_request_body(request)
+        template_kwargs = raw_body.get("chat_template_kwargs")
+        # Pydantic accepts raw lists of pairs, including the empty list.
+        if template_kwargs is not None and not isinstance(template_kwargs, list):
+            if isinstance(template_kwargs, str):
+                try:
+                    template_kwargs = json.loads(template_kwargs)
+                except (ValueError, RecursionError) as exc:
+                    raise InferenceRequestRejected(
+                        400, str(exc), reason="chat_template_kwargs"
+                    ) from exc
+            if not isinstance(template_kwargs, dict):
+                raise InferenceRequestRejected(
+                    400,
+                    "chat_template_kwargs must be an object",
+                    reason="chat_template_kwargs",
+                )
         routing_key = raw_body.pop("routing_key", None)
         cache_session = raw_body.pop("cache_session", None)
         priority_hint = raw_body.pop(CHAT_PRIORITY_HINT, None)
@@ -6594,7 +6830,6 @@ class RESTfulAPI(CancelMixin):
         if has_pdf:
             messages = raw_body["messages"] = expanded_messages
         self._apply_cache_salt(request, raw_body, kwargs, raw_kwargs)
-        routing_options = {}
         if routing_key is not None:
             if (
                 not isinstance(routing_key, str)
@@ -6607,7 +6842,7 @@ class RESTfulAPI(CancelMixin):
                     reason="invalid_routing_key",
                 )
             scope = json.dumps([_request_credential(request), routing_key])
-            routing_options["routing_key"] = hashlib.sha256(scope.encode()).hexdigest()
+            routing_key = hashlib.sha256(scope.encode()).hexdigest()
 
         supervisor_ref = await self._get_supervisor_ref()
         token_router_runtime = None
@@ -6662,18 +6897,52 @@ class RESTfulAPI(CancelMixin):
         interactive = kwargs.get("priority") is None and is_interactive_priority_hint(
             priority_hint
         )
-        if routing_options or interactive:
+        # Long prompts can share a prefix across independent requests. Only
+        # an explicit routing key establishes session affinity.
+        prefix = None
+        if not interactive and kwargs.get("priority") is None:
+            prefix = _chat_prefix_hint(request, messages, kwargs)
+
+        async def release_prefill(key: str) -> None:
+            try:
+                await xo.wait_for(
+                    supervisor_ref.finish_chat_prefill.tell(
+                        model_uid, key, reservation_id
+                    ),
+                    timeout=0.05,
+                )
+            except Exception:
+                logger.debug("Could not release prefill hint", exc_info=True)
+
+        def finish_prefill() -> None:
+            nonlocal prefix
+            if prefix is None:
+                return
+            # Keep the bounded notification off the first chunk's critical path.
+            task = asyncio.create_task(release_prefill(prefix))
+            prefix = None
+            _PREFILL_CLEANUPS.add(task)
+            task.add_done_callback(_PREFILL_CLEANUPS.discard)
+
+        if routing_key is not None or interactive or prefix is not None:
             reservation_id = uuid.uuid4().hex
             routing_request: Dict[str, Any] = {"interactive": interactive}
+            if inference_diagnostics.ENABLED:
+                routing_request["diagnostic_id"] = (
+                    inference_diagnostics.chat_inference_id(request_id)
+                )
             # Reuse normalized, tenant-scoped prompt settings. Bulk prefill
             # requests with explicit priority keep their requested placement.
-            if routing_options and not interactive and not kwargs.get("priority"):
+            if not interactive and not kwargs.get("priority"):
                 routing_request.update(messages=messages, config=kwargs)
-            model, reserved = await require_chat_model(
+                if prefix is not None:
+                    routing_request["prefix_hint"] = prefix
+                    routing_request["return_prefill_status"] = True
+            model, reserved, owns_prefill = await require_chat_model(
                 self._get_supervisor_ref,
                 model_uid,
                 self._report_error_event,
-                routing_key=routing_options.get("routing_key"),
+                routing_key=routing_key,
                 reservation_id=reservation_id,
                 routing_request=(
                     routing_request
@@ -6681,6 +6950,8 @@ class RESTfulAPI(CancelMixin):
                     else None
                 ),
             )
+            if not owns_prefill:
+                prefix = None
             if reserved:
 
                 async def release_reservation() -> None:
@@ -6696,6 +6967,8 @@ class RESTfulAPI(CancelMixin):
                             )
 
                 reservations.push_async_callback(release_reservation)
+                if prefix is not None:
+                    reservations.callback(finish_prefill)
         else:
             model = await require_model(
                 self._get_supervisor_ref, model_uid, self._report_error_event
@@ -6759,7 +7032,7 @@ class RESTfulAPI(CancelMixin):
                 if (
                     has_tools
                     or has_tool_message
-                    or not (routing_options or interactive)
+                    or (routing_key is None and not interactive)
                 ):
                     raise
                 # Scaling may remove the selected replica after lookup. Model
@@ -6788,7 +7061,7 @@ class RESTfulAPI(CancelMixin):
             has_reasoning_controls,
             normalize_reasoning_controls,
         )
-        from ..model.llm.utils import supports_chat_tools
+        from ..model.llm.utils import ChatModelMixin, supports_chat_tools
 
         try:
             controls_requested = has_reasoning_controls(raw_kwargs)
@@ -6847,7 +7120,7 @@ class RESTfulAPI(CancelMixin):
 
         # Reject misplaced ``system`` messages before entering the worker for
         # models whose chat template requires system-first ordering (Qwen3
-        # family: Ornith-1.0-35B / qwen3.5 / qwen3.6 / Nex-N2). Placed before
+        # family: Ornith-1.0-35B / qwen3.5 / qwen3.6). Placed before
         # the stream/non-stream split so BOTH paths return a clean 400 instead
         # of the worker raising mid-render (non-stream 500 / stream 200+SSE).
         if desc.get("strict_system_first"):
@@ -6965,12 +7238,20 @@ class RESTfulAPI(CancelMixin):
                     media_counts,
                 )
 
-        if self._needs_deepseek_forced_tool_preflight(
-            desc, kwargs, is_vllm_backend
-        ) or (
-            controls_requested
-            and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
-            is not None
+        if (
+            self._needs_deepseek_forced_tool_preflight(desc, kwargs, is_vllm_backend)
+            or (
+                controls_requested
+                and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
+                is not None
+            )
+            or (
+                self._is_vllm_reasoning_backend(desc, is_vllm_backend)
+                and ChatModelMixin.get_deepseek_v41_json_thinking_context(
+                    kwargs, model_family
+                )
+                is not None
+            )
         ):
             try:
                 prepared = self._load_reasoning_preflight(
@@ -7038,6 +7319,8 @@ class RESTfulAPI(CancelMixin):
                         failure_origin=FailureOrigin.MODEL_GENERATOR,
                     )
                     async for item in observed_iterator:
+                        if prefix is not None:
+                            finish_prefill()
                         yield null_choice_usage(item) if null_usage else item
                     completed = True
                     abort_controller.mark_completed()
@@ -7097,6 +7380,7 @@ class RESTfulAPI(CancelMixin):
                         )
                     finally:
                         await release_stream_reservation()
+                        finish_prefill()
 
             body_iterator = stream_results()
             response = EventSourceResponse(
@@ -7113,7 +7397,10 @@ class RESTfulAPI(CancelMixin):
         else:
 
             async def run_chat():
-                result = await model.chat(messages, kwargs, **model_call_kwargs)
+                try:
+                    result = await model.chat(messages, kwargs, **model_call_kwargs)
+                finally:
+                    finish_prefill()
                 # Admission consumed the reservation. Only failed or abandoned
                 # calls need the cleanup RPC.
                 reservations.pop_all()
@@ -7184,7 +7471,7 @@ class RESTfulAPI(CancelMixin):
         )
 
         try:
-            body = ModelRecommendationRequest.parse_obj(await request.json())
+            body = ModelRecommendationRequest.parse_obj(await _read_json(request))
         except (ValidationError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
@@ -7226,7 +7513,7 @@ class RESTfulAPI(CancelMixin):
     async def register_model(self, model_type: str, request: Request) -> JSONResponse:
         try:
             # A malformed body is a ValueError (bad JSON or schema), so 400.
-            payload = await request.json()
+            payload = await _read_json(request)
             # Pydantic v1 would coerce a list of pairs into a dict and a number
             # into a string, so check both before parse_obj.
             if not isinstance(payload, dict) or not isinstance(
@@ -7278,7 +7565,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             schema = UpdateModelSpecRequest if single_model else UpdateModelRequest
-            body = schema.parse_obj(await request.json())
+            body = schema.parse_obj(await _read_json(request))
             model_type = body.model_type
             model_name = (
                 body.model_name if isinstance(body, UpdateModelSpecRequest) else None
@@ -7381,8 +7668,9 @@ class RESTfulAPI(CancelMixin):
     ) -> JSONResponse:
         try:
             payload = await request.json()
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             # The body is optional; without one, block_duration keeps its default.
+            # A body nested past the decoder's depth limit raises RecursionError.
             if (await request.body()).strip():
                 raise HTTPException(
                     status_code=400, detail="Request body must be valid JSON"
@@ -7397,7 +7685,10 @@ class RESTfulAPI(CancelMixin):
         )
         # Checked before the abort is forwarded: the model compares it with 0
         # after cancelling the running task, so a non-number failed part-way.
-        if not isinstance(block_duration, (int, float)):
+        # A JSON true/false is a bool, which Python counts as an int.
+        if isinstance(block_duration, bool) or not isinstance(
+            block_duration, (int, float)
+        ):
             raise HTTPException(
                 status_code=400, detail="block_duration must be a number"
             )

@@ -714,6 +714,7 @@ jobs:
             xinference/core/tests/test_worker_address_resolution.py
             xinference/deploy/test
             xinference/model/llm/llama_cpp/tests/test_gguf.py
+            xinference/model/llm/strata/tests/test_strata.py
             xinference/model/llm/tests/test_cache_download_lock.py
             xinference/model/llm/tests/test_media.py
             xinference/model/llm/transformers/tests/test_chunked_prefill.py
@@ -727,6 +728,7 @@ jobs:
             xinference/tests/test_build_backend.py
             xinference/tests/test_logging_filters.py
             xinference/tests/test_persisted_secret.py
+            xinference/tests/test_pip_config.py
           # Linux engine/P-D regressions and portable MLX mock tests.
           LINUX_TEST_PATHS: >-
             xinference/client/tests/test_client.py::test_client_error_responses
@@ -735,6 +737,8 @@ jobs:
             benchmark/tests/test_benchmark_pd.py
             benchmark/tests/test_benchmark_sglang_pd.py
             benchmark/tests/test_analyze_pd_profile.py
+            xinference/model/audio/tests/test_ace_music.py
+            xinference/model/audio/tests/test_ace_music_cache.py
             xinference/model/audio/tests/test_audio_batching.py
             xinference/model/audio/tests/test_audio_utils.py
             xinference/model/audio/tests/test_native_async_audio.py
@@ -764,10 +768,12 @@ jobs:
             xinference/model/llm/sglang/tests/test_gc_lifecycle.py
             xinference/model/llm/sglang/tests/test_runtime.py
             xinference/model/llm/sglang/tests/test_anthropic_controls.py
+            xinference/model/llm/sglang/tests/test_stream_usage.py
             xinference/model/llm/sglang/tests/test_reasoning_adapter.py
             xinference/model/llm/sglang/tests/test_xavier_pools.py
             xinference/model/llm/sglang/tests/test_deepseek_v41.py
             xinference/model/llm/vllm/tests/test_anthropic_controls.py
+            xinference/model/llm/vllm/tests/test_inference_diagnostics.py
             xinference/model/llm/vllm/tests/test_cache_salt.py
             xinference/model/llm/vllm/tests/test_reasoning_adapter.py
             xinference/model/llm/vllm/tests/test_core_chat_model.py::TestVLLMSanitizeGenerateConfig
@@ -785,6 +791,8 @@ jobs:
             xinference/model/llm/vllm/xavier/test/test_actor_loop.py
             xinference/model/llm/vllm/tests/test_pd.py
             xinference/model/llm/vllm/xavier/test/test_block_tracker_reuse.py
+            xinference/model/llm/vllm/xavier/test/test_block_tracker_compact.py
+            xinference/model/llm/vllm/xavier/test/test_async_lookup.py
             xinference/model/llm/vllm/xavier/test/test_remote_kvcache_manager.py
             xinference/model/llm/vllm/xavier/test/test_v1_engine.py
             xinference/model/llm/vllm/xavier/test/test_prefix_cache_hot_path.py
@@ -801,6 +809,7 @@ jobs:
             xinference/model/llm/vllm/xavier/test/test_cache_salt.py
             xinference/model/llm/vllm/xavier/test/test_legacy_cache_salt.py
             xinference/model/llm/vllm/xavier/test/test_direct_handoff.py
+            xinference/model/llm/vllm/xavier/test/test_grouped_handoff.py
             xinference/model/llm/vllm/xavier/test/test_direct_history.py
             xinference/model/llm/vllm/xavier/test/test_tiered_snapshot.py
             xinference/model/llm/vllm/xavier/test/test_request_transfer.py

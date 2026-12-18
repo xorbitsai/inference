@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import register_tool_parser
 from .abstract_tool_parser import ToolParser, request_tool_state_var, request_tools_var
-from .argument_stream import ArgumentStart, dsml_argument_start, requested_tool
+from .argument_stream import ArgumentStart, requested_tool, tagged_string_start
 
 ToolCall = Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t\r]*\n")
@@ -59,7 +59,9 @@ class DeepseekV41ToolParser(ToolParser):
         r'<｜DSML｜ parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>'
     )
     _PARAMETER_END = "</｜DSML｜ parameter>"
-    _BLOCK = re.compile(re.escape(_START) + r"(.*?)" + re.escape(_END), re.DOTALL)
+    _PARAMETER_START = re.compile(
+        r'\s*<｜DSML｜ parameter\s+name="(?P<key>[^"]+)"\s+string="(?P<type>true|false)"\s*>'
+    )
     _OUTSIDE_TAGS = (_INVOKE_START, _END, _INVOKE_END, _PARAMETER_END)
     _OUTSIDE_TAG = re.compile("|".join(map(re.escape, _OUTSIDE_TAGS)))
     _BOUNDARY_TAGS = (_INVOKE_START, _INVOKE_END, _END, _PARAMETER_PREFIX)
@@ -70,8 +72,9 @@ class DeepseekV41ToolParser(ToolParser):
     _CODE_DELIMITER = re.compile(r"`+|~{3,}")
     # A tab in the first four columns reaches the Markdown code indentation.
     _CODE_INDENT = re.compile(r" {4}| {0,3}\t")
+    _INVOKE_HEADER = re.compile(r'<｜DSML｜ invoke\s+name="([^"]+)"\s*>')
     _INVOKE = re.compile(
-        r'<｜DSML｜ invoke\s+name="([^"]+)"\s*>(.*?)</｜DSML｜ invoke>',
+        _INVOKE_HEADER.pattern + r"(.*?)" + re.escape(_INVOKE_END),
         re.DOTALL,
     )
     _PARAMETER = re.compile(
@@ -316,20 +319,63 @@ class DeepseekV41ToolParser(ToolParser):
         if final:
             state.closer_whitespace = None
 
+    def _scan_wrapper(self, text: str, body_start: int, end: int) -> Tuple[
+        Optional[int],
+        List[Tuple[str, int, int, int]],
+        Optional[Tuple[str, int]],
+    ]:
+        completed: List[Tuple[str, int, int, int]] = []
+        position = body_start
+        while position < end:
+            end_pos = text.find(self._END, position, end)
+            head = self._INVOKE_HEADER.search(
+                text, position, end_pos if end_pos != -1 else end
+            )
+            if head is None:
+                return (end_pos if end_pos != -1 else None), completed, None
+            state = _ScanState(invoke_scan=head.end())
+            boundary = self._find_invoke_boundary(text, state, end)
+            if boundary is None:
+                return None, completed, (head[1], head.end())
+            if boundary[0] == self._INVOKE_END:
+                completed.append(
+                    (head[1], head.end(), boundary.start(), boundary.end())
+                )
+                position = boundary.end()
+            elif boundary[0] == self._END:
+                return boundary.start(), completed, None
+            else:
+                position = boundary.start()
+        return None, completed, None
+
     def extract_tool_calls(self, model_output: str) -> List[ToolCall]:
         results: List[ToolCall] = []
         state = _ScanState()
-        for block in self._BLOCK.finditer(model_output):
-            self._outside_calls(results, model_output, state, block.start(), final=True)
-            invokes = self._INVOKE.findall(block.group(1))
+        position = 0
+        while (block_start := model_output.find(self._START, position)) != -1:
+            body_start = block_start + len(self._START)
+            wrapper_end, invokes, _ = self._scan_wrapper(
+                model_output, body_start, len(model_output)
+            )
+            if wrapper_end is None:
+                break
+            block_end = wrapper_end + len(self._END)
+            self._outside_calls(results, model_output, state, block_start, final=True)
             if invokes:
-                self._scan_code(model_output, state, block.start())
-                for name, body in invokes:
-                    results.append((None, name, self._parse_parameters(body)))
-                state.skip_to(model_output, block.end())
+                self._scan_code(model_output, state, block_start)
+                results.extend(
+                    (
+                        None,
+                        name,
+                        self._parse_parameters(model_output[inv_body:inv_end]),
+                    )
+                    for name, inv_body, inv_end, _ in invokes
+                )
+                state.skip_to(model_output, block_end)
             else:
-                self._append_text(results, block.group())
-                state.position = block.end()
+                self._append_text(results, model_output[block_start:block_end])
+                state.position = block_end
+            position = block_end
 
         unclosed = model_output.find(self._START, state.position)
         end = len(model_output) if unclosed == -1 else unclosed
@@ -340,9 +386,40 @@ class DeepseekV41ToolParser(ToolParser):
     def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:
         context = request_tool_state_var.get()
         state = context.get("deepseek_v41_scan") if context is not None else None
-        if state is not None and state.wrapper_body is None:
-            return None
-        return dsml_argument_start(text, "calls", "｜DSML｜ ", self._parse_parameters)
+        if state is not None:
+            body_start = state.wrapper_body
+            if body_start is None:
+                return None
+            wrapper_end, _, open_invoke = self._scan_wrapper(
+                text, body_start, len(text)
+            )
+            if wrapper_end is not None or open_invoke is None:
+                return None
+        else:
+            open_invoke = None
+            position = 0
+            while (block_start := text.find(self._START, position)) != -1:
+                body_start = block_start + len(self._START)
+                wrapper_end, _, candidate = self._scan_wrapper(
+                    text, body_start, len(text)
+                )
+                if wrapper_end is None:
+                    open_invoke = candidate
+                    break
+                position = wrapper_end + len(self._END)
+            if open_invoke is None:
+                return None
+
+        name, invoke_body = open_invoke
+        return tagged_string_start(
+            text,
+            invoke_body,
+            name,
+            self._PARAMETER_START,
+            self._PARAMETER_END,
+            self._parse_parameters,
+            explicitly_typed=True,
+        )
 
     def flush_streaming_content(self, text: str) -> Optional[str]:
         state = self._stream_state(text, len(text))
@@ -386,26 +463,23 @@ class DeepseekV41ToolParser(ToolParser):
                 # the protocol payload when the wrapper closes.
                 self._scan_code(text, state, marker_start)
                 body_start = state.wrapper_body = marker_start + len(self._START)
-            body_end = text.find(
-                self._END, max(body_start, previous_length - len(self._END) + 1)
+            tail_start = max(
+                body_start,
+                previous_length - max(len(self._INVOKE_END), len(self._END)) + 1,
             )
-            end = body_end if body_end != -1 else len(text)
-            # Skip regex work until an invoke can have closed in the new delta.
+            # Skip parameter-aware scanning until an invoke or wrapper closer can complete.
             if (
-                text.find(
-                    self._INVOKE_END,
-                    max(body_start, previous_length - len(self._INVOKE_END) + 1),
-                    end,
-                )
-                != -1
+                text.find(self._INVOKE_END, tail_start) == -1
+                and text.find(self._END, tail_start) == -1
             ):
-                for invoke in self._INVOKE.finditer(text, body_start, end):
-                    if invoke.end() > previous_length:
-                        name, invoke_body = invoke.groups()
-                        results.append(
-                            (None, name, self._parse_parameters(invoke_body))
-                        )
-            if body_end == -1:
+                return
+            body_end, invokes, _ = self._scan_wrapper(text, body_start, len(text))
+            for name, inv_body, inv_end, close_end in invokes:
+                if close_end > previous_length:
+                    results.append(
+                        (None, name, self._parse_parameters(text[inv_body:inv_end]))
+                    )
+            if body_end is None:
                 return
             state.skip_to(text, body_end + len(self._END))
             state.wrapper_body = None

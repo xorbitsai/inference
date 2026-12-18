@@ -19,18 +19,22 @@ import platform
 import shutil
 import subprocess
 from importlib import metadata
-from typing import TYPE_CHECKING, Mapping, Optional, Tuple, Union
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Mapping, Optional, Tuple, Union
 
 from packaging.version import Version
 
 from ...utils import get_model_python_version
 from ..utils import has_cuda_device, virtual_env_allows_missing_engine
+from .ace_music import AceMusicModel
+from .ace_music_cache import FAMILY as ACE_MUSIC_FAMILY
 from .ace_step import AceStepModel, is_ace_step_python_supported
 from .audio8_tts import Audio8TTSModel
 from .audio8_tts_sglang import SGLangOmniAudio8TTSModel
 from .breeze_tts import BreezeTTS2Model
 from .cohere_transcribe import FAMILY as COHERE_TRANSCRIBE_FAMILY
 from .cohere_transcribe import TransformersCohereTranscribeModel
+from .confucius4_r2t2 import LlamaR2T2AudioModel, VLLMR2T2AudioModel
 from .dots_tts import DotsTTSEditModel, is_dots_tts_python_supported
 from .engine_family import SUPPORTED_ENGINES, AudioEngineModel
 from .f5tts import F5TTSModel
@@ -55,6 +59,7 @@ from .moss_transcribe_diarize_sglang import (
 from .moss_transcribe_diarize_vllm import VLLMMossTranscribeDiarizeModel
 from .qwen3_asr import Qwen3ASRModel
 from .qwen3_tts import Qwen3TTSModel
+from .vibevoice_asr_streaming import VibeVoiceASRStreamingModel
 from .vllm import VLLMQwen3ASRAudioModel
 from .vllm_omni import VLLMQwen3TTSAudioModel
 from .voxcpm import VoxCPMModel
@@ -158,19 +163,15 @@ def _check_moss_transcribe_diarize_python(
         )
 
 
-class MossTranscribeDiarizeAudioEngine(AudioEngineModel):
+class _VersionedAudioEngine(AudioEngineModel):
+    runtime_name: str
     engine_name: str
     versioned_distribution: str
     requires_ffmpeg = False
     requires_cuda_13 = False
-    _missing_ffmpeg = "MOSS-Transcribe-Diarize requires the ffmpeg executable."
-
-    @classmethod
-    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
-        return (
-            model_family.model_family == "moss_transcribe_diarize"
-            and model_family.model_format == "pytorch"
-        )
+    _missing_ffmpeg: str
+    _check_virtualenv_python: Optional[Callable[[str, Optional[str]], None]] = None
+    required_module_file: Optional[str] = None
 
     @classmethod
     def check_lib(
@@ -181,7 +182,31 @@ class MossTranscribeDiarizeAudioEngine(AudioEngineModel):
             return available
         if not cls._has_ffmpeg(ffmpeg_path):
             return False, cls._missing_ffmpeg
-        return cls._check_runtime_version()
+        origin = None
+        if cls.required_module_file:
+            origin = getattr(
+                importlib.util.find_spec(cls.versioned_distribution), "origin", None
+            )
+        return cls._check_runtime(None, origin)
+
+    @classmethod
+    def _check_runtime(
+        cls, installed: Optional[str], origin: Optional[str]
+    ) -> Union[bool, Tuple[bool, str]]:
+        runtime = cls._check_runtime_version(installed)
+        # Looking up a dotted spec with importlib imports its parent packages.
+        # Inspect the actual module path without importing torch or transformers.
+        if runtime is True and cls.required_module_file:
+            if (
+                not origin
+                or not (Path(origin).parent / cls.required_module_file).is_file()
+            ):
+                return (
+                    False,
+                    f"{cls.runtime_name} requires {cls.versioned_distribution}/"
+                    f"{cls.required_module_file}. Enable the model virtual environment.",
+                )
+        return runtime
 
     @classmethod
     def _has_ffmpeg(cls, path: Optional[str]) -> bool:
@@ -218,7 +243,8 @@ if missing is None and probe_cuda == "1":
     import torch
 
     cuda_version = torch.version.cuda
-print(json.dumps([missing, installed, cuda_version]))
+origin = find_spec(distribution).origin if not missing and distribution in modules else None
+print(json.dumps([missing, installed, cuda_version, origin]))
 """
         try:
             result = subprocess.run(
@@ -236,12 +262,12 @@ print(json.dumps([missing, installed, cuda_version]))
                 text=True,
                 timeout=10,
             )
-            missing, installed, cuda_version = json.loads(
+            missing, installed, cuda_version, origin = json.loads(
                 result.stdout.splitlines()[-1]
             )
         except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
             raise ValueError(
-                f"Cannot inspect MOSS-Transcribe-Diarize {cls.engine_name} dependencies "
+                f"Cannot inspect {cls.runtime_name} {cls.engine_name} dependencies "
                 f"in {python_executable!r}."
             ) from exc
         if missing is not None:
@@ -249,7 +275,7 @@ print(json.dumps([missing, installed, cuda_version]))
                 False,
                 f"Library '{missing}' is not installed in {python_executable!r}.",
             )
-        runtime = cls._check_runtime_version(installed)
+        runtime = cls._check_runtime(installed, origin)
         if (
             runtime is True
             and cls.requires_cuda_13
@@ -277,9 +303,8 @@ print(json.dumps([missing, installed, cuda_version]))
             if not cls._has_ffmpeg(ffmpeg_path):
                 raise ValueError(cls._missing_ffmpeg)
             if enable_virtual_env:
-                _check_moss_transcribe_diarize_python(
-                    cls.engine_name, python_executable
-                )
+                if cls._check_virtualenv_python is not None:
+                    cls._check_virtualenv_python(cls.engine_name, python_executable)
                 return
             assert python_executable is not None
             runtime = cls._check_selected_runtime(python_executable, env)
@@ -289,6 +314,19 @@ print(json.dumps([missing, installed, cuda_version]))
                 if isinstance(runtime, tuple)
                 else f"Engine {cls.engine_name} library could not be loaded."
             )
+
+
+class MossTranscribeDiarizeAudioEngine(_VersionedAudioEngine):
+    runtime_name = "MOSS-Transcribe-Diarize"
+    _missing_ffmpeg = "MOSS-Transcribe-Diarize requires the ffmpeg executable."
+    _check_virtualenv_python = staticmethod(_check_moss_transcribe_diarize_python)
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return (
+            model_family.model_family == "moss_transcribe_diarize"
+            and model_family.model_format == "pytorch"
+        )
 
 
 class TransformersMossTranscribeDiarizeAudioModel(
@@ -555,6 +593,43 @@ class PyTorchFunASRAudioModel(FunASRModel, AudioEngineModel):
         )
 
 
+class PyTorchVibeVoiceASRStreamingAudioModel(
+    VibeVoiceASRStreamingModel, _VersionedAudioEngine
+):
+    runtime_name = "VibeVoice-ASR-Streaming"
+    engine_name = "PyTorch"
+    versioned_distribution = "transformers"
+    required_libs = ("torch", "transformers", "accelerate", "soxr")
+    required_module_file = "models/qwen2/tokenization_qwen2_fast.py"
+
+    @staticmethod
+    def _check_runtime_version(
+        installed_version: Optional[str] = None,
+    ) -> Union[bool, Tuple[bool, str]]:
+        # The adapter uses from_pretrained(dtype=...) and the Qwen2 fast
+        # tokenizer module, which was removed in Transformers 5.
+        if installed_version is None:
+            try:
+                installed_version = metadata.version("transformers")
+            except metadata.PackageNotFoundError:
+                return False, "Library 'transformers' is not installed."
+        if not Version("4.57") <= Version(installed_version) < Version("5"):
+            return (
+                False,
+                "VibeVoice-ASR-Streaming requires transformers>=4.57,<5 "
+                f"(found {installed_version}). Enable the model virtual environment "
+                "or install transformers==4.57.6.",
+            )
+        return True
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return (
+            model_family.model_family == "vibevoice_asr_streaming"
+            and _is_engine_or_unspecified(model_family, "PyTorch")
+        )
+
+
 class PyTorchFireRedASR2AudioModel(FireRedASR2Model, AudioEngineModel):
     required_libs = (
         "kaldiio",
@@ -621,6 +696,43 @@ class PyTorchVoxCPMAudioModel(VoxCPMModel, AudioEngineModel):
     @classmethod
     def is_model_family_supported(cls, model_family: "AudioModelFamilyV2") -> bool:
         return model_family.model_name == "VoxCPM2"
+
+
+class _AceMusicAudioEngine(AceMusicModel, AudioEngineModel):
+    engine_name: str
+    required_libs: Tuple[str, ...] = (
+        "py3langid",
+        "loguru",
+        "yaml",
+        "scipy",
+        "torch",
+        "transformers",
+        "av",
+        "soundfile",
+    )
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if platform.system() != "Linux" or not has_cuda_device():
+            return False, "ACE-Music-V1-Flash requires Linux with NVIDIA CUDA."
+        return True
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == ACE_MUSIC_FAMILY and _is_engine(
+            model_family, cls.engine_name
+        )
+
+
+class PyTorchAceMusicAudioModel(_AceMusicAudioEngine):
+    engine_name = "PyTorch"
+    lm_backend = "transformers"
+
+
+class VLLMAceMusicAudioModel(_AceMusicAudioEngine):
+    engine_name = "vLLM"
+    lm_backend = "vllm"
+    required_libs = _AceMusicAudioEngine.required_libs + ("vllm",)
 
 
 class PyTorchAceStepAudioModel(AceStepModel, AudioEngineModel):
@@ -854,6 +966,7 @@ def register_builtin_audio_engines() -> None:
         SGLangOmniZonos3MiniAudioModel,
     ]
     SUPPORTED_ENGINES["PyTorch"] = [
+        PyTorchAceMusicAudioModel,
         PyTorchAceStepAudioModel,
         PyTorchYuE2AudioModel,
         PyTorchF5TTSAudioModel,
@@ -864,12 +977,16 @@ def register_builtin_audio_engines() -> None:
         PyTorchMingTTSAudioModel,
         PyTorchIrodoriAudioModel,
         PyTorchFunASRAudioModel,
+        PyTorchVibeVoiceASRStreamingAudioModel,
         PyTorchFireRedASR2AudioModel,
         PyTorchQwen3TTSAudioModel,
         PyTorchMeloTTSAudioModel,
         PyTorchVoxCPMAudioModel,
     ]
+    SUPPORTED_ENGINES["llama.cpp"] = [LlamaR2T2AudioModel]
     SUPPORTED_ENGINES["vLLM"] = [
+        VLLMAceMusicAudioModel,
+        VLLMR2T2AudioModel,
         VLLMQwen3ASRAudioModel,
         VLLMQwen3TTSAudioModel,
         VLLMMossTranscribeDiarizeAudioModel,

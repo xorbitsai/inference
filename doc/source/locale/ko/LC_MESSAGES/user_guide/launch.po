@@ -885,3 +885,35 @@ msgid ""
 "with ``enable_image_batching=0``. For video models, batching depends on "
 "the selected native engine and model. See :ref:`image` and :ref:`video`."
 msgstr ""
+
+#: ../../source/user_guide/launch.rst:129
+msgid "Xinference can recommend :ref:`strata_backend` for Qwen4 before installation. Downloads start only when you launch the model."
+msgstr "Xinference는 설치 전에도 Qwen4에 :ref:`strata_backend` 엔진을 추천할 수 있습니다. 파일 다운로드는 모델을 실행할 때 시작됩니다."
+
+#: ../../source/user_guide/launch.rst:132
+msgid "For text on one CUDA or HIP GPU, Xinference first looks for a model of the same size that fits entirely in GPU memory. If none fits, it prefers Strata over options with unknown requirements when both GPU memory and system RAM are sufficient."
+msgstr "CUDA 또는 HIP GPU 한 개로 텍스트 추론을 할 때는 크기가 같은 후보 중 모델 전체가 GPU 메모리에 들어가는 후보를 우선합니다. 해당 후보가 없고 Strata에 필요한 GPU 메모리와 시스템 메모리가 모두 충분하면 메모리 요구량을 알 수 없는 후보보다 Strata를 우선합니다."
+
+#: ../../source/user_guide/launch.rst:137
+msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
+msgstr "새 설정에서는 컨텍스트 길이를 131,072토큰으로 가정해 메모리를 추정합니다. ``user_args`` 값이 있으면 추정하지 않습니다."
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "긴 프롬프트 수락 제어(vLLM)"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency."
+msgstr "``long_tokens`` 임계값은 캐시에 없는 입력 토큰의 추정 개수에 적용됩니다. 입력 토큰 40,000개 중 36,000개가 캐시에 있으면 4,000개만 프리필합니다. 일반 vLLM 복제본은 스케줄러 대기열, KV 캐시 사용률 및 짧은 프롬프트의 지연 시간에 따라 긴 프리필의 수락을 조정합니다."
+
+#: ../../source/user_guide/launch.rst:531
+msgid "Without Xavier, admission can discount a shared prefix only when prefix caching is enabled and the request has a ``cache_salt``. Otherwise it counts the full prompt even if vLLM later reports a cache hit. For multimodal prompts the estimate excludes additional image and video tokens."
+msgstr "Xavier를 사용하지 않을 때는 접두사 캐시가 활성화되어 있고 요청에 ``cache_salt`` 가 포함된 경우에만 수락 단계에서 공유 접두사를 차감합니다. 그 외에는 vLLM이 나중에 캐시 적중을 보고하더라도 전체 프롬프트를 계산합니다. 멀티모달 프롬프트의 추정치에는 이미지와 동영상에 필요한 추가 토큰이 포함되지 않습니다."
+
+#: ../../source/user_guide/launch.rst:533
+msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
+msgstr "``max_long`` 으로 실행 중인 긴 프리필 수를 제한할 수 있습니다. 기본값은 미설정입니다. ``request_limits`` 또는 복제본별 동시 실행 설정이 복제본당 요청을 N개(N ≥ 2)로 제한하면 실행 중이거나 대기 중인 긴 프리필은 총 ``N - 1`` 개까지 허용됩니다. 짧은 요청에 한 자리를 남겨 두고 초과하는 긴 요청은 즉시 거부합니다. N = 1인 경우에도 긴 요청 한 개를 실행할 수 있습니다."
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "짧은 프롬프트는 대기열을 건너뜁니다. 수락 제어를 끄려면 ``prefill_admission`` 을 ``false`` 로 설정하세요. 부하 라우팅을 끄려면 Supervisor에서 ``XINFERENCE_PREFILL_ROUTING=0`` 을 설정하세요. 예제는 배치 예산을 직접 지정합니다."

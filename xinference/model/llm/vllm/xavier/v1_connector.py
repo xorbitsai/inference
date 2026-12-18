@@ -54,6 +54,7 @@ from ...xavier.block_tracker import VLLMBlockTracker
 from ...xavier.pd_contract import validate_handoff_scope
 from ...xavier.profiling import profile_stage
 from ...xavier.utils import PEER_TRANSIENT_ERRORS, hash_block_tokens
+from .cache_lifecycle import SnapshotCacheLifecycle
 from .transfer import XAVIER_BF16_TRANSPORT_DTYPE, TransferActor
 from .transport import uses_direct_handoff
 
@@ -101,6 +102,16 @@ _HOST_SHARD_CLEANUP_TIMEOUT = 5.0
 _HOST_SHARD_DRAIN_WARNING_INTERVAL = 30.0
 # vLLM's load budget applies after discovery. Limit concurrent tracker probes.
 _MAX_PENDING_PREFETCH_LOOKUPS = 4
+# Dispatched lookups are coalesced into one tracker call for a short window so
+# requests entering the scheduler together share a single RPC. The timeout
+# bounds a stalled tracker; the backoff stops a failing batch from being
+# recreated for every poll.
+_LOOKUP_BATCH_WINDOW = 0.001
+_LOOKUP_BATCH_TIMEOUT = 10.0
+_LOOKUP_BATCH_BACKOFF = 0.05
+# A parked request keeps its positive match this long, so the scheduler does not
+# release and re-reserve its snapshot lease on every polling interval.
+_ASYNC_LOOKUP_CACHE_TTL = 5.0
 # The scheduler pumps the actor loop. Long model steps do not use this budget.
 _MAX_PREFETCH_LOOKUP_POLLS = 512
 # Suffix that qualifies a layer name with the TP rank owning that shard.
@@ -300,6 +311,26 @@ class XavierConnectorMetadata(KVConnectorMetadata):
 class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     # same as vllm.core.block.prefix_caching_block.PrefixCachingBlock._none_hash
     _none_hash = -1
+
+    @classmethod
+    def kv_cache_access(cls, kv_transfer_config):
+        """GPU transport maps KV caches into the TransferActor with legacy
+        CUDA IPC (reduce_tensor). vLLM's extensible (VMM) KV cache cannot be
+        exported that way, so declare LEGACY_IPC and let vLLM disable it."""
+        base = getattr(super(), "kv_cache_access", None)
+        if base is None:  # vLLM without KV cache access declarations.
+            return None
+        access = base(kv_transfer_config)
+        try:
+            from vllm.config.kv_transfer import KVCacheAccess
+        except ImportError:
+            return access
+        legacy = getattr(KVCacheAccess, "LEGACY_IPC", None)
+        config = kv_transfer_config.get_from_extra_config("xavier_config", {}) or {}
+        if legacy is not None and config.get("gpu_cache_bytes") is not None:
+            access = access | legacy
+        return access
+
     # Connectors with their own cache keys or transport keep one text-only
     # worker; they opt out of TP shards and multimodal block identities.
     _shards_snapshots = True
@@ -360,6 +391,19 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         parallel = vllm_config.parallel_config
         self._direct_handoff = uses_direct_handoff(self._xavier_config)
         self._gpu_budget = self._xavier_config.get("gpu_cache_bytes")
+        if (
+            self._gpu_budget == 0
+            and (
+                parallel.tensor_parallel_size * parallel.pipeline_parallel_size > 1
+                or self._xavier_config.get("world_size") == 2
+            )
+            and not self._direct_handoff
+            and not self._has_recurrent_cache
+            and self._shards_snapshots
+        ):
+            # Zero disables the additional GPU tier. Ordinary replicas still
+            # share immutable snapshots and may borrow resident engine blocks.
+            self._gpu_budget = None
         # Ordinary replicas publish content-addressed CPU snapshots. Only this
         # mode shards snapshots by worker rank and keys blocks by multimodal items;
         # request-scoped handoff and engine-mapped GPU caches assume one worker.
@@ -372,6 +416,12 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._tp_size = int(parallel.tensor_parallel_size)
         self._pp_size = int(parallel.pipeline_parallel_size)
         self._snapshot_shards = self._tp_size * self._pp_size
+        self._shard_gpu_budget = 0
+        if self._shared_snapshots and self._snapshot_shards > 1 and self._gpu_budget:
+            # The shard transport retains independent packed GPU rows alongside
+            # the complete CPU snapshots. Worker loads keep the ordinary
+            # sharded protocol, including its CPU fallback and lease fences.
+            self._shard_gpu_budget, self._gpu_budget = self._gpu_budget, None
         self._snapshot_shard: Optional[int] = None
         use_lmcache = (
             self._xavier_config.get("cache_backend", {}).get("name") == "lmcache"
@@ -381,17 +431,28 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             and use_lmcache
             and self._xavier_config.get("world_size") == 2
         )
-        if self._pp_size > 1 and not (
-            use_lmcache and self._shared_snapshots and self._gpu_budget is None
-        ):
-            raise ValueError("Xavier pipeline parallelism requires LMCache snapshots")
+        self._restore_own_snapshots = (
+            self._shared_snapshots
+            and use_lmcache
+            and self._xavier_config.get("world_size", 0) > 2
+            # A GPU snapshot tier is read over the peer transport.
+            and self._gpu_budget is None
+        )
+        self._export_snapshots = not (
+            self._shared_snapshots
+            and not use_lmcache
+            and self._xavier_config.get("world_size") == 2
+        )
         self._live_shards = (
-            self._tp_size > 1
-            and self._pp_size == 1
+            self._snapshot_shards > 1
             and self._shared_snapshots
             and self._xavier_config.get("rank_address", "").startswith("nixl://")
             and hasattr(KVConnectorBase_V1, "bind_kv_cache_manager")
         )
+        if self._shard_gpu_budget and not self._live_shards:
+            raise ValueError(
+                "Xavier TP/PP GPU history requires a NIXL actor pool and vLLM >= 0.34.0"
+            )
         self._prefetch_shards = (
             self._snapshot_shards > 1
             and self._shared_snapshots
@@ -404,11 +465,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             )
         )
         if self._snapshot_shards != 1 and not (
-            self._shared_snapshots and self._gpu_budget is None
+            (self._shared_snapshots and self._gpu_budget is None)
+            or self._direct_handoff
+            or shared_recurrent_prefix
+            or getattr(self, "_supports_parallel_contract", False)
         ):
             raise ValueError(
-                "Xavier V1 supports TP>1 only for full-attention replicas sharing "
-                "snapshots; P/D handoff and recurrent models require TP=1"
+                "Xavier parallel GPU snapshots require a rank-aware cache configuration"
             )
         multimodal = vllm_config.model_config.is_multimodal_model and not getattr(
             getattr(vllm_config.model_config, "multimodal_config", None),
@@ -431,7 +494,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self._direct_handoff
             and len(kv_cache_config.kv_cache_groups) != 1
             and not self._has_recurrent_cache
+            and not self._shards_snapshots
         ):
+            # Connectors with their own transport keep one KV group. The base
+            # connector hands off every group: see _init_grouped_direct.
             raise ValueError(
                 "Direct handoff requires P/D roles, GPU transport and one KV group"
             )
@@ -447,11 +513,45 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._rank = int(self._xavier_config.get("rank", 0))
         self._is_producer = self._kv_transfer_config.is_kv_producer
         self._is_consumer = self._kv_transfer_config.is_kv_consumer
+        self._init_grouped_direct(vllm_config, kv_cache_config)
+        # Ordinary CPU-snapshot replicas can discover a remote prefix from a
+        # background task while the scheduler keeps stepping. vLLM exposes this
+        # only when its async KV queue has a positive in-flight budget.
+        scheduler_config = getattr(vllm_config, "scheduler_config", None)
+        self._async_snapshot_lookup = (
+            not self._prefetch_shards
+            and self._shared_snapshots
+            and not self._direct_handoff
+            and self._xavier_config.get("role") not in {"prefill", "decode"}
+            and self._gpu_budget is None
+            and self._is_consumer
+            and bool(getattr(scheduler_config, "max_num_inflight_kv_loads", None))
+        )
+        self._batch_lookup = self._prefetch_shards or self._async_snapshot_lookup
+        self._lookup_batch_queue: List[Tuple[Any, bool, Dict[int, int], Any]] = []
+        self._lookup_batch_task: Optional[asyncio.Task] = None
+        self._lookup_batch_tasks: set[asyncio.Task] = set()
+        self._batch_lookup_backoff_until = 0.0
+        self._snapshot_lookup_cache: Dict[str, _PrefetchLookup] = {}
+        self._tracker_compact: Optional[bool] = None
+        if self._is_consumer:
+            logger.debug(
+                "Xavier V1 lookup mode: async_snapshot=%s batch=%s prefetch_shards=%s",
+                self._async_snapshot_lookup,
+                self._batch_lookup,
+                self._prefetch_shards,
+            )
         self._history_enabled = (
             self._direct_handoff
             and bool(self._gpu_budget)
             and not self._has_recurrent_cache
+            and not self._grouped_direct
         )
+        if self._grouped_direct and self._gpu_budget:
+            logger.info(
+                "Xavier grouped direct handoff keeps no history; the "
+                "xavier_gpu_cache_bytes history budget is not used."
+            )
         if self._has_recurrent_cache and self._gpu_budget:
             logger.info(
                 "Xavier recurrent handoff uses engine GPU states; historical prefix "
@@ -510,10 +610,537 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._directory_disabled = False
         self._local_read: Optional["LocalReadBuffer"] = None
         self._local_read_checked = False
+        self._session_cache = SnapshotCacheLifecycle()
+        self._session_refresh_at = 0.0
+        self._session_refresh: Optional[asyncio.Task] = None
+
+    def _init_grouped_direct(
+        self, vllm_config: "VllmConfig", kv_cache_config: "KVCacheConfig"
+    ) -> None:
+        """Hand off every transferable KV cache group of a non-recurrent model.
+
+        Used for direct handoff when the hybrid allocator splits the cache into
+        several groups (sliding windows, compressed attention, ring states).
+        Single-group models keep the original path; TP/PP ranks each hand off
+        their own caches through the replica's rank-local runtimes.
+
+        * Attention groups transfer their first ``cdiv(tokens, block_size)``
+          blocks, by position, with each group's own block size and IDs. vLLM's
+          null block (ID 0) marks positions a sliding window already freed;
+          they are not transferred.
+        * State groups (CircularBufferSpec: one ring block per request)
+          transfer their single block.
+        * Groups vLLM excludes from KV transfer are skipped.
+        * P truncates the prompt by ``_handoff_backoff`` tokens, as vLLM's
+          NIXL connector does, so its windows, rings and drafter KV stop
+          exactly where D starts computing.
+        """
+        groups = list(getattr(kv_cache_config, "kv_cache_groups", None) or [])
+        self._grouped_direct = bool(
+            self._direct_handoff
+            and self._shards_snapshots
+            and not self._has_recurrent_cache
+            and not self._shared_recurrent_prefix
+            and len(groups) > 1
+        )
+        self._transfer_groups: frozenset[int] = frozenset(range(len(groups)))
+        self._state_groups: frozenset[int] = frozenset()
+        self._prefix_groups: frozenset[int] = frozenset(range(len(groups)))
+        self._group_block_sizes: List[int] = [
+            int(getattr(group.kv_cache_spec, "block_size", 0) or 0) for group in groups
+        ]
+        self._handoff_backoff = 1
+        self._anchor_group = 0
+        # Groups a claimed handoff restores, by request. vLLM asks again once
+        # the async receive finishes, after the load left _requests_need_load.
+        self._grouped_loaded_groups: Dict[str, Tuple[int, ...]] = {}
+        if not self._grouped_direct:
+            return
+        transfer = getattr(kv_cache_config, "transfer_group_ids", None)
+        self._transfer_groups = frozenset(
+            range(len(groups)) if transfer is None else transfer
+        )
+        try:
+            from vllm.v1.kv_cache_interface import CircularBufferSpec
+        except ImportError:  # vLLM without ring-state groups.
+            CircularBufferSpec = None
+        state: Set[int] = set()
+        prefix: Set[int] = set()
+        kinds = []
+        for group_id, group in enumerate(groups):
+            spec = group.kv_cache_spec
+            specs = list((getattr(spec, "kv_cache_specs", None) or {}).values()) or [
+                spec
+            ]
+            kinds.append(
+                "/".join(sorted({type(layer_spec).__name__ for layer_spec in specs}))
+            )
+            if group_id not in self._transfer_groups:
+                continue
+            if getattr(group, "host_resident", False):
+                raise ValueError(
+                    "Xavier direct handoff does not support host-resident KV groups"
+                )
+            rings = [
+                CircularBufferSpec is not None
+                and isinstance(layer_spec, CircularBufferSpec)
+                for layer_spec in specs
+            ]
+            if any(rings) and not all(rings):
+                raise ValueError(
+                    f"Xavier direct handoff: KV group {group_id} mixes ring-state "
+                    "and attention caches"
+                )
+            if all(rings):
+                state.add(group_id)
+            elif self._group_block_sizes[group_id] <= 0:
+                raise ValueError(
+                    f"Xavier direct handoff: KV group {group_id} ({kinds[-1]}) has "
+                    "no block size"
+                )
+            if getattr(spec, "prefix_cacheable", True):
+                prefix.add(group_id)
+        attention = sorted(self._transfer_groups - state)
+        if not attention:
+            raise ValueError("Xavier direct handoff requires an attention KV group")
+        self._state_groups = frozenset(state)
+        self._prefix_groups = frozenset(prefix - state)
+        self._anchor_group = attention[0]
+        lookahead = int(getattr(vllm_config, "num_prefill_lookahead_tokens", 0) or 0)
+        # D always computes at least the last prompt token itself (it needs
+        # its logits). Multi-module drafters also keep their unverified
+        # lookahead off P, as in vLLM's NIXL connector.
+        self._handoff_backoff = max(1, lookahead - 1)
+        self._hash_block_size = int(
+            getattr(kv_cache_config, "hash_block_size", None)
+            or vllm_config.cache_config.block_size
+        )
+        self._hash_lookahead = int(
+            getattr(vllm_config, "num_hash_lookahead_tokens", 0) or 0
+        )
+        logger.info(
+            "Xavier grouped direct handoff: role=%s, rank=%s, topology=%s, "
+            "groups=%s, block_sizes=%s, kinds=%s, transfer=%s, state=%s, "
+            "prefix_cacheable=%s, backoff=%s",
+            "producer" if self._kv_transfer_config.is_kv_producer else "consumer",
+            self._xavier_config.get("rank", 0),
+            (self._tp_size, self._pp_size),
+            len(groups),
+            self._group_block_sizes,
+            kinds,
+            sorted(self._transfer_groups),
+            sorted(self._state_groups),
+            sorted(self._prefix_groups),
+            self._handoff_backoff,
+        )
+
+    def _expected_handoff_blocks(self, group_id: int, tokens: int) -> int:
+        if group_id not in self._transfer_groups:
+            return 0
+        if group_id in self._state_groups:
+            return 1
+        return -(-tokens // self._group_block_sizes[group_id])
+
+    def on_new_request(self, request: "Request") -> None:
+        hook = getattr(super(), "on_new_request", None)
+        if hook is not None:
+            hook(request)
+        if not (getattr(self, "_grouped_direct", False) and self._is_producer):
+            return
+        params = getattr(request, "kv_transfer_params", None)
+        if not params or not params.get("do_remote_decode"):
+            return
+        backoff = self._handoff_backoff
+        if (
+            params.get("_xavier_truncated")
+            or request.prompt_token_ids is None
+            or request.num_prompt_tokens <= backoff
+            or getattr(request, "skip_reading_external_kv", False)
+        ):
+            # Not truncated: the request hands off nothing and D recomputes.
+            return
+        # P computes only what D loads; D computes the trailing tokens.
+        del request.prompt_token_ids[-backoff:]
+        del request._all_token_ids[-backoff:]
+        request.num_prompt_tokens -= backoff
+        request.max_tokens = 1
+        truncate = getattr(request, "truncate_block_hashes", None)
+        if truncate is not None:
+            truncate(self._hash_block_size, self._hash_lookahead)
+        params["_xavier_truncated"] = True
+
+    def get_loaded_kv_cache_group_ids(self, request: "Request") -> tuple[int, ...]:
+        if getattr(self, "_grouped_direct", False):
+            loaded = self._grouped_loaded_groups.get(request.request_id)
+            if loaded is not None:
+                # The request's own blocks of every transferred group: vLLM
+                # must neither zero them nor replay the sliding window, at
+                # allocation and again when the async receive finishes.
+                return loaded
+        hook = getattr(super(), "get_loaded_kv_cache_group_ids", None)
+        if hook is not None:
+            return hook(request)
+        return tuple(range(len(self._kv_cache_config.kv_cache_groups)))
+
+    def _check_grouped_handoff(
+        self, request: "Request", handoff: dict, tokens: int, num_computed_tokens: int
+    ) -> Tuple[Optional[str], List[List[int]]]:
+        """P's blocks of each group by position, or why D cannot load them."""
+        if not isinstance(tokens, int) or tokens >= request.num_prompt_tokens:
+            return (
+                f"handoff tokens {tokens} >= prompt tokens {request.num_prompt_tokens}",
+                [],
+            )
+        sizes = handoff.get("block_sizes")
+        if sizes is not None and list(sizes) != self._group_block_sizes:
+            return f"block sizes {sizes} != {self._group_block_sizes}", []
+        sent = handoff.get("blocks_by_group")
+        groups = len(self._kv_cache_config.kv_cache_groups)
+        offsets = handoff.get("block_offsets") or [0] * groups
+        if (
+            not isinstance(sent, (list, tuple))
+            or len(sent) != groups
+            or not isinstance(offsets, (list, tuple))
+            or len(offsets) != groups
+            or not all(type(skip) is int and skip >= 0 for skip in offsets)
+            or not all(isinstance(blocks, (list, tuple)) for blocks in sent)
+        ):
+            return f"expected {groups} block groups", []
+        remote = [[0] * skip + list(blocks) for skip, blocks in zip(offsets, sent)]
+        for group_id, blocks in enumerate(remote):
+            expected = self._expected_handoff_blocks(group_id, tokens)
+            if len(blocks) != expected or not all(
+                type(block) is int and block >= 0 for block in blocks
+            ):
+                return f"group {group_id}: expected {expected} blocks", []
+            if (
+                group_id in self._prefix_groups
+                and num_computed_tokens % self._group_block_sizes[group_id]
+            ):
+                return (
+                    f"local hit {num_computed_tokens} not aligned to group "
+                    f"{group_id} blocks of {self._group_block_sizes[group_id]}",
+                    [],
+                )
+        return None, remote
+
+    def _claim_grouped_handoff(
+        self, request: "Request", params: dict, handoff: dict, num_computed_tokens: int
+    ) -> tuple[int | None, bool]:
+        """D side of a grouped handoff: validate, then claim P's ticket."""
+        tokens = handoff["tokens"]
+        rank, ticket = handoff["rank"], handoff["ticket"]
+        reason, remote_groups = self._check_grouped_handoff(
+            request, handoff, tokens, num_computed_tokens
+        )
+        if reason is None:
+
+            async def claim():
+                ref = await self._get_transfer_ref()
+                return await ref.claim_remote_direct_gpu_v1(rank, ticket)
+
+            if not self._call(claim()):
+                reason = "producer ticket expired or released"
+        if reason is not None:
+            logger.warning(
+                "Xavier grouped handoff of %s not loadable (%s); recomputing",
+                request.request_id,
+                reason,
+            )
+            if ticket:
+                self._release_direct_quietly(rank, ticket)
+            params["do_remote_prefill"] = False
+            self._requests_need_load.pop(request.request_id, None)
+            self._grouped_loaded_groups.pop(request.request_id, None)
+            return 0, False
+        self._grouped_loaded_groups[request.request_id] = tuple(
+            sorted(self._transfer_groups)
+        )
+        self._requests_need_load[request.request_id] = XavierLoadRequest(
+            request.request_id,
+            {rank: {}},
+            lease=ticket,
+            remote_blocks_by_group=remote_groups,
+            local_hit_tokens=num_computed_tokens,
+        )
+        return tokens - num_computed_tokens, True
+
+    def _decline_grouped_load(self, request: "Request") -> None:
+        """vLLM took no external tokens, e.g. it kept a local partial-block
+        hit: D reads nothing, so release P's claimed ticket now rather than
+        when D finishes generating."""
+        self._grouped_loaded_groups.pop(request.request_id, None)
+        load = self._requests_need_load.get(request.request_id)
+        if (
+            load is None
+            or load.local_transfers_by_group
+            or not load.remote_blocks_by_group
+        ):
+            return
+        del self._requests_need_load[request.request_id]
+        for rank in load.transfers:
+            self._release_direct_quietly(rank, load.lease)
+        params = getattr(request, "kv_transfer_params", None)
+        if params is not None:
+            params["do_remote_prefill"] = False
+
+    def _grouped_local_transfers(
+        self,
+        load_request: XavierLoadRequest,
+        block_ids_by_group: List[List[int]],
+        null_positions: Set[Tuple[int, int]],
+        num_external_tokens: int,
+    ) -> Dict[int, Dict[int, Dict[int, int]]]:
+        """Map P's blocks of each group to D's blocks at the same positions."""
+        local_hit = load_request.local_hit_tokens
+        accepted_tokens = local_hit + num_external_tokens
+        transfers: Dict[int, Dict[int, Dict[int, int]]] = {}
+        for group_id, local in enumerate(block_ids_by_group):
+            if group_id not in self._transfer_groups:
+                continue
+            remote = load_request.remote_blocks_by_group[group_id]
+            if group_id in self._state_groups:
+                positions = range(min(1, len(remote), len(local)))
+            else:
+                size = self._group_block_sizes[group_id]
+                # Prefix-cacheable groups keep their locally cached prefix;
+                # other groups (sliding windows without prefix caching) were
+                # allocated fresh for the whole range D did not compute.
+                start = local_hit // size if group_id in self._prefix_groups else 0
+                limit = min(len(remote), len(local), -(-accepted_tokens // size))
+                positions = range(start, limit)
+            mapping = {
+                remote[i]: local[i]
+                for i in positions
+                # 0 is vLLM's null block: freed on P or a placeholder on D.
+                if remote[i] > 0
+                and local[i] > 0
+                and (group_id, i) not in null_positions
+            }
+            transfers[group_id] = {
+                from_rank: dict(mapping) for from_rank in load_request.transfers
+            }
+        return transfers
+
+    def _finish_grouped_direct(
+        self, request: "Request", block_ids: Tuple[List[int], ...]
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """P side of a grouped handoff: register the request's blocks."""
+        from vllm.v1.request import RequestStatus
+
+        getattr(self, "_request_cache_salts", {}).pop(request.request_id, None)
+        getattr(self, "_request_mm_keys", {}).pop(request.request_id, None)
+        if request.status == RequestStatus.FINISHED_ABORTED:
+            return False, None
+        params = request.kv_transfer_params
+        groups = self._normalize_block_groups(block_ids)
+        tokens = len(request.prompt_token_ids) if params.get("_xavier_truncated") else 0
+        if tokens and len(groups) != len(self._kv_cache_config.kv_cache_groups):
+            logger.warning(
+                "Xavier handoff of %s has %s block groups, expected %s",
+                request.request_id,
+                len(groups),
+                len(self._kv_cache_config.kv_cache_groups),
+            )
+            tokens = 0
+        grouped: List[List[int]] = [[] for _ in groups]
+        for group_id, ids in enumerate(groups):
+            if not tokens:
+                break
+            expected = self._expected_handoff_blocks(group_id, tokens)
+            if len(ids) < expected:
+                logger.warning(
+                    "Xavier handoff of %s: group %s holds %s blocks, expected %s; "
+                    "D recomputes",
+                    request.request_id,
+                    group_id,
+                    len(ids),
+                    expected,
+                )
+                tokens = 0
+                break
+            grouped[group_id] = list(ids[:expected])
+        # One list per group: the RPC pickles it once for all of its layers.
+        non_null = [
+            [block for block in ids if block > 0] if i in self._transfer_groups else []
+            for i, ids in enumerate(grouped)
+        ]
+        if tokens and not all(non_null[i] for i in self._transfer_groups):
+            tokens = 0
+        ticket = uuid.uuid4().hex if tokens else ""
+        if ticket:
+
+            async def register():
+                ref = await self._get_transfer_ref()
+                if self._snapshot_shards > 1:
+                    # Every TP/PP rank registers its own layers of each group.
+                    await ref.register_direct_groups_v1(
+                        ticket, request.request_id, non_null
+                    )
+                else:
+                    await ref.register_direct_gpu_v1(
+                        ticket,
+                        request.request_id,
+                        {
+                            name: non_null[group_id]
+                            for name, group_id in self._layer_group_ids.items()
+                            if group_id in self._transfer_groups
+                        },
+                    )
+
+            try:
+                self._call(register())
+            except PEER_TRANSIENT_ERRORS:
+                raise
+            except (RuntimeError, ValueError):
+                # Deterministic refusals (e.g. a rank not mapped yet) happen
+                # before any rank holds the ticket: D recomputes.
+                logger.warning(
+                    "Xavier handoff registration of %s failed; D recomputes",
+                    request.request_id,
+                    exc_info=True,
+                )
+                ticket = ""
+        if not ticket:
+            tokens = 0
+            grouped = [[] for _ in groups]
+        else:
+            self._direct_sends.add(request.request_id)
+            logger.debug(
+                "Register Xavier grouped direct handoff: request=%s tokens=%s "
+                "ticket=%s blocks_by_group=%s non_null_by_group=%s",
+                request.request_id,
+                tokens,
+                ticket,
+                [len(ids) for ids in grouped],
+                [len(ids) for ids in non_null],
+            )
+        # Sliding windows free their leading blocks (null, ID 0). Send each
+        # group without its leading nulls, plus their count, to keep the
+        # handoff small for long prompts.
+        offsets = []
+        for group_id, ids in enumerate(grouped):
+            skip = 0
+            while skip < len(ids) and ids[skip] == 0:
+                skip += 1
+            offsets.append(skip)
+            grouped[group_id] = ids[skip:]
+        return bool(ticket), {
+            "do_remote_prefill": True,
+            "xavier_direct": {
+                "cache_scope": cache_scope(getattr(request, "cache_salt", None)),
+                "rank": self._rank,
+                "address": self._xavier_config.get("rank_address"),
+                "ticket": ticket,
+                "blocks": grouped[self._anchor_group] if grouped else [],
+                "blocks_by_group": grouped,
+                "block_offsets": offsets,
+                "block_sizes": self._group_block_sizes,
+                "tokens": tokens,
+                "topology": (self._tp_size, self._pp_size),
+            },
+        }
+
+    def _grouped_direct_caches(
+        self, kv_caches: Dict[str, torch.Tensor | Sequence[torch.Tensor]]
+    ) -> Dict[str, torch.Tensor | Sequence[torch.Tensor]]:
+        """Caches of transferred groups, validated as block-major views."""
+        kept: Dict[str, torch.Tensor | Sequence[torch.Tensor]] = {}
+        seen: Set[tuple] = set()
+        for layer, cache in kv_caches.items():
+            group_id = self._layer_group_ids.get(self._base_layer_name(layer))
+            if group_id is None or group_id not in self._transfer_groups:
+                continue
+            duplicate = False
+            for name, tensor in self._iter_kv_tensors(layer, cache):
+                try:
+                    if tensor.ndim < 2:
+                        # vLLM passes raw backing storage for caches without
+                        # per-layer views; their blocks cannot be addressed.
+                        raise ValueError("not a per-layer cache view")
+                    view = self._cache_block_view(name, tensor)
+                except ValueError as error:
+                    raise ValueError(
+                        f"Xavier direct handoff needs block-major KV caches; layer "
+                        f"{name} of group {group_id} has shape {tuple(tensor.shape)} "
+                        f"for {self._num_cache_blocks} blocks"
+                    ) from error
+                # Within a group, the same view under two names (shared
+                # caches) is transferred once. Groups overlay one allocation
+                # with distinct block IDs, so views of different groups stay.
+                key = (
+                    group_id,
+                    view.data_ptr(),
+                    tuple(view.shape),
+                    tuple(view.stride()),
+                    view.dtype,
+                )
+                if key in seen:
+                    duplicate = True
+                    continue
+                seen.add(key)
+            if not duplicate:
+                kept[layer] = cache
+        return kept
+
+    def bind_kv_cache_manager(self, kv_cache_manager):
+        hook = getattr(super(), "bind_kv_cache_manager", None)
+        if hook is not None:
+            hook(kv_cache_manager)
+        self._kv_cache_manager = kv_cache_manager
+
+    def _order_snapshot_sessions(self):
+        manager = getattr(self, "_kv_cache_manager", None)
+        policy = getattr(self, "_session_cache", None)
+        if manager is None or policy is None or not self._shared_snapshots:
+            return
+        task = self._session_refresh
+        if task is None:
+            if time.monotonic() < self._session_refresh_at or not policy.chains:
+                return
+            self._session_refresh_at = time.monotonic() + 0.1
+            queried = dict(policy.chains)
+
+            async def phases():
+                tracker = await self._get_tracker_ref()
+                return queried, await tracker.get_cache_sessions(list(queried))
+
+            if self._loop is None:
+                self._loop = acquire_actor_loop()
+            task = self._session_refresh = self._loop.create_task(
+                asyncio.wait_for(phases(), timeout=1.0)
+            )
+        if not task.done():
+            # Progress the existing actor loop without waiting for the tracker.
+            self._call(asyncio.sleep(0))
+        if task.done():
+            self._session_refresh = None
+            try:
+                queried, states = task.result()
+                moved = policy.order(manager.block_pool, states, queried=queried)
+                logger.debug("Xavier session retention: waiting_blocks=%d", moved)
+            except Exception:
+                self._session_refresh_at = time.monotonic() + 1.0
+                logger.debug("Xavier session retention unavailable", exc_info=True)
 
     def shutdown(self):
+        task = getattr(self, "_session_refresh", None)
+        if task is not None:
+            self._session_refresh = None
+            task.cancel()
+            self._call(asyncio.gather(task, return_exceptions=True))
         for request_id in list(getattr(self, "_pending_prefetch_lookups", ())):
             self._cancel_prefetch_lookup(request_id)
+        for task in self.__dict__.get("_lookup_batch_tasks", ()):
+            if not task.done():
+                task.cancel()
+        batch_task = self.__dict__.pop("_lookup_batch_task", None)
+        if batch_task is not None and not batch_task.done():
+            batch_task.cancel()
+        self.__dict__.pop("_lookup_batch_tasks", None)
+        for entry in self.__dict__.pop("_lookup_batch_queue", []):
+            if not entry[3].done():
+                entry[3].cancel()
         XavierConnector._close_shard_stage(self)
         directory = getattr(self, "_local_directory", None)
         if directory is not None:
@@ -569,7 +1196,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     self._gpu_export_arena = None
             if getattr(self, "_gpu_cache_mapped", False):
                 try:
-                    self._call(self._transfer_ref.close_gpu_caches_v1())
+                    transfer = self.__dict__.get("_gpu_worker_ref", self._transfer_ref)
+                    self._call(transfer.close_gpu_caches_v1())
                 except Exception:
                     logger.warning(
                         "Failed to close Xavier GPU caches during shutdown; continuing",
@@ -657,7 +1285,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             sent = self._finish_shard_drains()
         if self._direct_handoff and self._is_producer and self._direct_sends:
             assert self._transfer_ref is not None
-            sent = self._call(self._transfer_ref.poll_direct_gpu_v1())
+            transfer = self.__dict__.get("_gpu_worker_ref", self._transfer_ref)
+            sent = self._call(transfer.poll_direct_gpu_v1())
             self._direct_sends.difference_update(sent)
         if not (
             self._gpu_load_jobs
@@ -716,6 +1345,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             for layer, cache in kv_caches.items()
             if self._is_store_group(self._layer_group_ids.get(layer, 0))
         }
+        if getattr(self, "_grouped_direct", False):
+            kv_caches = self._registered_kv_caches = self._grouped_direct_caches(
+                kv_caches
+            )
         if self._shared_snapshots:
             # Layers that share another layer's cache alias the same tensor.
             # Transfer each tensor once, under the name its cache group lists.
@@ -793,7 +1426,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             for layer, cache in self._registered_kv_caches.items()
             for name, tensor in self._iter_kv_tensors(layer, cache)
         }
-        if self._snapshot_shards > 1 and schema:
+        if self._snapshot_shards > 1 and schema and self._shared_snapshots:
             # A TP rank exposes its caches as one packed row per block. The
             # row's name carries the layout, so replicas whose ranks pack
             # different caches never exchange rows.
@@ -823,7 +1456,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             schema = {self._shard_rows.layer: ((row_bytes,), torch.uint8)}
 
         self._kv_schema = XavierKVSchema(self._block_size, schema, self._cache_dtype)
-        if not self._has_recurrent_cache:
+        if not self._has_recurrent_cache and not getattr(
+            self, "_grouped_direct", False
+        ):
             self._cpu_export_block_bytes = self._cache_export_block_bytes()
         cache_groups = {
             layer_name: self._get_layer_group_id(layer_name)
@@ -869,7 +1504,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             )
         schemas = list(metadata.values())
         first = schemas[0]
-        if len(schemas) == 1:
+        if len(schemas) == 1 and not self._direct_handoff:
             self._kv_schema = first
             return
         layers: Dict[str, Tuple[Tuple[int, ...], torch.dtype]] = {}
@@ -883,6 +1518,24 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 )
             layers.update(schema.layers)
         self._kv_schema = XavierKVSchema(first.block_size, layers, first.cache_dtype)
+        if self._direct_handoff and self._xavier_config.get("block_tracker_uid"):
+            self._call(self._report_direct_kv_dtypes(self._kv_schema))
+
+    async def _report_direct_kv_dtypes(self, schema: XavierKVSchema) -> None:
+        # Report once from the scheduler after all TP/PP shards have registered.
+        # The transfer actor does not exist until all replicas finish loading.
+        tracker = await self._get_tracker_ref()
+        # Packed FP8 formats share uint8 storage. Compare the read encoding
+        # separately, and only when both sides know it.
+        encoding = {
+            "fp8": "fp8_e4m3",
+            "fp8_e4m3": "fp8_e4m3",
+            "fp8_e5m2": "fp8_e5m2",
+        }.get(schema.cache_dtype)
+        dtypes = {name: str(dtype) for name, (_, dtype) in schema.layers.items()}
+        await tracker.register_direct_kv_dtypes(
+            self._rank, self._xavier_config["role"], dtypes, encoding
+        )
 
     def save_kv_layer(
         self,
@@ -1020,20 +1673,28 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._call(self._register_blocks(pending))
 
     def may_load_async(self, request: "Request") -> bool:
-        if not getattr(self, "_prefetch_shards", False):
-            hook = getattr(super(), "may_load_async", None)
-            if hook is not None:
-                return hook(request)
-            params = getattr(request, "kv_transfer_params", None)
-            return bool(params and params.get("do_remote_prefill"))
-        return (
-            self._is_consumer
-            and request.num_computed_tokens == 0
-            and not self._has_shard_prefetch_attempt(request)
-            and not getattr(request, "resumable", False)
-            and _can_read_prefix(request)
-            and request.num_prompt_tokens > self._block_size
-        )
+        if getattr(self, "_prefetch_shards", False):
+            return (
+                self._is_consumer
+                and request.num_computed_tokens == 0
+                and not self._has_shard_prefetch_attempt(request)
+                and not getattr(request, "resumable", False)
+                and _can_read_prefix(request)
+                and request.num_prompt_tokens > self._block_size
+            )
+        if getattr(self, "_async_snapshot_lookup", False):
+            return (
+                self._is_consumer
+                and request.num_computed_tokens == 0
+                and not getattr(request, "resumable", False)
+                and _can_read_prefix(request)
+                and request.num_prompt_tokens > self._block_size
+            )
+        hook = getattr(super(), "may_load_async", None)
+        if hook is not None:
+            return hook(request)
+        params = getattr(request, "kv_transfer_params", None)
+        return bool(params and params.get("do_remote_prefill"))
 
     def _has_shard_prefetch_attempt(self, request: "Request") -> bool:
         return self._shard_prefetch_attempted.get(request.request_id) == getattr(
@@ -1045,6 +1706,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         request: "Request",
         num_computed_tokens: int,
     ) -> tuple[int | None, bool]:
+        self._order_snapshot_sessions()
         mm_keys = self._mm_hash_keys(getattr(request, "mm_features", None))
         if (
             getattr(request, "lora_request", None)
@@ -1124,6 +1786,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 return 0, False
             tokens = handoff["tokens"]
             rank, ticket = handoff["rank"], handoff["ticket"]
+            if tuple(handoff.get("topology", (1, 1))) != (
+                getattr(self, "_tp_size", 1),
+                getattr(self, "_pp_size", 1),
+            ):
+                if ticket:
+                    self._release_direct_quietly(rank, ticket)
+                params["do_remote_prefill"] = False
+                return 0, False
             if tokens <= num_computed_tokens:
                 if ticket:
                     self._release_direct_quietly(rank, ticket)
@@ -1131,6 +1801,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 return 0, False
 
             remote_groups = handoff.get("blocks_by_group", [])
+            if getattr(self, "_grouped_direct", False):
+                return self._claim_grouped_handoff(
+                    request, params, handoff, num_computed_tokens
+                )
             if self._has_recurrent_cache or remote_groups:
                 expected_blocks = (tokens + self._block_size - 1) // self._block_size
                 valid_groups = (
@@ -1172,6 +1846,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             )
             return tokens - num_computed_tokens, True
         prefetch_shards = False
+        async_lookup = False
         if getattr(self, "_prefetch_shards", False):
             prefetch_shards = self.may_load_async(request)
             if not prefetch_shards:
@@ -1189,15 +1864,48 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             ):
                 return lookup.external_tokens, lookup.external_tokens > 0
             self._shard_prefetch_lookups.pop(request.request_id, None)
+        elif getattr(self, "_async_snapshot_lookup", False):
+            async_lookup = self.may_load_async(request)
+            if async_lookup:
+                cached = self._snapshot_lookup_cache.get(request.request_id)
+                if cached is not None:
+                    if (
+                        cached.local_tokens == num_computed_tokens
+                        and time.monotonic() < cached.retry_at
+                    ):
+                        return cached.external_tokens, False
+                    self._snapshot_lookup_cache.pop(request.request_id, None)
+            else:
+                # Resumable or prefix-skipping requests keep the synchronous
+                # probe, matching the TP prefetch path.
+                self._cancel_prefetch_lookup(request.request_id)
+                self._snapshot_lookup_cache.pop(request.request_id, None)
 
         external_tokens, asynchronous = self._match_snapshot_prefix(
-            request, num_computed_tokens, mm_keys, prefetch_shards=prefetch_shards
+            request,
+            num_computed_tokens,
+            mm_keys,
+            prefetch_shards=prefetch_shards,
+            async_lookup=async_lookup,
         )
         if prefetch_shards and external_tokens is not None:
             self._shard_prefetch_lookups[request.request_id] = _PrefetchLookup(
                 num_computed_tokens,
                 external_tokens,
                 time.monotonic() + _PREFETCH_LOOKUP_INTERVAL,
+            )
+        elif async_lookup and external_tokens is not None:
+            # Keep a positive match while the request is parked waiting for KV
+            # blocks; a miss keeps the short revalidation interval.
+            ttl = (
+                _ASYNC_LOOKUP_CACHE_TTL
+                if external_tokens > 0
+                else _PREFETCH_LOOKUP_INTERVAL
+            )
+            self._snapshot_lookup_cache[request.request_id] = _PrefetchLookup(
+                num_computed_tokens,
+                external_tokens,
+                time.monotonic() + ttl,
             )
         return external_tokens, asynchronous
 
@@ -1208,6 +1916,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         mm_keys: tuple,
         *,
         prefetch_shards: bool,
+        async_lookup: bool = False,
     ) -> tuple[int | None, bool]:
         self._requests_need_load.pop(request.request_id, None)
         previous = self._leased_requests.pop(request.request_id, None)
@@ -1224,7 +1933,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 live_shards=prefetch_shards and getattr(self, "_live_shards", False),
             )
 
-        if prefetch_shards:
+        if prefetch_shards or async_lookup:
             ready, match = self._poll_prefetch_lookup(
                 request.request_id, num_computed_tokens, lookup
             )
@@ -1232,7 +1941,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 return None, False
         else:
             self._cancel_prefetch_lookup(request.request_id)
-            match = self._call(lookup())
+            depth = self.__dict__.get("_sync_lookup_active", 0) + 1
+            self.__dict__["_sync_lookup_active"] = depth
+            try:
+                match = self._call(lookup())
+            finally:
+                if depth <= 1:
+                    self.__dict__.pop("_sync_lookup_active", None)
+                else:
+                    self.__dict__["_sync_lookup_active"] = depth - 1
         if match is None:
             return 0, False
 
@@ -1312,10 +2029,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return await self._query_remote_blocks(request.request_id, hashes)
 
         remote = await query(query_hashes)
+        by_placeholder = self._remote_by_placeholder(remote)
         # A remote prefix must contain the first uncached block. Cold requests
         # need neither hashes nor a directory RPC payload for the whole prompt.
         # Positive probes still use authoritative queries and snapshot leases.
-        if not self._build_contiguous_transfers(query_hashes, remote)[1]:
+        if not self._contiguous_transfers(query_hashes, by_placeholder)[1]:
             return None
         if probe_tokens < external_token_count:
             hashes = self._build_xavier_hashes(
@@ -1325,10 +2043,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             )
             query_hashes = hashes[local_hit_blocks:]
             remainder = await query(query_hashes[1:])
-            for rank, blocks in remainder.items():
-                remote.setdefault(rank, set()).update(blocks)
-        transfers, matched_blocks = self._build_contiguous_transfers(
-            query_hashes, remote
+            by_placeholder.update(self._remote_by_placeholder(remainder))
+        transfers, matched_blocks = self._contiguous_transfers(
+            query_hashes, by_placeholder
         )
         if matched_blocks == 0:
             return None
@@ -1342,6 +2059,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     def update_state_after_alloc(
         self, request: "Request", blocks: "KVCacheBlocks", num_external_tokens: int
     ):
+        if getattr(self, "_async_snapshot_lookup", False):
+            self._cancel_prefetch_lookup(request.request_id)
+            self._snapshot_lookup_cache.pop(request.request_id, None)
         if getattr(self, "_prefetch_shards", False):
             self._cancel_prefetch_lookup(request.request_id)
             self._shard_prefetch_lookups.pop(request.request_id, None)
@@ -1365,6 +2085,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             if not hasattr(self, "_request_mm_keys"):
                 self._request_mm_keys = {}
             self._request_mm_keys[request.request_id] = mm_keys
+        if num_external_tokens <= 0 and getattr(self, "_grouped_direct", False):
+            self._decline_grouped_load(request)
         if not self._is_consumer or num_external_tokens <= 0:
             return
 
@@ -1388,8 +2110,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             -(load_request.local_hit_tokens + num_external_tokens) // self._block_size
         )
         local_transfers_by_group: Dict[int, Dict[int, Dict[int, int]]] = {}
+        grouped = getattr(self, "_grouped_direct", False) and bool(
+            load_request.remote_blocks_by_group
+        )
+        if grouped:
+            local_transfers_by_group = self._grouped_local_transfers(
+                load_request, block_ids_by_group, null_positions, num_external_tokens
+            )
         for group_id, group_block_ids in enumerate(block_ids_by_group):
-            if not self._is_store_group(group_id):
+            if grouped or not self._is_store_group(group_id):
                 continue
             limit = min(accepted_blocks, len(group_block_ids))
             updated: Dict[int, Dict[int, int]] = {}
@@ -1446,6 +2175,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self,
         scheduler_output: SchedulerOutput,
     ) -> KVConnectorMetadata:
+        # Existing requests may generate many steps without another admission.
+        # Progress only the phase lookup already in flight on those steps.
+        if getattr(self, "_session_refresh", None) is not None:
+            self._order_snapshot_sessions()
         meta = XavierConnectorMetadata()
         if self._direct_handoff and self._is_producer:
             meta.direct_sends = self._direct_sends
@@ -1468,6 +2201,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     ) -> tuple[bool, dict[str, Any] | None]:
         getattr(self, "_request_cache_salts", {}).pop(request.request_id, None)
         getattr(self, "_request_mm_keys", {}).pop(request.request_id, None)
+        if getattr(self, "_async_snapshot_lookup", False):
+            self._cancel_prefetch_lookup(request.request_id)
+            self._snapshot_lookup_cache.pop(request.request_id, None)
         # A TP drain took what it needs in request_finished_all_groups.
         self.__dict__.get("_store_hashes", {}).pop(request.request_id, None)
         self.__dict__.get("_drain_from", {}).pop(request.request_id, None)
@@ -1530,9 +2266,17 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                                 getattr(request, "cache_salt", None),
                             )
                             history_args = ([key for key, _ in hashes[:count]],)
-                        await ref.register_direct_gpu_v1(
-                            ticket, request.request_id, registered, *history_args
-                        )
+                        if (
+                            getattr(self, "_snapshot_shards", 1) > 1
+                            and grouped is not None
+                        ):
+                            await ref.register_direct_groups_v1(
+                                ticket, request.request_id, grouped
+                            )
+                        else:
+                            await ref.register_direct_gpu_v1(
+                                ticket, request.request_id, registered, *history_args
+                            )
 
                     self._call(register())
                     self._direct_sends.add(request.request_id)
@@ -1553,6 +2297,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                         "blocks": blocks,
                         **({"blocks_by_group": grouped} if grouped is not None else {}),
                         "tokens": min(token_count, count * self._block_size),
+                        "topology": (self._tp_size, self._pp_size),
                     },
                 }
             pending = self._requests_need_load.get(request.request_id)
@@ -1591,11 +2336,35 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         request: "Request",
         block_ids: Tuple[List[int], ...],
     ) -> tuple[bool, dict[str, Any] | None]:
+        manager = getattr(self, "_kv_cache_manager", None)
+        if getattr(self, "_shared_snapshots", False) and manager is not None:
+            try:
+                self._session_cache.remember(
+                    request,
+                    [
+                        ids
+                        for group, ids in enumerate(block_ids)
+                        if self._is_store_group(group)
+                    ],
+                    manager.block_pool,
+                    self._block_size,
+                )
+            except Exception:
+                logger.debug("Xavier session binding unavailable", exc_info=True)
         if self._has_recurrent_cache and block_ids:
             full_group = next(
                 i for i in range(len(block_ids)) if i not in self._recurrent_groups
             )
             return self.request_finished(request, block_ids[full_group], block_ids)
+        if getattr(self, "_grouped_direct", False):
+            params = getattr(request, "kv_transfer_params", None) or {}
+            if self._is_producer and params.get("do_remote_decode"):
+                return self._finish_grouped_direct(request, block_ids)
+            self._grouped_loaded_groups.pop(request.request_id, None)
+            anchor = self._anchor_group
+            return self.request_finished(
+                request, block_ids[anchor] if anchor < len(block_ids) else []
+            )
         if getattr(self, "_live_shards", False):
             self._publish_live_shard_prefix(request, block_ids)
         drain = self._shard_drain_request(request, block_ids)
@@ -1612,6 +2381,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         return delay_free, params
 
     def _publish_live_shard_prefix(self, request, block_ids):
+        if not getattr(self, "_export_snapshots", True):
+            return
         manager = getattr(self, "_kv_cache_manager", None)
         if not self._is_producer or manager is None:
             return
@@ -1733,6 +2504,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         start = self.__dict__.get("_drain_from", {}).pop(request_id, 0)
         if (
             not hashes
+            or not getattr(self, "_export_snapshots", True)
             or getattr(self, "_snapshot_shards", 1) <= 1
             or not self._is_producer
             or not hasattr(KVConnectorBase_V1, "has_pending_push_work")
@@ -1946,7 +2718,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         query_hashes: List[Tuple[int, int]],
         *,
         live_fallback_sources: Optional[Dict[int, int]] = None,
-    ) -> Dict[int, set[Tuple[int, int, int]]]:
+    ) -> Union[
+        Dict[int, set[Tuple[int, int, int]]],
+        Dict[int, Tuple[Any, Any]],
+    ]:
         tracker_ref = await self._get_tracker_ref()
         if (
             sys.platform == "linux"
@@ -1972,21 +2747,246 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 and self._local_directory.contains(query_hashes[0][0]) is False
             ):
                 return {}
+        if (
+            not self.__dict__.get("_sync_lookup_active")
+            and self.__dict__.get("_batch_lookup")
+            and self.__dict__.get("_tracker_compact") is not False
+            and time.monotonic()
+            >= self.__dict__.get("_batch_lookup_backoff_until", 0.0)
+        ):
+            remote = await self._query_remote_blocks_batched(
+                query_hashes, live_fallback_sources
+            )
+            if remote is not None:
+                logger.debug(
+                    "Xavier V1 batched query result for request %s: %s",
+                    request_id,
+                    remote,
+                )
+                return remote
+        if self.__dict__.get("_tracker_compact") is not False:
+            remote = await self._query_remote_blocks_compact(
+                tracker_ref, query_hashes, live_fallback_sources
+            )
+            if remote is not None:
+                logger.debug(
+                    "Xavier V1 query result for request %s: %s", request_id, remote
+                )
+                return remote
         if live_fallback_sources is not None:
             remote, sources = await tracker_ref.query_live_shard_blocks(
-                self._rank, query_hashes
+                self._rank, query_hashes, **self._live_query_scope()
             )
             live_fallback_sources.update(sources)
             return remote
         remote = await tracker_ref.query_blocks(
             0,
             query_hashes,
-            exclude_rank=(
-                None if getattr(self, "_reuse_own_snapshots", False) else self._rank
-            ),
+            **self._snapshot_query_scope(),
         )
         logger.debug("Xavier V1 query result for request %s: %s", request_id, remote)
         return remote
+
+    def _snapshot_query_scope(self) -> Dict[str, Any]:
+        """Tracker query arguments that decide whether own snapshots match.
+
+        A single replica reuses everything it published. Several replicas
+        still skip their own resident engine blocks, but restore their own
+        LMCache snapshots: once a prefix leaves the GPU, the snapshot this
+        replica stored is often the only copy.
+        """
+        if getattr(self, "_reuse_own_snapshots", False):
+            return {"exclude_rank": None}
+        if getattr(self, "_restore_own_snapshots", False):
+            return {"exclude_rank": self._rank, "own_snapshots": True}
+        return {"exclude_rank": self._rank}
+
+    def _live_query_scope(self) -> Dict[str, Any]:
+        """Live-shard query arguments: own snapshots may be the host source.
+
+        Live GPU offers and resident engine blocks still come from peers only.
+        """
+        if getattr(self, "_restore_own_snapshots", False):
+            return {"own_snapshots": True}
+        return {}
+
+    async def _query_remote_blocks_compact(
+        self,
+        tracker_ref,
+        query_hashes: List[Tuple[int, int]],
+        live_fallback_sources: Optional[Dict[int, int]],
+    ):
+        """Use the tracker's compact query format, or fall back to the legacy one.
+
+        The compact methods return per-rank arrays instead of a set of 3-tuples
+        per query. An older tracker (for example during a rolling upgrade) does
+        not implement them; AttributeError switches this connector to the
+        legacy protocol for its lifetime.
+        """
+        if self.__dict__.get("_tracker_compact") is False:
+            return None
+        try:
+            if live_fallback_sources is not None:
+                remote, sources = await tracker_ref.query_live_shard_blocks_compact(
+                    self._rank, query_hashes, **self._live_query_scope()
+                )
+                live_fallback_sources.update(sources)
+            else:
+                remote = await tracker_ref.query_blocks_compact(
+                    0,
+                    query_hashes,
+                    **self._snapshot_query_scope(),
+                )
+        except AttributeError:
+            self.__dict__["_tracker_compact"] = False
+            logger.debug("Xavier tracker has no compact query format", exc_info=True)
+            return None
+        self.__dict__["_tracker_compact"] = True
+        return remote
+
+    async def _query_remote_blocks_batched(
+        self,
+        query_hashes: List[Tuple[int, int]],
+        live_fallback_sources: Optional[Dict[int, int]],
+    ):
+        """Join the pending lookup window and share one tracker RPC.
+
+        Requests entering the scheduler together would otherwise issue one
+        tracker round trip each. The window is advanced by the connector's own
+        actor loop, which is pumped while deferred lookups wait.
+        """
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        queue = self.__dict__.setdefault("_lookup_batch_queue", [])
+        queue.append(
+            (
+                query_hashes,
+                live_fallback_sources is not None,
+                live_fallback_sources if live_fallback_sources is not None else {},
+                future,
+            )
+        )
+        task = self.__dict__.get("_lookup_batch_task")
+        if task is None or task.done():
+            task = asyncio.create_task(self._flush_lookup_batch())
+            self.__dict__["_lookup_batch_task"] = task
+            tasks = self.__dict__.setdefault("_lookup_batch_tasks", set())
+            tasks.add(task)
+
+            def batch_task_done(done: asyncio.Task) -> None:
+                self._discard_batch_task(done, tasks)
+
+            task.add_done_callback(batch_task_done)
+        return await future
+
+    @staticmethod
+    def _discard_batch_task(task: asyncio.Task, tasks: set) -> None:
+        tasks.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.warning(
+                "Xavier tracker batch lookup task failed",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    @staticmethod
+    def _resolve_lookup(future, result=None, error=None) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    def _cancel_pending_batch_lookups(self) -> None:
+        for entry in self.__dict__.pop("_lookup_batch_queue", []):
+            if not entry[3].done():
+                entry[3].cancel()
+
+    async def _flush_lookup_batch(self) -> None:
+        try:
+            await asyncio.sleep(_LOOKUP_BATCH_WINDOW)
+        except asyncio.CancelledError:
+            self._cancel_pending_batch_lookups()
+            raise
+        pending = self.__dict__.pop("_lookup_batch_queue", [])
+        # Detach this window before awaiting the tracker. A lookup that arrives
+        # while this RPC is in flight must be able to start a new flush for the
+        # fresh queue; the in-flight task stays in _lookup_batch_tasks for
+        # shutdown tracking, but must no longer block new windows.
+        if self.__dict__.get("_lookup_batch_task") is asyncio.current_task():
+            self.__dict__["_lookup_batch_task"] = None
+        # Futures whose waiting task already gave up do not need an RPC.
+        pending = [entry for entry in pending if not entry[3].cancelled()]
+        if not pending:
+            return
+        normal = [entry for entry in pending if not entry[1]]
+        live = [entry for entry in pending if entry[1]]
+        logger.debug(
+            "Xavier V1 tracker batch lookup: normal=%d live=%d", len(normal), len(live)
+        )
+        try:
+            tracker_ref = await self._get_tracker_ref()
+            # asyncio.wait_for cannot reliably bound an xoscar actor call: its
+            # timeout waits for the remote CancelMessage. xo.wait_for cancels
+            # the local wait even if the tracker never acknowledges it.
+            if normal:
+                results = await xo.wait_for(
+                    tracker_ref.query_blocks_compact_many(
+                        0,
+                        [entry[0] for entry in normal],
+                        **self._snapshot_query_scope(),
+                    ),
+                    _LOOKUP_BATCH_TIMEOUT,
+                )
+                if len(results) != len(normal):
+                    raise RuntimeError(
+                        f"Xavier tracker returned {len(results)} batch results "
+                        f"for {len(normal)} requests"
+                    )
+                self.__dict__["_tracker_compact"] = True
+                for entry, result in zip(normal, results):
+                    self._resolve_lookup(entry[3], result=result)
+            if live:
+                results = await xo.wait_for(
+                    tracker_ref.query_live_shard_blocks_compact_many(
+                        self._rank,
+                        [entry[0] for entry in live],
+                        **self._live_query_scope(),
+                    ),
+                    _LOOKUP_BATCH_TIMEOUT,
+                )
+                if len(results) != len(live):
+                    raise RuntimeError(
+                        f"Xavier tracker returned {len(results)} live results "
+                        f"for {len(live)} requests"
+                    )
+                self.__dict__["_tracker_compact"] = True
+                for entry, (remote, sources) in zip(live, results):
+                    entry[2].update(sources)
+                    self._resolve_lookup(entry[3], result=remote)
+        except AttributeError:
+            # An older tracker. The caller falls back to the legacy per-request
+            # protocol once the compact-format probe fails.
+            self.__dict__["_tracker_compact"] = False
+            for entry in pending:
+                self._resolve_lookup(entry[3], result=None)
+        except BaseException as error:
+            self.__dict__["_batch_lookup_backoff_until"] = (
+                time.monotonic() + _LOOKUP_BATCH_BACKOFF
+            )
+            if isinstance(error, asyncio.CancelledError):
+                for entry in pending:
+                    if not entry[3].done():
+                        entry[3].cancel()
+                raise
+            for entry in pending:
+                self._resolve_lookup(entry[3], error=error)
+        finally:
+            if self.__dict__.get("_lookup_batch_task") is asyncio.current_task():
+                self.__dict__["_lookup_batch_task"] = None
 
     async def _filter_store_requests(
         self, requests: List[XavierStoreRequest], ready: Optional[set[int]] = None
@@ -2559,6 +3559,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     rows.layout,
                     rows.row_bytes,
                     {name: self._get_layer_group_id(name) for name in rows.caches},
+                    **(
+                        {"budget": self._shard_gpu_budget}
+                        if getattr(self, "_shard_gpu_budget", 0)
+                        else {}
+                    ),
                 )
                 state = True
             except Exception:
@@ -3771,15 +4776,33 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                         "Xavier GPU transfer requires registered KV caches"
                     )
                 torch.cuda.synchronize()
-                await transfer.map_gpu_caches_v1(
-                    descriptors,
-                    0 if self._has_recurrent_cache else self._gpu_budget,
-                    direct_handoff=(
-                        self._direct_handoff or self._shared_recurrent_prefix
-                    ),
-                )
+                budget = 0 if self._has_recurrent_cache else self._gpu_budget
+                direct = self._direct_handoff or self._shared_recurrent_prefix
+                if direct and getattr(self, "_grouped_direct", False):
+                    # Grouped handoff maps the shared 64 MiB slab and views;
+                    # single-group P/D keeps its slab sizes across upgrades.
+                    direct = "grouped"
+                if self._snapshot_shards > 1:
+                    from ...xavier.backends.torch.parallel_gpu import GPUShardRef
+
+                    topology = (self._tp_size, self._pp_size)
+                    await transfer.map_gpu_shard_v1(
+                        self._snapshot_shard,
+                        topology,
+                        descriptors,
+                        budget,
+                        direct,
+                        {name: self._get_layer_group_id(name) for name in descriptors},
+                    )
+                    self._gpu_worker_ref = GPUShardRef(
+                        transfer, self._snapshot_shard, topology
+                    )
+                else:
+                    await transfer.map_gpu_caches_v1(
+                        descriptors, budget, direct_handoff=direct
+                    )
                 self._gpu_cache_mapped = True
-        return transfer
+        return self.__dict__.get("_gpu_worker_ref", transfer)
 
     async def _stage_gpu_requests(self, requests):
         if not requests:
@@ -3811,7 +4834,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                             mapping = self._get_local_transfer_map(request, layer, rank)
                             if mapping:
                                 layers[layer] = mapping
-                    if layers:
+                    if layers or getattr(self, "_grouped_direct", False):
+                        # A grouped load with nothing to copy still releases
+                        # its ticket once loaded.
                         ranks[rank] = layers
                 entries.append(ranks)
             torch.cuda.synchronize()
@@ -3864,6 +4889,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         await asyncio.sleep(0)
 
     def _cache_block_view(self, layer_name: str, tensor: torch.Tensor) -> torch.Tensor:
+        if getattr(self, "_grouped_direct", False):
+            # vLLM may split a manager block into kernel blocks. Keep them
+            # together as one transfer unit, as a view.
+            view = block_major_view(tensor, self._num_cache_blocks, allow_multiple=True)
+            if view.shape[0] == self._num_cache_blocks:
+                return view
+            return view.unflatten(
+                0, (self._num_cache_blocks, view.shape[0] // self._num_cache_blocks)
+            )
         if not self._has_recurrent_cache:
             return block_major_view(tensor, self._num_cache_blocks)
         if self._get_layer_group_id(layer_name) in self._recurrent_groups:
@@ -3907,6 +4941,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     def _build_store_meta(
         self, scheduler_output: SchedulerOutput, meta: XavierConnectorMetadata
     ) -> None:
+        if not getattr(self, "_export_snapshots", True):
+            return
         drain_from = self.__dict__.setdefault("_drain_from", {})
         for new_req in scheduler_output.scheduled_new_reqs:
             token_ids = list(new_req.prompt_token_ids or [])
@@ -4272,15 +5308,48 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         return hashes
 
     @staticmethod
-    def _build_contiguous_transfers(
-        query_hashes: List[Tuple[int, int]],
-        remote: Dict[int, set[Tuple[int, int, int]]],
-    ) -> Tuple[Dict[int, Dict[int, int]], int]:
+    def _remote_by_placeholder(remote) -> Dict[int, Tuple[int, int]]:
+        """Map request-local placeholder ids to ``(source rank, block id)``.
+
+        Handles both the legacy ``{rank: {(hash, block_id, placeholder)}}``
+        protocol and the compact ``{rank: (block_ids, placeholders)}`` arrays.
+        A payload that is neither raises instead of silently mis-mapping.
+        """
         by_placeholder: Dict[int, Tuple[int, int]] = {}
+        if not remote:
+            return by_placeholder
+        first = next(iter(remote.values()))
+        compact = (
+            isinstance(first, tuple)
+            and len(first) == 2
+            and getattr(first[0], "typecode", None) == "Q"
+            and getattr(first[1], "typecode", None) == "i"
+        )
+        if compact:
+            for from_rank, (block_ids, placeholders) in remote.items():
+                for remote_block_id, placeholder_block_id in zip(
+                    block_ids, placeholders
+                ):
+                    by_placeholder[placeholder_block_id] = (
+                        from_rank,
+                        remote_block_id,
+                    )
+            return by_placeholder
         for from_rank, remote_details in remote.items():
+            if not isinstance(remote_details, (set, frozenset)):
+                raise ValueError(
+                    "Unsupported Xavier remote block payload: expected compact "
+                    "arrays or a set of block tuples"
+                )
             for _, remote_block_id, placeholder_block_id in remote_details:
                 by_placeholder[placeholder_block_id] = (from_rank, remote_block_id)
+        return by_placeholder
 
+    @staticmethod
+    def _contiguous_transfers(
+        query_hashes: List[Tuple[int, int]],
+        by_placeholder: Dict[int, Tuple[int, int]],
+    ) -> Tuple[Dict[int, Dict[int, int]], int]:
         transfers: Dict[int, Dict[int, int]] = {}
         matched_blocks = 0
         for _, placeholder_block_id in query_hashes:

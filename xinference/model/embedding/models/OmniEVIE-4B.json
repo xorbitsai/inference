@@ -1,0 +1,52 @@
+[
+  {
+    "version": 2,
+    "model_name": "OmniEVIE-4B",
+    "dimensions": 2048,
+    "max_tokens": 262144,
+    "model_ability": [
+      "embed_vision",
+      "embed_video"
+    ],
+    "language": [
+      "multilingual"
+    ],
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "tencent/OmniEVIE-4B",
+            "model_revision": "main",
+            "quantizations": [
+              "none"
+            ]
+          },
+          "modelscope": {
+            "model_id": "tencent-community/OmniEVIE-4B",
+            "model_revision": "master",
+            "quantizations": [
+              "none"
+            ]
+          }
+        }
+      }
+    ],
+    "virtualenv": {
+      "packages": [
+        "sentence-transformers[image,video]==6.3.0 ; #engine# == \"sentence_transformers\"",
+        "transformers>=5.13.1,<=5.22.1 ; #engine# == \"sentence_transformers\"",
+        "av ; #engine# == \"sentence_transformers\"",
+        "transformers==5.13.1 ; #engine# == \"transformers\"",
+        "numpy>=1.26 ; #engine# == \"transformers\"",
+        "flash-attn>=2.7,<3 ; #engine# == \"transformers\"",
+        "scikit-learn>=1.5 ; #engine# == \"transformers\"",
+        "Pillow>=10",
+        "#system_torch#",
+        "#system_torchvision#"
+      ],
+      "no_build_isolation": true
+    },
+    "updated_at": 1797166530
+  }
+]

@@ -401,7 +401,11 @@ def _force_virtualenv_engine_params(
     if family is None or not engine_markers:
         return match_status
     param_builder = param_builder or _build_engine_params_from_specs
-    specs = getattr(family, "model_specs", []) or []
+    specs = [
+        spec
+        for spec in getattr(family, "model_specs", []) or []
+        if getattr(spec, "model_format", None) != "strata"
+    ]
     for engine_name, engine_classes in supported_engines.items():
         if engine_name.lower() not in engine_markers:
             continue
@@ -2244,6 +2248,7 @@ def _get_engine_params_by_name(
         _collect_supported_engines(
             embedding_family, EMBEDDING_SUPPORTED_ENGINES, "embedding"
         )
+        _apply_engine_host_checks(engine_params, EMBEDDING_SUPPORTED_ENGINES)
         return engine_params
 
     if model_type == "rerank":
@@ -2278,13 +2283,12 @@ def _get_engine_params_by_name(
         from .image.custom import get_user_defined_images
         from .image.engine_family import IMAGE_ENGINES
         from .image.engine_family import SUPPORTED_ENGINES as IMAGE_SUPPORTED_ENGINES
+        from .image.engine_family import filter_image_engine_runtime_params
         from .image.ocr.ocr_family import OCR_ENGINES
         from .image.ocr.ocr_family import SUPPORTED_ENGINES as OCR_SUPPORTED_ENGINES
 
         def _get_image_families(model_name: str, is_ocr: bool) -> List[Any]:
-            families: List[Any] = []
-            if model_name in BUILTIN_IMAGE_MODELS:
-                families.extend(BUILTIN_IMAGE_MODELS[model_name])
+            families: List[Any] = list(BUILTIN_IMAGE_MODELS.get(model_name, ()))
             families.extend(
                 f for f in get_user_defined_images() if f.model_name == model_name
             )
@@ -2304,8 +2308,9 @@ def _get_engine_params_by_name(
                 )
             ]
 
-        if model_name in OCR_ENGINES:
-            available_engines = deepcopy(OCR_ENGINES[model_name])
+        ocr_engines = OCR_ENGINES.get(model_name)
+        if ocr_engines is not None:
+            available_engines = deepcopy(ocr_engines.copy())
             for engine, params in available_engines.items():
                 _append_available_engine(engine, params, "ocr_class")
             ocr_families = _get_image_families(model_name, is_ocr=True)
@@ -2317,12 +2322,19 @@ def _get_engine_params_by_name(
             _collect_supported_image_engines(ocr_families, OCR_SUPPORTED_ENGINES, "OCR")
             return engine_params
 
-        if model_name not in IMAGE_ENGINES:
+        image_engines = IMAGE_ENGINES.get(model_name)
+        if image_engines is None:
             return None
 
-        available_engines = deepcopy(IMAGE_ENGINES[model_name])
+        available_engines = deepcopy(image_engines.copy())
         for engine, params in available_engines.items():
-            _append_available_engine(engine, params, "image_class")
+            runtime_params = filter_image_engine_runtime_params(
+                params, enable_virtual_env=bool(enable_virtual_env)
+            )
+            if isinstance(runtime_params, str):
+                _append_unavailable_engine(engine, runtime_params, None, None)
+            else:
+                _append_available_engine(engine, runtime_params, "image_class")
         image_families = _get_image_families(model_name, is_ocr=False)
         _validate_available_image_engines(
             image_families,
@@ -2806,7 +2818,11 @@ def _get_engine_params_by_name_with_virtual_env(
         allowed_engines = _collect_virtualenv_engine_markers(llm_family)
         if enable_virtual_env and allowed_engines:
             for engine_name in list(engine_params.keys()):
-                if engine_name.lower() in installable_engines:
+                if (
+                    engine_name.lower() in installable_engines
+                    or engine_name in available_engines
+                    and engine_name == "Strata"
+                ):
                     continue
                 engine_params[engine_name] = (
                     f"Engine {engine_name} is not listed in model virtualenv packages."
@@ -2842,6 +2858,7 @@ def _get_engine_params_by_name_with_virtual_env(
             enable_virtual_env,
             param_builder=_build_engine_params_from_specs_by_quantization,
         )
+        _apply_engine_host_checks(engine_params, EMBEDDING_SUPPORTED_ENGINES)
         _apply_virtualenv_engine_overrides(
             engine_params,
             EMBEDDING_SUPPORTED_ENGINES,
@@ -2896,6 +2913,7 @@ def _get_engine_params_by_name_with_virtual_env(
         from .image.custom import get_user_defined_images
         from .image.engine_family import IMAGE_ENGINES
         from .image.engine_family import SUPPORTED_ENGINES as IMAGE_SUPPORTED_ENGINES
+        from .image.engine_family import filter_image_engine_runtime_params
         from .image.ocr.ocr_family import OCR_ENGINES
         from .image.ocr.ocr_family import SUPPORTED_ENGINES as OCR_SUPPORTED_ENGINES
 
@@ -2951,7 +2969,13 @@ def _get_engine_params_by_name_with_virtual_env(
 
         available_engines = deepcopy(IMAGE_ENGINES[model_name])
         for engine, params in available_engines.items():
-            _append_available_engine(engine, params, "image_class")
+            runtime_params = filter_image_engine_runtime_params(
+                params, enable_virtual_env=enable_virtual_env
+            )
+            if isinstance(runtime_params, str):
+                _append_unavailable_engine(engine, runtime_params, None, None)
+            else:
+                _append_available_engine(engine, runtime_params, "image_class")
         image_families = _get_image_families(model_name, is_ocr=False)
         image_engine_markers: Set[str] = set()
         for family in image_families:
@@ -3164,6 +3188,7 @@ def generate_model_file_names_with_quantization_parts(
             file_names.append(file_name)
     if multimodal_projector and not os.path.isabs(multimodal_projector):
         file_names.append(multimodal_projector)
+    file_names.extend(getattr(model_spec, "auxiliary_files", None) or ())
 
     return file_names, final_file_name, need_merge
 

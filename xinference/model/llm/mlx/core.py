@@ -44,6 +44,7 @@ from typing import (
 
 import xoscar as xo
 
+from .... import inference_diagnostics
 from ....cache_isolation import cache_scope, redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.replica_load import EngineLoad
@@ -2299,6 +2300,7 @@ class MLXModel(LLM, ChatModelMixin):
 
         stream = generate_config.get("stream", False)
 
+        diagnostics = inference_diagnostics.current_chat.get()
         # If batch model is available (non-distributed inference), use continuous batching
         if (
             self._batch_model is not None
@@ -2351,6 +2353,8 @@ class MLXModel(LLM, ChatModelMixin):
                             last_chunk = chunk
                             yield chunk
 
+                    if diagnostics is not None and isinstance(last_chunk, dict):
+                        diagnostics.usage(last_chunk.get("usage"))
                     stream_options = generate_config.get("stream_options")
                     if (
                         isinstance(stream_options, dict)
@@ -2408,9 +2412,13 @@ class MLXModel(LLM, ChatModelMixin):
                 async with aclosing(
                     self._iterate_fallback(prompt, generate_config)
                 ) as chunks:
+                    last_usage = None
                     async for chunk, usage in chunks:
                         chunk["model"] = self.model_uid
+                        last_usage = usage
                         yield chunk
+                    if diagnostics is not None:
+                        diagnostics.usage(last_usage)
 
             return stream_generator()
         else:

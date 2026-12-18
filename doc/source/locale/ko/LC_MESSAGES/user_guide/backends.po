@@ -820,3 +820,23 @@ msgid ""
 msgstr ""
 "Python 클라이언트나 REST API에는 ``kv_connector_config``를 객체로 전달하고, CLI에서는 "
 "``--kv_connector_config``에 JSON 문자열을 전달합니다. Xavier를 비활성화한 일반 복제본을 사용합니다."
+
+#: ../../source/user_guide/backends.rst:428
+msgid "Strata"
+msgstr "Strata"
+
+#: ../../source/user_guide/backends.rst:432
+msgid "When GPU memory is limited, Strata can keep some of the :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` expert weights in system RAM. By default, Xinference installs :ref:`Strata Terminal <installation_strata>` and downloads missing model files on first launch."
+msgstr "GPU 메모리가 부족하면 Strata는 :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` 모델의 전문가 가중치 일부를 시스템 메모리에 저장할 수 있습니다. 기본 설정에서는 처음 실행할 때 Xinference가 :ref:`Strata Terminal <installation_strata>` 을 설치하고 누락된 모델 파일을 다운로드합니다."
+
+#: ../../source/user_guide/backends.rst:442
+msgid "For GGUF, change only ``Compact`` to ``UD-Q4_K_XL``."
+msgstr "GGUF 버전은 ``Compact`` 만 ``UD-Q4_K_XL`` 로 바꾸면 됩니다."
+
+#: ../../source/user_guide/backends.rst:444
+msgid "Automatic setup supports text on Apple Silicon (Metal) or one CUDA or HIP GPU per replica. Multi-token prediction (MTP) is off."
+msgstr "자동 설정은 Apple Silicon(Metal) 또는 복제본당 CUDA나 HIP GPU 한 개에서 텍스트 추론을 지원합니다. 다중 토큰 예측(MTP)은 꺼져 있습니다."
+
+#: ../../source/user_guide/backends.rst:447
+msgid ":ref:`Engine selection <launch_recommendations>` · :ref:`Custom Strata models <custom_strata>`"
+msgstr ":ref:`엔진 선택 방법 <launch_recommendations>` · :ref:`사용자 정의 Strata 모델 등록 <custom_strata>`"

@@ -861,3 +861,35 @@ msgid ""
 "with ``enable_image_batching=0``. For video models, batching depends on "
 "the selected native engine and model. See :ref:`image` and :ref:`video`."
 msgstr ""
+
+#: ../../source/user_guide/launch.rst:129
+msgid "Xinference can recommend :ref:`strata_backend` for Qwen4 before installation. Downloads start only when you launch the model."
+msgstr "即使還沒安裝 :ref:`strata_backend`，Xinference 也能為 Qwen4 推薦此引擎。啟動模型時才會下載檔案。"
+
+#: ../../source/user_guide/launch.rst:132
+msgid "For text on one CUDA or HIP GPU, Xinference first looks for a model of the same size that fits entirely in GPU memory. If none fits, it prefers Strata over options with unknown requirements when both GPU memory and system RAM are sufficient."
+msgstr "在單張 CUDA 或 HIP 顯示卡上執行文字推論時，對於相同大小的模型，優先推薦能完全載入顯示記憶體的方案。若放不下整個模型，但顯示記憶體和系統記憶體都夠 Strata 使用，就先推薦 Strata，再考慮無法估算記憶體用量的方案。"
+
+#: ../../source/user_guide/launch.rst:137
+msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
+msgstr "首次設定時，Xinference 以 131,072 個 token 的上下文估算記憶體用量。若 ``user_args`` 不為空，則略過估算。"
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "長提示詞准入（vLLM）"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency."
+msgstr "``long_tokens`` 依預估未命中的輸入 token 數判斷。輸入 40,000 個 token，快取命中 36,000 個時，只需預填充 4,000 個。一般 vLLM 副本依據引擎排隊情況、KV 快取使用率及短請求首個 token 的延遲，動態調整長請求預填充的准入量。"
+
+#: ../../source/user_guide/launch.rst:531
+msgid "Without Xavier, admission can discount a shared prefix only when prefix caching is enabled and the request has a ``cache_salt``. Otherwise it counts the full prompt even if vLLM later reports a cache hit. For multimodal prompts the estimate excludes additional image and video tokens."
+msgstr "未使用 Xavier 時，只有啟用前綴快取且請求帶有 ``cache_salt``，准入控制才會扣除預估命中的共用前綴。否則，即使 vLLM 隨後回報快取命中，准入時仍會按完整提示詞計數。多模態請求的估算不含圖片和影片額外產生的 token。"
+
+#: ../../source/user_guide/launch.rst:533
+msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
+msgstr "可用 ``max_long`` 限制同時執行的長請求預填充數，預設未設定。若 ``request_limits`` 或副本並行設定將單一副本限制為 N 個請求（N ≥ 2），執行及排隊中的長請求預填充合計最多 ``N - 1`` 個，為短請求保留一個名額。超過上限的長請求會立即遭拒。N = 1 時仍可執行一個長請求。"
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "短請求可略過佇列。將 ``prefill_admission`` 設為 ``false`` 可停用准入控制。在 Supervisor 上設定 ``XINFERENCE_PREFILL_ROUTING=0`` 可停用負載路由。以下範例手動指定批次預算。"

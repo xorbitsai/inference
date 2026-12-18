@@ -57,13 +57,18 @@ def _worker(connector_module, config, caches, tp_rank, kv_caches):
         {"rank": 1, "role": "decode", "gpu_cache_bytes": 1024},
     ],
 )
-def test_tensor_parallel_requires_shared_snapshots(
-    connector_module, shared_config, xavier_config
+@pytest.mark.parametrize("pp", [1, 2])
+def test_tensor_parallel_gpu_handoff_has_rank_local_transport(
+    connector_module, shared_config, xavier_config, pp
 ):
     shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.parallel_config.pipeline_parallel_size = pp
     shared_config.kv_transfer_config.get_from_extra_config = lambda *a: xavier_config
-    with pytest.raises(ValueError, match="TP>1"):
-        connector_module.XavierConnector(shared_config, None, _groups())
+    connector = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    assert connector._direct_handoff
+    assert connector._snapshot_shards == 2 * pp
 
 
 @pytest.fixture(params=["native", "nixl", "lmcache"])
@@ -87,6 +92,32 @@ def prefetch_config(connector_module, shared_config, request, monkeypatch):
         **options,
     }
     return shared_config
+
+
+@pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2), (2, 2)])
+def test_parallel_ordinary_gpu_budget_uses_retained_shard_rows(
+    connector_module, shared_config, monkeypatch, tp, pp
+):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "bind_kv_cache_manager",
+        None,
+        raising=False,
+    )
+    shared_config.parallel_config.tensor_parallel_size = tp
+    shared_config.parallel_config.pipeline_parallel_size = pp
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 1,
+        "role": "hybrid",
+        "gpu_cache_bytes": 8192,
+        "rank_address": "nixl://localhost:123",
+    }
+    connector = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    assert connector._shared_snapshots and connector._live_shards
+    assert connector._shard_gpu_budget == 8192
+    assert connector._gpu_budget is None
 
 
 @pytest.mark.parametrize("num_external_tokens", [16, 0], ids=["accepted", "discarded"])
@@ -638,8 +669,9 @@ def test_workers_register_rank_qualified_shards(connector_module, shared_config)
             instance.shutdown()
 
 
+@pytest.mark.parametrize("backend", ["native", "lmcache"])
 def test_pipeline_stages_register_distinct_snapshot_shards(
-    connector_module, shared_config, monkeypatch
+    connector_module, shared_config, monkeypatch, backend
 ):
     shared_config.parallel_config.tensor_parallel_size = 2
     shared_config.parallel_config.pipeline_parallel_size = 2
@@ -654,7 +686,7 @@ def test_pipeline_stages_register_distinct_snapshot_shards(
         "rank": 1,
         "role": "hybrid",
         "world_size": 2,
-        "cache_backend": {"name": "lmcache"},
+        "cache_backend": {"name": backend},
         "rank_address": "nixl://localhost:123",
     }
     caches = _groups((["stage0", "stage1"], _spec()))
@@ -678,8 +710,8 @@ def test_pipeline_stages_register_distinct_snapshot_shards(
         with pytest.raises(ValueError, match="every pipeline and tensor rank"):
             scheduler.set_xfer_handshake_metadata_pp_aware({(0, 0): schemas[0, 0]})
         scheduler.set_xfer_handshake_metadata_pp_aware(schemas)
-        assert scheduler._reuse_own_snapshots
-        assert scheduler._prefetch_shards and not scheduler._live_shards
+        assert scheduler._reuse_own_snapshots == (backend == "lmcache")
+        assert scheduler._prefetch_shards and scheduler._live_shards
         assert len(scheduler._kv_schema.layers) == 4
     finally:
         for instance in (*workers, scheduler):
@@ -725,7 +757,7 @@ async def test_single_lmcache_replica_reads_snapshot_without_peer_rpc(
 
 @pytest.mark.parametrize("world_size", [2, 3])
 @pytest.mark.asyncio
-async def test_lmcache_snapshot_lookup_excludes_only_peer_replica(
+async def test_lmcache_snapshot_lookup_restores_own_snapshots(
     world_size, connector_module, shared_config
 ):
     shared_config.parallel_config.tensor_parallel_size = 2
@@ -741,9 +773,44 @@ async def test_lmcache_snapshot_lookup_excludes_only_peer_replica(
     connector._directory_disabled = True
     queries = [(17, 0)]
     assert await connector._query_remote_blocks("r", queries) == {}
-    tracker.query_blocks.assert_awaited_once_with(
-        0, queries, exclude_rank=None if world_size == 2 else 1
+    # One replica reuses everything it published. With a peer, the replica
+    # still skips its own engine blocks but restores its own snapshots.
+    scope = (
+        {"exclude_rank": None}
+        if world_size == 2
+        else {"exclude_rank": 1, "own_snapshots": True}
     )
+    tracker.query_blocks.assert_awaited_once_with(0, queries, **scope)
+
+
+@pytest.mark.parametrize("world_size", [2, 3])
+@pytest.mark.asyncio
+async def test_lmcache_live_shard_lookup_restores_own_snapshots(
+    world_size, connector_module, shared_config
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *args: {
+        "rank": 1,
+        "role": "hybrid",
+        "world_size": world_size,
+        "cache_backend": {"name": "lmcache"},
+    }
+    connector = connector_module.XavierConnector(shared_config, None, _groups())
+    tracker = SimpleNamespace(
+        query_live_shard_blocks=AsyncMock(return_value=({2: set()}, {17: 1}))
+    )
+    connector._get_tracker_ref = AsyncMock(return_value=tracker)
+    connector._directory_disabled = True
+    queries = [(17, 0)]
+    sources = {}
+    assert await connector._query_remote_blocks(
+        "r", queries, live_fallback_sources=sources
+    ) == {2: set()}
+    assert sources == {17: 1}
+    # With a peer replica, the live query may use this replica's own
+    # snapshots as host sources and fallbacks.
+    scope = {} if world_size == 2 else {"own_snapshots": True}
+    tracker.query_live_shard_blocks.assert_awaited_once_with(1, queries, **scope)
 
 
 def test_single_worker_layer_names_are_unchanged(connector):
@@ -1954,7 +2021,8 @@ def test_copies_that_no_longer_fit_the_surviving_pool_use_actor_rpcs(
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires /dev/shm")
 @pytest.mark.asyncio
-async def test_same_host_peer_fills_a_shard_buffer_directly(monkeypatch):
+@pytest.mark.parametrize("shard", [None, 0])
+async def test_same_host_peer_fills_receive_buffer_directly(monkeypatch, shard):
     from ....xavier.backends.torch.local_read import LocalReadBuffer
     from .. import transfer as transfer_module
 
@@ -1985,7 +2053,7 @@ async def test_same_host_peer_fills_a_shard_buffer_directly(monkeypatch):
     reads = [LayerRead("K@tp0", [6, 5], [0, 1], (2,), torch.float32)]
     local = None
     try:
-        metadata = TransferActor.get_local_read_metadata_v1(consumer, 0)
+        metadata = TransferActor.get_local_read_metadata_v1(consumer, shard)
         local = LocalReadBuffer.attach(metadata)
         lease = await TransferActor.read_request_blocks_local_v1(
             consumer, 1, reads, metadata["token"]
@@ -2015,13 +2083,13 @@ async def test_same_host_peer_fills_a_shard_buffer_directly(monkeypatch):
             await TransferActor.read_request_blocks_local_v1(
                 consumer, 1, reads, metadata["token"]
             )
-        assert not consumer._local_read_shard_buffers_v1
+        assert not transfer_module._local_read_owners(consumer)
         assert not local.valid()
-        assert TransferActor.get_local_read_metadata_v1(consumer, 0) != metadata
+        assert TransferActor.get_local_read_metadata_v1(consumer, shard) != metadata
     finally:
         if local is not None:
             local.close()
-        for owner in getattr(consumer, "_local_read_shard_buffers_v1", {}).values():
+        for owner in transfer_module._local_read_owners(consumer):
             owner.close()
         for writer in producer.__dict__.get("_shared_pack_writers_v1", {}).values():
             writer.close()
@@ -2167,3 +2235,67 @@ def test_live_gpu_offer_prefers_gpu_and_preserves_alternate_host_source():
         {3: {(11, 11, 0), (22, 22, 1)}},
         {},
     )
+
+
+@pytest.mark.parametrize(
+    "world,backend,export,budget",
+    [
+        (3, "native", True, 0),
+        (3, "lmcache", True, 0),
+        (2, "native", False, None),
+        (2, "lmcache", True, None),
+    ],
+)
+@pytest.mark.parametrize("tp", [1, 2])
+def test_existing_transport_and_local_only_export_boundary(
+    connector_module, shared_config, monkeypatch, world, backend, export, budget, tp
+):
+    shared_config.parallel_config.tensor_parallel_size = tp
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "has_pending_push_work",
+        lambda *a: True,
+        raising=False,
+    )
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 1,
+        "role": "hybrid",
+        "gpu_cache_bytes": 0,
+        "world_size": world,
+        "cache_backend": {"name": backend},
+    }
+    instance = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    try:
+        assert instance._gpu_budget == (budget if tp == 1 else None)
+        assert instance._export_snapshots is export
+        if not export:
+            meta = connector_module.XavierConnectorMetadata()
+            instance._build_store_meta(object(), meta)
+            assert not meta.store_requests
+            instance._store_hashes = {"r": [111]}
+            assert (
+                instance._shard_drain_request(
+                    SimpleNamespace(request_id="r", num_computed_tokens=16), ([0],)
+                )
+                is None
+            )
+            assert not instance._store_hashes
+        assert instance._reuse_own_snapshots is (world == 2 and backend == "lmcache")
+        assert instance._restore_own_snapshots is (
+            world > 2 and backend == "lmcache" and instance._gpu_budget is None
+        )
+        instance._rank = 1
+        if instance._reuse_own_snapshots:
+            scope = {"exclude_rank": None}
+        elif instance._restore_own_snapshots:
+            scope = {"exclude_rank": 1, "own_snapshots": True}
+        else:
+            scope = {"exclude_rank": 1}
+        assert instance._snapshot_query_scope() == scope
+        assert instance._live_query_scope() == (
+            {"own_snapshots": True} if instance._restore_own_snapshots else {}
+        )
+    finally:
+        instance.shutdown()

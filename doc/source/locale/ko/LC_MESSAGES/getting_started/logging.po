@@ -172,3 +172,35 @@ msgstr "**모니터링 관리 > 로그 센터 > 실행 로그**에서 Elasticsea
 #: ../../source/getting_started/logging.rst
 msgid "The runtime view shows the latest part of the active file and keeps a bounded amount of text in the browser. Search filters only loaded text. Output written directly to stdout or stderr outside Xinference logging, and failures before the API starts, may require the terminal or ``docker logs``. Log access uses the ``logs:list`` permission when authentication is enabled."
 msgstr "실행 로그 화면은 활성 파일의 최근 부분을 표시하고 브라우저에 보관하는 텍스트 양을 제한합니다. 검색은 로드된 텍스트에만 적용됩니다. Xinference 로깅을 거치지 않고 stdout 또는 stderr에 직접 기록된 출력과 API 시작 전 오류는 터미널이나 ``docker logs``에서 확인해야 할 수 있습니다. 인증이 활성화된 경우 로그 접근에 ``logs:list`` 권한이 필요합니다."
+
+#: ../../source/getting_started/logging.rst
+msgid "Agent inference diagnostics"
+msgstr "에이전트 추론 진단"
+
+#: ../../source/getting_started/logging.rst
+msgid "``agent_inference`` JSON records are logged at ``INFO`` by default. A chat can produce several lines without prompts or raw IDs. To disable them, set ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on the API server, supervisor and workers before startup."
+msgstr "기본적으로 ``agent_inference`` JSON 레코드를 ``INFO`` 수준으로 기록합니다. 한 채팅에 여러 줄이 기록될 수 있으며 프롬프트와 원본 ID는 포함되지 않습니다. 끄려면 시작 전에 API 서버, Supervisor 및 각 Worker에 ``XINFERENCE_AGENT_DIAGNOSTICS=0`` 을 설정합니다."
+
+#: ../../source/getting_started/logging.rst
+msgid "Only ``/v1/chat/completions`` supports correlation by public response ``id``. Compute the key below. If a ``reply`` record has this ``response_id``, use its ``inference_id`` instead. The public IDs of ``/v1/messages`` and ``/v1/responses`` have no such mapping."
+msgstr "공개 응답 ``id`` 로 로그를 연결할 수 있는 경로는 ``/v1/chat/completions`` 뿐입니다. 아래 코드로 키를 계산합니다. ``reply`` 레코드의 ``response_id`` 가 이 키와 일치하면 해당 레코드의 ``inference_id`` 를 사용합니다. ``/v1/messages`` 및 ``/v1/responses`` 의 공개 ID에는 이 매핑이 없습니다."
+
+#: ../../source/getting_started/logging.rst
+msgid "``stage`` identifies each record. Under ``routing``, ``loads`` lists replica loads and is empty if all probes fail. ``resident_tokens`` estimates the prefix available per replica out of ``probe_tokens`` examined."
+msgstr "``stage`` 는 레코드 유형입니다. ``routing`` 의 ``loads`` 는 복제본별 부하를 표시하며 모든 탐색이 실패하면 비어 있습니다. ``resident_tokens`` 는 검사한 ``probe_tokens`` 중 각 복제본에서 사용 가능한 접두사의 추정 길이입니다."
+
+#: ../../source/getting_started/logging.rst
+msgid "When routing uses timing samples, ``estimated_ttft_ms`` gives the estimated time to first token in milliseconds for each candidate replica. Setting ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on workers stops timing collection and disables routing by estimated time to first token."
+msgstr "라우팅에 시간 측정값을 사용할 때 ``estimated_ttft_ms`` 는 각 후보 복제본이 첫 토큰을 반환하기까지 걸리는 예상 시간을 밀리초 단위로 표시합니다. 워커에서 ``XINFERENCE_AGENT_DIAGNOSTICS=0`` 으로 설정하면 시간 측정값 수집이 중단되고 이 예상 시간에 따른 라우팅이 비활성화됩니다."
+
+#: ../../source/getting_started/logging.rst
+msgid "``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by ``name`` and ``replica``. A request that fails, is cancelled or disconnects before completion can lack an ``engine`` record."
+msgstr "``engine`` 과 ``pd_prefill`` 은 ``name`` 과 ``replica`` 로 추론 워커와 별도의 프리필 워커를 식별합니다. 완료 전에 요청이 실패하거나 취소되거나 연결이 끊기면 ``engine`` 레코드가 없을 수 있습니다."
+
+#: ../../source/getting_started/logging.rst
+msgid "``actor_wait_ms``, ``actor_first_delta_ms`` and ``actor_ms`` measure time from chat dispatch to adapter invocation, first streamed content and completion. Native ``queue_ms``, ``prefill_ms``, ``decode_ms`` and ``engine_ttft_ms`` measure queueing, prefill, decoding and time to first token."
+msgstr "``actor_wait_ms``, ``actor_first_delta_ms``, ``actor_ms`` 는 채팅 전달부터 어댑터 호출, 첫 스트리밍 콘텐츠 출력, 완료까지 걸린 시간입니다. 엔진의 ``queue_ms``, ``prefill_ms``, ``decode_ms``, ``engine_ttft_ms`` 는 대기 시간, 프리필 시간, 디코딩 시간, 첫 토큰까지의 시간입니다."
+
+#: ../../source/getting_started/logging.rst
+msgid "``cached_tokens`` counts reused ``input_tokens``. ``output_tokens`` counts generated tokens. For split serving use ``pd_prefill`` for cache hits because ``pd_role=decode`` can include transferred tokens. Missing values are unknown. Zero is a measurement."
+msgstr "``cached_tokens`` 는 ``input_tokens`` 중 재사용한 토큰 수이며 ``output_tokens`` 는 생성한 토큰 수입니다. 분리된 환경에서 ``pd_role=decode`` 에 전송된 토큰이 포함될 수 있으므로 캐시 적중 수에는 ``pd_prefill`` 을 사용합니다. 누락된 값은 알 수 없음을 뜻하며 0은 측정값입니다."

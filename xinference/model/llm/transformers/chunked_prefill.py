@@ -294,6 +294,7 @@ class ChunkedPrefillEngine:
             "max_batch_cache_bytes": self._config["max_batch_cache_bytes"],
             "kv_bytes_per_token": self.kv_bytes_per_token(),
             "uniform_prefill_chunks": self._traits.uniform_chunk_required,
+            "min_sliding_window": self._traits.min_sliding_window,
             "decode_cache": self._decode_cache_enabled,
             "prefix_cache": self._prefix_cache is not None,
             "lpm_scheduling": (
@@ -382,7 +383,9 @@ class ChunkedPrefillEngine:
             self._pad_token_id = _pad_token_id(self._tokenizer)
             probe_ids = self._probe_token_ids()
             template_cache = self._probe_cache(probe_ids)
-            traits = analyse_cache(template_cache)
+            traits = analyse_cache(
+                template_cache, self._model_obj.get_runtime_context_length()
+            )
             self._traits = traits
             self._pool = KVCachePool(
                 traits, block_size=self._config["kv_cache_block_size"]
@@ -1330,7 +1333,13 @@ class ChunkedPrefillEngine:
         output: Optional[str] = None
         matched_stop: Optional[str] = None
         if needs_output:
-            output = _decode_visible_tokens(req, tokenizer)
+            # A stop token ends the output without being part of it, as in
+            # the non-streaming result.
+            output = _decode_visible_tokens(
+                req,
+                tokenizer,
+                req.visible_new_tokens_count - 1 if stop_token_hit else None,
+            )
         if check_stop_string and output is not None:
             stops = [stop_str] if isinstance(stop_str, str) else list(stop_str)
             matched_stop = _find_stop_sequence(output, stops)

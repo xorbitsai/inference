@@ -59,16 +59,19 @@ def configure_xavier(
     )
     parallel_runtime = supports_tensor_parallel(engine_version)
     tensor_parallel = config.get("tensor_parallel_size", 1)
+    pipeline_parallel = config.get("pipeline_parallel_size", 1)
     if type(tensor_parallel) is not int or tensor_parallel < 1:
         raise ValueError("tensor_parallel_size must be a positive integer")
-    if tensor_parallel > 1 and not (ordinary and parallel_runtime):
+    if type(pipeline_parallel) is not int or pipeline_parallel < 1:
+        raise ValueError("pipeline_parallel_size must be a positive integer")
+    if tensor_parallel * pipeline_parallel > 1 and not parallel_runtime:
         raise ValueError(
-            "TRT-LLM Xavier P/D requires TP=PP=CP=1; ordinary Xavier replicas "
-            "support TP>1 with tensorrt-llm>=1.4.0rc3"
+            "TRT-LLM Xavier TP>1 or PP>1 requires tensorrt-llm>=1.4.0rc3,<1.5; "
+            "older runtimes require TP=PP=CP=1"
         )
-    for name in ("pipeline_parallel_size", "context_parallel_size"):
+    for name in ("context_parallel_size",):
         if config.get(name, 1) != 1:
-            raise ValueError("TRT-LLM Xavier currently requires PP=CP=1")
+            raise ValueError("TRT-LLM Xavier currently requires CP=1")
     if set(config) - EXECUTION_OPTIONS or config.get("trust_remote_code"):
         raise ValueError("TRT-LLM Xavier does not allow model or execution overrides")
     if config.get("dtype", "bfloat16") not in ("auto", "bfloat16"):
@@ -93,6 +96,7 @@ def configure_xavier(
     ):
         raise ValueError("TRT-LLM Xavier requires a BF16 checkpoint")
     contract = replace(contract, logical_dtype="bfloat16")
+    global_contract = contract
     kv = dict(config.get("kv_cache_config") or {})
     if (
         set(kv)
@@ -124,17 +128,31 @@ def configure_xavier(
         # TRT 1.4 provisions a host KV tier by default. A connector addresses
         # GPU page slots, which host offload would reassign.
         kv["host_cache_size"] = 0
+        if cache_config.get("role") is not None:
+            # Xavier's independent GPU process imports one CUDA IPC allocation.
+            # V2's virtual pool spans multiple physical allocations and cannot
+            # be exported with cudaIpcGetMemHandle. V1 owns a contiguous pool.
+            kv["use_kv_cache_manager_v2"] = False
     elif "host_cache_size" in kv:
         del kv["host_cache_size"]
     if tensor_parallel > 1:
         # Each rank owns num_kv_heads / TP heads of every page. The shared
         # store keeps one page per rank, all described by this shard contract.
-        if contract.num_kv_heads % tensor_parallel:
+        if (
+            contract.num_kv_heads % tensor_parallel
+            and tensor_parallel % contract.num_kv_heads
+        ):
             raise ValueError(
                 "TRT-LLM Xavier requires num_key_value_heads divisible by TP"
             )
         contract = replace(
-            contract, num_kv_heads=contract.num_kv_heads // tensor_parallel
+            contract, num_kv_heads=max(1, contract.num_kv_heads // tensor_parallel)
+        )
+    if pipeline_parallel > 1:
+        if contract.num_layers % pipeline_parallel:
+            raise ValueError("TRT-LLM Xavier requires equal pipeline layer partitions")
+        contract = replace(
+            contract, num_layers=contract.num_layers // pipeline_parallel
         )
     config.update(
         dtype="bfloat16",
@@ -151,8 +169,11 @@ def configure_xavier(
     cache_config["contract"] = contract.to_dict()
     # The model process owns its environment and hosts TRT's embedded worker.
     # The connector receives only the native engine arguments.
-    if tensor_parallel > 1:
+    if tensor_parallel * pipeline_parallel > 1:
         cache_config["tensor_parallel_size"] = tensor_parallel
+        cache_config["pipeline_parallel_size"] = pipeline_parallel
+        cache_config["global_contract"] = global_contract.to_dict()
+        cache_config["parallel_contract"] = (tensor_parallel, pipeline_parallel)
     if ordinary:
         # Identifies this replica's read pins in the shared store, for every
         # rank and for the model process, which outlives the engine.
@@ -167,7 +188,7 @@ def configure_xavier(
         }
     )
     os.environ[CONFIG_ENV] = worker_config
-    if tensor_parallel > 1:
+    if tensor_parallel * pipeline_parallel > 1:
         os.environ[WORKER_CONFIG_ENV] = worker_config
     else:
         os.environ.pop(WORKER_CONFIG_ENV, None)

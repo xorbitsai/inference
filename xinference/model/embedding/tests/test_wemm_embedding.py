@@ -27,15 +27,17 @@ from xinference.model.embedding import _install
 from xinference.model.utils import get_engine_params_by_name_with_virtual_env
 
 from ..multimodal import iter_message_media
-from ..wemm import ensure_wemm_video_reader, normalize_wemm_inputs
+from ..wemm import ensure_wemm_video_reader, is_wemm_model, normalize_wemm_inputs
+from ..wemm_omni import is_wemm_omni_model
 
 
-def test_wemm_builtin_specs_have_both_sources_and_revisions():
+def test_wemm_vl_builtin_specs_have_both_sources_and_revisions():
     spec_path = Path(__file__).parents[1] / "models"
     specs = {
         item["model_name"]: item
         for item in load_model_catalog(spec_path)
-        if item["model_name"].startswith("WeMM-Embedding-")
+        if is_wemm_model(item["model_name"])
+        and not is_wemm_omni_model(item["model_name"])
     }
     assert set(specs) == {
         "WeMM-Embedding-2B",

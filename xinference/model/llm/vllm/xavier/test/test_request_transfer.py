@@ -350,3 +350,29 @@ def test_cross_layer_rejects_logical_dtype_mismatch_after_split(
             pack_reads(source, batch)
         batch[0].logical_dtype = source_dtype
         assert pack_reads(source, batch).numel() == 2
+
+
+def test_shared_packed_rows_keep_layer_order_and_owned_bytes():
+    import numpy as np
+
+    from ....xavier.backends.torch.request_transfer import collect_reads, write_reads
+
+    store = KVSnapshotStore(4)
+    data = torch.arange(32, dtype=torch.uint8).view(4, 8)
+    layers = [("K", (2,), torch.bfloat16, 0, 4), ("V", (2,), torch.bfloat16, 4, 4)]
+    keys = [11, 12, 13, 14]
+    store.stage_packed_blocks(keys, data, layers, retain_storage=True)
+    store.publish(keys, {"K", "V"})
+    reads = [
+        LayerRead("V", [12, 13], [1, 0], (2,), torch.float16, torch.bfloat16),
+        LayerRead("K", [14, 11], [0, 1], (2,), torch.float16, torch.bfloat16),
+    ]
+    expected = pack_reads(store, reads)
+    sources = collect_reads(store, reads)
+    assert isinstance(sources[0], np.ndarray) and isinstance(sources[1], list)
+    store.blocks[12]["V"] = torch.zeros(2, dtype=torch.float16)
+    assert isinstance(collect_reads(store, reads)[0], list)
+    del store, data
+    output = torch.empty_like(expected)
+    write_reads(sources, reads, output)
+    assert torch.equal(output, expected)

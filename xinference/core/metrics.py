@@ -108,7 +108,22 @@ vllm_kv_cache_usage_ratio = Gauge(
     "xinference:vllm_kv_cache_usage_ratio",
     "Fraction of the vLLM KV cache in use, per engine core (0..1).",
 )
+PREFILL_GAUGES = {
+    field: Gauge(f"xinference:vllm_{field}", description)
+    for field, description in {
+        "pending_prefill_tokens": "Estimated uncached input tokens queued or awaiting first output.",
+        "active_long_prefill_tokens": "Estimated cold tokens admitted before first output.",
+        "prefill_budget_tokens": "Current long prefill budget, -1 when unrestricted.",
+        "active_long_prefills": "Admitted large uncached prefills awaiting first token.",
+        "waiting_long_prefills": "Large uncached prefills waiting for admission.",
+        "oldest_prefill_wait_seconds": "Age of the oldest prompt awaiting admission.",
+        "prefill_tokens_per_second": "Uncached prompt tokens reaching first output per second over 30s.",
+        "short_prompt_ttft_seconds": "Seconds from the last small uncached prefill submission to first token, including queue time.",
+        "long_prompt_ttft_seconds": "Seconds from the last large uncached prefill submission to first token, including queue time.",
+    }.items()
+}
 _VLLM_SCHEDULER_GAUGES = {
+    **PREFILL_GAUGES,
     "waiting": vllm_num_requests_waiting,
     "skipped_waiting": vllm_num_requests_skipped_waiting,
     "running": vllm_num_requests_running,
@@ -459,6 +474,7 @@ _SUPERVISOR_ONLY_METRICS = {
 # Worker-only metric names — removed from Supervisor Registry at startup
 # ---------------------------------------------------------------------------
 _WORKER_ONLY_METRICS = {
+    *(f"xinference:vllm_{field}" for field in PREFILL_GAUGES),
     "xinference:generate_tokens_total",
     "xinference:input_tokens_total_counter",
     "xinference:output_tokens_total_counter",
@@ -508,11 +524,14 @@ def set_vllm_scheduler_gauges(labels: Dict[str, str], values: Dict[str, Any]) ->
             collector.set(labels, value)
 
 
-def clear_vllm_scheduler_gauges(
-    model_uid: str, replica_index: int, worker_address: str
+def _drop_replica_series(
+    collectors: Iterable[Gauge],
+    model_uid: str,
+    replica_index: int,
+    worker_address: str,
 ) -> None:
     replica_label = str(replica_index)
-    for collector in _VLLM_SCHEDULER_GAUGES.values():
+    for collector in collectors:
         for labels, _ in collector.get_all():
             if (
                 labels.get("model_uid") == model_uid
@@ -520,6 +539,26 @@ def clear_vllm_scheduler_gauges(
                 and labels.get("worker_address") == worker_address
             ):
                 _drop_series(collector, labels)
+
+
+def clear_vllm_scheduler_gauges(
+    model_uid: str, replica_index: int, worker_address: str
+) -> None:
+    _drop_replica_series(
+        _VLLM_SCHEDULER_GAUGES.values(), model_uid, replica_index, worker_address
+    )
+
+
+def clear_replica_request_gauges(
+    model_uid: str, replica_index: int, worker_address: str
+) -> None:
+    """Drop the request gauges of a replica that has left this worker."""
+    _drop_replica_series(
+        (model_serve_count, model_request_limit_gauge),
+        model_uid,
+        replica_index,
+        worker_address,
+    )
 
 
 def _sync_gauge_series(

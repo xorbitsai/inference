@@ -186,6 +186,11 @@ The following is a list of built-in LLM in Xinference:
      - 1048576
      - We introduce DeepSeek-V4.1-Flash-1017, a multimodal Mixture-of-Experts (MoE) model with 552B backbone parameters and support for contexts of up to one million tokens. The model natively processes images and text, and generates text autoregressively.
 
+   * - :ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`
+     - chat, vision, reasoning, hybrid, tools
+     - 1048576
+     - DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It accepts text and images and supports parallel tool calls and configurable reasoning effort.
+
    * - :ref:`deepseek-vl2 <models_llm_deepseek-vl2>`
      - chat, vision
      - 4096
@@ -370,6 +375,11 @@ The following is a list of built-in LLM in Xinference:
      - chat, vision
      - 1048576
      - Kimi K3 is an open-weight, native multimodal agentic model and our most capable model to date.
+
+   * - :ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`
+     - chat, vision, reasoning, tools
+     - 1048576
+     - Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi K3 with a one-million-token context window.
 
    * - :ref:`ling-3.0-flash <models_llm_ling-3.0-flash>`
      - chat, tools, reasoning, hybrid
@@ -964,6 +974,8 @@ The following is a list of built-in LLM in Xinference:
 
    deepseek-v4.1-flash-1017
 
+   deepseek-v4.1-flash-1214
+
    deepseek-vl2
   
    dianjin-r1
@@ -1037,6 +1049,8 @@ The following is a list of built-in LLM in Xinference:
    kimi-k2.5
   
    kimi-k3
+
+   kimi-k3.1-pro
   
    ling-3.0-flash
   

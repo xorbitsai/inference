@@ -142,6 +142,64 @@ def get_other_custom_cache_paths(
     return paths
 
 
+def _is_stale_controlnet_link(
+    link: str, uris: Set[str], owners: List[Tuple[str, Any]]
+) -> bool:
+    from pathlib import Path
+
+    from huggingface_hub.constants import HF_HUB_CACHE
+    from huggingface_hub.file_download import REGEX_COMMIT_HASH, repo_folder_name
+
+    from ..model.utils import parse_uri
+    from .worker import WorkerActor
+
+    if not uris or not (os.path.islink(link) or WorkerActor._is_cache_junction(link)):
+        return False
+    try:
+        entry = os.lstat(link)
+        target = os.path.realpath(link, strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if not any(
+        scheme == "file"
+        and os.path.isabs(source)
+        and os.path.exists(source)
+        and os.path.samefile(target, source)
+        and not WorkerActor._cache_paths_overlap([link], [source])
+        for scheme, source in map(parse_uri, uris)
+    ):
+        return False
+    for path, owner in owners:
+        if not entry.st_ino or not os.path.lexists(path):
+            return False
+        if not os.path.samestat(entry, os.lstat(path)):
+            return False
+        # A pinned snapshot can itself link to storage outside the repository.
+        if (
+            owner.model_hub != "huggingface"
+            or getattr(owner, "model_uri", None)
+            or not REGEX_COMMIT_HASH.fullmatch(owner.model_revision or "")
+        ):
+            return False
+        config = owner.cache_config or {}
+        name = repo_folder_name(repo_id=owner.model_id, repo_type="model")
+        roots = {
+            config.get("cache_dir") or HF_HUB_CACHE,
+            WorkerActor._download_cache_roots_by_hub()["huggingface"],
+        }
+        downloads: List[str] = []
+        for root in roots:
+            repo = Path(root).expanduser() / name
+            downloads.extend(
+                (str(repo), str(repo / "snapshots" / owner.model_revision))
+            )
+        if config.get("local_dir"):
+            downloads.append(os.path.expanduser(config["local_dir"]))
+        if WorkerActor._cache_paths_overlap([target], downloads):
+            return False
+    return os.path.samestat(entry, os.lstat(link))
+
+
 async def unregister_registered_cache(
     tracker: Any,
     address: str,
@@ -160,7 +218,8 @@ async def unregister_registered_cache(
     if expected_spec is not None and spec is not expected_spec:
         return
 
-    links: Set[str] = set()
+    links: Dict[str, str] = {}
+    uris: Dict[str, Set[str]] = {}
     if (
         spec is not None
         and model_type != "flexible"  # This family reports the user's source directly.
@@ -168,9 +227,17 @@ async def unregister_registered_cache(
         and address not in uncertain_cache_workers
     ):
         try:
+            from ..model.image.cache_manager import ImageCacheManager
+
+            cache_dir = ImageCacheManager.get_cache_dir_for_family
+            paths = _registered_cache_paths(spec, model_type, generate)
+            if model_type == "image":
+                for family in (spec, *(spec.controlnet or ())):
+                    if uri := getattr(family, "model_uri", None):
+                        uris.setdefault(cache_dir(family), set()).add(uri)
             links = {
-                WorkerActor._cache_removal_entry(path)
-                for path in _registered_cache_paths(spec, model_type, generate)
+                path: WorkerActor._cache_removal_entry(path)
+                for path in paths | uris.keys()
                 if os.path.islink(path) or WorkerActor._is_cache_junction(path)
             }
         except Exception:
@@ -201,6 +268,9 @@ async def unregister_registered_cache(
     if not links:
         return
     try:
+        from ..model.custom import RegistryManager
+        from ..model.image.custom import ImageModelRegistry
+
         other_paths = {
             row["model_file_location"]
             for row in await tracker.list_cached_models(address)
@@ -217,12 +287,28 @@ async def unregister_registered_cache(
             if (name, cache_model_type(row)) != (model_name, model_type.lower())
             and row.get("model_file_location")
         )
-        for link in links:
-            if not WorkerActor._cache_paths_overlap([link], list(other_paths)):
-                if WorkerActor._is_cache_junction(link):
-                    os.rmdir(link)
-                elif os.path.islink(link):
-                    os.unlink(link)
+        registry = cast(ImageModelRegistry, RegistryManager.get_registry("image"))
+        checkpoints: List[Tuple[str, Any]] = []
+        for family in registry.get_builtin_model_families():
+            other_paths.update(registry._get_primary_cache_dirs(family))
+            checkpoints.extend((cache_dir(cn), cn) for cn in family.controlnet or ())
+        for path, link in links.items():
+            if WorkerActor._cache_paths_overlap([link], list(other_paths)):
+                continue
+            owners = [
+                (reserved, cn)
+                for reserved, cn in checkpoints
+                if WorkerActor._cache_paths_overlap([link], [reserved])
+            ]
+            if owners:
+                if not _is_stale_controlnet_link(link, uris.get(path, set()), owners):
+                    continue
+            elif path not in paths:
+                continue
+            if WorkerActor._is_cache_junction(link):
+                os.rmdir(link)
+            elif os.path.islink(link):
+                os.unlink(link)
     except Exception:
         logger.warning(
             "Could not retire the cache link for %s", model_name, exc_info=True

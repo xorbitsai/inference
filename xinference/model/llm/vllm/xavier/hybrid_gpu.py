@@ -110,6 +110,7 @@ class XavierHybridGPUConnector(XavierConnector):
                     "cache": get_vllm_config_hash(vllm_config.cache_config),
                     "layout": vllm_config.cache_config.kv_cache_layout,
                     "conv_layout": get_conv_state_layout(),
+                    "topology": (self._tp_size, self._pp_size),
                     "groups": [(g.layer_names, repr(g.kv_cache_spec)) for g in groups],
                 }
             )
@@ -401,7 +402,16 @@ class XavierHybridGPUConnector(XavierConnector):
 
         async def publish():
             transfer = await self._get_transfer_ref()
-            await transfer.register_shared_prefix_v1(ticket, layer_blocks)
+            if getattr(self, "_snapshot_shards", 1) > 1:
+                await transfer.register_shared_prefix_groups_v1(
+                    ticket,
+                    [
+                        [block.block_id for block in group if not block.is_null]
+                        for group in groups
+                    ],
+                )
+            else:
+                await transfer.register_shared_prefix_v1(ticket, layer_blocks)
             tracker = await self._get_tracker_ref()
             await tracker.publish_gpu_prefix(
                 self._rank, key, ticket, tokens, group_ids, routing_hash

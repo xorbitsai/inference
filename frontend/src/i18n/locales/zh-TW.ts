@@ -595,6 +595,9 @@ const zhTW = {
     enableWeightCacheTip:
       '預設自動：模型環境與設定支援時保留 GPU 權重，否則正常啟動。需要 vLLM 0.31.0+ 或 SGLang 0.5.21+、Linux GPU，每個副本位於一個 Worker。選擇開啟會強制檢查條件，選擇關閉則不啟用。',
     recommendSetup: '可能需要準備執行環境。',
+    recommendStrataMemory:
+      '顯示記憶體不足時，Strata 可將部分專家權重放在系統記憶體中。推薦結果依目前的可用容量估算，啟動時可能會有變化。',
+    recommendStrataSetup: '啟動時，Strata 會在所選的 Worker 上準備模型並下載缺少的檔案。',
     recommendMemory: '尚未驗證可用記憶體。',
     recommendConfiguration: '推薦配置',
     recommendUnavailable: '自訂引擎參數、自訂模型路徑、多 Worker 或副本部署配置暫不支援推薦。',
@@ -627,6 +630,7 @@ const zhTW = {
     docanalyze: '文件解析',
     docanalyzeDescription: '解析 PDF 或圖片，擷取文字、表格、公式及文件結構，回傳結構化 JSON。',
     audio2text: '語音轉文字',
+    audio2text_streaming_only: '僅支援串流轉錄',
     speaker_embedding: '說話人向量',
     text2audio: '文字轉語音',
     text2music: '音樂生成',
@@ -1028,6 +1032,11 @@ const zhTW = {
       save: '儲存',
       apiExamplesDescription: '所選模型能力的 API 請求範例。',
       getApiKey: '取得 API 金鑰',
+      realtimeConnect:
+        '透過 WebSocket 連線後傳送以下 JSON 訊息。若已啟用驗證，請在連線時於 Authorization 標頭中附上 Bearer 權杖。',
+      realtimeAudio:
+        '收到 session.started 後，分段傳送 16 kHz 單聲道 PCM16 小端序二進位音訊，不含 WAV 檔頭。傳送 {"event":"input.end"} 取得最終轉錄結果。',
+      copyWebSocketUrl: '複製 WebSocket 位址',
       noApiExample: '此模型能力暫無可用的 API 範例。',
       decision: {
         stateFormat: '輸入格式',
@@ -1936,6 +1945,7 @@ const zhTW = {
     goBack: '返回',
     add: '新增',
     delete: '刪除',
+    removeSelection: '移除 {{label}}',
     edit: '編輯',
     modify: '修改',
     actions: '操作',

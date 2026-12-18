@@ -597,6 +597,10 @@ const ja = {
     enableWeightCacheTip:
       '自動では、モデルの環境と設定が対応する場合に重みを保持し、それ以外は通常どおり起動します。vLLM 0.31.0+ または SGLang 0.5.21+、Linux GPU が必要で、各レプリカは単一ワーカーに配置します。有効を選ぶと対応を必須とし、無効を選ぶと使用しません。',
     recommendSetup: '実行環境の準備が必要な場合があります。',
+    recommendStrataMemory:
+      'GPU メモリが不足する場合、Strata は一部のエキスパートの重みをメインメモリに配置できます。現在の空き容量に基づく推定であり、起動時には変わる場合があります。',
+    recommendStrataSetup:
+      '起動時に、Strata が選択したワーカーでモデルを準備し、不足しているファイルをダウンロードします。',
     recommendMemory: '利用可能なメモリは未検証です。',
     recommendConfiguration: '構成を推奨',
     recommendUnavailable:
@@ -631,6 +635,7 @@ const ja = {
     docanalyzeDescription:
       'PDF または画像からテキスト、表、数式、文書構造を抽出し、構造化 JSON で返します。',
     audio2text: '音声からテキスト',
+    audio2text_streaming_only: 'ストリーミング文字起こし専用',
     speaker_embedding: '話者埋め込み',
     text2audio: 'テキストから音声',
     text2music: '音楽生成',
@@ -1050,6 +1055,11 @@ const ja = {
       save: '保存',
       apiExamplesDescription: '選択したモデル機能の API リクエスト例。',
       getApiKey: 'API キーを取得',
+      realtimeConnect:
+        'WebSocket で接続し、次の JSON メッセージを送信します。認証が有効な場合は、接続時に Authorization ヘッダーに Bearer トークンを指定してください。',
+      realtimeAudio:
+        'session.started を受信したら、WAV ヘッダーなしの 16 kHz モノラル PCM16（リトルエンディアン）音声をバイナリで順次送信します。最後に {"event":"input.end"} を送信すると、文字起こしの最終結果が返されます。',
+      copyWebSocketUrl: 'WebSocket URL をコピー',
       noApiExample: 'このモデル機能で利用できる API 例はありません。',
       decision: {
         stateFormat: '入力形式',
@@ -2022,6 +2032,7 @@ const ja = {
     goBack: '戻る',
     add: '追加',
     delete: '削除',
+    removeSelection: '{{label}} の選択を解除',
     edit: '編集',
     modify: '変更',
     actions: '操作',

@@ -158,6 +158,7 @@ export type ModelEngineItem = {
   multimodal_projectors?: string[];
   quantization?: string;
   quantizations?: string[];
+  unavailable_quantizations?: Record<string, string>;
   runtime_precisions?: string[];
   default_runtime_precision?: string;
   default_model_config?: Record<string, unknown>;

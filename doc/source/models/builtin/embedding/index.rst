@@ -75,6 +75,8 @@ The following is a list of built-in embedding models in Xinference:
   
    m3e-small
   
+   mistral-multimodal-embed-1b
+
    multilingual-e5-large
 
    nemotron-3.5-embed-1b-bf16
@@ -85,6 +87,8 @@ The following is a list of built-in embedding models in Xinference:
 
    nemotron-3.5-embed-8b-nvfp4
   
+   omnievie-4b
+
    openembed-0.8b
 
    openembed-2b
@@ -124,3 +128,13 @@ The following is a list of built-in embedding models in Xinference:
    wemm-embedding-4b
 
    wemm-embedding-9b
+
+   wemm-embedding-omni-0.9b
+
+   wemm-embedding-omni-35b-a3b
+
+   wemm-embedding-omni-3b
+
+   wemm-embedding-omni-5b
+
+   wemm-embedding-omni-9b

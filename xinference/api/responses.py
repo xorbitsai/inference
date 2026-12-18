@@ -25,4 +25,10 @@ class JSONResponse(StarletteJSONResponse):
     """JSON response that uses the project's json_dumps for consistent serialization."""
 
     def render(self, content: Any) -> bytes:
-        return json_dumps(content)
+        try:
+            return json_dumps(content)
+        except TypeError:
+            # Responses payloads can echo JSON Schema bounds outside orjson's 64-bit int range.
+            if isinstance(content, dict) and content.get("object") == "response":
+                return super().render(content)
+            raise

@@ -836,3 +836,23 @@ msgid ""
 msgstr ""
 "通过 Python 客户端或 REST API 将 ``kv_connector_config`` 作为对象传入，也可通过 CLI 的 "
 "``--kv_connector_config`` 传入 JSON 字符串。使用普通副本并关闭 Xavier。"
+
+#: ../../source/user_guide/backends.rst:428
+msgid "Strata"
+msgstr "Strata"
+
+#: ../../source/user_guide/backends.rst:432
+msgid "When GPU memory is limited, Strata can keep some of the :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` expert weights in system RAM. By default, Xinference installs :ref:`Strata Terminal <installation_strata>` and downloads missing model files on first launch."
+msgstr "显存不足时，Strata 可以把 :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` 的部分专家权重放在系统内存中。首次启动时，Xinference 会自动安装 :ref:`Strata Terminal <installation_strata>` 并下载缺少的模型文件。"
+
+#: ../../source/user_guide/backends.rst:442
+msgid "For GGUF, change only ``Compact`` to ``UD-Q4_K_XL``."
+msgstr "要用 GGUF 版本，只需把 ``Compact`` 改成 ``UD-Q4_K_XL``。"
+
+#: ../../source/user_guide/backends.rst:444
+msgid "Automatic setup supports text on Apple Silicon (Metal) or one CUDA or HIP GPU per replica. Multi-token prediction (MTP) is off."
+msgstr "文本推理支持 Apple 芯片（Metal）和单张 CUDA 或 HIP 显卡。默认关闭多 Token 预测（MTP）。"
+
+#: ../../source/user_guide/backends.rst:447
+msgid ":ref:`Engine selection <launch_recommendations>` · :ref:`Custom Strata models <custom_strata>`"
+msgstr ":ref:`如何选择引擎 <launch_recommendations>` · :ref:`注册自定义 Strata 模型 <custom_strata>`"

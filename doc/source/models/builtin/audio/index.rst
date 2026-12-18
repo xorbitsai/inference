@@ -10,6 +10,8 @@ The following is a list of built-in audio models in Xinference:
 .. toctree::
    :maxdepth: 1
 
+   ace-music-v1-flash
+
    ace-step1.5
 
    audio8-tts-realistic-0.6b
@@ -28,6 +30,10 @@ The following is a list of built-in audio models in Xinference:
 
    cohere-transcribe-2.0-nano
   
+   confucius4-r2t2
+
+   confucius4-r2t2-gguf
+
    confucius4-tts
 
    cosyvoice-300m
@@ -128,6 +134,10 @@ The following is a list of built-in audio models in Xinference:
   
    speech_campplus_sv_zh_en_16k-common_advanced
   
+   vibevoice-asr-streaming-1.5b
+
+   vibevoice-asr-streaming-7b
+
    voxcpm2
   
    whisper-base

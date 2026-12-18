@@ -1,0 +1,46 @@
+[
+  {
+    "version": 2,
+    "model_name": "VibeVoice-ASR-Streaming-1.5B",
+    "model_family": "vibevoice_asr_streaming",
+    "model_description": "Microsoft's 1.5B streaming speech recognition model supports real-time transcription in 10 languages with speaker labels and custom hotwords over WebSocket.",
+    "model_ability": [
+      "audio2text",
+      "audio2text_streaming_only"
+    ],
+    "multilingual": true,
+    "model_lang": [
+      "en",
+      "zh",
+      "es",
+      "pt",
+      "de",
+      "ja",
+      "ko",
+      "fr",
+      "ru",
+      "it"
+    ],
+    "engine": "PyTorch",
+    "model_format": "pytorch",
+    "model_src": {
+      "huggingface": {
+        "model_id": "microsoft/VibeVoice-ASR-Streaming-1.5B",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "microsoft/VibeVoice-ASR-Streaming-1.5B",
+        "model_revision": "master"
+      }
+    },
+    "virtualenv": {
+      "packages": [
+        "transformers==4.57.6 ; #engine# == \"PyTorch\"",
+        "accelerate>=0.28.0 ; #engine# == \"PyTorch\"",
+        "soxr>=0.5.0 ; #engine# == \"PyTorch\"",
+        "#system_torch# ; #engine# == \"PyTorch\"",
+        "#system_numpy# ; #engine# == \"PyTorch\""
+      ]
+    }
+  }
+]

@@ -47,6 +47,8 @@ def test_private_transports_accept_legacy_and_new_adapters(config):
         "1.3.0rc24",
         "1.3.0rc29",
         "1.3.0",
+        "1.4.0rc3",
+        "1.4.0",
     ):
         validate_runtime_version(config, version)
     for version in ("1.2.2", "1.3.0rc23"):
@@ -133,7 +135,7 @@ def test_parallel_configs_fail_before_runtime_initialization(monkeypatch, name):
     monkeypatch.setattr(
         "xinference.model.llm.trt_llm.compat.initialize_worker", initialize
     )
-    with pytest.raises(ValueError, match="PP=CP=1"):
+    with pytest.raises(ValueError, match="CP=1"):
         prepare_runtime({name: 2})
     initialize.assert_not_called()
 
@@ -235,3 +237,52 @@ def test_pd_compat_preserves_other_hooks_and_retires_failed_loads(monkeypatch, o
         ):
             assert not state.loading and state.saving == {8: "source"}
         assert not manager.finished_async_loading_requests
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_pipeline_registration_keeps_runtime_guards_and_restores_topology(
+    monkeypatch, failure
+):
+    from ..compat import initialize_pd_connector
+
+    pipeline = Mock()
+    monkeypatch.setattr(
+        "xinference.model.llm.trt_llm.pipeline.initialize_pipeline", pipeline
+    )
+
+    class Worker:
+        client = SimpleNamespace(pd_gpu=False)
+        parallel = SimpleNamespace(pp=2)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "xinference.model.llm.trt_llm.connector",
+        SimpleNamespace(XavierConnectorWorker=Worker),
+    )
+    calls = []
+
+    class Executor:
+        def _maybe_init_kv_connector_manager(self):
+            assert self.dist.pp_size == 1
+            assert self.dist.cp_size == 1
+            calls.append(self.kv_connector_manager.worker.parallel.pp)
+            if failure:
+                raise ValueError("runtime guard")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "tensorrt_llm._torch.pyexecutor.py_executor",
+        SimpleNamespace(PyExecutor=Executor),
+    )
+    initialize_pd_connector()
+    executor = Executor()
+    topology = executor.dist = SimpleNamespace(pp_size=2, cp_size=1)
+    executor.kv_connector_manager = SimpleNamespace(worker=Worker())
+    if failure:
+        with pytest.raises(ValueError, match="runtime guard"):
+            executor._maybe_init_kv_connector_manager()
+    else:
+        executor._maybe_init_kv_connector_manager()
+    assert calls == [2]
+    assert executor.dist is topology and topology.pp_size == 2
+    assert pipeline.call_count == (0 if failure else 1)

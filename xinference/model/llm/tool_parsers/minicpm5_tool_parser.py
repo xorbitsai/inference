@@ -131,6 +131,14 @@ class MiniCPM5ToolParser(ToolParser):
             position = function_end + len(cls._FUNCTION_END)
         return text
 
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        # Streaming holds back an ending that may start a function tag.
+        # When the stream ends there, it was plain text.
+        held = text[len(self._completed_output(text)) :]
+        if self._FUNCTION_START in held:
+            return None
+        return held or None
+
     _ARGUMENT_OPEN = re.compile(r"""\s*<param\s+name=['"](?P<key>[^'"]+)['"]\s*>""")
 
     def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:

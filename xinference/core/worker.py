@@ -145,6 +145,7 @@ from .lifecycle import (
     spawn_management_task,
 )
 from .metrics import (
+    clear_replica_request_gauges,
     clear_vllm_scheduler_gauges,
     launch_metrics_export_server,
     record_metrics,
@@ -170,6 +171,7 @@ from .utils import (
     normalize_sglang_kernel_packages,
     parse_legacy_replica_model_uid,
     parse_replica_model_uid,
+    prefill_routing_enabled,
     purge_dir,
     rewrite_direct_url_packages_for_index,
     validate_cpu_only_placement,
@@ -378,6 +380,13 @@ def _make_fingerprint(
         default=str,
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _model_virtual_env_path(model_name: str, engine_name: str) -> str:
+    python_version = ".".join(map(str, sys.version_info[:3]))
+    return os.path.join(
+        XINFERENCE_VIRTUAL_ENV_DIR, "v4", model_name, engine_name, python_version
+    )
 
 
 def _read_venv_setup_marker(venv_path: str) -> Optional[Dict[str, Any]]:
@@ -3105,6 +3114,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     "instance_created_ts": created_ts,
                 }
             )
+            if prefill_routing_enabled(
+                launch_args.get("model_engine"), launch_args.get("prefill_admission")
+            ):
+                replica_states[-1]["prefill_routing"] = True
             policy = launch_args.get(
                 "_replica_autoscaling", launch_args.get("_embedding_autoscaling")
             )
@@ -4323,8 +4336,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return ret
         elif model_type == "audio":
             from ..model.audio import BUILTIN_AUDIO_MODELS
+            from ..model.audio.core import get_audio_cache_manager
             from ..model.audio.custom import get_user_defined_audios
-            from ..model.cache_manager import CacheManager
 
             # Add built-in audio models (BUILTIN_AUDIO_MODELS contains model_name -> families list)
             for model_name, families in BUILTIN_AUDIO_MODELS.items():
@@ -4340,7 +4353,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 if detailed:
                     model_specs = []
                     for family in families:
-                        audio_cache_manager = CacheManager(family)
+                        audio_cache_manager = get_audio_cache_manager(family)
                         model_specs.append(
                             {
                                 "model_format": family.model_format or "pytorch",
@@ -4377,7 +4390,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 if is_builtin is True:
                     continue
                 if detailed:
-                    audio_cache_manager = CacheManager(model_spec)
+                    audio_cache_manager = get_audio_cache_manager(model_spec)
                     model_specs = [
                         {
                             "model_format": "pytorch",
@@ -4501,23 +4514,29 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             ret.sort(key=sort_helper)
             return ret
         elif model_type == "decision":
-            from ..model.decision.core import BUILTIN_DECISION_MODELS
+            from ..model.decision.core import BUILTIN_DECISION_MODELS, DecisionFamily
             from ..model.decision.custom import registry
 
-            families = [items[0] for items in BUILTIN_DECISION_MODELS.values()]
-            families.extend(registry.get_custom_models())
-            return [
-                (
-                    family.registration()
-                    if detailed
-                    else {
-                        "model_name": family.model_name,
-                        "is_builtin": family.is_builtin,
-                    }
+            # List by registry membership. A refreshed catalog family can have
+            # is_builtin=False for runtime trust checks.
+            decision_models: List[Tuple[DecisionFamily, bool]] = []
+            if is_builtin is not False:
+                decision_models.extend(
+                    (items[0], True) for items in BUILTIN_DECISION_MODELS.values()
                 )
-                for family in sorted(families, key=lambda family: family.model_name)
-                if is_builtin is None or family.is_builtin is is_builtin
-            ]
+            if is_builtin is not True:
+                decision_models.extend(
+                    (model, False) for model in registry.get_custom_models()
+                )
+            for model, builtin in decision_models:
+                row = (
+                    model.registration()
+                    if detailed
+                    else {"model_name": model.model_name}
+                )
+                row["is_builtin"] = builtin
+                ret.append(row)
+            return sorted(ret, key=lambda row: row["model_name"])
         elif model_type == "3d":
             from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
             from ..model.three_d.engine import create_three_d_cache_manager
@@ -4768,6 +4787,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return get_engine_params_by_name_with_virtual_env(
                 model_type, model_name, enable_virtual_env=enable_virtual_env
             )
+        if model_type == "image":
+            return await asyncio.to_thread(
+                get_engine_params_by_name,
+                model_type,
+                model_name,
+                enable_virtual_env=enable_virtual_env,
+            )
         return get_engine_params_by_name(
             model_type, model_name, enable_virtual_env=enable_virtual_env
         )
@@ -4824,6 +4850,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         launch_specs, cached_specs = set(), set()
         memory_estimates, engine_memory_estimates = {}, {}
         model_context_lengths = {}
+        strata_placements = {}
+        strata_specs = {}
         options = dict(memory_options or {})
         requested_context = options.pop("context_length", None)
         device = get_available_device()
@@ -4842,6 +4870,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if matched is None:
                         continue
                     key = spec_key(param, quant)
+                    if param["model_format"] == "strata":
+                        strata_specs[key] = matched
+                        continue
                     launch_specs.add(key)
                     model_max = getattr(matched, "context_length", None)
                     model_context_lengths[key] = model_max
@@ -4889,6 +4920,21 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     # Do not instantiate CacheManager: its constructor mkdirs.
                     if os.path.exists(path):
                         cached_specs.add(key)
+        if strata_specs:
+            from ..model.llm.strata.core import get_strata_recommendation_placements
+
+            strata_placements = await asyncio.to_thread(
+                get_strata_recommendation_placements,
+                strata_specs,
+                device,
+                get_available_device_env_name(),
+                (
+                    _model_virtual_env_path(model_name, "strata")
+                    if effective_venv
+                    else None
+                ),
+            )
+            launch_specs.update(strata_placements)
         return {
             "model_exists": True,
             "platform": platform.system(),
@@ -4898,6 +4944,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             "enable_virtual_env": effective_venv,
             "installed_engines": installed or {},
             "model_context_lengths": model_context_lengths,
+            "strata_placements": strata_placements,
             "engines": engines or {},
             "launch_specs": launch_specs,
             "cached_specs": cached_specs,
@@ -4951,6 +4998,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             typed = []
             try:
                 for version in versions:
+                    if version.get("model_format") == "strata":
+                        # Strata owns these local artifacts outside the Xinference cache.
+                        continue
                     if (
                         is_batch
                         and model_type in (None, "image")
@@ -5568,7 +5618,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             (virtual_env_index_url and virtual_env_index_url.strip())
             or virtual_env_extra_index_urls
         )
-        if model_engine and model_engine.lower() == "llama.cpp":
+        # Native llama.cpp adapters such as R2T2 use their own extension and
+        # need the normal package indexes for their Python dependencies.
+        if (model_engine or "").lower() == "llama.cpp" and any(
+            re.match(r"xllamacpp(?![\w.-])", pkg.strip(), re.I)
+            for pkg in active_packages
+        ):
             from .virtual_env_manager import get_xllamacpp_cuda_index_url
 
             xllamacpp_index_url = get_xllamacpp_cuda_index_url(cuda_version)
@@ -6060,6 +6115,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         completion_stage: str,
         model_python_executable: Optional[str] = None,
         model_env: Optional[Dict[str, str]] = None,
+        recovery_python_executable: Optional[str] = None,
     ) -> Tuple[Any, CancellableDownloader]:
         """Download/cache model artifacts for launch and cache-only operations.
 
@@ -6094,11 +6150,23 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 **model_kwargs,
                 "_xinference_model_python_executable": model_python_executable,
             }
+        elif model_type.lower() == "embedding":
+            # Only the interpreter selected by recovery may be inspected here.
+            # A managed environment has not installed its dependencies yet.
+            model_kwargs = {
+                **model_kwargs,
+                "_xinference_cache_only": completion_stage == "completed",
+                "_xinference_model_python_executable": recovery_python_executable,
+                "_xinference_model_env": model_env,
+            }
         elif model_type == "LLM":
             model_kwargs = {
                 **model_kwargs,
                 "_xinference_llm_selection": llm_selection(),
             }
+            if (model_engine or "").lower() == "strata":
+                # Preparation runs here, before the allocated replica process exists.
+                model_kwargs["_xinference_model_env"] = model_env
         upload_progress_task: Optional[asyncio.Task] = None
         succeeded_event = threading.Event()
         downloader = CancellableDownloader(cancelled_event=download_info.cancel_event)
@@ -6285,6 +6353,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if model_path is None
                     else None
                 ),
+                cpu_only=kwargs.get("device") == "cpu",
             ).model_engine
         elif model_type.lower() == "3d":
             from ..model.three_d.core import resolve_three_d_model_engine
@@ -6452,6 +6521,38 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             )
             launch_args["model_name"] = model_name
             launch_args["model_engine"] = model_engine
+        elif model_type.lower() == "embedding":
+            from ..model.embedding.wemm_omni import is_wemm_omni_model
+
+            if is_wemm_omni_model(model_name):
+                from ..model.embedding.embed_family import (
+                    get_default_embedding_engine,
+                    match_embedding,
+                )
+                from ..model.embedding.wemm_gguf.core import (
+                    validate_wemm_gguf_launch_host,
+                )
+
+                if model_engine is None:
+                    # Resolve before naming the virtualenv and selecting its packages.
+                    resolved_hub = cast(
+                        Optional[
+                            Literal[
+                                "huggingface", "modelscope", "openmind_hub", "csghub"
+                            ]
+                        ],
+                        await asyncio.to_thread(
+                            resolve_model_download_hub, download_hub, model_path
+                        ),
+                    )
+                    spec = match_embedding(
+                        model_name, model_format, quantization, resolved_hub
+                    ).model_specs[0]
+                    model_engine = get_default_embedding_engine(
+                        model_name, spec.model_format
+                    )
+                    launch_args["model_engine"] = model_engine
+                validate_wemm_gguf_launch_host(model_engine)
         elif model_type.lower() == "world":
             from ..model.world.core import (
                 check_world_model_host,
@@ -6483,6 +6584,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     else None
                 ),
                 model_version=kwargs.get("_xinference_decision_version"),
+                cpu_only=(n_gpu is None and gpu_idx is None)
+                or kwargs.get("device") == "cpu",
             )
             model_engine = decision_spec.model_engine
             assert model_engine is not None
@@ -6508,7 +6611,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 or (isinstance(gpu_idx, list) and len(gpu_idx) != 1)
             ):
                 raise ValueError(
-                    f"Clef Flash on {model_engine} requires one GPU per replica."
+                    f"Decision models on {model_engine} require one GPU per replica."
                 )
             # The engines run each joint-schema forward pass on one GPU.
             if (
@@ -6681,16 +6784,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         validate_relaunch_options(model_python_executable)
                         enable_virtual_env = False
                     virtual_env_name = kwargs.pop("virtual_env_name", None)
-                    # Use v4 structure: .xinference/virtualenv/v4/model_name/model_engine/python_version
-                    python_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
                     engine_name = (model_engine or "default").lower()
-                    virtual_env_path = os.path.join(
-                        XINFERENCE_VIRTUAL_ENV_DIR,
-                        "v4",
-                        model_name,
-                        engine_name,
-                        python_version,
-                    )
+                    virtual_env_path = _model_virtual_env_path(model_name, engine_name)
                     create_task = asyncio.create_task(
                         asyncio.to_thread(
                             self._create_virtual_env_manager,
@@ -6811,6 +6906,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         )
                         model_kwargs = kwargs.copy()
                         model_kwargs["enable_virtual_env"] = enable_virtual_env
+                        if model_type == "LLM" and engine_name == "strata":
+                            # The native installer runs on the worker before model
+                            # download. Never take its destination from launch args.
+                            model_kwargs["_xinference_strata_venv"] = (
+                                str(virtual_env_manager.env_path)
+                                if virtual_env_manager is not None
+                                else None
+                            )
                         if (
                             model_type.lower() == "video"
                             and model_engine
@@ -7011,7 +7114,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                         download_hub, model_path
                                     ),
                                 )
-                                family = match_image_diffusion(model_name, image_hub)
+                                family = match_image_diffusion(
+                                    model_name, image_hub, quantization=quantization
+                                )
                                 await prepare_model_environment(
                                     family, preflight_class.engine_model_format
                                 )
@@ -7028,6 +7133,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                     python_executable=subpool_python_path
                                     or sys.executable,
                                     env=subpool_alloc_env,
+                                    quantization=getattr(family, "quantization", None),
                                     device=preflight_config.get("device"),
                                     cpu_offload=preflight_config.get(
                                         "cpu_offload", True
@@ -7062,6 +7168,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             completion_stage="loading",
                             model_python_executable=subpool_python_path,
                             model_env=subpool_alloc_env,
+                            recovery_python_executable=model_python_executable,
                         )
 
                         context_env = getattr(model, "_auto_yarn_env", None)
@@ -7136,7 +7243,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 if gpu_budget is not None or use_live_shards:
                                     from ..model.llm.vllm.xavier.transport import (
                                         gpu_pool_options,
+                                        model_has_no_recurrent_cache,
                                         model_supports_live_shards,
+                                        standalone_zero_budget,
                                     )
 
                                     try:
@@ -7152,9 +7261,21 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                                 "The model environment needs "
                                                 "vLLM >= 0.34.0 and xoscar[nixl] >= 0.11.1"
                                             )
-                                        pool_kwargs = gpu_pool_options(
-                                            self.address, subpool_alloc_env
+                                        ordinary_single = (
+                                            (model_engine or "").lower() == "vllm"
+                                            and standalone_zero_budget(xavier_config)
+                                            and await asyncio.to_thread(
+                                                model_has_no_recurrent_cache,
+                                                subpool_python_path or sys.executable,
+                                                subpool_alloc_env,
+                                                getattr(model, "model_path", None),
+                                                model_kwargs,
+                                            )
                                         )
+                                        if not ordinary_single:
+                                            pool_kwargs = gpu_pool_options(
+                                                self.address, subpool_alloc_env
+                                            )
                                     except (RuntimeError, ValueError) as error:
                                         if not use_live_shards:
                                             raise
@@ -7645,6 +7766,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     download_hub if download_hub not in ("auto", "none") else None
                 ),
                 model_version=payload.get("_xinference_decision_version"),
+                cpu_only=payload.get("device") == "cpu",
             )
         elif model_type == "3d":
             from ..model.three_d.core import match_three_d_model
@@ -7659,6 +7781,22 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         # still be downloaded and therefore must remain in the cleanup set.
         if not payload.get("model_path"):
             add_spec(spec)
+
+        if model_type == "audio":
+            from ..model.audio.confucius4_r2t2_cache import (
+                GGUF_MODEL,
+                PROCESSOR_REPO,
+                local_processor,
+            )
+
+            if (
+                model_name == GGUF_MODEL
+                and local_processor(
+                    payload.get("model_path"), payload.get("processor_path")
+                )
+                is None
+            ):
+                add_repository(spec.model_hub, PROCESSOR_REPO)
 
         if model_type == "llm":
             from ..model.llm.core import parse_bool_launch_arg
@@ -8279,6 +8417,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             self._model_uid_to_addr.pop(model_uid, None)
             base_uid, replica_index = parse_replica_model_uid(model_uid)
             clear_vllm_scheduler_gauges(base_uid, replica_index, self.address)
+            clear_replica_request_gauges(base_uid, replica_index, self.address)
             self._model_uid_to_recover_count.pop(model_uid, None)
             self._model_uid_to_launch_args.pop(model_uid, None)
             self._model_uid_to_pid.pop(model_uid, None)

@@ -371,6 +371,13 @@ def log_sync(logger, level=logging.DEBUG, log_exception=True):
     return decorator
 
 
+def prefill_routing_enabled(model_engine: Optional[str], policy: Any) -> bool:
+    # CLI launch arguments can still contain a JSON-encoded boolean.
+    return (model_engine or "").lower() == "vllm" and not (
+        policy is False or (isinstance(policy, str) and policy.strip() == "false")
+    )
+
+
 # Replica suffix must not collide with bare model names that end in
 # "-<digits>" (llama-2, phi-2, gpt-2, ...). See #5198.
 _REPLICA_MODEL_UID_SEP = "-rep"

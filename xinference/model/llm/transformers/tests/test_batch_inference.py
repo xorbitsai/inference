@@ -82,6 +82,68 @@ def test_chat_batch_renders_tool_call_turn_without_content(model_name, content):
     assert "TOOL_RESULT_42" in prompt
 
 
+def test_chat_model_batch_keeps_generate_prompt_raw():
+    from ... import BUILTIN_LLM_FAMILIES
+    from ..core import PytorchChatModel
+
+    model = object.__new__(PytorchChatModel)
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "qwen2.5-instruct"
+    )
+    model.reasoning_parser = None
+    model._tokenizer = None
+    model._context_length = 8192
+
+    # /v1/completions on a chat model sends a plain prompt string through the
+    # same batch as chat requests.
+    generate = InferenceRequest("Once upon a time", None, True, "generate", {})
+    chat = InferenceRequest(
+        [{"role": "user", "content": "Once upon a time"}], None, True, "chat", {}
+    )
+    for request in (generate, chat):
+        request.sanitized_generate_config = {"max_tokens": 16, "stream_interval": 1}
+    model.prepare_batch_inference([generate, chat])
+
+    assert generate.error_msg is None
+    assert not generate.stopped
+    assert generate.full_prompt is None
+    assert chat.error_msg is None
+    assert "<|im_start|>user\nOnce upon a time<|im_end|>" in chat.full_prompt
+
+
+def test_chatglm_batch_keeps_generate_prompt_raw():
+    from ... import BUILTIN_LLM_FAMILIES
+    from ..chatglm import ChatglmPytorchChatModel
+
+    model = object.__new__(ChatglmPytorchChatModel)
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "glm4-chat"
+    )
+    model.reasoning_parser = None
+    model._tokenizer = None
+    model._context_length = 8192
+
+    # /v1/completions on a chat model sends a plain prompt string through the
+    # same batch as chat requests.
+    generate = InferenceRequest("Once upon a time", None, True, "generate", {})
+    chat = InferenceRequest(
+        [{"role": "user", "content": "Once upon a time"}], None, True, "chat", {}
+    )
+    for request in (generate, chat):
+        request.sanitized_generate_config = {"max_tokens": 16, "stream_interval": 1}
+    model.prepare_batch_inference([generate, chat])
+
+    assert generate.error_msg is None
+    assert not generate.stopped
+    assert generate.prompt == "Once upon a time"
+    assert generate.full_prompt is None
+    assert chat.error_msg is None
+    assert not chat.stopped
+    assert isinstance(chat.prompt, list)
+    assert chat.prompt[-1]["content"] == "Once upon a time"
+    assert "Once upon a time" in chat.full_prompt
+
+
 @pytest.mark.parametrize(
     "temperature,repetition_penalty,top_p,top_k",
     [
@@ -106,6 +168,57 @@ def test_get_token_from_batched_logits(
     )
 
     assert token == 3
+
+
+def test_top_p_applies_to_the_tokens_top_k_keeps():
+    # Probabilities 0.4/0.3/0.2/0.1. Top-k=2 keeps 0.4/0.3, renormalized to
+    # 0.57/0.43, and top-p=0.5 of that keeps only the first token, as in
+    # Transformers' generate() and vLLM. Taking top-p over the whole
+    # vocabulary first would keep the second token too.
+    logits = torch.log(torch.tensor([[[0.4, 0.3, 0.2, 0.1]]]))
+    torch.manual_seed(0)
+
+    tokens = {
+        _get_token_from_logits(_make_request(), 0, logits, 1.0, 1.0, 0.5, 2)
+        for _ in range(64)
+    }
+
+    assert tokens == {0}
+
+
+@pytest.mark.parametrize(
+    "temperature,repetition_penalty,top_p,top_k",
+    [(0.7, 1.0, 0.9, 3), (1.3, 1.2, 0.6, 5), (0.5, 1.1, 0.95, 40)],
+)
+def test_logits_processor_matches_transformers_order(
+    temperature: float, repetition_penalty: float, top_p: float, top_k: int
+):
+    from transformers import (
+        LogitsProcessorList,
+        RepetitionPenaltyLogitsProcessor,
+        TemperatureLogitsWarper,
+        TopKLogitsWarper,
+        TopPLogitsWarper,
+    )
+
+    torch.manual_seed(0)
+    scores = torch.randn(1, 64)
+    input_ids = torch.tensor([[1, 5, 9]])
+    reference = LogitsProcessorList(
+        [
+            RepetitionPenaltyLogitsProcessor(repetition_penalty),
+            TemperatureLogitsWarper(temperature),
+            TopKLogitsWarper(top_k),
+            TopPLogitsWarper(top_p),
+        ]
+    )(input_ids, scores.clone())
+
+    processed = batch_utils.prepare_logits_processor(
+        temperature, repetition_penalty, top_p, top_k
+    )(input_ids, scores.clone())
+
+    assert torch.equal(torch.isinf(processed), torch.isinf(reference))
+    assert torch.allclose(torch.softmax(processed, -1), torch.softmax(reference, -1))
 
 
 def _make_legacy_cache(batch_size: int, seq_len: int):

@@ -157,7 +157,10 @@ class AsyncRESTfulEmbeddingModelHandle(AsyncRESTfulModelHandle):
         Returns
         -------
         Embedding
-           The resulted Embedding vector that can be easily consumed by machine learning models and algorithms.
+            Each input has one data item. Its embedding is a dense vector, a
+            sparse mapping, or a matrix with one row per token. Multi-vector
+            queries may also return a weight per row in ``weights``. With
+            ``encoding_format="base64"``, each dense row is a base64 string.
 
         Raises
         ------
@@ -1413,12 +1416,16 @@ class AsyncRESTfulAudioModelHandle(AsyncRESTfulModelHandle):
             # fails every later read with "Connection closed".
             async def stream_content():
                 try:
+                    # Enter the cleanup scope without reading any audio.
+                    yield None
                     async for chunk in response.content.iter_chunked(1024):
                         yield chunk
                 finally:
                     await _release_response(response)
 
-            return stream_content()
+            chunks = stream_content()
+            await anext(chunks)
+            return chunks
 
         # Read content before releasing connection
         content = await response.read()

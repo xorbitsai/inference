@@ -26,6 +26,7 @@ export interface ModelSpec {
 export interface CatalogModel {
   [key: string]: unknown;
   model_name: string;
+  is_builtin?: boolean;
   context_length?: number;
   context_length_extension?: {
     max_context_length: number;

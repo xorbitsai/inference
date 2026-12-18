@@ -12,9 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import base64
 import io
+import logging
 import re
+import threading
+import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -22,12 +27,17 @@ import PIL.Image
 import torch
 from packaging.version import Version
 
+from ....core.lifecycle import finish_before_cancelling
 from ....device_utils import get_available_device
 from ..._llamacpp import configure_gpu_layers
+from ...llama_cpp_load import LlamaCppSchedulerLoad
 from .ocr_family import OCRModel
 
 if TYPE_CHECKING:
     from ..core import ImageModelFamilyV2
+
+
+logger = logging.getLogger(__name__)
 
 
 class _OCRiaBase(OCRModel):
@@ -218,6 +228,7 @@ class LlamaCppOCRiaModel(_OCRiaBase):
         params.use_jinja = True
         params.flash_attn_type = llama_flash_attn_type.LLAMA_FLASH_ATTN_TYPE_ENABLED
         params.n_parallel = 1
+        params.endpoint_metrics = True
         params.n_ctx = self._kwargs.get("n_ctx", 32768)
         device = torch.device(self._device or get_available_device())
         params.n_gpu_layers = self._kwargs.get(
@@ -238,8 +249,90 @@ class LlamaCppOCRiaModel(_OCRiaBase):
     def stop(self) -> None:
         self._model = None
 
+    async def async_ocr(
+        self, image: PIL.Image.Image, prompt: Optional[str] = None, **kwargs: Any
+    ) -> str:
+        cancelled = threading.Event()
+        worker = asyncio.create_task(
+            asyncio.to_thread(self._ocr, image, kwargs, cancelled)
+        )
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled.set()
+            # Keep the actor lock and admission slot until native cleanup finishes.
+            with suppress(Exception, asyncio.CancelledError):
+                await finish_before_cancelling(worker)
+            raise
+
+    def _cancellable_completion(
+        self, request: Dict[str, Any], cancelled: threading.Event
+    ) -> str:
+        if cancelled.is_set():
+            raise asyncio.CancelledError
+        parts = []
+        error = None
+        finished = False
+
+        def on_chunk(chunk: Dict[str, Any]) -> bool:
+            nonlocal error, finished
+            if cancelled.is_set():
+                return True
+            # xllamacpp does not propagate Python callback exceptions.
+            try:
+                error = chunk.get("error") or chunk.get("message")
+                if error:
+                    return True
+                choices = chunk.get("choices")
+                if choices:
+                    choice = choices[0]
+                    content = choice.get("delta", {}).get("content")
+                    if content:
+                        parts.append(content)
+                    finished = choice.get("finish_reason") in ("stop", "length")
+            except (AttributeError, KeyError, TypeError):
+                error = "Invalid OCR response from llama.cpp"
+                return True
+            return False
+
+        # Prompt progress allows cancellation before the first text token.
+        request.update(stream=True, return_progress=True)
+        self._model.handle_chat_completions(request, on_chunk)
+        if cancelled.is_set() or error or not finished:
+            # xllamacpp queues cancellation on early callback exit. This
+            # server has a single slot and the actor serializes OCR calls.
+            self._wait_for_idle()
+            if cancelled.is_set():
+                raise asyncio.CancelledError
+            raise RuntimeError(
+                str(error or "llama.cpp returned an incomplete OCR response")
+            )
+        return "".join(parts)
+
+    def _wait_for_idle(self) -> None:
+        while True:
+            try:
+                load = LlamaCppSchedulerLoad._read_scheduler_metrics(self._model)
+            except Exception:
+                logger.warning("Failed to check the OCRia slot", exc_info=True)
+                return
+            if load is None:
+                logger.warning("OCRia slot metrics unavailable after cancellation")
+                return
+            if load == (0, 0):
+                return
+            time.sleep(0.01)
+
     def ocr(
         self, image: PIL.Image.Image, prompt: Optional[str] = None, **kwargs: Any
+    ) -> str:
+        return self._ocr(image, kwargs, None)
+
+    def _ocr(
+        self,
+        image: PIL.Image.Image,
+        kwargs: Dict[str, Any],
+        cancelled: Optional[threading.Event],
     ) -> str:
         image = self._prepare_image(image)
         if self._model is None:
@@ -270,6 +363,10 @@ class LlamaCppOCRiaModel(_OCRiaBase):
             if key in kwargs:
                 request[key] = kwargs[key]
 
+        if cancelled is not None:
+            return self._unwrap_markdown(
+                self._cancellable_completion(request, cancelled)
+            )
         response = self._model.handle_chat_completions(request)
         error = response.get("error") or response.get("message")
         if error:

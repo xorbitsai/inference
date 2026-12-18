@@ -1,0 +1,18 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-14 16:30+0800\n"
+"PO-Revision-Date: 2026-12-14 16:30+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: ja_JP\n"
+"Language-Team: ja_JP <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../source/models/builtin/image/mineru2.5.rst:15
+msgid "**Model ID:** opendatalab/MinerU2.5-Pro-2605-1.2B"
+msgstr "**モデル ID:** opendatalab/MinerU2.5-Pro-2605-1.2B"

@@ -32,6 +32,7 @@ from typing import (
 
 import xoscar as xo
 
+from ..constants import XINFERENCE_PD_LOAD_ROUTING
 from ..model.llm.tool_controls import is_forced_tool_choice
 from ..model.llm.xavier.constants import CROSS_ENGINE_TRANSFER_ACTOR_UID
 from .exceptions import InvalidModelRequestError, RequestIdConflictError
@@ -116,6 +117,7 @@ class PDModelActor(xo.StatelessActor):
         super().__init__()
         # Prefill request map, used to skip the timeout task for specific request id.
         self._request_set: Set[str] = set()
+        self._pd_load: dict[str, tuple[Any, Any, int]] = {}
         self._direct_transfers: dict[str, dict] = {}
         self._trt_prefill_requests: dict[str, xo.ActorRef] = {}
 
@@ -301,6 +303,7 @@ class PDModelActor(xo.StatelessActor):
         logger.debug(
             f"[PDModelActor] Free prefill model cache for request {request_id}"
         )
+        self._pd_load.pop(request_id, None)
         trt_prefill = self._trt_prefill_requests.pop(request_id, None)
         if trt_prefill is not None:
             try:
@@ -607,6 +610,39 @@ class PDModelActor(xo.StatelessActor):
         replica = next(iter(self._decode_replicas.values()))
         return await actor_call(replica, "count_tokens", messages, generate_config)
 
+    def _select_pair(self):
+        """Use round robin for ties. No RPC between the ID check and claim."""
+        assert self._prefill_policy is not None and self._decode_policy is not None
+        prefill = self._prefill_policy.schedule()
+        decode = self._decode_policy.schedule()
+        if (
+            not XINFERENCE_PD_LOAD_ROUTING
+            or self._scheduling_policy is not RoundRobinSchedulingPolicy
+        ):
+            return prefill, decode
+        work = list(self._pd_load.values())
+        return (
+            min(
+                (prefill, *self._prefill_replicas.values()),
+                key=lambda actor: sum(size for p, _, size in work if p == actor),
+            ),
+            min(
+                (decode, *self._decode_replicas.values()),
+                key=lambda actor: sum(d == actor for _, d, _ in work),
+            ),
+        )
+
+    def _record_pair(self, request_id, prefill, decode):
+        if not XINFERENCE_PD_LOAD_ROUTING:
+            return
+        # This router has no per-replica cache probe. Raw prompt characters
+        # do not measure prefill work. Count unfinished phases independently.
+        self._pd_load[request_id] = (prefill, decode, 1)
+
+    def _prefill_done(self, request_id, prefill, decode):
+        if request_id in self._pd_load:
+            self._pd_load[request_id] = (prefill, decode, 0)
+
     async def _infer(self, method, inputs, *args, **kwargs):
         if not self._prefill_policy or not self._decode_policy:
             from .model import ModelNotReadyError
@@ -671,8 +707,7 @@ class PDModelActor(xo.StatelessActor):
                 )
         if self._model_engine in ("sglang", "heterogeneous"):
             return await self._infer_sglang(method, inputs, args, kwargs, request_id)
-        prefill = self._prefill_policy.schedule()
-        decode = self._decode_policy.schedule()
+        prefill, decode = self._select_pair()
         logger.debug(
             "PD route: request=%s prefill=%s decode=%s backend=%s",
             request_id,
@@ -694,6 +729,7 @@ class PDModelActor(xo.StatelessActor):
         if isinstance(prefill_kwargs.get("raw_params"), dict):
             prefill_kwargs["raw_params"].update(max_tokens=1, stream=False)
         self._request_set.add(request_id)
+        self._record_pair(request_id, prefill, decode)
         if self._model_engine == "trt-llm":
             self._trt_prefill_requests[request_id] = prefill
         prefill_start = time.perf_counter()
@@ -704,6 +740,7 @@ class PDModelActor(xo.StatelessActor):
             if hasattr(result, "__aiter__"):
                 async for _ in result:
                     pass
+            self._prefill_done(request_id, prefill, decode)
             logger.debug(
                 "PD prefill complete: request=%s backend=%s elapsed_s=%.6f",
                 request_id,
@@ -788,8 +825,7 @@ class PDModelActor(xo.StatelessActor):
 
     async def _infer_sglang(self, method, inputs, args, kwargs, request_id):
         """Native SGLang owns live P/D slots until the selected transport drains."""
-        prefill = self._prefill_policy.schedule()
-        decode = self._decode_policy.schedule()
+        prefill, decode = self._select_pair()
         native = self._transport_backend == "nixl"
         bootstrap = (
             self._sglang_bootstrap[
@@ -839,9 +875,17 @@ class PDModelActor(xo.StatelessActor):
             for uid in self._trt_prefill_replicas
         ):
             self._trt_prefill_requests[request_id] = prefill
-        p_task = asyncio.create_task(
-            actor_call(prefill, method, inputs, *prefill_args, **prefill_kwargs)
-        )
+        self._record_pair(request_id, prefill, decode)
+
+        async def run_prefill():
+            try:
+                return await actor_call(
+                    prefill, method, inputs, *prefill_args, **prefill_kwargs
+                )
+            finally:
+                self._prefill_done(request_id, prefill, decode)
+
+        p_task = asyncio.create_task(run_prefill())
         d_task = asyncio.create_task(
             actor_call(
                 decode,

@@ -295,6 +295,10 @@ class XllamaCppEmbeddingModel(EmbeddingModel, BatchMixin):
     ) -> Union[bool, Tuple[bool, str]]:
         if model_spec.model_format not in ["ggufv2"]:
             return False, "llama.cpp embedding engine only supports ggufv2 format"
-        if model_family.model_name == "embeddinggemma-2":
+        from ..wemm_omni import is_wemm_omni_model
+
+        if model_family.model_name == "embeddinggemma-2" or is_wemm_omni_model(
+            model_family.model_name
+        ):
             return False
         return True

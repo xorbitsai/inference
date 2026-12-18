@@ -788,6 +788,73 @@ def test_trt_batched_prefix_publication_preserves_heads_and_capacity(
     assert len(small.get(c.fingerprint, keys[:5])) == 2
 
 
+def test_trt_parallel_save_batches_use_full_canonical_page_size(connector, monkeypatch):
+    from ...xavier.backends.bytes.fragments import select_fragment
+    from ...xavier.backends.bytes.storage import XavierBytesCacheActor
+    from ...xavier.backends.torch.prefix import pack_pages
+    from ...xavier.parallel import ParallelKV
+    from .. import compat
+    from ..cross_engine import canonical_trt_views
+
+    c = KVCacheContract("a" * 64, "b" * 64, "c" * 64, "d" * 64, 2, 2, 4, 64, "bfloat16")
+    plan = ParallelKV(2, 2)
+    store = XavierBytesCacheActor(12 * c.num_layers * c.layer_nbytes)
+    store.configure(c.to_dict())
+    keys = [f"{i:064x}" for i in range(4)]
+    batches = []
+
+    def rpc(method, *args):
+        if method == "put_fragment":
+            batches.append((args[3], len(args[6])))
+        return getattr(store, method)(*args)
+
+    client = SimpleNamespace(
+        contract=c,
+        parallel=plan,
+        namespace=c.fingerprint,
+        config={"shared_prefix": True, "uid": "test-cache", "writer": "replica"},
+        capacity_bytes=store.capacity_bytes,
+        pd_gpu=False,
+        pages=lambda: None,
+        rpc=rpc,
+    )
+    monkeypatch.setattr(connector, "XavierClient", lambda: client)
+    monkeypatch.setattr(compat, "initialize_pd_connector", lambda: None)
+    expected = []
+    for rank in range(plan.size):
+        monkeypatch.setattr(connector, "_local_rank", lambda: rank)
+        worker = connector.XavierConnectorWorker(None)
+        local = worker.contract
+        native = (
+            (torch.arange(4, dtype=torch.bfloat16) + 10 * rank)[:, None, None, None]
+            .expand(
+                4,
+                local.num_layers,
+                2,
+                local.block_size * local.num_kv_heads * local.head_dim,
+            )
+            .contiguous()
+        )
+        worker.register_kv_caches(native)
+        worker.bind_connector_meta(
+            connector.XavierMetadata(saves=list(zip(keys, range(4))))
+        )
+        worker.wait_for_save(SimpleNamespace(synchronize=lambda: None))
+        assert store.exists(c.fingerprint, keys) == (
+            len(keys) if rank == plan.size - 1 else 0
+        )
+        expected.append(
+            (
+                worker._coverage,
+                pack_pages(canonical_trt_views(native, local), list(range(4)), local),
+            )
+        )
+    assert batches == [(rank, 2) for rank in range(4) for _ in range(2)]
+    complete = store.get(c.fingerprint, keys)
+    for coverage, local_pages in expected:
+        assert [select_fragment(page, c, coverage) for page in complete] == local_pages
+
+
 @pytest.mark.parametrize("cached", [6, 65])
 def test_trt_large_shared_reads_are_byte_bounded_and_stop_at_a_gap(connector, cached):
     c = KVCacheContract(

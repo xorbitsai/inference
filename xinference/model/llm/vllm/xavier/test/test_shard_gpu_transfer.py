@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import torch
@@ -100,6 +101,8 @@ async def _publish(runtime, keys):
             entry.caches["a"][a].copy_(row[:4].view(torch.bfloat16))
             entry.caches["b"][b].copy_(row[4:].view(torch.float32))
     assert await runtime.publish("offer", keys, {0: group_a, 1: group_b})
+    if runtime.history_task is not None:
+        await runtime.history_task
 
 
 def _mapping(destinations):
@@ -139,6 +142,120 @@ async def test_matching_ranks_load_cached_rows_and_report_misses(monkeypatch):
     assert len(network.copies) == 1 and len(network.copies[0]) == 2
     assert consumer.metrics["loaded_rows"] == 4
     assert consumer.metrics["missed_rows"] == 2
+
+
+@pytest.mark.asyncio
+async def test_gpu_history_survives_engine_reuse_and_obeys_replica_budget(monkeypatch):
+    from ....xavier.block_tracker import BlockTracker
+
+    network = Network(monkeypatch)
+    tracker = BlockTracker()
+    peer_ref = module.xo.actor_ref
+
+    async def actor_ref(address, uid):
+        if address == "tracker":
+            return SimpleNamespace(
+                publish_live_shard_rows=AsyncMock(
+                    side_effect=tracker.publish_live_shard_rows
+                ),
+                revoke_live_shard_offers=AsyncMock(
+                    side_effect=tracker.revoke_live_shard_offers
+                ),
+                replace_retained_shard_rows=AsyncMock(
+                    side_effect=tracker.replace_retained_shard_rows
+                ),
+            )
+        return await peer_ref(address, uid)
+
+    monkeypatch.setattr(module.xo, "actor_ref", actor_ref)
+    source = network.replica(1, num_shards=4, register=False)
+    source.tracker_address = ("tracker", "tracker")
+    budget = 4 * 2 * ROW_BYTES
+    for shard in range(4):
+        source.register(
+            shard, _caches(), LAYOUT, ROW_BYTES, {"a": 0, "b": 1}, budget=budget
+        )
+    consumer = network.replica(2, num_shards=4)
+    try:
+        await _publish(source, [11, 22, 33])
+        await source.revoke(["offer"])
+        await source.update_directory(["offer"])
+        for entry in source.shards.values():
+            for cache in entry.caches.values():
+                cache.fill_(999)
+        locations, _ = tracker.query_live_shard_blocks(2, [(11, 0), (22, 1), (33, 2)])
+        keys = sorted(key for key, _, _ in locations[1])
+        assert keys == [11, 22]
+        loaded = await asyncio.gather(
+            *(
+                consumer.load(
+                    shard, "retained", 1, keys, _mapping({11: 0, 22: 1, 33: 2})
+                )
+                for shard in range(4)
+            )
+        )
+        assert loaded == [[11, 22]] * 4
+        for shard in range(4):
+            _assert_rows(consumer, shard, {11: 0, 22: 1})
+        assert source.stats()["history_bytes"] == budget
+        assert not source.live_rows
+        await _publish(source, [44, 55])
+        locations, _ = tracker.query_live_shard_blocks(2, [(11, 0), (44, 1), (55, 2)])
+        assert {key for key, _, _ in locations[1]} == {44, 55}
+        assert source.stats()["history_bytes"] == budget
+        assert all(list(entry.history) == [44, 55] for entry in source.shards.values())
+    finally:
+        await source.close()
+        await consumer.close()
+    assert source.stats()["history_bytes"] == 0
+
+
+@pytest.mark.asyncio
+async def test_live_directory_updates_only_the_changed_ticket(monkeypatch):
+    from ....xavier.block_tracker import BlockTracker
+
+    source = Network(monkeypatch).replica(1)
+    tracker = BlockTracker()
+    rpc = SimpleNamespace(
+        publish_live_shard_rows=AsyncMock(side_effect=tracker.publish_live_shard_rows),
+        revoke_live_shard_offers=AsyncMock(
+            side_effect=tracker.revoke_live_shard_offers
+        ),
+        replace_retained_shard_rows=AsyncMock(),
+    )
+    monkeypatch.setattr(module.xo, "actor_ref", AsyncMock(return_value=rpc))
+    source.tracker_address = ("tracker", "tracker")
+    try:
+        for ticket, keys in (("first", [11, 22]), ("second", [33])):
+            assert await source.publish(
+                ticket, keys, {0: [0] * len(keys), 1: [0] * len(keys)}
+            )
+            await source.update_directory([ticket], keys)
+        await source.revoke(["second"])
+        await source.update_directory(["second"])
+        assert rpc.publish_live_shard_rows.await_count == 2
+        rpc.publish_live_shard_rows.assert_awaited_with(1, "second", [33])
+        rpc.revoke_live_shard_offers.assert_awaited_once_with(1, ["second"])
+        rpc.replace_retained_shard_rows.assert_not_awaited()
+        found, _ = tracker.query_live_shard_blocks(2, [(11, 0), (22, 1), (33, 2)])
+        assert {key for key, _, _ in found[1]} == {11, 22}
+    finally:
+        await source.close()
+
+
+def test_live_and_retained_offers_are_removed_independently():
+    from ....xavier.block_tracker import BlockTracker
+
+    tracker = BlockTracker()
+    tracker.publish_live_shard_rows(1, "live", [11, 22])
+    tracker.replace_retained_shard_rows(1, [11, 22, 33])
+    tracker.replace_retained_shard_rows(1, [22])
+    keys = [(11, 0), (22, 1), (33, 2)]
+    assert tracker.query_live_shard_blocks(2, keys)[0][1] == {(11, 11, 0), (22, 22, 1)}
+    tracker.revoke_live_shard_offers(1, ["live"])
+    assert tracker.query_live_shard_blocks(2, keys)[0][1] == {(22, 22, 1)}
+    tracker.unregister_rank(1)
+    assert not tracker.query_live_shard_blocks(2, keys)[0]
 
 
 @pytest.mark.asyncio
@@ -527,3 +644,40 @@ async def test_shutdown_keeps_engine_mappings_until_active_send_finishes(monkeyp
     assert await send == [[1], [1]]
     await close
     assert not source.shards[0].caches
+
+
+@pytest.mark.asyncio
+async def test_history_publication_is_async_but_slot_reuse_still_drains(monkeypatch):
+    monkeypatch.setattr(module, "SMALL_SLAB_BYTES", ROW_BYTES)
+    source = Network(monkeypatch).replica(1, register=False)
+    for shard in range(2):
+        source.register(
+            shard, _caches(), LAYOUT, ROW_BYTES, {"a": 0, "b": 1}, budget=32
+        )
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    retained = []
+
+    async def retain(shard, rows):
+        retained.extend(rows)
+        if 11 in rows:
+            entered.set()
+            await release.wait()
+
+    monkeypatch.setattr(source, "_retain", retain)
+    try:
+        assert await source.publish("offer", [11, 22], {0: [0, 1], 1: [0, 1]})
+        await entered.wait()
+        revoke = asyncio.create_task(source.revoke(["offer"]))
+        later = asyncio.create_task(source.publish("queued", [33], {0: [2], 1: [2]}))
+        await asyncio.sleep(0)
+        assert not revoke.done()
+        release.set()
+        await source.history_task
+        await revoke
+        assert await later
+        assert set(source.live_rows) == {33}
+        assert retained == [11, 11, 33, 33]
+    finally:
+        release.set()
+        await source.close()

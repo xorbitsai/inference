@@ -16,19 +16,25 @@ from typing import Callable, Tuple, Type
 
 from ...core import EmbeddingSpecV1
 from ...embeddinggemma2 import MODEL_NAME as EMBEDDING_GEMMA2_NAME
+from ...mistral import MODEL_NAME as MISTRAL_EMBED_NAME
+from ...omnievie import MODEL_NAME as OMNIEVIE_NAME
 from ...openembed import is_openembed_model
 from ...ovis_vl import is_ovis_vl_model
 from ...wemm import is_wemm_model
+from ...wemm_omni import is_wemm_omni_model
 from .base import EngineMatch, SentenceTransformerAdapter
 from .clip import ClipAdapter, JinaClipAdapter
 from .gemma import EmbeddingGemma2Adapter
 from .jina import JinaOmniAdapter, JinaTaskAdapter, JinaV4Adapter
+from .mistral import MistralAdapter
 from .nemotron import NemotronAdapter
+from .omnievie import OmniEVIEAdapter
 from .openembed import OpenEmbedAdapter
 from .ovis import OvisVLAdapter
 from .qwen import GTEQwen2Adapter, Qwen3Adapter
 from .qwen3_vl import Qwen3VLAdapter
 from .wemm import WeMMAdapter
+from .wemm_omni import WeMMOmniAdapter
 
 # Keep model selection here so discovery and the loaded engine use the same adapter.
 _ADAPTERS: Tuple[
@@ -40,9 +46,12 @@ _ADAPTERS: Tuple[
     (lambda name: name == "jina-clip-v2", JinaClipAdapter),
     (lambda name: "jina-embeddings-v4" in name.lower(), JinaV4Adapter),
     (lambda name: "clip" in name.lower(), ClipAdapter),
+    (lambda name: name == MISTRAL_EMBED_NAME, MistralAdapter),
+    (lambda name: name == OMNIEVIE_NAME, OmniEVIEAdapter),
     (is_openembed_model, OpenEmbedAdapter),
     (lambda name: name.startswith("Qwen3-VL-Embedding"), Qwen3VLAdapter),
     (is_ovis_vl_model, OvisVLAdapter),
+    (is_wemm_omni_model, WeMMOmniAdapter),
     (is_wemm_model, WeMMAdapter),
     (lambda name: "jina-embeddings-v5-omni" in name.lower(), JinaOmniAdapter),
     (

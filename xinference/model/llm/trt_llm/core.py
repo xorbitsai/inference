@@ -13,6 +13,7 @@ import uuid
 from copy import deepcopy
 from typing import Any, AsyncGenerator, Dict, Optional, Union, cast
 
+from .... import inference_diagnostics
 from ....constants import XINFERENCE_MAX_TOKENS
 from ....core.replica_load import EngineLoad
 from ....request_priority import (
@@ -170,7 +171,12 @@ class TRTLLMModel(LLM, ChatModelMixin):
 
             # Like vLLM, shard over every GPU allocated to this replica.
             if (devices := cuda_count()) > 1:
-                config["tensor_parallel_size"] = devices
+                pipeline = config.get("pipeline_parallel_size", 1)
+                if type(pipeline) is not int or pipeline < 1 or devices % pipeline:
+                    raise ValueError(
+                        "TRT-LLM pipeline stages must divide the allocated GPU count"
+                    )
+                config["tensor_parallel_size"] = devices // pipeline
         cache_config = config.pop("_xavier_cache_config", None)
         native_pd = config.pop("_nixl_config", None)
         if cache_config is not None and native_pd is not None:
@@ -527,6 +533,8 @@ class TRTLLMModel(LLM, ChatModelMixin):
             and self._pd.backend == "xavier"
         )
 
+        diagnostics = inference_diagnostics.current_chat.get()
+
         async def stream():
             request = None
             try:
@@ -574,6 +582,11 @@ class TRTLLMModel(LLM, ChatModelMixin):
                         choices=[],
                         usage=self._usage(request),
                     )
+                elif diagnostics is not None:
+                    try:
+                        diagnostics.usage(self._usage(request))
+                    except Exception:
+                        logger.debug("Skipped TRT-LLM usage diagnostics")
             finally:
                 if request is not None:
                     finish(request)

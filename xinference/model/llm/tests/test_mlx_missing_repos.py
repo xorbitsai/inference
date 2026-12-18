@@ -37,6 +37,8 @@ def _repos():
             for family in json.load(f):
                 for spec in family["model_specs"]:
                     for hub, src in spec["model_src"].items():
+                        if hub == "local":
+                            continue
                         for q in src["quantizations"]:
                             yield family["model_name"], spec, hub, src[
                                 "model_id"

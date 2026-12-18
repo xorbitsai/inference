@@ -398,9 +398,16 @@ export default function LaunchDialog({
     [cacheIndex.sizes, modelFormatValue, selectedFormatIndex, t]
   );
 
+  // An omitted engine launches ACE-Music with PyTorch. Keep vLLM-only weights
+  // out of the selector while engine discovery runs or the selection is cleared.
+  const defaultAudioEngine =
+    modelType === ModelType.Audio && model?.model_name === 'ACE-Music-V1-Flash' ? 'PyTorch' : '';
   const quantizationOptions = useMemo(() => {
     if (modelType === ModelType.Audio) {
-      const audioSpecs = audioSpecsForEngine(model?.modelSpecs || [], modelEngineValue);
+      const audioSpecs = audioSpecsForEngine(
+        model?.modelSpecs || [],
+        modelEngineValue || defaultAudioEngine
+      );
       const quantizations = Array.from(
         new Set(audioSpecs.map((spec) => toOptionValue(spec.quantization)).filter(Boolean))
       );
@@ -439,6 +446,7 @@ export default function LaunchDialog({
     }));
   }, [
     cacheIndex.quantizations,
+    defaultAudioEngine,
     model?.modelSpecs,
     modelEngineValue,
     modelFormatValue,
@@ -447,6 +455,31 @@ export default function LaunchDialog({
     selectedFormatIndex,
     t,
   ]);
+
+  const imageQuantizationOptions = useMemo(() => {
+    const engineItems = modelEngineMap[modelEngineValue];
+    if (modelType !== ModelType.Image || !Array.isArray(engineItems)) {
+      return quantizationOptions;
+    }
+
+    const available = new Set(quantizationOptions.map(({ value }) => value));
+    const unavailable = new Map<string, string>();
+    for (const item of engineItems) {
+      if (item.model_format !== modelFormatValue) continue;
+      for (const [value, reason] of Object.entries(item.unavailable_quantizations || {})) {
+        if (!available.has(value)) unavailable.set(value, reason);
+      }
+    }
+    return [
+      ...quantizationOptions,
+      ...Array.from(unavailable, ([value, description]) => ({
+        label: value,
+        value,
+        disabled: true,
+        description,
+      })),
+    ];
+  }, [modelEngineMap, modelEngineValue, modelFormatValue, modelType, quantizationOptions]);
 
   // The spec currently selected in the form, used to tell whether this
   // format/size/quantization ships a drafter for speculative decoding.
@@ -648,13 +681,19 @@ export default function LaunchDialog({
     const selectableOptions = modelEngineOptions.filter((option) => !option.disabled);
 
     if (
+      !modelEngineValue &&
+      defaultAudioEngine &&
+      selectableOptions.some((option) => option.value === defaultAudioEngine)
+    ) {
+      form.setFieldValue('model_engine', defaultAudioEngine);
+    } else if (
       modelEngineValue &&
       selectableOptions.length > 0 &&
       !selectableOptions.some((option) => option.value === modelEngineValue)
     ) {
       form.setFieldValue('model_engine', '');
     }
-  }, [form, modelEngineOptions, modelEngineValue]);
+  }, [form, modelEngineOptions, modelEngineValue, defaultAudioEngine]);
 
   useEffect(() => {
     if (modelEngineValue && modelFormatOptions.length === 0) return;
@@ -1309,8 +1348,12 @@ export default function LaunchDialog({
         type: 'select',
         label: t('launchModel.quantization'),
         disabled: !modelFormatValue,
-        fieldProps: { options: quantizationOptions },
-        show: !!quantizationOptions.length,
+        fieldProps: { options: imageQuantizationOptions },
+        rules:
+          imageQuantizationOptions.length > quantizationOptions.length
+            ? [{ required: true }]
+            : undefined,
+        show: !!imageQuantizationOptions.length,
       },
       {
         name: 'replica',

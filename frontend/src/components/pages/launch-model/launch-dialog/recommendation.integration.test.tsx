@@ -216,18 +216,19 @@ it('hides Cloud API for unsupported models and custom launches', async () => {
   assert.equal(document.querySelector('a[href*="hosted-models?"]'), null);
 });
 
-for (const [type, name, id] of [
+for (const [type, name, id, label = name] of [
   [ModelType.Embedding, 'Qwen3-Embedding-0.6B', 'qwen3-embedding-0.6b'],
   [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
   [ModelType.Image, 'DeepDoc', 'deepdoc'],
   [ModelType.Video, 'MiniMax-H3', 'minimax-h3'],
+  [ModelType.Decision, 'd3-flash', 'd3-flash', 'D3 Flash'],
 ]) {
   it(`offers the correct Cloud API in the ${name} dialog`, async () => {
     await render({ ...model, model_name: name }, type);
     const cloud = document.querySelector<HTMLAnchorElement>('a[href*="hosted-models?"]')!;
     assert.ok(cloud);
     assert.equal(new URL(cloud.href).searchParams.get('model'), id);
-    assert.match(cloud.getAttribute('aria-label')!, new RegExp(name));
+    assert.match(cloud.getAttribute('aria-label')!, new RegExp(label));
     assert.equal(cloud.target, '_blank');
     assert.equal(posts.length, 0);
     await render({ ...model, model_name: name }, type, 4, false);
@@ -333,6 +334,27 @@ it('uses the effective environment when unset and renders only localized concise
   assert.doesNotMatch(document.body.textContent!, /English policy|Raw setup|Raw memory/);
 });
 
+it('lets users open worker options and remove a recommended worker independently', async () => {
+  await start();
+  await finish();
+  assert.deepEqual(form.getFieldValue('worker_ip'), ['pinned:9999']);
+  assert.equal(document.querySelectorAll('button button').length, 0);
+
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="pinned:9999"]')!;
+  const remove = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Remove pinned:9999"]'
+  )!;
+  assert.ok(trigger);
+  assert.ok(remove);
+
+  await act(async () => trigger.click());
+  assert.ok(document.querySelector('[data-slot="select-dropdown"]'));
+  await act(async () => trigger.click());
+  await act(async () => remove.click());
+  assert.deepEqual(form.getFieldValue('worker_ip'), []);
+  assert.equal(document.querySelector('[data-slot="select-dropdown"]'), null);
+});
+
 it('marks recommendation as user edited so delayed history cannot overwrite it', async () => {
   let resolveHistory!: (value: Awaited<ReturnType<typeof refreshHistory>>) => void;
   refreshHistory = () =>
@@ -411,6 +433,46 @@ it('shows no recommendation and reasons without changing the form', async () => 
   assert.equal(form.getFieldValue('model_engine'), 'Transformers');
   assert.match(document.body.textContent!, /No suitable configuration/);
   assert.doesNotMatch(document.body.textContent!, /Not enough memory/);
+});
+
+it('applies the Strata launch config on the first recommendation before setup', async () => {
+  const strata = { model_format: 'strata', model_size_in_billions: 35, quantizations: ['Compact'] };
+  const available = {
+    Transformers: [{ ...engines.Transformers[0], model_size_in_billions: 35 }],
+    Strata: [strata],
+  };
+  request.get = (async (url: string) =>
+    url.startsWith('/v1/engines/') ? available : []) as typeof request.get;
+  await render({ ...model, model_name: 'qwen4-35b-a3b' });
+  await act(async () => {
+    form.setFieldsValue({ model_engine: 'Transformers', model_size_in_billions: 35 });
+  });
+  const config = {
+    ...recommended.config!,
+    model_engine: 'Strata',
+    model_format: 'strata',
+    model_size_in_billions: 35,
+    quantization: 'Compact',
+  };
+  await start();
+  await finish({
+    ...recommended,
+    config,
+    reasons: [{ code: 'strata_memory_fit', message: 'Raw Strata estimate' }],
+    warnings: [
+      { code: 'memory_not_verified', message: 'Estimate only' },
+      { code: 'strata_prepare_on_launch', message: 'Raw Strata setup detail' },
+    ],
+  });
+  assert.equal(posts.filter(({ url }) => url === '/v1/models/recommend').length, 1);
+  const payload = transformFormToFetch(form.getFieldsValue());
+  for (const [key, value] of Object.entries(config)) assert.equal(payload[key], value, key);
+  assert.match(document.body.textContent!, /Strata will prepare the model at launch/);
+  assert.match(document.body.textContent!, /Strata can keep some experts in system RAM/);
+  assert.doesNotMatch(
+    document.body.textContent!,
+    /Raw Strata|Available memory has not been verified/
+  );
 });
 
 it('rejects results absent from refreshed engine options or violating selected size', async () => {

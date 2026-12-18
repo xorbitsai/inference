@@ -183,7 +183,8 @@ async def test_chat_template_kwargs_rejection_is_tagged(monkeypatch, caplog):
     assert len(records) == 1
     fields = _fields(records[0])
     assert fields["reason"] == "chat_template_kwargs"
-    assert fields["cause"] == "TokenizationError"
+    assert fields["cause"] == "JSONDecodeError"
+    api._get_supervisor_ref.assert_not_awaited()
     assert SENTINEL not in caplog.text
 
 
@@ -297,6 +298,40 @@ async def test_flexible_infer_rejects_invalid_body_before_lookup(
     [record] = _rejections(caplog)
     assert _fields(record)["reason"] == reason
     assert SENTINEL not in record.getMessage()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", ["omitted", None])
+async def test_flexible_infer_accepts_keyword_only_body(args):
+    def echo(*args, **kwargs):
+        return {"args": list(args), "options": kwargs}
+
+    model_uid = "flexible-kwargs-test"
+    backend = SimpleNamespace(
+        model_uid=model_uid,
+        model_family=SimpleNamespace(to_description=lambda: {"model_type": "flexible"}),
+        infer=Mock(side_effect=echo),
+    )
+    actor = ModelActor("test:123", "test:456", backend, f"{model_uid}-0")  # type: ignore[arg-type]
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    model = SimpleNamespace(uid=b"flexible-kwargs-test-0", infer=actor.infer)
+    supervisor = SimpleNamespace(get_model=AsyncMock(return_value=model))
+    api = _new_api()
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._auth_service = api._advanced_auth_service = None
+    api._router = APIRouter(route_class=model_request_logging.ModelRequestLoggingRoute)
+    llm.register_routes(api)
+    app = FastAPI()
+    app.include_router(api._router)
+
+    body = {"model": model_uid, "source": "image-data"}
+    if args != "omitted":
+        body["args"] = args
+    response = await _post(app, "/v1/flexible/infers", body)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"args": [], "options": {"source": "image-data"}}
 
 
 @pytest.mark.asyncio

@@ -560,8 +560,30 @@ def test_host_bytes_fill_a_destination_back_to_back():
         write_host_bytes(out.data_ptr(), 4, [torch.zeros(3, dtype=torch.uint8)])
 
 
-@pytest.mark.asyncio
-async def test_storage_adapter_releases_every_successful_read_lock():
+@pytest.mark.parametrize(
+    "field,l2,capacity,expected",
+    [
+        ("page", "filesystem", 17, 16384),
+        ("page", "filesystem", 4, 8192),
+        ("K", "filesystem", 17, 0),
+        ("page", "mooncake", 17, 0),
+    ],
+)
+def test_read_headroom_uses_one_aligned_disk_batch(
+    monkeypatch, field, l2, capacity, expected
+):
+    backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=32 << 20)
+    config = dict(backend["config"], storage_bytes=32 << 20, l2_backend=l2)
+    module.LMCacheSnapshotBackend(
+        capacity, config, "headroom", {field: ((4097,), torch.uint8)}
+    )
+    assert getattr(storages[0], "read_headroom_bytes", 0) == expected
+
+
+@pytest.mark.parametrize(
+    "case", ["pressure", "space", "l1", "disabled", "usage_error", "release_error"]
+)
+def test_storage_adapter_releases_every_successful_read_lock(case):
     storage = module._LMCacheStorage.__new__(module._LMCacheStorage)
     storage._closed = threading.Event()
     storage._remote_keys = None
@@ -572,26 +594,47 @@ async def test_storage_adapter_releases_every_successful_read_lock():
     storage._copy_executor = None
     storage._group_type = lambda *args: args
     storage._spec_type = lambda *args, **kwargs: args
-    released = []
-    bitmap = SimpleNamespace(get_indices_list=lambda: [0])
+    storage.read_headroom_bytes = 0 if case == "disabled" else 4096
+    both = SimpleNamespace(get_indices_list=lambda: [0, 1])
+    disk = SimpleNamespace(get_indices_list=lambda: [1])
     result = SimpleNamespace(
-        hit_cells=[bitmap], found_cells=[bitmap], l1_hit_count=0, l2_hit_count=1
+        hit_cells=[both],
+        found_cells=[both],
+        l2_hit_cells=[disk],
+        l1_hit_count=2 if case == "l1" else 1,
+        l2_hit_count=0 if case == "l1" else 1,
     )
+    events = []
 
     @contextmanager
     def read(keys):
-        yield [SimpleNamespace(tensor=torch.ones(16, dtype=torch.uint8))]
+        yield [SimpleNamespace(tensor=torch.ones(16, dtype=torch.uint8)) for _ in keys]
 
+    def release(keys):
+        events.append(("release", keys))
+        if case == "release_error":
+            raise RuntimeError("release failed")
+
+    usage = Mock(
+        return_value=(4096 if case == "space" else 8192, 8192),
+        side_effect=RuntimeError("usage failed") if case == "usage_error" else None,
+    )
     storage.manager = SimpleNamespace(
         submit_prefetch_task=lambda spec: "task",
         wait_prefetch_status=lambda *args: True,
         query_prefetch_status=lambda task: result,
         read_prefetched_results=read,
-        finish_read_prefetched=lambda keys: released.extend(keys),
+        finish_read_prefetched=lambda keys: events.append(("unlock", keys)),
+        get_l1_usage=usage,
+        delete_l1_keys=release,
     )
-    pages, absent, _, _ = storage.load([1, 2])
-    assert set(pages) == {1} and absent == {2}
-    assert released == [1]
+    pages, absent, _, _ = storage.load([1, 2, 3])
+    assert set(pages) == {1, 2} and absent == {3}
+    assert usage.called == (case not in ("l1", "disabled"))
+    expected = [("unlock", [1, 2])]
+    if case in ("pressure", "release_error"):
+        expected.append(("release", [2]))
+    assert events == expected
 
 
 def test_storage_adapter_copies_pages_out_in_chunks(monkeypatch):
@@ -888,6 +931,90 @@ def test_write_reads_gathers_blocks_in_read_order():
     out = torch.empty(read.nbytes, dtype=torch.uint8)
     write_reads([strided], [read], out)
     assert torch.equal(out.view(torch.int16), torch.cat(strided))
+
+
+def test_write_reads_copies_slab_row_views_in_few_copies(monkeypatch):
+    from ..backends.torch import request_transfer
+
+    # Restored layers are row views of a packed slab: contiguous rows of one
+    # layer a slab row apart, as contiguous_layer_rows borrows them.
+    slab = np.arange(4 * 20, dtype=np.uint8).reshape(4, 20)
+    first = slab[1:3, 4:10]
+    second = slab[0:4, 12:14]
+    assert not first.flags.c_contiguous
+    reads = [
+        LayerRead("a", [1, 2], [0, 1], (6,), torch.uint8),
+        LayerRead("b", [3, 4, 5, 6], [0, 1, 2, 3], (2,), torch.uint8),
+    ]
+    copies = []
+    real_memmove = request_transfer._MEMMOVE
+    real_gather = request_transfer.gather_host_rows
+
+    def memmove(target, source, size):
+        copies.append(("memmove", size))
+        return real_memmove(target, source, size)
+
+    def gather(addresses, nbytes, out):
+        copies.append(("gather", len(addresses), nbytes))
+        return real_gather(addresses, nbytes, out)
+
+    monkeypatch.setattr(request_transfer, "_MEMMOVE", memmove)
+    monkeypatch.setattr(request_transfer, "gather_host_rows", gather)
+    backing = torch.full(
+        (sum(read.nbytes for read in reads) + 4,), 255, dtype=torch.uint8
+    )
+    out = backing[2:-2]
+    request_transfer.write_reads([first, second], reads, out)
+    expected = np.concatenate([first.reshape(-1), second.reshape(-1)])
+    assert out.numpy().tolist() == expected.tolist()
+    assert backing[:2].tolist() == backing[-2:].tolist() == [255, 255]
+    # One copy per run of equal rows, not one per row or per layer.
+    assert copies == [("gather", 2, 6), ("gather", 4, 2)]
+
+    # Contiguous arrays are one run; a mismatched total is rejected.
+    out = torch.empty(12, dtype=torch.uint8)
+    copies.clear()
+    request_transfer.write_reads(
+        [np.ascontiguousarray(first)],
+        [LayerRead("a", [1, 2], [0, 1], (6,), torch.uint8)],
+        out,
+    )
+    assert copies == [("memmove", 12)]
+    with pytest.raises(ValueError):
+        request_transfer.write_reads(
+            [first],
+            [LayerRead("a", [1, 2, 3], [0, 1, 2], (6,), torch.uint8)],
+            torch.empty(18, dtype=torch.uint8),
+        )
+
+
+def test_gather_host_rows_bounds_strided_temporary(monkeypatch):
+    import tracemalloc
+
+    from ..backends.torch import request_transfer
+
+    monkeypatch.setattr(request_transfer, "_GATHER_CHUNK_BYTES", 1 << 20)
+    # Rows of padded slab columns: the gather stride differs from the row size,
+    # so the rows go through an indexed temporary.
+    slab = np.random.default_rng(0).integers(
+        0, 256, size=(64, (1 << 16) + 512), dtype=np.uint8
+    )
+    parts = np.hsplit(slab[:, : 1 << 16], 16)
+    addresses = [
+        part.ctypes.data + row * slab.strides[0] for part in parts for row in range(64)
+    ]
+    nbytes = parts[0].shape[1]
+    out = torch.empty(len(addresses) * nbytes, dtype=torch.uint8)
+    tracemalloc.start()
+    try:
+        request_transfer.gather_host_rows(addresses, nbytes, out)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    expected = np.concatenate([part.reshape(-1) for part in parts])
+    assert np.array_equal(out.numpy(), expected)
+    assert out.numel() == 4 << 20
+    assert peak < (1 << 20) + (256 << 10)
 
 
 def _require_real_lmcache():

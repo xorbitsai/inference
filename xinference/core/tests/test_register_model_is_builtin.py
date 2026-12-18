@@ -469,6 +469,37 @@ async def test_decision_registration_filter(monkeypatch, detailed, is_builtin):
             family.registration.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detailed", [False, True])
+async def test_refreshed_decision_stays_in_builtin_catalog(monkeypatch, detailed):
+    from ...model.decision import core, custom
+    from ...model.utils import apply_github_catalog
+
+    name = "d3-flash"
+    bundled = {name: core.BUILTIN_DECISION_MODELS[name]}
+    refreshed = bundled[name][0].copy(update={"model_description": "Updated"})
+    catalog = apply_github_catalog(
+        bundled, {name: [refreshed]}, bundled, complete=False
+    )
+    monkeypatch.setattr(core, "BUILTIN_DECISION_MODELS", catalog)
+    monkeypatch.setattr(custom.registry, "get_custom_models", list)
+
+    worker = WorkerActor.__new__(WorkerActor)
+    rows = await worker.list_model_registrations("decision", detailed=detailed)
+    assert [(row["model_name"], row["is_builtin"]) for row in rows] == [(name, True)]
+    if detailed:
+        assert rows[0]["model_description"] == "Updated"
+    builtin_rows = await worker.list_model_registrations(
+        "decision", detailed=detailed, is_builtin=True
+    )
+    custom_rows = await worker.list_model_registrations(
+        "decision", detailed=detailed, is_builtin=False
+    )
+    assert builtin_rows == rows
+    assert custom_rows == []
+    assert refreshed.is_builtin is False
+
+
 @pytest.mark.parametrize("selector", [None, "true", "false", "invalid"])
 def test_registration_filter_query_parameter(selector):
     from fastapi import FastAPI

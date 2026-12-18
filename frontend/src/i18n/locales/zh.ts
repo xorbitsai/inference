@@ -583,6 +583,9 @@ const zh = {
     enableWeightCacheTip:
       '默认自动：模型环境和配置支持时保留 GPU 权重，否则正常启动。需要 vLLM 0.31.0+ 或 SGLang 0.5.21+、Linux GPU，每个副本位于一个 Worker。选择开启会强制检查条件，选择关闭则不启用。',
     recommendSetup: '可能需要准备运行环境。',
+    recommendStrataMemory:
+      '显存不足时，Strata 可将部分专家权重放在主存中。推荐依据当前可用显存和主存估算，启动时可能有变化。',
+    recommendStrataSetup: '启动时，Strata 会在所选 Worker 上准备模型并下载缺失的文件。',
     recommendMemory: '尚未验证可用内存。',
     recommendConfiguration: '推荐配置',
     recommendUnavailable: '自定义引擎参数、自定义模型路径、多 Worker 或副本部署配置暂不支持推荐。',
@@ -615,6 +618,7 @@ const zh = {
     docanalyze: '文档解析',
     docanalyzeDescription: '解析 PDF 或图片，提取文本、表格、公式及文档结构，返回结构化 JSON。',
     audio2text: '语音转文本',
+    audio2text_streaming_only: '仅支持流式转写',
     speaker_embedding: '说话人向量',
     text2audio: '文本转语音',
     text2music: '音乐生成',
@@ -1016,6 +1020,11 @@ const zh = {
       save: '保存',
       apiExamplesDescription: '所选模型能力的 API 请求示例。',
       getApiKey: '获取 API 密钥',
+      realtimeConnect:
+        '通过 WebSocket 连接后发送以下 JSON 消息。若已启用鉴权，连接时请在 Authorization 请求头中携带 Bearer 令牌。',
+      realtimeAudio:
+        '收到 session.started 后，分块发送 16 kHz 单声道 PCM16 小端二进制音频，不带 WAV 文件头。发送 {"event":"input.end"} 获取最终转写。',
+      copyWebSocketUrl: '复制 WebSocket 地址',
       noApiExample: '该模型能力暂无可用的 API 示例。',
       decision: {
         stateFormat: '输入格式',
@@ -2126,6 +2135,7 @@ const zh = {
     goBack: '返回',
     add: '添加',
     delete: '删除',
+    removeSelection: '移除 {{label}}',
     edit: '编辑',
     modify: '修改',
     actions: '操作',

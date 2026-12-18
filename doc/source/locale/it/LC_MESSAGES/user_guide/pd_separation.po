@@ -19,6 +19,26 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.17.0\n"
 
+
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "
+"support TP>1 and PP>1. Each rank handles its local KV heads and layers; "
+"publication and completion require every rank. KV heads and TP must divide "
+"one another. Set ``n_gpu`` to TP times PP. Prompts must fit in "
+"``max_num_tokens`` because chunked prefill is disabled."
+msgstr ""
+"Con ``tensorrt-llm>=1.4.0rc3,<1.5``, condivisione ordinaria e Xavier P/D "
+"supportano TP>1 e PP>1. Ogni rango gestisce le proprie teste KV e livelli; "
+"pubblicazione e completamento richiedono tutti i ranghi. Il numero di teste "
+"KV e TP devono dividersi reciprocamente. Impostare ``n_gpu`` a TP per PP. "
+"Senza prefill suddiviso, i prompt devono rientrare in ``max_num_tokens``."
+
+#: ../../source/user_guide/pd_separation.rst
+msgid "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+msgstr "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+
+
 #: source/user_guide/pd_separation.rst:231
 msgid "The 1.3 P/D adapters are experimental and have not been GPU-validated. Native NIXL requires the same TensorRT-LLM runtime version on both roles. Versions exposing native request priority pass it to both prefill and decode; 1.2.1 rejects an explicitly supplied ``priority``, including ``0``. See :doc:`client_api` for the priority scale and errors."
 msgstr "Gli adattatori P/D 1.3 sono sperimentali e non validati su GPU. NIXL nativo richiede la stessa versione del runtime TensorRT-LLM nei due ruoli. Le versioni con priorità nativa la trasmettono a prefill e decode; 1.2.1 rifiuta ``priority`` esplicito, incluso ``0``. Vedere :doc:`client_api` per scala ed errori."
@@ -158,9 +178,25 @@ msgstr ""
 msgid "Hybrid/recurrent attention limitation"
 msgstr ""
 
-#: source/user_guide/pd_separation.rst:136
-msgid "Qwen3.5 text requests are supported with Xavier and native NIXL. Set ``language_model_only=True``, ``enable_prefix_caching=False``, ``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` and ``async_scheduling=False`` on both replicas. Use TP=1 and PP=1. Xavier history caching is not available for these hybrid/recurrent attention models; their configured history budget is not allocated. Image/video inputs and speculative decoding are not supported in this configuration. Native NIXL requires vLLM >= 0.22.0 for this mode."
-msgstr "Xavier e NIXL nativo supportano le richieste di testo Qwen3.5. Imposta ``language_model_only=True``, ``enable_prefix_caching=False``, ``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` e ``async_scheduling=False`` su entrambe le repliche. Usa TP=1 e PP=1. La cache storica Xavier non è disponibile per questi modelli con attenzione ibrida/ricorrente; il budget configurato non viene allocato. Questa configurazione non supporta immagini, video o decodifica speculativa. In questa modalità NIXL nativo richiede vLLM >= 0.22.0."
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"Qwen3.5 text requests are supported with Xavier and native NIXL. Set "
+"``language_model_only=True``, ``enable_prefix_caching=False``, "
+"``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` and"
+" ``async_scheduling=False`` on both replicas. Xavier history caching is not "
+"available for these hybrid/recurrent attention models; their configured "
+"history budget is not allocated. Image/video inputs and speculative decoding"
+" are not supported in this configuration. Native NIXL requires vLLM >= "
+"0.22.0 for this mode."
+msgstr ""
+"Xavier e NIXL nativo supportano le richieste di testo Qwen3.5. Imposta "
+"``language_model_only=True``, ``enable_prefix_caching=False``, "
+"``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` e "
+"``async_scheduling=False`` su entrambe le repliche. La cache storica Xavier "
+"non è disponibile per questi modelli con attenzione ibrida/ricorrente; il "
+"budget configurato non viene allocato. Questa configurazione non supporta "
+"immagini, video o decodifica speculativa. In questa modalità NIXL nativo "
+"richiede vLLM >= 0.22.0."
 
 #: source/user_guide/pd_separation.rst:143
 msgid "Xavier requirements and memory"
@@ -283,6 +319,10 @@ msgstr ""
 "Per dettagli di implementazione, profilazione e test per sviluppatori, "
 "consulta `Xavier developer README "
 "<https://github.com/xorbitsai/inference/blob/main/xinference/model/llm/vllm/xavier/README.md>`_."
+
+#: ../../source/user_guide/pd_separation.rst:180
+msgid "For direct Xavier handoff between vLLM replicas, launch fails if Xinference detects incompatible KV cache data types after the engines initialize. Xavier still checks the cache layout during transfer."
+msgstr "Per il trasferimento diretto tramite Xavier tra repliche vLLM, l’avvio non riesce se Xinference rileva tipi di dati incompatibili nella cache KV dopo l’inizializzazione dei motori. Xavier continua a verificare il layout della cache durante il trasferimento."
 
 #: ../../source/user_guide/pd_separation.rst:145
 msgid "Transfer failures and incompatible KV cache layouts raise errors instead of silently recomputing the request."
@@ -709,9 +749,27 @@ msgstr "P/D tra motori"
 msgid "TRT-LLM"
 msgstr "TRT-LLM"
 
-#: source/user_guide/pd_separation.rst:229
-msgid "Use the same ``replica_config`` with ``model_engine=\"TRT-LLM\"``, ``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, ``model_format=\"pytorch\"`` and ``quantization=\"none\"`` through the Python clients, REST API or CLI. Both roles require Linux/CUDA, TensorRT-LLM ``1.2.1`` or ``>=1.3.0rc24,<1.4``, BF16 dense Qwen3 weights and KV, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and overlap scheduling must remain disabled. Native NIXL with different engines, quantization, multimodal input, LoRA, speculative decoding and ``cache_salt`` are unsupported."
-msgstr "Usare lo stesso ``replica_config`` con ``model_engine=\"TRT-LLM\"``, ``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, ``model_format=\"pytorch\"`` e ``quantization=\"none\"`` tramite client Python, API REST o CLI. Entrambi i ruoli richiedono Linux/CUDA, TensorRT-LLM ``1.2.1`` o ``>=1.3.0rc24,<1.4``, pesi Qwen3 densi e KV BF16, un worker e una GPU per replica (TP=PP=CP=1). Prefill a blocchi e pianificazione sovrapposta devono restare disattivati. NIXL nativo con motori diversi, quantizzazione, input multimodali, LoRA, decodifica speculativa e ``cache_salt`` non sono supportati."
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"Use the same ``replica_config`` with ``model_engine=\"TRT-LLM\"``, "
+"``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, "
+"``model_format=\"pytorch\"`` and ``quantization=\"none\"`` through the "
+"Python clients, REST API or CLI. Native NIXL requires Linux/CUDA, TensorRT-"
+"LLM ``1.2.1`` or ``>=1.3.0rc24,<1.4``, BF16 dense Qwen3 weights and KV, one "
+"worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and overlap "
+"scheduling must remain disabled. Native NIXL with different engines, "
+"quantization, multimodal input, LoRA, speculative decoding and "
+"``cache_salt`` are unsupported."
+msgstr ""
+"Usare lo stesso ``replica_config`` con ``model_engine=\"TRT-LLM\"``, "
+"``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, "
+"``model_format=\"pytorch\"`` e ``quantization=\"none\"`` tramite client "
+"Python, API REST o CLI. Native NIXL: Entrambi i ruoli richiedono Linux/CUDA,"
+" TensorRT-LLM ``1.2.1`` o ``>=1.3.0rc24,<1.4``, pesi Qwen3 densi e KV BF16, "
+"un worker e una GPU per replica (TP=PP=CP=1). Prefill a blocchi e "
+"pianificazione sovrapposta devono restare disattivati. NIXL nativo con "
+"motori diversi, quantizzazione, input multimodali, LoRA, decodifica "
+"speculativa e ``cache_salt`` non sono supportati."
 
 #: ../../source/user_guide/pd_separation.rst:243
 msgid ""
@@ -890,19 +948,17 @@ msgstr ""
 "questo adattatore non consente di combinarla con P/D. Per le opzioni di "
 "avvio vedere :ref:`speculative_decoding`."
 
-#: ../../source/user_guide/pd_separation.rst:157
+#: ../../source/user_guide/pd_separation.rst
 msgid ""
-"Xavier P/D requires one GPU per replica (TP=1, PP=1) and text-only models "
-"without LoRA. Multimodal models and prompt embeddings are not supported. "
-"Ordinary replicas sharing CPU snapshots do support TP>1 and multimodal "
-"models; see :ref:`xavier-vllm`. See :ref:`xavier-cache-isolation` for "
-"request-scoped cache isolation."
+"LoRA, multimodal models and prompt embeddings are not supported. Ordinary "
+"replicas sharing CPU snapshots do support TP>1 and multimodal models; see "
+":ref:`xavier-vllm`. See :ref:`xavier-cache-isolation` for request-scoped "
+"cache isolation."
 msgstr ""
-"Xavier P/D richiede una GPU per replica (TP=1, PP=1) e modelli di solo "
-"testo senza LoRA. I modelli multimodali e i prompt embedding non sono "
-"supportati. Le repliche ordinarie che condividono snapshot su CPU "
-"supportano TP>1 e modelli multimodali; vedere :ref:`xavier-vllm`. Vedere "
-":ref:`xavier-cache-isolation` per l’isolamento della cache per richiesta."
+"LoRA, I modelli multimodali e i prompt embedding non sono supportati. Le "
+"repliche ordinarie che condividono snapshot su CPU supportano TP>1 e modelli"
+" multimodali; vedere :ref:`xavier-vllm`. Vedere :ref:`xavier-cache-"
+"isolation` per l’isolamento della cache per richiesta."
 
 #: ../../source/user_guide/pd_separation.rst:300
 msgid "Cross-engine vLLM/SGLang/TRT-LLM P/D"
@@ -956,3 +1012,18 @@ msgstr "vLLM/SGLang con MLX in entrambe le direzioni prefill/decode."
 #: ../../source/user_guide/pd_separation.rst:435
 msgid "TRT-LLM with MLX in either prefill/decode direction."
 msgstr "TRT-LLM con MLX in entrambe le direzioni prefill/decode."
+
+
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"vLLM >= ``0.34.0``: TP>1, PP>1. GPU P/D requires matching TP/PP and layer "
+"partitions; GPU resharding is unsupported. Canonical CPU prefix sharing can "
+"assemble different CUDA layouts. MLX remains one Metal worker; Metal-to-"
+"parallel-CUDA P/D is not implemented. Existing model and dtype restrictions "
+"still apply."
+msgstr ""
+"vLLM >= ``0.34.0``: TP>1, PP>1. Il P/D GPU richiede TP/PP e partizioni dei "
+"livelli identici; il resharding GPU non è supportato. I prefissi CPU "
+"canonici assemblano layout CUDA differenti. MLX mantiene un solo worker "
+"Metal; il P/D Metal verso CUDA parallelo non è implementato. Restano i "
+"vincoli di modello e tipo di dati."

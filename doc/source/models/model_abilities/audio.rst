@@ -87,6 +87,11 @@ recordings before upload.
 Both models are available on Hugging Face and ModelScope. To use ModelScope,
 set ``XINFERENCE_MODEL_SRC=modelscope`` when starting Xinference.
 
+For live speaker-attributed transcription, use
+:ref:`VibeVoice-ASR-Streaming-1.5B <models_builtin_vibevoice-asr-streaming-1.5b>`
+or :ref:`VibeVoice-ASR-Streaming-7B <models_builtin_vibevoice-asr-streaming-7b>`
+with the :ref:`realtime WebSocket API <realtime_sessions>`.
+
 Audio engines
 ~~~~~~~~~~~~~
 
@@ -151,6 +156,7 @@ Text to audio (TTS)
 Music generation
 ~~~~~~~~~~~~~~~~
 
+* :ref:`ACE-Music-V1-Flash <models_builtin_ace-music-v1-flash>` (Linux with NVIDIA CUDA)
 * :ref:`ACE-Step1.5 <models_builtin_ace-step1.5>`
 * :ref:`MiniMax-Music3 <models_builtin_minimax-music3>` (NVIDIA CUDA only)
 * :ref:`YuE2-3B <models_builtin_yue2-3b>` (NVIDIA CUDA with BF16 support only)
@@ -568,6 +574,93 @@ streaming runtime. CUDA Graph acceleration can be enabled at launch with
 ``fast_backbone_prefill``, ``fast_backbone_decode``, ``fast_depth_decoder``,
 and ``fast_codec`` model options. These modes increase startup work and GPU
 memory use.
+
+
+.. _ace_music_v1_flash_speech:
+
+ACE-Music-V1-Flash Usage
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Run ``ACE-Music-V1-Flash`` on Linux with Python 3.12 or later and an NVIDIA
+CUDA GPU. The PyTorch engine uses Transformers with BF16 weights for the
+language model. The vLLM engine runs the same Looped Transformer with
+optional DSpark speculative decoding. Both use PyTorch for the DiT and audio
+decoder. Choose one launch command.
+
+.. tabs::
+
+  .. code-tab:: bash PyTorch
+
+    xinference launch --model-name ACE-Music-V1-Flash --model-type audio \
+      --model-engine PyTorch --model-uid ace-music --enable-virtual-env \
+      --quantization bf16 --download_hub modelscope
+
+  .. code-tab:: bash vLLM
+
+    xinference launch --model-name ACE-Music-V1-Flash --model-type audio \
+      --model-engine vLLM --model-uid ace-music --enable-virtual-env \
+      --quantization bf16 --download_hub modelscope --use_drafter true
+
+The examples use `ModelScope <https://modelscope.cn/models/acemusic/ACE-Music-V1-Flash>`__
+at ``master``. Use ``--download_hub huggingface`` for
+`Hugging Face <https://huggingface.co/ACE-Music/ACE-Music-V1-Flash>`__ at ``main``.
+Xinference downloads the selected language model and shares the DiT and
+decoder across precisions. With vLLM, ``fp8``, ``int8``, ``int4`` and ``mxfp8``
+depend on GPU and kernel support. Omit ``--use_drafter true`` to skip DSpark.
+Use ``--low_vram true`` to reduce GPU memory use. With ``--staged true``, audio
+rendering waits for the language model to finish, delaying the first audio.
+
+Put lyrics in ``input`` and the required music description in ``instruct``.
+These map to ``lyrics`` and ``caption`` and can total up to 4096 characters.
+For an instrumental, send an empty string or ``[Instrumental]`` in ``input``.
+Omit ``duration`` to let the model choose the length. Use ``max_duration``
+to cap it in seconds, up to 600. REST requests encode model options as a
+JSON string in ``kwargs``. Both Python clients accept keyword arguments.
+
+.. tabs::
+
+  .. code-tab:: bash cURL
+
+    curl --fail-with-body http://127.0.0.1:9997/v1/audio/speech \
+      -H 'Content-Type: application/json' \
+      -d '{
+        "model": "ace-music",
+        "input": "[Verse]\nThe last train leaves at dawn\n[Chorus]\nWe sing the whole way home",
+        "response_format": "wav",
+        "kwargs": "{\"instruct\": \"Acoustic pop, warm alto voice and brushed drums\", \"seed\": 7, \"duration\": 30}"
+      }' --output song.wav
+
+  .. code-tab:: python Xinference Python Client
+
+    from contextlib import closing
+    from xinference.client import Client
+
+    model = Client("http://127.0.0.1:9997").get_model("ace-music")
+    stream = model.speech(
+        input="", instruct="Piano trio, mellow jazz waltz",
+        bpm=96, timesignature=3, duration=60, seed=7,
+        sampling={"music": {"temperature": 0.9, "top_k": 80}},
+        response_format="pcm", stream=True,
+    )
+    with closing(stream), open("trio.pcm", "wb") as output:
+        for chunk in stream:
+            output.write(chunk)
+
+The model generates an ABC score by default. Pass ``abc=False`` to skip it
+or pass ABC notation in ``score``, including a ``K:`` header and at least
+one complete bar. Use ``bpm``, ``keyscale`` and
+``timesignature`` to guide the arrangement. Top-level ``temperature``, ``top_k``
+and ``top_p`` in ``kwargs`` control music tokens. To tune each stage separately,
+use ``plan``, ``abc`` and ``music`` under ``sampling``. The Flash DiT accepts
+``steps`` and ``sampler`` and requires ``cfg_scale=1.0``. See the
+`ACE-Music generation options <https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/docs/API.md#make-a-song>`__
+for details.
+
+Choose ``wav``, ``flac``, ``mp3`` or ``pcm`` for 48 kHz stereo output. With
+``stream=True``, consume the chunks in order as a single audio stream.
+PCM contains interleaved signed 16-bit little-endian samples. Play the Python
+example with ``ffplay -f s16le -ar 48000 -ch_layout stereo trio.pcm``. In the
+Web UI, select PCM and enable streaming for live playback.
 
 
 .. _ace_step1_5_speech:

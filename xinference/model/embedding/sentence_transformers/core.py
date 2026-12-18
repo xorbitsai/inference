@@ -28,10 +28,16 @@ from typing import (
 
 import numpy as np
 
+from ....core.exceptions import InvalidModelRequestError
 from ....types import Embedding, EmbeddingData, EmbeddingUsage
 from ....utils import dependency_import_guard
 from ...batch import BatchMixin
-from ..core import EmbeddingModel, EmbeddingModelFamilyV2, EmbeddingSpecV1
+from ..core import (
+    EmbeddingModel,
+    EmbeddingModelFamilyV2,
+    EmbeddingSpecV1,
+    _get_sentence_batch_ranges,
+)
 from ..multimodal import EmbeddingInput
 from .adapters import get_adapter_class, match_adapter
 
@@ -43,41 +49,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 SENTENCE_TRANSFORMER_MODEL_LIST: List[str] = []
-# Keep short queries together to avoid extra model-forward overhead.
-_SENTENCE_BATCH_MIN_SPLIT_CHARS = 256
-
-
-def _get_sentence_batch_ranges(
-    sentences: List[Any], batch_size: int, *, split_by_length: bool
-) -> List[Tuple[int, int]]:
-    """Split length-sorted text without padding short inputs to long outliers.
-
-    Character length is the same inexpensive estimate used for encode sorting.
-    Short inputs stay together even when their relative lengths differ widely.
-    Structured inputs and non-sentence outputs retain fixed-size batches.
-    """
-    if batch_size <= 0:
-        raise ValueError("batch_size must be greater than 0")
-    if not split_by_length or not all(isinstance(s, str) for s in sentences):
-        return [
-            (start, min(start + batch_size, len(sentences)))
-            for start in range(0, len(sentences), batch_size)
-        ]
-
-    batches = []
-    start = 0
-    while start < len(sentences):
-        longest = max(1, len(sentences[start]))
-        end = start + 1
-        while end < min(start + batch_size, len(sentences)):
-            if longest > _SENTENCE_BATCH_MIN_SPLIT_CHARS and longest > 2 * max(
-                1, len(sentences[end])
-            ):
-                break
-            end += 1
-        batches.append((start, end))
-        start = end
-    return batches
 
 
 def _resolve_sentence_transformer_device(model: Any, device: Any) -> Any:
@@ -146,6 +117,9 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         model = self._model
         if model is not None and hasattr(model, "tokenizer"):
             self._tokenizer = model.tokenizer
+
+    def stop(self) -> None:
+        self._adapter.stop()
 
     def _prepare_batch_inputs(self, sentences: List[Any], **kwargs: Any) -> List[Any]:
         return self._adapter.prepare_batch_inputs(sentences, **kwargs)
@@ -248,7 +222,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 try:
                     prompt = model.prompts[prompt_name]
                 except KeyError:
-                    raise ValueError(
+                    raise InvalidModelRequestError(
                         f"Prompt name '{prompt_name}' not found in the configured prompts dictionary with keys {list(model.prompts.keys())!r}."
                     )
             elif model.default_prompt_name is not None:

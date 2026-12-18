@@ -177,6 +177,15 @@ class MiniMaxToolParser(ToolParser):
             preceding_calls=preceding,
         )
 
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        # Streaming holds back an ending that may start the tool call tag.
+        # When the stream ends there, it was plain text.
+        markup = self._tool_markup(text)
+        settled = self._settled_length(markup)
+        if markup.startswith(self.tool_call_start_token, settled):
+            return None
+        return text[settled:] or None
+
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str
     ) -> Optional[Union[ToolEvent, List[ToolEvent]]]:

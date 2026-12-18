@@ -3,6 +3,7 @@
 """P/D rendezvous metadata. KV payloads never pass through this actor."""
 
 import asyncio
+import struct
 import time
 
 import xoscar as xo
@@ -21,6 +22,223 @@ class XavierPDDirectory(xo.StatelessActor):
         self.host_bytes = 0
         self.imported_tokens = 0
         self.peers = {}
+        self.parallel_peers = {}
+        self.parallel_topology = None
+        self.parallel_requests = {}
+        self.request_bindings = {}
+        self.room_bindings = {}
+
+    def bind_request(self, replica, salt_id, room, tokens, role, heterogeneous=False):
+        from ...xavier.parallel import ParallelKV
+        from ...xavier.pd_contract import prompt_digest
+
+        self._expire()
+        if self.parallel_topology is None or not (
+            (type(salt_id) is int and -(2**63) <= salt_id < 2**64)
+            or (
+                type(salt_id) is str
+                and len(salt_id) == 32
+                and all(c in "0123456789abcdef" for c in salt_id)
+            )
+        ):
+            raise ValueError("Invalid Xavier distributed request identity")
+        plan = ParallelKV(*self.parallel_topology)
+        if any(type(token) is not int or not 0 <= token < 2**32 for token in tokens):
+            raise ValueError("Invalid Xavier request token IDs")
+        digest = prompt_digest(list(tokens))
+        for shard in range(plan.size):
+            state = self.rooms.get(plan.room(room, shard))
+            if (
+                state is None
+                or role not in state["roles"]
+                or state["ranks"].get(role) != plan.replica_rank(replica, shard)
+                or state["prompt_hash"] != digest
+            ):
+                raise ValueError("Unprepared Xavier distributed request")
+        key = replica, salt_id
+        raw = struct.pack(f"<{len(tokens)}I", *tokens)
+        if (
+            key in self.request_bindings
+            or len(self.request_bindings) >= 4096
+            or sum(len(value["tokens"]) for value in self.request_bindings.values())
+            + len(raw)
+            > 64 << 20
+        ):
+            raise ValueError(
+                "Xavier distributed request registry is full or duplicated"
+            )
+        self.request_bindings[key] = {
+            "tokens": raw,
+            "role": role,
+            "room": room,
+            "heterogeneous": bool(heterogeneous),
+        }
+        self.room_bindings.setdefault(room, set()).add(key)
+
+    def request_binding(self, replica, salt_id):
+        self._expire()
+        return self.request_bindings.get((replica, salt_id))
+
+    def unbind_request(self, replica, salt_id):
+        key = replica, salt_id
+        entry = self.request_bindings.pop(key, None)
+        if entry is not None:
+            bindings = self.room_bindings.get(entry["room"], set())
+            bindings.discard(key)
+            if not bindings:
+                self.room_bindings.pop(entry["room"], None)
+
+    def register_parallel_peer(self, replica, shard, topology, coverage, address):
+        from ...xavier.parallel import ParallelKV
+
+        plan = ParallelKV(*topology)
+        if plan.size == 1 or not 0 <= shard < plan.size:
+            raise ValueError("Invalid Xavier parallel peer")
+        if self.parallel_topology not in (None, tuple(topology)):
+            raise ValueError("Xavier parallel peer topology differs")
+        if self.contract is None or not isinstance(coverage, dict):
+            raise ValueError("Missing Xavier parallel model contract")
+        from ...xavier.contract import KVCacheContract
+
+        _, expected = plan.fragment(
+            KVCacheContract.from_dict(self.contract), shard, coverage.get("layers", ())
+        )
+        if expected != coverage:
+            raise ValueError("Invalid Xavier parallel head coverage")
+        for (peer, index), previous in self.parallel_peers.items():
+            if index == shard and previous != coverage:
+                raise ValueError("Xavier parallel peer layer or head coverage differs")
+        selected = {
+            index: value
+            for (peer, index), value in self.parallel_peers.items()
+            if peer == replica
+        }
+        selected[shard] = coverage
+        if len(selected) == plan.size:
+            for stage in range(plan.pp):
+                fragments = [
+                    selected[stage * plan.tp + rank] for rank in range(plan.tp)
+                ]
+                if any(
+                    fragment["layers"] != fragments[0]["layers"]
+                    for fragment in fragments
+                ):
+                    raise ValueError(
+                        "Xavier tensor ranks disagree about pipeline layers"
+                    )
+            layers = [
+                layer
+                for stage in range(plan.pp)
+                for layer in selected[stage * plan.tp]["layers"]
+            ]
+            if self.contract is not None and layers != list(
+                range(self.contract["num_layers"])
+            ):
+                raise ValueError("Xavier pipeline ranks do not cover every model layer")
+        self.register_peer(plan.replica_rank(replica, shard), address)
+        self.parallel_topology = tuple(topology)
+        self.parallel_peers[replica, shard] = coverage
+
+    def prepare_parallel(
+        self,
+        room,
+        namespace,
+        prompt_hash,
+        role,
+        rank,
+        topology,
+        timeout=None,
+        prompt_tokens=None,
+    ):
+        from ...xavier.parallel import ParallelKV
+
+        plan = ParallelKV(*topology)
+        self._expire()
+        if (
+            self.parallel_topology != tuple(topology)
+            or sum(peer == rank for peer, _ in self.parallel_peers) != plan.size
+        ):
+            raise ValueError("Xavier parallel replica has not registered every rank")
+        rooms = [plan.room(room, shard) for shard in range(plan.size)]
+        previous = {
+            key: (
+                state,
+                {**state, "roles": list(state["roles"]), "ranks": dict(state["ranks"])},
+            )
+            for key in rooms
+            if (state := self.rooms.get(key)) is not None
+        }
+        parent = self.parallel_requests.get(room)
+        self.parallel_requests.setdefault(
+            room, {"active": set(rooms), "done": set(), "counted": False}
+        )
+        try:
+            for shard, fragment_room in enumerate(rooms):
+                self.prepare(
+                    fragment_room,
+                    namespace,
+                    prompt_hash,
+                    role,
+                    plan.replica_rank(rank, shard),
+                    timeout,
+                    prompt_tokens,
+                )
+                self.rooms[fragment_room]["parallel_parent"] = room
+        except BaseException:
+            for fragment_room in rooms:
+                old = previous.get(fragment_room)
+                current = self.rooms.get(fragment_room)
+                if old is not None and current is old[0]:
+                    current.clear()
+                    current.update(old[1])
+                else:
+                    # New rooms were not published; do not wake existing peers.
+                    self.rooms.pop(fragment_room, None)
+            if parent is None:
+                self.parallel_requests.pop(room, None)
+            raise
+
+    async def parallel_control(self, method, room, topology, *args):
+        from ...xavier.parallel import ParallelKV, drain_all
+
+        if method not in {
+            "wait_complete",
+            "check",
+            "renew_completed",
+            "release",
+            "source",
+        }:
+            raise ValueError("Invalid Xavier parallel control operation")
+        plan = ParallelKV(*topology)
+
+        async def call(shard):
+            result = getattr(self, method)(plan.room(room, shard), *args)
+            return await result if asyncio.iscoroutine(result) else result
+
+        results = await drain_all(call(shard) for shard in range(plan.size))
+        if method == "source":
+            return results if all(result is not None for result in results) else None
+        return all(results) if method != "release" else None
+
+    async def parallel_source_control(
+        self, method, room, topology, actor_uid, replica, *args
+    ):
+        from ...xavier.parallel import ParallelKV, drain_all
+
+        if method not in {"abort", "finalize"}:
+            raise ValueError("Invalid Xavier producer control operation")
+        plan = ParallelKV(*topology)
+
+        async def call(shard):
+            fragment = plan.room(room, shard)
+            rank = plan.replica_rank(replica, shard)
+            address = self.peers.get(rank)
+            if address is None:
+                raise RuntimeError("Xavier parallel producer rank is unavailable")
+            ref = await xo.actor_ref(address=address, uid=f"{actor_uid}-{rank}")
+            return await getattr(ref, method)(fragment, *args)
+
+        return await drain_all(call(shard) for shard in range(plan.size))
 
     async def __pre_destroy__(self):
         for room in list(self.rooms):
@@ -39,6 +257,13 @@ class XavierPDDirectory(xo.StatelessActor):
         ):
             return False
         del self.peers[rank]
+        if self.parallel_topology is not None:
+            from ...xavier.parallel import ParallelKV
+
+            plan = ParallelKV(*self.parallel_topology)
+            for replica, shard in list(self.parallel_peers):
+                if plan.replica_rank(replica, shard) == rank:
+                    del self.parallel_peers[replica, shard]
         for room, state in list(self.rooms.items()):
             if (
                 rank in state["ranks"].values()
@@ -69,6 +294,14 @@ class XavierPDDirectory(xo.StatelessActor):
     def _drop(self, room):
         state = self.rooms.pop(room, None)
         if state is not None:
+            parent_id = state.get("parallel_parent")
+            parent = self.parallel_requests.get(parent_id)
+            if parent is not None:
+                parent["active"].discard(room)
+                if not parent["active"]:
+                    self.parallel_requests.pop(parent_id, None)
+                    for replica, salt in list(self.room_bindings.get(parent_id, ())):
+                        self.unbind_request(replica, salt)
             state["source_ready"].set()
             state["complete_ready"].set()
 
@@ -154,15 +387,29 @@ class XavierPDDirectory(xo.StatelessActor):
         if state is None or set(state["roles"]) != {"prefill", "decode"}:
             raise RuntimeError("SGLang Xavier PD request is unavailable")
         if not state["completed"]:
-            self.completed_requests += 1
             self.gpu_bytes += gpu_bytes
             state["deadline"] = time.monotonic() + state["timeout"]
             self.host_bytes += host_bytes
-            self.imported_tokens += (
+            tokens = (
                 imported_tokens
                 if imported_tokens is not None
                 else (state["prompt_tokens"] or 0)
             )
+            parent = self.parallel_requests.get(state.get("parallel_parent"))
+            if parent is None:
+                self.completed_requests += 1
+                self.imported_tokens += tokens
+            else:
+                parent["done"].add(room)
+                from ...xavier.parallel import ParallelKV
+
+                if (
+                    len(parent["done"]) == ParallelKV(*self.parallel_topology).size
+                    and not parent["counted"]
+                ):
+                    self.completed_requests += 1
+                    self.imported_tokens += tokens
+                    parent["counted"] = True
         state["completed"] = True
         state["complete_ready"].set()
 

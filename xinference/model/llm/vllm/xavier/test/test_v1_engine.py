@@ -65,6 +65,78 @@ def engine(monkeypatch):
     return module, factory
 
 
+@pytest.mark.parametrize("disable_log_stats", [False, True])
+@pytest.mark.parametrize(
+    "xavier_config",
+    [
+        {"world_size": 3},
+        {"world_size": 2, "cache_backend": {"name": "lmcache"}},
+    ],
+)
+def test_xavier_load_registers_scheduler_logger(
+    engine, monkeypatch, disable_log_stats, xavier_config
+):
+    from xinference.model.llm.llm_family import match_llm
+    from xinference.model.llm.vllm import core
+
+    module, factory = engine
+    module.VLLM_VERSION = "0.34.0"
+    monkeypatch.setattr(sys.modules["vllm"], "__version__", module.VLLM_VERSION)
+    monkeypatch.setitem(sys.modules, "xinference.model.llm.vllm.xavier.engine", module)
+    monkeypatch.setitem(
+        sys.modules, "vllm.lora.request", SimpleNamespace(LoRARequest=object)
+    )
+    monkeypatch.setattr(sys.modules["vllm"], "envs", SimpleNamespace(), raising=False)
+    monkeypatch.setattr(core, "VLLM_INSTALLED", core.VLLM_INSTALLED)
+    monkeypatch.setattr(core, "VLLM_VERSION", core.VLLM_VERSION)
+    monkeypatch.setattr(core, "_init_guided_decoding_classes", lambda: None)
+    monkeypatch.setattr(core, "_update_vllm_supported_lists", lambda: None)
+
+    def engine_args(**kwargs):
+        return SimpleNamespace(
+            create_model_config=lambda: SimpleNamespace(is_hybrid=False), **kwargs
+        )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.engine.arg_utils",
+        SimpleNamespace(AsyncEngineArgs=engine_args),
+    )
+    model = core.VLLMChatModel(
+        "test",
+        match_llm("qwen3", "pytorch", "0_6", "none", "huggingface"),
+        "/models/test",
+        {
+            "_xavier_cache_config": {"role": "hybrid", "rank": 1, **xavier_config},
+            "disable_log_stats": disable_log_stats,
+            "enable_weight_cache": False,
+        },
+    )
+    monkeypatch.setattr(model, "_get_cuda_count", lambda: 4)
+    monkeypatch.setattr(model, "prepare_parse_tool_calls", lambda: None)
+    model.load()
+
+    # Xavier forwards stat_loggers as the fourth argument to vLLM.
+    loggers = factory.call_args.args[3]
+    if disable_log_stats:
+        assert loggers is None
+        return
+    assert loggers is not None
+    (logger_factory,) = loggers
+    logger_factory(None, 0).record(
+        SimpleNamespace(num_waiting_reqs=2, num_running_reqs=7, kv_cache_usage=0.45),
+        None,
+    )
+    (sample,) = model.scheduler_metrics()
+    assert (sample["waiting"], sample["running"], sample["kv_cache_usage"]) == (
+        2,
+        7,
+        0.45,
+    )
+    pressure = model._prefill_pressure()
+    assert (pressure.waiting, pressure.kv_usage) == (2, 0.45)
+
+
 @pytest.mark.parametrize(
     "role,kv_role,kv_rank",
     [
@@ -245,14 +317,15 @@ def test_tensor_parallel_replicas_share_cpu_snapshots(engine):
     assert args.kv_transfer_config.kv_role == "kv_both"
 
 
+@pytest.mark.parametrize("backend", ["native", "lmcache"])
 @pytest.mark.parametrize("world_size", [2, 3])
 def test_lmcache_snapshot_replica_supports_pipeline_parallelism(
-    engine, monkeypatch, world_size
+    engine, monkeypatch, world_size, backend
 ):
     module, factory = engine
     monkeypatch.setattr(module, "VLLM_VERSION", "0.34.0")
     args = SimpleNamespace(
-        tensor_parallel_size=1,
+        tensor_parallel_size=2,
         pipeline_parallel_size=2,
         max_num_inflight_kv_loads=None,
         create_model_config=lambda: SimpleNamespace(is_hybrid=False),
@@ -263,23 +336,21 @@ def test_lmcache_snapshot_replica_supports_pipeline_parallelism(
             "role": "hybrid",
             "rank": 1,
             "world_size": world_size,
-            "cache_backend": {"name": "lmcache"},
+            "cache_backend": {"name": backend},
         },
     )
     factory.assert_called_once()
     assert args.kv_transfer_config.kv_connector == "XavierConnector"
     assert args.kv_transfer_config.kv_role == "kv_both"
-    assert args.max_num_inflight_kv_loads == 1
+    assert args.max_num_inflight_kv_loads == (
+        1 if backend == "lmcache" else (sys.maxsize if world_size > 2 else None)
+    )
 
 
 @pytest.mark.parametrize(
     ("vllm_version", "config", "parallel_options"),
     [
         ("0.32.0", {}, {}),
-        ("0.34.0", {"cache_backend": {"name": "native"}}, {}),
-        ("0.34.0", {"role": "prefill"}, {}),
-        ("0.34.0", {"gpu_cache_bytes": 0}, {}),
-        ("0.34.0", {"cpu_prefix_cache": {"capacity_bytes": 1}}, {}),
         ("0.34.0", {"shared_prefix": True}, {}),
         ("0.34.0", {"heterogeneous": True}, {}),
         ("0.34.0", {}, {"data_parallel_size": 2}),
@@ -293,7 +364,7 @@ def test_xavier_pipeline_parallelism_rejects_unsupported_paths(
     module, factory = engine
     monkeypatch.setattr(module, "VLLM_VERSION", vllm_version)
     args = SimpleNamespace(pipeline_parallel_size=2, **parallel_options)
-    with pytest.raises(ValueError, match="PP=1"):
+    with pytest.raises(ValueError, match="TP/PP"):
         module.XavierEngine.from_engine_args(
             args,
             xavier_config={
@@ -394,6 +465,36 @@ def test_tensor_parallel_prefetch_default(
             **cache_options,
         },
     )
+    factory.assert_called_once()
+    assert getattr(args, "max_num_inflight_kv_loads", None) == expected
+    assert hasattr(args, "max_num_inflight_kv_loads") == bool(scheduler_args)
+
+
+@pytest.mark.parametrize(
+    ("scheduler_args", "role", "gpu_cache_bytes", "expected"),
+    [
+        ({"max_num_inflight_kv_loads": None}, "hybrid", None, sys.maxsize),
+        ({"max_num_inflight_kv_loads": 4}, "hybrid", None, 4),
+        ({"max_num_inflight_kv_loads": 0}, "hybrid", None, None),
+        ({}, "hybrid", None, None),
+        ({"max_num_inflight_kv_loads": None}, "prefill", None, None),
+        ({"max_num_inflight_kv_loads": None}, "hybrid", 1024, None),
+    ],
+)
+def test_ordinary_replica_prefetch_default(
+    engine, scheduler_args, role, gpu_cache_bytes, expected
+):
+    module, factory = engine
+    module.VLLM_VERSION = "0.34.0" if scheduler_args else "0.32.0"
+    args = SimpleNamespace(
+        tensor_parallel_size=1,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+        **scheduler_args,
+    )
+    config = {"role": role, "rank": 1, "world_size": 2}
+    if gpu_cache_bytes is not None:
+        config["gpu_cache_bytes"] = gpu_cache_bytes
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
     factory.assert_called_once()
     assert getattr(args, "max_num_inflight_kv_loads", None) == expected
     assert hasattr(args, "max_num_inflight_kv_loads") == bool(scheduler_args)
@@ -653,13 +754,19 @@ def test_hybrid_gpu_defaults_preserve_executor_and_explicit_overrides(
     assert args.prefix_match_unit == explicit_unit
 
 
-def test_single_replica_resident_mode_rejects_non_hybrid_before_engine_start(engine):
+@pytest.mark.parametrize("vllm_version", ["0.32.0", "0.34.0"])
+def test_single_replica_zero_budget_accepts_supported_non_hybrid(engine, vllm_version):
     module, factory = engine
-    module.VLLM_VERSION = "0.32.0"
+    module.VLLM_VERSION = vllm_version
     args = SimpleNamespace(create_model_config=lambda: SimpleNamespace(is_hybrid=False))
-    with pytest.raises(ValueError, match="Single-replica.*recurrent-hybrid"):
-        module.XavierEngine.from_engine_args(
-            args,
-            xavier_config={"role": "hybrid", "gpu_cache_bytes": 0, "world_size": 2},
-        )
-    factory.assert_not_called()
+    config = {"role": "hybrid", "gpu_cache_bytes": 0, "world_size": 2}
+    if vllm_version == "0.32.0":
+        with pytest.raises(ValueError, match="ordinary single replica"):
+            module.XavierEngine.from_engine_args(args, xavier_config=config)
+        factory.assert_not_called()
+        return
+    module.XavierEngine.from_engine_args(
+        args,
+        xavier_config=config,
+    )
+    factory.assert_called_once()

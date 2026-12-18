@@ -375,6 +375,8 @@ async def test_terminal_replica_death_survives_frozen_callback_timeout(
     )
     pools = []
     try:
+        # Bind the selected port before worker pools request ephemeral ports.
+        await host.start(dict(os.environ))
         workers, models = [], []
         for index in range(2):
             pool = await xo.create_actor_pool(address="127.0.0.1", n_process=0)
@@ -390,7 +392,6 @@ async def test_terminal_replica_death_survives_frozen_callback_timeout(
                     uid="worker",
                 )
             )
-        await host.start(dict(os.environ))
         # Use the RPC envelope/cancellation path rather than LocalActorRef.
         supervisor = xo.ActorRef(address, "supervisor")
         for index, worker in enumerate(workers):
@@ -793,7 +794,6 @@ async def test_supervisor_replacement_matches_observability_get(
         host.listener = listener
         host.configuration = {
             "host_supervisor": True,
-            "supervisor_address": f"127.0.0.1:{unused_tcp_port_factory()}",
             "host": "127.0.0.1",
             "port": port,
         }
@@ -803,6 +803,11 @@ async def test_supervisor_replacement_matches_observability_get(
         async def start_with_observability_report(environment):
             script = host.directory / "start_api.py"
             script.write_text(_REPORT_OBSERVABILITY + script.read_text())
+            # APIHost.run has now bound its ephemeral control port. Pick the
+            # supervisor port afterwards so that listener cannot claim it.
+            host.configuration["supervisor_address"] = (
+                f"127.0.0.1:{unused_tcp_port_factory()}"
+            )
             await start_components(environment)
             started.set()
 

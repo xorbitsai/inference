@@ -342,3 +342,20 @@ async def test_replacement_without_scheduler_rpc_clears_previous_series():
     await actor._export_scheduler_metrics()
     assert ("vllm_num_requests_waiting", "set", "0", 0) in recorder.calls
     assert not actor.__dict__["_scheduler_metrics_series"]
+
+
+@pytest.mark.asyncio
+async def test_replica_prefill_gauges_are_not_duplicated_per_engine(monkeypatch):
+    actor, recorder = _actor([_sample(0, True), _sample(1, True)], serve_count=2)
+    actor._model.prefill_metrics = lambda: {"pending_prefill_tokens": 40960}
+    assert len(actor.get_scheduler_metrics()[1]) == 3
+    assert len(actor.get_scheduler_metrics()[1]) == 3
+    await _run_once(actor, monkeypatch)
+    values = [
+        (index, value)
+        for name, _, index, value in recorder.calls
+        if name == "vllm_pending_prefill_tokens"
+    ]
+    assert values[0] == ("replica", 40960)
+    assert values[-1] == ("replica", 0)
+    assert all(index == "replica" for index, _ in values)

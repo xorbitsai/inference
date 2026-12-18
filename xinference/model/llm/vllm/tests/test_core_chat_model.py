@@ -139,18 +139,6 @@ class TestVLLMFP8Quantization:
         assert model._sanitize_model_config({})["quantization"] is None
 
 
-def filter_ids_and_created(data):
-    if isinstance(data, list):
-        return [filter_ids_and_created(item) for item in data]
-    elif isinstance(data, dict):
-        return {
-            k: filter_ids_and_created(v)
-            for k, v in data.items()
-            if k not in ["id", "created"]
-        }
-    return data
-
-
 @pytest.mark.parametrize(
     "family_name,model_name,architecture,expected",
     [
@@ -387,6 +375,7 @@ class TestVLLMBase64Media:
         model.model_family.model_name = "qwen2-vl"
         model.model_family.model_ability = ["chat", "vision"]
         model.model_family.chat_template = "chat-template"
+        model.model_family.has_architecture.return_value = False
         model.reasoning_parser = None
         model._get_chat_template_kwargs_from_generate_config = MagicMock(
             return_value={}
@@ -590,6 +579,47 @@ class TestVLLMChatModel:
     async def create_mock_chunks(self, chunks_data):
         for chunk in chunks_data:
             yield chunk
+
+    async def _assert_weather_tool_stream(self, model, test_chunks, reasoning, content):
+        usage_only = {**test_chunks[-1], "choices": []}
+        chunks = self.create_mock_chunks([*test_chunks, usage_only])
+        *completion_chunks, usage_chunk = [
+            chunk async for chunk in model._async_to_tool_completion_chunks(chunks)
+        ]
+        assert usage_chunk["choices"] == []
+        assert usage_chunk["usage"] == usage_only["usage"]
+        assert all(chunk["usage"] is None for chunk in completion_chunks)
+
+        choices = [chunk["choices"][0] for chunk in completion_chunks]
+        assert choices[0]["delta"]["role"] == "assistant"
+        assert [choice["finish_reason"] for choice in choices] == [None] * (
+            len(choices) - 1
+        ) + ["tool_calls"]
+        assert choices[-1]["delta"]["tool_calls"] == []
+
+        deltas = [choice["delta"] for choice in choices]
+        reasoning_deltas = [
+            delta for delta in deltas if delta.get("reasoning_content") is not None
+        ]
+        assert deltas[: len(reasoning_deltas)] == reasoning_deltas
+        assert "".join(delta["reasoning_content"] for delta in reasoning_deltas) == (
+            reasoning
+        )
+        assert "".join(delta.get("content") or "" for delta in deltas) == content
+
+        calls = [call for delta in deltas for call in delta.get("tool_calls", ())]
+        assert len(calls) >= 2
+        assert {call["index"] for call in calls} == {0}
+        assert calls[0]["type"] == "function"
+        assert calls[0]["id"].startswith("call_")
+        assert [call["id"] for call in calls if "id" in call] == [calls[0]["id"]]
+        functions = [call["function"] for call in calls]
+        assert [function["name"] for function in functions if "name" in function] == [
+            "get_current_weather"
+        ]
+        assert json.loads("".join(function["arguments"] for function in functions)) == {
+            "location": "上海"
+        }
 
     @pytest.fixture
     def gpt_oss_chat_model(self, real_vllm_chat_model):
@@ -961,72 +991,9 @@ class TestVLLMChatModel:
             },
         ]
 
-        chunks_generator = self.create_mock_chunks(test_chunks)
-        result_chunks = []
-        expected_chunks = [
-            {
-                "id": "chatcmpl-7fcac134-7380-4a19-b665-d93ffaacfbca",
-                "model": "test-model-0",
-                "object": "chat.completion.chunk",
-                "created": 1756644905,
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {
-                            "role": "assistant",
-                            "content": "",
-                            "tool_calls": [
-                                {
-                                    "index": 0,
-                                    "id": "call_7fcac134-7380-4a19-b665-d93ffaacfbca",
-                                    "type": "function",
-                                    "function": {
-                                        "name": "get_current_weather",
-                                        "arguments": '{"location": "上海"}',
-                                    },
-                                }
-                            ],
-                        },
-                        "logprobs": None,
-                        "finish_reason": "tool_calls",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": -1,
-                    "completion_tokens": -1,
-                    "total_tokens": -1,
-                },
-            },
-            {
-                "id": "chatcmpl-06a03091-f455-4dfe-a348-2163cf285811",
-                "model": "test-model-0",
-                "object": "chat.completion.chunk",
-                "created": 1756644905,
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"role": "assistant", "content": "", "tool_calls": []},
-                        "logprobs": None,
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {
-                    "completion_tokens": 91,
-                    "prompt_tokens": 159,
-                    "total_tokens": 250,
-                },
-            },
-        ]
-
-        i = 0
-        async for chunk in real_vllm_chat_model._async_to_tool_completion_chunks(
-            chunks_generator
-        ):
-            result = filter_ids_and_created(chunk)
-            expected_result = filter_ids_and_created(expected_chunks[i])
-            assert result == expected_result
-            result_chunks.append(chunk)
-            i += 1
+        await self._assert_weather_tool_stream(
+            real_vllm_chat_model, test_chunks, reasoning="", content=""
+        )
 
     @pytest.mark.asyncio
     async def test_async_to_tool_completion_chunks_with_thinking(
@@ -1936,152 +1903,10 @@ class TestVLLMChatModel:
             },
         ]
 
-        chunks_generator = self.create_mock_chunks(test_chunks)
-        result_chunks = []
-        expected_chunks = [
-            {
-                "id": "chatcd40cd70-84a6-11f0-b7a4-bc2411fe6c28",
-                "model": "qwen3",
-                "created": 1756451239,
-                "object": "chat.completion.chunk",
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"reasoning_content": "", "content": None},
-                        "finish_reason": None,
-                    }
-                ],
-                "usage": None,
-            },
-            {
-                "id": "chatcd40cd70-84a6-11f0-b7a4-bc2411fe6c28",
-                "model": "qwen3",
-                "created": 1756451239,
-                "object": "chat.completion.chunk",
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"reasoning_content": "\n", "content": None},
-                        "finish_reason": None,
-                    }
-                ],
-                "usage": None,
-            },
-            {
-                "id": "chatcd40cd70-84a6-11f0-b7a4-bc2411fe6c28",
-                "model": "qwen3",
-                "created": 1756451239,
-                "object": "chat.completion.chunk",
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"reasoning_content": "好的", "content": None},
-                        "finish_reason": None,
-                    }
-                ],
-                "usage": None,
-            },
-            {
-                "id": "chatcd40cd70-84a6-11f0-b7a4-bc2411fe6c28",
-                "model": "qwen3",
-                "created": 1756451240,
-                "object": "chat.completion.chunk",
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"reasoning_content": "", "content": None},
-                        "finish_reason": None,
-                    }
-                ],
-                "usage": None,
-            },
-            {
-                "id": "chatcmpl-e3ec64af-ed8f-4706-9544-4f8d7b42c85b",
-                "model": "test-model-0",
-                "object": "chat.completion.chunk",
-                "created": 1756646208,
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {
-                            "role": "assistant",
-                            "content": "\n\n",
-                            "tool_calls": [],
-                        },
-                        "logprobs": None,
-                        "finish_reason": None,
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": -1,
-                    "completion_tokens": -1,
-                    "total_tokens": -1,
-                },
-            },
-            {
-                "id": "chatcmpl-490011af-9e50-4dea-969b-f10828d5a5ea",
-                "model": "test-model-0",
-                "object": "chat.completion.chunk",
-                "created": 1756646208,
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {
-                            "role": "assistant",
-                            "content": "",
-                            "tool_calls": [
-                                {
-                                    "index": 0,
-                                    "id": "call_490011af-9e50-4dea-969b-f10828d5a5ea",
-                                    "type": "function",
-                                    "function": {
-                                        "name": "get_current_weather",
-                                        "arguments": '{"location": "上海"}',
-                                    },
-                                }
-                            ],
-                        },
-                        "logprobs": None,
-                        "finish_reason": "tool_calls",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": -1,
-                    "completion_tokens": -1,
-                    "total_tokens": -1,
-                },
-            },
-            {
-                "id": "chatcmpl-b5a05647-d043-43bb-a7e6-58907e7f4288",
-                "model": "test-model-0",
-                "object": "chat.completion.chunk",
-                "created": 1756646208,
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"role": "assistant", "content": "", "tool_calls": []},
-                        "logprobs": None,
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": 159,
-                    "completion_tokens": 91,
-                    "total_tokens": 250,
-                },
-            },
-        ]
         real_vllm_chat_model.prepare_parse_reasoning_content(True, enable_thinking=True)
-
-        i = 0
-        async for chunk in real_vllm_chat_model._async_to_tool_completion_chunks(
-            chunks_generator
-        ):
-            result_chunks.append(chunk)
-            result = filter_ids_and_created(chunk)
-            expected_result = filter_ids_and_created(expected_chunks[i])
-            assert result == expected_result
-            i = i + 1
+        await self._assert_weather_tool_stream(
+            real_vllm_chat_model, test_chunks, reasoning="\n好的", content="\n\n"
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("stream", [False, True])

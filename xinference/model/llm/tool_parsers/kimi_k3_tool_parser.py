@@ -92,7 +92,7 @@ class KimiK3ToolParser(ToolParser):
                 return text[:-length]
         return text
 
-    def _response_content(self, text: str) -> str:
+    def _response_content(self, text: str, hold: bool = True) -> str:
         open_match = self._response_open_re.search(text)
         if open_match:
             text = text[open_match.end() :]
@@ -103,17 +103,28 @@ class KimiK3ToolParser(ToolParser):
             tools_match = self._tools_open_re.search(text)
             if tools_match:
                 text = text[: tools_match.start()]
-            else:
+            elif hold:
                 text = self._hold_partial_marker(text, self.tools_open)
         text = self._message_close_re.sub("", text)
         return text
 
-    def _parse(self, model_output: str) -> Tuple[str, List[Tuple[str, Dict[str, Any]]]]:
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        # Streaming holds back an ending that may start the tools channel.
+        # When the stream ends there, it was plain text.
+        if self._tools_open_re.search(text):
+            return None
+        held = self._response_content(text)
+        content = self._response_content(text, hold=False)
+        return content[len(held) :] or None
+
+    def _parse(
+        self, model_output: str, hold: bool = True
+    ) -> Tuple[str, List[Tuple[str, Dict[str, Any]]]]:
         tools_match = self._tools_open_re.search(model_output)
         before_tools = (
             model_output[: tools_match.start()] if tools_match else model_output
         )
-        content = self._response_content(before_tools)
+        content = self._response_content(before_tools, hold and not tools_match)
         if not tools_match:
             return content, []
 
@@ -135,7 +146,8 @@ class KimiK3ToolParser(ToolParser):
         self, model_output: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
         try:
-            content, calls = self._parse(model_output)
+            # The output is complete, so nothing is held back.
+            content, calls = self._parse(model_output, hold=False)
             result: List[
                 Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]
             ] = []

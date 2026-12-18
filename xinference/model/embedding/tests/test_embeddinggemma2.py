@@ -26,6 +26,7 @@ from unittest.mock import MagicMock
 import pytest
 import torch
 
+from xinference.core.exceptions import InvalidModelRequestError
 from xinference.model.utils import virtualenv_discovery_var
 
 from .. import embeddinggemma2 as gemma
@@ -143,7 +144,7 @@ def test_invalid_inputs_are_rejected(value):
 
 @pytest.mark.parametrize("dimensions", [64, 1024, 128.0, True])
 def test_invalid_dimensions_are_rejected(dimensions):
-    with pytest.raises(ValueError, match="dimensions must be"):
+    with pytest.raises(InvalidModelRequestError, match="dimensions must be"):
         gemma.validate_dimensions(dimensions)
 
 

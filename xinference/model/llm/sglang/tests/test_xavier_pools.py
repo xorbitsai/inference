@@ -126,11 +126,14 @@ class BytePool:
         )
 
 
-def make_storage(storage_class, actor, replica, rank=0, size=2, mla=True):
+def make_storage(
+    storage_class, actor, replica, rank=0, size=2, mla=True, stage=0, stages=1
+):
     config = SimpleNamespace(
         tp_rank=rank,
         tp_size=size,
-        pp_size=1,
+        pp_rank=stage,
+        pp_size=stages,
         attn_cp_size=1,
         dcp_size=1,
         is_mla_model=mla,
@@ -145,7 +148,7 @@ def make_storage(storage_class, actor, replica, rank=0, size=2, mla=True):
     storage = storage_class(config)
     pools = {
         PoolName.KV: LogicalPool(),
-        PoolName.C4: BytePool(),
+        PoolName.C4: BytePool(item_bytes=6 + stage * 2),
         PoolName.SWA: BytePool(item_bytes=4, dtype=torch.bfloat16),
     }
     storage.register_mem_pool_host(pools[PoolName.KV])
@@ -307,17 +310,101 @@ async def test_replicas_with_different_pool_layouts_cannot_share(storage_class):
             await actor.configure(contract.to_dict(), {"layout": "layer_first"})
 
 
-def test_pipeline_or_context_parallel_storage_is_rejected(storage_class):
+def test_context_parallel_storage_is_rejected(storage_class):
     config = SimpleNamespace(
         tp_rank=0,
         tp_size=4,
         pp_size=2,
-        attn_cp_size=1,
+        attn_cp_size=2,
         is_mla_model=True,
         extra_config={"pools": True, "identity": {}},
     )
-    with pytest.raises(ValueError, match="without PP"):
+    with pytest.raises(ValueError, match="CP"):
         storage_class(config)
+
+
+@pytest.mark.asyncio
+async def test_pipeline_ranks_share_one_budget_and_require_every_stage(storage_class):
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        actor = await xo.create_actor(
+            XavierCacheActor, 4096, address=pool.external_address, uid="pipeline-cache"
+        )
+        writers = await asyncio.gather(
+            *(
+                asyncio.to_thread(
+                    make_storage,
+                    storage_class,
+                    actor,
+                    "a",
+                    rank=rank,
+                    mla=False,
+                    stage=stage,
+                    stages=2,
+                )
+                for stage in range(2)
+                for rank in range(2)
+            )
+        )
+        try:
+            keys, indices = ["p0", "p1"], torch.arange(8)
+            first, source = writers[0]
+            source[PoolName.C4].fill(17)
+            await asyncio.to_thread(
+                first.batch_set_v2, [PoolTransfer(PoolName.C4, indices, keys)]
+            )
+            await asyncio.to_thread(first.batch_set_v1, keys, indices)
+            # A local anchor cannot skip prefill if the other PP stage is cold.
+            assert await asyncio.to_thread(first.batch_exists, keys) == 0
+            second, other = writers[2]
+            other[PoolName.C4].fill(91)
+            await asyncio.to_thread(
+                second.batch_set_v2, [PoolTransfer(PoolName.C4, indices, keys)]
+            )
+            await asyncio.to_thread(second.batch_set_v1, keys, indices)
+            assert await asyncio.to_thread(first.batch_exists, keys) == 2
+            # A different TP slice still cannot read rank zero's pages.
+            assert await asyncio.to_thread(writers[1][0].batch_exists, keys) == 0
+            reader, target = await asyncio.to_thread(
+                make_storage, storage_class, actor, "b", mla=False, stage=1, stages=2
+            )
+            try:
+                result = await asyncio.to_thread(
+                    reader.batch_get_v2, [PoolTransfer(PoolName.C4, indices, keys)]
+                )
+                assert result == {PoolName.C4: [True, True]}
+                assert torch.equal(
+                    target[PoolName.C4].data[:2], other[PoolName.C4].data[:2]
+                )
+                stats = await actor.get_stats()
+                assert stats["capacity_bytes"] == 4096
+                assert stats["used_bytes"] <= 4096
+            finally:
+                await asyncio.to_thread(reader.close)
+        finally:
+            await asyncio.gather(
+                *(asyncio.to_thread(storage.close) for storage, _ in writers)
+            )
+
+
+def test_pipeline_registration_never_exposes_partial_or_changed_layout():
+    actor = XavierCacheActor(64)
+    identity = {"model": "verified"}
+    first = actor.configure_pipeline_pools(identity, {"kv": {"page_bytes": 8}}, 0, 2)
+    assert first is None and actor._pools is None
+    namespace = actor.configure_pipeline_pools(
+        identity, {"kv": {"page_bytes": 16}}, 1, 2
+    )
+    assert (
+        actor.configure_pipeline_pools(identity, {"kv": {"page_bytes": 8}}, 0, 2)
+        == namespace
+    )
+    with pytest.raises(ValueError, match="stage layout differs"):
+        actor.configure_pipeline_pools(identity, {"kv": {"page_bytes": 4}}, 1, 2)
+    with pytest.raises(ValueError, match="identity differs"):
+        actor.configure_pipeline_pools(
+            {"model": "different"}, {"kv": {"page_bytes": 8}}, 0, 2
+        )
 
 
 def test_pool_store_budget_keeps_chain_heads():
@@ -616,7 +703,7 @@ def test_tensor_parallel_text_models_use_pools_with_64_token_pages(tmp_path):
             {"tp_size": 2},
             "full-attention",
         ),
-        ({"model_type": "deepseek_v41"}, {"pp_size": 2}, "without PP"),
+        ({"model_type": "deepseek_v41"}, {"dp_size": 2}, "without DP"),
         (
             {"model_type": "deepseek_v41"},
             {"speculative_algorithm": "EAGLE"},

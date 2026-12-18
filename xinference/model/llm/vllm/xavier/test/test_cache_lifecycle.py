@@ -296,15 +296,23 @@ def test_admission_orders_once_and_combines_phase_lookup_with_prefix_rpc(
     assert request.request_id not in connector._session_admissions
 
 
-def test_waiting_offers_do_not_displace_other_sessions_slots(hybrid, monkeypatch):
+@pytest.mark.parametrize("deferred", [False, True])
+def test_waiting_offers_do_not_displace_other_sessions_slots(
+    hybrid, monkeypatch, deferred
+):
     module, connector, tracker, _, transfer = hybrid
     monkeypatch.setattr(module, "_MAX_OFFERS", 3)
     tickets = {}
     for session, phase in [("a", "waiting"), ("b", "active"), ("c", "waiting")]:
         connector._publish(_request(session))
         tickets[session] = next(reversed(connector._offers))
-        tracker.update_cache_session({"id": session, "revision": 1, "phase": phase})
+        update = {"id": session, "revision": 1, "phase": phase}
+        if deferred and session == "b":
+            update.update(phase="waiting", expected_wait_ms=30_000)
+        tracker.update_cache_session(update)
     connector.get_num_new_matched_tokens(_request("d"), 0)
+    if deferred:
+        assert connector._session_phases["b"] == "deferred"
     connector._publish(_request("d"))
     transfer.revoke_shared_prefix_v1.assert_awaited_once_with(tickets["b"])
     assert {offer.session_id for offer in connector._offers.values()} == {"a", "c", "d"}

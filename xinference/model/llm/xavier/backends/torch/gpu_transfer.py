@@ -4,6 +4,7 @@
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from importlib.metadata import version
 from typing import Dict, Iterable
 
@@ -23,6 +24,21 @@ from .request_transfer import (
 from .tiered_snapshot import TieredKVSnapshotStore
 
 logger = logging.getLogger(__name__)
+
+
+# Slab and prefix views of direct (P/D) handoff runtimes. Both roles use the
+# same sizes, so a receiver's slab choice always exists on the sender.
+DIRECT_SLAB_BYTES = 64 * 1024**2
+DIRECT_SLAB_VIEWS = (1024**2, 4 * 1024**2, 8 * 1024**2, 16 * 1024**2, 32 * 1024**2)
+
+
+async def gpu_peer(actor, rank):
+    resolver = getattr(actor, "gpu_peer", None)
+    if resolver is not None:
+        return await resolver(rank)
+    return await xo.actor_ref(
+        address=actor._world_addresses[rank], uid=f"{actor.default_uid()}-{rank}"
+    )
 
 
 async def finish_before_cancel(task):
@@ -328,8 +344,35 @@ class GPUTransfer:
                 result[key] = self.store.tiers[key]
         return result
 
+    _slab_fence_failed = False
+
+    @asynccontextmanager
+    async def _fence_slab(self):
+        """Keep the direction lock until even partially queued CUDA work drains."""
+        failed = False
+        try:
+            yield
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            # Cancelling to_thread alone would unlock a still-active slab.
+            fence = asyncio.create_task(
+                asyncio.to_thread(torch.cuda.synchronize, self.device)
+            )
+            try:
+                await finish_before_cancel(fence)
+            except BaseException:
+                if fence.cancelled() or fence.exception() is not None:
+                    self._slab_fence_failed = True
+                if not failed:
+                    raise
+                logger.warning("Xavier slab cleanup failed", exc_info=True)
+
     async def send(self, reads, remote_ref, slab_bytes):
         async with self.send_lock:
+            if self._slab_fence_failed:
+                raise RuntimeError("Xavier CUDA slab synchronization failed")
             if slab_bytes not in self.send_buffers:
                 raise ValueError("Xavier peer transfer slab sizes differ")
             locations = self.locations(reads)
@@ -338,20 +381,20 @@ class GPUTransfer:
             size = sum(read.nbytes for read in reads)
             if size > slab_bytes:
                 raise ValueError("Xavier GPU batch exceeds transfer slab")
-            offset = 0
-            for read in reads:
-                end = offset + read.nbytes
-                target = (
-                    self.send_buffer[offset:end]
-                    .view(read.dtype)
-                    .reshape(len(read.keys), *read.block_shape)
-                )
-                torch.stack(
-                    [self.store.blocks[key][read.layer] for key in read.keys],
-                    out=target,
-                )
-                offset = end
-            await asyncio.to_thread(torch.cuda.synchronize, self.device)
+            async with self._fence_slab():
+                offset = 0
+                for read in reads:
+                    end = offset + read.nbytes
+                    target = (
+                        self.send_buffer[offset:end]
+                        .view(read.dtype)
+                        .reshape(len(read.keys), *read.block_shape)
+                    )
+                    torch.stack(
+                        [self.store.blocks[key][read.layer] for key in read.keys],
+                        out=target,
+                    )
+                    offset = end
             await xo.copy_to([self.send_buffers[slab_bytes]], [remote_ref])
             self.metrics["wire_bytes"] += slab_bytes
             self.metrics["useful_bytes"] += size
@@ -401,6 +444,8 @@ class GPUTransfer:
         self.metrics["load_calls"] += 1
         self.metrics["load_requests"] += len(requests)
         async with self.recv_lock:
+            if self._slab_fence_failed:
+                raise RuntimeError("Xavier CUDA slab synchronization failed")
             for rank, layers in ranks.items():
                 sender = await xo.actor_ref(
                     address=self.actor._world_addresses[rank],
@@ -457,22 +502,50 @@ class GPUTransfer:
                             payload = await self.actor.read_request_blocks_v1(
                                 rank, batch
                             )
-                        for read, blocks in unpack_reads(payload, batch):
-                            cache = self.caches[read.layer]
-                            cache[
-                                torch.tensor(
-                                    read.destinations,
-                                    dtype=torch.long,
-                                    device=cache.device,
-                                )
-                            ] = blocks.to(cache.device, non_blocking=True)
-                        # Both producer's IPC ownership and receiver slab reuse
-                        # require the cache writes to finish before acknowledging.
-                        await asyncio.to_thread(torch.cuda.synchronize, self.device)
+                        async with self._fence_slab():
+                            for read, blocks in unpack_reads(payload, batch):
+                                cache = self.caches[read.layer]
+                                cache[
+                                    torch.tensor(
+                                        read.destinations,
+                                        dtype=torch.long,
+                                        device=cache.device,
+                                    )
+                                ] = blocks.to(cache.device, non_blocking=True)
+                            # Both producer's IPC ownership and receiver slab reuse
+                            # require the cache writes to finish before acknowledging.
                         self.metrics[tier + "_batches"] += 1
 
 
 class GPUTransferMixin:
+    def map_gpu_shard_v1(
+        self, shard, topology, descriptors, budget, direct_handoff, groups=None
+    ):
+        from .parallel_gpu import ParallelGPUTransfer
+
+        runtime = getattr(self, "_gpu_transfer", None)
+        if runtime is None:
+            runtime = self._gpu_transfer = ParallelGPUTransfer(self, tuple(topology))
+        if not isinstance(runtime, ParallelGPUTransfer) or runtime.topology != tuple(
+            topology
+        ):
+            raise ValueError("Incompatible Xavier GPU topology")
+        runtime.register(shard, descriptors, budget, direct_handoff, groups)
+
+    def register_direct_groups_v1(self, ticket, request_id, groups):
+        self._gpu_transfer.register_grouped(ticket, request_id, groups)
+
+    def register_shared_prefix_groups_v1(self, ticket, groups):
+        self._gpu_transfer.register_grouped(ticket, ticket, groups, shared=True)
+
+    async def call_gpu_shard_v1(self, shard, topology, method, args):
+        from .parallel_gpu import ParallelGPUTransfer
+
+        runtime = getattr(self, "_gpu_transfer", None)
+        if not isinstance(runtime, ParallelGPUTransfer):
+            raise RuntimeError("Xavier GPU ranks have not registered")
+        return await runtime.call(shard, topology, method, args)
+
     def map_gpu_caches_v1(self, descriptors, budget, direct_handoff=False):
         from torch.multiprocessing.reductions import rebuild_cuda_tensor
 
@@ -481,12 +554,29 @@ class GPUTransferMixin:
         caches = {
             name: rebuild_cuda_tensor(*desc) for name, desc in descriptors.items()
         }
-        runtime_type = GPUTransfer
-        if direct_handoff:
+        if direct_handoff == "grouped":
             from .direct_handoff import DirectGPUTransfer
 
-            runtime_type = DirectGPUTransfer
-        runtime = runtime_type(self, caches, budget)
+            # As the SGLang and cross-engine P/D actors do: one slab carries a
+            # typical prompt's KV for this rank, so a handoff needs few copies.
+            # Persistent prefix views keep small transfers from padding to the
+            # slab without registering new buffers. Only grouped handoff uses
+            # them; both of its roles size the slab alike.
+            page = max(
+                cache[0].numel() * cache.element_size() for cache in caches.values()
+            )
+            runtime = DirectGPUTransfer(
+                self, caches, budget, slab_bytes=max(DIRECT_SLAB_BYTES, page)
+            )
+            runtime.add_slab_views(DIRECT_SLAB_VIEWS)
+        elif direct_handoff:
+            from .direct_handoff import DirectGPUTransfer
+
+            # Single-group P/D keeps its slab sizes, so peers of different
+            # releases agree on them during a staggered upgrade.
+            runtime = DirectGPUTransfer(self, caches, budget)
+        else:
+            runtime = GPUTransfer(self, caches, budget)
         self._gpu_transfer = runtime
         self._snapshot_store = runtime.store
 
@@ -528,9 +618,7 @@ class GPUTransferMixin:
         self._gpu_transfer.abandon_direct(ticket)
 
     async def claim_remote_direct_gpu_v1(self, rank, ticket):
-        ref = await xo.actor_ref(
-            address=self._world_addresses[rank], uid=f"{self.default_uid()}-{rank}"
-        )
+        ref = await gpu_peer(self, rank)
         return await ref.claim_direct_gpu_v1(ticket)
 
     def release_direct_gpu_v1(self, ticket):
@@ -568,10 +656,7 @@ class GPUTransferMixin:
 
     async def release_remote_direct_gpu_v1(self, rank, ticket):
         async def release_once():
-            ref = await xo.actor_ref(
-                address=self._world_addresses[rank],
-                uid=f"{self.default_uid()}-{rank}",
-            )
+            ref = await gpu_peer(self, rank)
             await ref.release_direct_gpu_v1(ticket)
 
         if not await release_on_peer_or_retain(

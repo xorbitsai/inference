@@ -80,6 +80,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
         self._uniform_prefill_chunks = bool(
             capabilities.get("uniform_prefill_chunks", False)
         )
+        self._min_sliding_window: Optional[int] = capabilities.get("min_sliding_window")
         # Upper bound of ``batch * padded_cache_len`` per physical batch,
         # derived from the memory budget of a gathered cache.  One sequence
         # alone is always allowed (a long context must fit).
@@ -179,6 +180,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
                 self._waiting_queue.remove(req)
             except ValueError:
                 pass
+        self._update_backlog()
         await self._deliver(aborted)
 
     async def _sweep_stopped_waiting(self) -> None:
@@ -198,6 +200,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
                 self._waiting_queue.remove(req)
             except ValueError:  # pragma: no cover - defensive
                 pass
+        self._update_backlog()
         await self._deliver(stopped)
 
     async def _fail_requests(
@@ -287,6 +290,21 @@ class ChunkedPrefillScheduler(BatchScheduler):
     def _decode_padded_len(spec: Tuple[InferenceRequest, int]) -> int:
         req, _tokens = spec
         return req.extra_kwargs.get("chunked_cache_len", 0) + 1
+
+    def _prefill_needs_uniform_chunks(
+        self, specs: Sequence[Tuple[InferenceRequest, int]]
+    ) -> bool:
+        if self._uniform_prefill_chunks:
+            return True
+        if self._min_sliding_window is None or len(specs) < 2:
+            return False
+        # The cache and the chunk are padded separately, so their combined
+        # width can exceed the window even when every row fits on its own.
+        cache_len = max(
+            req.extra_kwargs.get("chunked_cache_len", 0) for req, _ in specs
+        )
+        chunk_len = max(tokens for _, tokens in specs)
+        return cache_len + chunk_len > self._min_sliding_window
 
     def _plan_prefill_chunks(
         self, prefill_reqs: List[InferenceRequest], budget: int
@@ -450,6 +468,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
             except ValueError:  # pragma: no cover - defensive
                 continue
             admitted.append(req)
+        self._update_backlog()
         return admitted
 
     # ------------------------------------------------------------------
@@ -472,6 +491,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
             fallback = None
             while self._waiting_queue:
                 candidate = self._waiting_queue.popleft()
+                self._update_backlog()
                 if candidate.stopped:
                     await self._deliver([candidate])
                     continue
@@ -518,7 +538,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
             self._decode_padded_len,
             max_padded_tokens=max(self._max_padded_cache_tokens, budget),
         )
-        if self._uniform_prefill_chunks:
+        if self._prefill_needs_uniform_chunks(prefill_specs):
             prefill_batches = self._bucket(
                 prefill_specs,
                 self._prefill_padded_len,
@@ -649,19 +669,19 @@ class ChunkedPrefillScheduler(BatchScheduler):
 
     async def add_request(self, *args, **kwargs):
         await super().add_request(*args, **kwargs)
-        # ``super().add_request`` only creates and queues the request; pull it
-        # out again so the waiting queue never contains unprepared requests.
-        req = self._waiting_queue.pop() if self._waiting_queue else None
+        req = self._waiting_queue[-1] if self._waiting_queue else None
         if req is not None:
             req.extra_kwargs["chunk_accept_seq"] = self._accept_seq
             self._accept_seq += 1
             if self._model.chunked_prefill_configured():
+                # Keep the request out of the queue during prompt preparation.
+                self._waiting_queue.pop()
+                self._update_backlog()
                 try:
                     await self._prefetch_request(req)
                 finally:
                     self._waiting_queue.append(req)
-            else:
-                self._waiting_queue.append(req)
+                    self._update_backlog()
         self._wake_event.set()
 
     async def abort_request(self, req_id: str) -> str:
@@ -714,6 +734,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("Failed to clear chunked prefill state: %s", e)
         self._waiting_queue.clear()
+        self._update_backlog()
         self._running_queue.clear()
         self._id_to_req.clear()
         self._abort_req_ids.clear()

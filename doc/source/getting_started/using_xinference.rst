@@ -127,6 +127,7 @@ Currently, xinference supports the following inference engines:
 * ``vllm``
 * ``sglang``
 * ``llama.cpp``
+* :ref:`strata_backend`
 * ``transformers``
 * ``MLX``
 
@@ -185,6 +186,7 @@ through the ``xinference engine`` command.
     - **Linux**
 
        - When possible, prioritize using **vLLM** or **SGLang** for better performance.
+       - For **Qwen4-35B-A3B**, consider **Strata** when GPU memory is limited and the worker has enough free system RAM to hold some of the expert weights.
        - If resources are limited, consider using **llama.cpp**, as it offers more quantization options.
        - For other cases, consider using **Transformers**, which supports nearly all models.
 

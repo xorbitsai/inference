@@ -892,3 +892,25 @@ def test_trt_rejects_multiple_workers_before_constructing_engine(model, monkeypa
     with pytest.raises(ValueError, match="one worker per replica"):
         model.load()
     engine.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_diagnostics_read_native_reuse_without_a_usage_chunk(
+    model, monkeypatch
+):
+    from ..... import inference_diagnostics as diag
+
+    monkeypatch.setattr(Request, "cached_tokens", 1, raising=False)
+    config = {"stream": True}
+    sample = diag.ChatDiagnostics("req", {"engine": "TRT-LLM"}, config)
+    token = diag.current_chat.set(sample)
+    try:
+        stream = await model.async_chat(
+            [{"role": "user", "content": "hello"}], config, request_id="req"
+        )
+    finally:
+        diag.current_chat.reset(token)
+    chunks = [chunk async for chunk in stream]
+    assert all(chunk["choices"] for chunk in chunks)
+    assert sample.fields["cached_tokens"] == 1
+    assert sample.fields["output_tokens"] == 3

@@ -113,6 +113,8 @@ def streaming_response_iterator(
         line = line.strip()
         if line.startswith(b"data:"):
             json_str = line[len(b"data:") :].strip()
+            if not json_str:
+                continue
             if json_str == b"[DONE]":
                 break
             data = json.loads(json_str.decode("utf-8"))
@@ -166,6 +168,8 @@ async def async_streaming_response_iterator(
             line = line.strip()
             if line.startswith(b"data:"):
                 json_str = line[len(b"data:") :].strip()
+                if not json_str:
+                    continue
                 if json_str == b"[DONE]":
                     break
                 data = json.loads(json_str.decode("utf-8"))

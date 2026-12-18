@@ -1169,6 +1169,51 @@ async def test_snapshot_is_exported_after_waiting_for_previous_retirement():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "policy", [False, "false", {"max_long": 1, "long_tokens": 8192}, True, None]
+)
+async def test_replacement_preserves_vllm_prefill_policy(monkeypatch, tmp_path, policy):
+    import importlib.metadata
+
+    from ...model.llm import weight_cache
+    from ...model.llm.llm_family import match_llm
+    from ...model.llm.vllm import core
+    from ..model_generation import build_generation_model
+    from .test_model_reload import make_actor
+
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "1.0")
+    cache = SimpleNamespace(export=lambda: {})
+    monkeypatch.setattr(weight_cache, "BorrowedWeightCache", lambda descriptor: cache)
+    actor = make_actor()
+    actor._n_worker = 1
+    actor._request_limits = float("inf")
+    actor._metrics_labels = {"engine": "vLLM"}
+    actor.validate_reload = AsyncMock()
+    monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
+    model = actor._model = core.VLLMChatModel(
+        "example-rep0",
+        match_llm("glm-4.5", "fp8", 106, "FP8", "huggingface"),
+        str(tmp_path),
+        {"enable_weight_cache": True, "prefill_admission": policy},
+    )
+    model._weight_cache = cache
+    if isinstance(policy, dict):
+        policy["max_long"] = 8  # The caller must not mutate the snapshot.
+    for patch in ({"max_num_seqs": 8}, {}):
+        snapshot = await actor.export_model_generation(patch)
+        replacement = actor._model = build_generation_model(snapshot)
+        assert replacement._model_config["max_num_seqs"] == 8
+        assert "prefill_admission" not in replacement._model_config
+        candidate = replacement._sanitize_model_config(snapshot["config"].copy())
+        assert "prefill_admission" not in candidate
+        assert replacement._automatic_prefill == model._automatic_prefill
+        if model._prefill is None:
+            assert replacement._prefill is None
+        else:
+            assert replacement._prefill.policy == model._prefill.policy
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("setup_id", [None, "a" * 32])
 async def test_snapshot_preserves_replica_uid_interpreter_and_assistant_owner(
     monkeypatch, setup_id

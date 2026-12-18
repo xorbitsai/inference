@@ -31,17 +31,19 @@ from ....llm.media import (
 )
 from ....utils import virtual_env_allows_missing_engine
 from ...core import EmbeddingSpecV1
-from ...multimodal import EmbeddingInput, normalize_embedding_messages
-from .base import (
-    EncodedEmbeddings,
-    EngineMatch,
-    SentenceTransformerAdapter,
-    version_error,
+from ...multimodal import (
+    EmbeddingInput,
+    iter_message_media,
+    normalize_embedding_messages,
 )
+from .base import EncodedEmbeddings, EngineMatch, StructuredInputAdapter, version_error
 
 if TYPE_CHECKING:
     from PIL.Image import Image
     from sentence_transformers import SentenceTransformer
+
+
+_EMPTY_TEXT_PLACEHOLDER = "NULL"
 
 
 def _qwen3_vl_version_error() -> Optional[str]:
@@ -51,7 +53,7 @@ def _qwen3_vl_version_error() -> Optional[str]:
     )
 
 
-class Qwen3VLAdapter(SentenceTransformerAdapter):
+class Qwen3VLAdapter(StructuredInputAdapter):
     @staticmethod
     def match_spec(model_name: str, model_spec: EmbeddingSpecV1) -> EngineMatch:
         if model_spec.model_format != "pytorch":
@@ -69,6 +71,15 @@ class Qwen3VLAdapter(SentenceTransformerAdapter):
                 "Qwen3-VL-Embedding requires the official Sentence Transformers "
                 "snapshot containing modules.json. Update the supplied model directory."
             )
+
+    def _empty_input_placeholder(self, sample: Dict[str, Any]) -> str:
+        # Match the empty flat-text path when no media can reach the encoder.
+        try:
+            messages = self._qwen3_vl_messages(sample)
+        except (TypeError, ValueError):
+            # Encoding applies the adapter's normal validation and error mapping.
+            return ""
+        return _EMPTY_TEXT_PLACEHOLDER if not any(iter_message_media(messages)) else ""
 
     def load_model(
         self,
@@ -288,7 +299,7 @@ class Qwen3VLAdapter(SentenceTransformerAdapter):
 
     def _qwen3_vl_messages(self, sample: Any) -> List[Dict[str, Any]]:
         if isinstance(sample, str) and not sample:
-            sample = "NULL"
+            sample = _EMPTY_TEXT_PLACEHOLDER
         if isinstance(sample, dict) and not (
             {"messages", "role", "content", "image_url", "video_url"}.intersection(
                 sample
@@ -302,7 +313,8 @@ class Qwen3VLAdapter(SentenceTransformerAdapter):
             ]
             sample = {
                 "role": "user",
-                "content": content or [{"type": "text", "text": "NULL"}],
+                "content": content
+                or [{"type": "text", "text": _EMPTY_TEXT_PLACEHOLDER}],
             }
         return normalize_embedding_messages(
             sample, model_name=self.engine.model_family.model_name

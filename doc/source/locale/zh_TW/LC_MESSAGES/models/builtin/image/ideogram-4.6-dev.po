@@ -1,0 +1,113 @@
+# Xinference documentation translations.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-12 13:29+0800\n"
+"PO-Revision-Date: 2026-12-12 13:31+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: zh_TW\n"
+"Language-Team: zh_TW <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:5
+msgid "Ideogram-4.6-dev"
+msgstr "Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:7
+msgid "**Model Name:** Ideogram-4.6-dev"
+msgstr "**模型名稱：** Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:8
+msgid "**Model Family:** ideogram46"
+msgstr "**模型家族：** ideogram46"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:9
+msgid "**Abilities:** text2image, image2image"
+msgstr "**功能：** text2image, image2image"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**可用的 ControlNet：** 無"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:13
+msgid "Specifications"
+msgstr "規格"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:15
+msgid "**Model ID:** ideogram-ai/Ideogram-4.6-dev"
+msgstr "**模型 ID：** ideogram-ai/Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:17
+msgid "Execute the following command to launch the model::"
+msgstr "執行以下指令啟動模型::"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:22
+msgid "Checkpoints"
+msgstr "檢查點"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:24
+msgid ""
+"BF16 is the default and uses the upstream Diffusers ``Ideogram46Pipeline`` backported "
+"into Xinference on top of the PyPI release ``diffusers==0.43.0``. FP8 and NF4 use the "
+"official Ideogram loader bundled with Xinference. NF4 requires a CUDA or ROCm GPU. All "
+"three use the ``diffusers`` launch engine and are cached separately by hub and "
+"checkpoint."
+msgstr ""
+"預設使用 BF16。Xinference 以 PyPI 發行版 ``diffusers==0.43.0`` 為基礎，回移了上游 Diffusers 的 "
+"``Ideogram46Pipeline`` 管線。FP8 和 NF4 使用 Xinference 內建的 Ideogram 官方載入器。NF4 需要支援 CUDA 或 "
+"ROCm 的 GPU。三種精度皆透過 ``diffusers`` 引擎啟動，快取依模型中心與檢查點分開儲存。"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:30
+msgid "**BF16**: ``ideogram-ai/Ideogram-4.6-dev``"
+msgstr "**BF16**: ``ideogram-ai/Ideogram-4.6-dev``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:31
+msgid "**FP8**: ``ideogram-ai/Ideogram-4.6-dev-fp8``"
+msgstr "**FP8**: ``ideogram-ai/Ideogram-4.6-dev-fp8``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:32
+msgid "**NF4**: ``ideogram-ai/Ideogram-4.6-dev-nf4``"
+msgstr "**NF4**: ``ideogram-ai/Ideogram-4.6-dev-nf4``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:34
+msgid ""
+"All checkpoint IDs are available on Hugging Face at ``main`` and on ModelScope at "
+"``master``. Select a checkpoint with ``--quantization`` and optionally a download "
+"source with ``--download_hub``::"
+msgstr ""
+"各檢查點 ID 均可從 Hugging Face 的 ``main`` 分支與 ModelScope 的 ``master`` 分支取得。使用 "
+"``--quantization`` 選擇檢查點，也可以透過 ``--download_hub`` 指定下載來源::"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:42
+msgid ""
+"Send prompts to ``POST /v1/images/generations``. Send a prompt and one or more "
+"reference images to ``POST /v1/images/edits``. The model receives the images in "
+"multipart upload order. Inference defaults to 12 steps without classifier-free "
+"guidance. When supplying ``size``, each side must be a multiple of 16 and between 256 "
+"and 8192 pixels. The pixel count cannot exceed 4096² and the larger side cannot exceed "
+"six times the smaller side. In editing, omit ``size`` to preserve the first reference "
+"image's dimensions. Reference images share the official budget of 20,480 reference "
+"tokens per request."
+msgstr ""
+"透過 ``POST /v1/images/generations`` 提交提示詞，透過 ``POST /v1/images/edits`` "
+"提交提示詞及一或多張參考影像。模型依 multipart 請求中的上傳順序接收影像。推論預設執行 12 步，不使用無分類器引導。指定 ``size`` 時，每一邊須為 16 "
+"的倍數，且介於 256 到 8192 像素之間。總像素數不得超過 4096²，長邊不得超過短邊的六倍。編輯時省略 ``size`` "
+"即可保留第一張參考影像的尺寸。依官方規定，每次請求中的所有參考影像共用 20,480 個參考 token 的額度。"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:51
+msgid ""
+"The separate `ComfyUI weights <https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-"
+"Comfy>`_ and `prompt enhancer <https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-"
+"prompt-enhancer>`_ are optional upstream downloads. Xinference uses the selected "
+"checkpoint repo."
+msgstr ""
+"上游另行提供可選的 `ComfyUI 權重 <https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy>`_ 和 "
+"`提示詞增強器 <https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-prompt-enhancer>`_ "
+"供下載。Xinference 使用所選檢查點的儲存庫。"

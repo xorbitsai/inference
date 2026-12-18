@@ -902,3 +902,23 @@ msgstr ""
 "Python ou l’API REST, ou sous forme de chaîne JSON avec "
 "``--kv_connector_config`` dans la CLI. Utilisez une réplique ordinaire "
 "avec Xavier désactivé."
+
+#: ../../source/user_guide/backends.rst:428
+msgid "Strata"
+msgstr "Strata"
+
+#: ../../source/user_guide/backends.rst:432
+msgid "When GPU memory is limited, Strata can keep some of the :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` expert weights in system RAM. By default, Xinference installs :ref:`Strata Terminal <installation_strata>` and downloads missing model files on first launch."
+msgstr "Si la mémoire GPU est limitée, Strata peut placer une partie des poids des experts de :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` en mémoire vive. Par défaut, Xinference installe :ref:`Strata Terminal <installation_strata>` et télécharge les fichiers manquants au premier lancement."
+
+#: ../../source/user_guide/backends.rst:442
+msgid "For GGUF, change only ``Compact`` to ``UD-Q4_K_XL``."
+msgstr "Pour utiliser GGUF, il suffit de remplacer ``Compact`` par ``UD-Q4_K_XL``."
+
+#: ../../source/user_guide/backends.rst:444
+msgid "Automatic setup supports text on Apple Silicon (Metal) or one CUDA or HIP GPU per replica. Multi-token prediction (MTP) is off."
+msgstr "La configuration automatique prend en charge l’inférence de texte sur Apple Silicon (Metal) ou avec un GPU CUDA ou HIP par réplique. La prédiction de plusieurs tokens (MTP) est désactivée."
+
+#: ../../source/user_guide/backends.rst:447
+msgid ":ref:`Engine selection <launch_recommendations>` · :ref:`Custom Strata models <custom_strata>`"
+msgstr ":ref:`Choix du moteur <launch_recommendations>` · :ref:`Modèles Strata personnalisés <custom_strata>`"

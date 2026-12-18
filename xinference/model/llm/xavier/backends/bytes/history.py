@@ -8,12 +8,17 @@ from typing import Optional
 import torch
 
 from ...contract import KVCacheContract
-from ..torch.backend import create_snapshot_backend
+from ..torch.backend import SnapshotBackend, create_snapshot_backend
 from ..torch.storage import XavierCacheActor
+from .fragments import CanonicalFragments
 
 
-class XavierHistoryCacheActor(XavierCacheActor):
+class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
     """Expose owned canonical bytes while LMCache manages CPU and L2 storage."""
+
+    _store: Optional[SnapshotBackend]
+    _namespace: Optional[str]
+    _page_elements: int
 
     def __init__(self, cache_backend: dict):
         if cache_backend.get("name") != "lmcache":
@@ -24,6 +29,7 @@ class XavierHistoryCacheActor(XavierCacheActor):
     # The bytes RPC returns capabilities rather than the native Torch namespace.
     def configure(self, contract: dict) -> dict:  # type: ignore[override]
         metadata = KVCacheContract.from_dict(contract)
+        self._canonical_contract = metadata
         super().configure(
             contract,
             {

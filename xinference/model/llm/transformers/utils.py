@@ -53,16 +53,20 @@ def get_context_length(config) -> int:
 def prepare_logits_processor(
     temperature: float, repetition_penalty: float, top_p: float, top_k: int
 ) -> LogitsProcessorList:
+    # Same order as Transformers' generate() and vLLM: the repetition penalty,
+    # then temperature, then top-k, then top-p. Top-p must see the
+    # distribution that top-k left, so nucleus mass is taken over the top-k
+    # tokens rather than over the whole vocabulary.
     processor_list = LogitsProcessorList()
+    if repetition_penalty > 1.0:
+        processor_list.append(RepetitionPenaltyLogitsProcessor(repetition_penalty))
     # TemperatureLogitsWarper doesn't accept 0.0, 1.0 makes it a no-op so we skip two cases.
     if temperature >= 1e-5 and temperature != 1.0:
         processor_list.append(TemperatureLogitsWarper(temperature))
-    if repetition_penalty > 1.0:
-        processor_list.append(RepetitionPenaltyLogitsProcessor(repetition_penalty))
-    if 1e-8 <= top_p < 1.0:
-        processor_list.append(TopPLogitsWarper(top_p))
     if top_k > 0:
         processor_list.append(TopKLogitsWarper(top_k))
+    if 1e-8 <= top_p < 1.0:
+        processor_list.append(TopPLogitsWarper(top_p))
     return processor_list
 
 
@@ -563,10 +567,12 @@ def _batch_inference_one_step_internal(
 
             output = None
             was_stopped = r.stopped
+            stop_token_hit = False
             if not was_stopped:
                 r.visible_new_tokens_count = min(len(r.new_tokens), max_new_tokens)
                 visible_tokens = r.new_tokens[: r.visible_new_tokens_count]
                 stopped = bool(visible_tokens) and visible_tokens[-1] in stop_token_ids
+                stop_token_hit = stopped
 
                 if stopped:
                     finish_reason = "stop"
@@ -609,7 +615,13 @@ def _batch_inference_one_step_internal(
                 if not was_stopped and (
                     r.stopped or r.visible_new_tokens_count % stream_interval == 0
                 ):
-                    if output is None:
+                    if stop_token_hit and r not in output_mapping:
+                        # A stop token ends the output without being part
+                        # of it, as in the non-streaming result.
+                        output = _decode_visible_tokens(
+                            r, tokenizer, r.visible_new_tokens_count - 1
+                        )
+                    elif output is None:
                         output = _decode_visible_tokens(r, tokenizer)
 
                     if not r.stream_started:

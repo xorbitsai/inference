@@ -346,7 +346,7 @@ async def test_routed_tools_require_the_selected_description(monkeypatch, reques
     api, model = _chat_api(monkeypatch, "qwen3")
     model.uid = b"model-rep1"
     monkeypatch.setattr(
-        restful_api, "require_chat_model", AsyncMock(return_value=(model, False))
+        restful_api, "require_chat_model", AsyncMock(return_value=(model, False, False))
     )
     describe = api._get_supervisor_ref.return_value.describe_model
     describe.side_effect = [ModelNotReadyError(), {"supports_chat_tools": True}]

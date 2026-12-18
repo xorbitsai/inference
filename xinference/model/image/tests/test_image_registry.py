@@ -14,19 +14,28 @@
 
 # CI: linux
 
+import asyncio
+import inspect
 import json
 import os
+import subprocess
 import sys
 from functools import partial
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
-from typing import List, Literal, Optional, Type, Union
-from unittest.mock import Mock
+from typing import Any, List, Literal, Optional, Type, Union
+from unittest.mock import Mock, patch
 
 import pytest
 
 from xinference._model_catalog import load_model_catalog
 
+from ...utils import (
+    get_engine_params_by_name,
+    get_engine_params_by_name_with_virtual_env,
+)
+from ..batching.config import ImageBatchingConfig
 from ..cache_manager import ImageCacheManager
 from ..core import (
     BUILTIN_IMAGE_MODELS,
@@ -34,11 +43,315 @@ from ..core import (
     ImageModelFamilyV2,
     create_image_model_instance,
     create_ocr_model_instance,
+    get_image_model_descriptions,
     match_diffusion,
 )
-from ..engine import DiffusersImageModel
+from ..engine import DiffusersImageModel, Ideogram46DiffusersImageModel
 from ..engine_family import IMAGE_ENGINES
 from ..ocr.ocr_family import OCR_ENGINES
+from ..utils import IDEOGRAM46_MODEL_NAME
+from .test_minimax_h3 import launch_worker as launch_worker
+
+
+@pytest.mark.parametrize(
+    "hub,revision", [("huggingface", "main"), ("modelscope", "master")]
+)
+@pytest.mark.parametrize(
+    "quantization,suffix", [("BF16", ""), ("FP8", "-fp8"), ("NF4", "-nf4")]
+)
+def test_ideogram46_selects_checkpoint_and_engine(
+    hub, revision, quantization, suffix, monkeypatch
+):
+    monkeypatch.setattr(
+        subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0))
+    )
+    spec = match_diffusion(IDEOGRAM46_MODEL_NAME, hub, quantization=quantization)
+    assert spec.model_id == f"ideogram-ai/Ideogram-4.6-dev{suffix}"
+    assert spec.model_revision == revision
+    assert spec.model_hub == hub
+    assert spec.model_ability == ["text2image", "image2image"]
+    assert spec.virtualenv is not None
+    assert 'diffusers==0.43.0 ; #engine# == "diffusers"' in spec.virtualenv.packages
+    assert all("git+" not in package for package in spec.virtualenv.packages)
+    engine_specs = IMAGE_ENGINES[IDEOGRAM46_MODEL_NAME]
+    assert set(engine_specs) == {"diffusers"}
+    assert {entry["quantization"] for entry in engine_specs["diffusers"]} == {
+        "BF16",
+        "FP8",
+        "NF4",
+    }
+    assert len(engine_specs["diffusers"]) == 3
+
+    model = create_image_model_instance(
+        model_uid="ideogram46-test",
+        model_name=IDEOGRAM46_MODEL_NAME,
+        model_path="/local/ideogram46",
+        download_hub=hub,
+        quantization=quantization,
+        enable_virtual_env=False,
+    )
+    assert isinstance(model, Ideogram46DiffusersImageModel)
+    assert model.model_family.quantization == quantization
+    assert model.model_family.model_id == spec.model_id
+
+
+@pytest.mark.parametrize("quantization", [None, "BF16"])
+def test_ideogram46_bf16_missing_diffusers_fails_before_cache(
+    monkeypatch, quantization
+):
+    cache = Mock()
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        Mock(
+            return_value=SimpleNamespace(
+                returncode=1, stderr="ModuleNotFoundError: No module named 'diffusers'"
+            )
+        ),
+    )
+    with pytest.raises(ValueError, match="BF16.*No module named 'diffusers'"):
+        create_image_model_instance(
+            "ideogram46-test",
+            IDEOGRAM46_MODEL_NAME,
+            quantization=quantization,
+            enable_virtual_env=False,
+        )
+    cache.assert_not_called()
+
+
+@pytest.mark.parametrize("quantization", [None, "BF16", "FP8", "NF4"])
+@pytest.mark.asyncio
+async def test_ideogram46_worker_preflights_only_bf16_in_the_model_environment(
+    monkeypatch, launch_worker, quantization
+):
+    from ....core.worker import WorkerActor
+
+    probe = Mock(
+        return_value=SimpleNamespace(
+            returncode=1, stderr="ImportError: cannot import name 'AutoencoderKLFlux2'"
+        )
+    )
+    monkeypatch.setattr(subprocess, "run", probe)
+    worker = launch_worker
+    worker._download_model_files.side_effect = RuntimeError("download started")
+    is_bf16 = quantization in (None, "BF16")
+    with pytest.raises(
+        ValueError if is_bf16 else RuntimeError,
+        match="BF16.*AutoencoderKLFlux2" if is_bf16 else "download started",
+    ):
+        await inspect.unwrap(WorkerActor.launch_builtin_model)(
+            worker,
+            model_uid="ideogram46-test",
+            model_name=IDEOGRAM46_MODEL_NAME,
+            model_size_in_billions=None,
+            model_format="diffusers",
+            quantization=quantization,
+            model_engine="diffusers",
+            model_type="image",
+            n_gpu=None,
+            download_hub="modelscope",
+            enable_virtual_env=True,
+        )
+    if is_bf16:
+        probe.assert_called_once()
+        assert probe.call_args.args[0][0] == "/model-env/bin/python"
+        assert probe.call_args.kwargs["env"]["CUDA_VISIBLE_DEVICES"] == "3"
+        worker._prepare_virtual_env.assert_called_once()
+        worker._download_model_files.assert_not_called()
+    else:
+        probe.assert_not_called()
+        worker._download_model_files.assert_awaited_once()
+
+
+@pytest.fixture
+def ideogram46_discovery_cache(request):
+    clear_runtime_cache = (
+        Ideogram46DiffusersImageModel._bf16_discovery_failure.cache_clear
+    )
+    clear_runtime_cache()
+    request.addfinalizer(clear_runtime_cache)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actor_type", ["worker", "supervisor"])
+async def test_ideogram46_engine_discovery_keeps_actor_loop_responsive(
+    monkeypatch, ideogram46_discovery_cache, actor_type
+):
+    from ....core.supervisor import SupervisorActor
+    from ....core.worker import WorkerActor
+
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "check_lib", Mock(return_value=True)
+    )
+    loop = asyncio.get_running_loop()
+    release_probe = Event()
+
+    def wait_for_loop(command, **kwargs):
+        # A cold probe can finish only after the actor loop runs this callback.
+        loop.call_soon_threadsafe(release_probe.set)
+        assert release_probe.wait(timeout=5), "BF16 probe blocked the actor event loop"
+        return subprocess.CompletedProcess(command, 0)
+
+    probe = Mock(side_effect=wait_for_loop)
+    monkeypatch.setattr(subprocess, "run", probe)
+    if actor_type == "worker":
+        actor = WorkerActor.__new__(WorkerActor)
+    else:
+        actor = SupervisorActor.__new__(SupervisorActor)
+        actor._worker_address_to_worker = {}
+
+    result = await actor.query_engines_by_model_name(
+        IDEOGRAM46_MODEL_NAME, model_type="image", enable_virtual_env=False
+    )
+
+    probe.assert_called_once()
+    assert {entry["quantization"] for entry in result["diffusers"]} == {
+        "BF16",
+        "FP8",
+        "NF4",
+    }
+
+
+@pytest.mark.asyncio
+async def test_ideogram46_concurrent_engine_discovery_probes_once(
+    monkeypatch, ideogram46_discovery_cache
+):
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "check_lib", Mock(return_value=True)
+    )
+    lock = Ideogram46DiffusersImageModel._bf16_discovery_lock
+    waiting_for_probe = Event()
+
+    class ObservedLock:
+        def __enter__(self):
+            if not lock.acquire(blocking=False):
+                waiting_for_probe.set()
+                lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    def wait_for_second_lookup(command, **kwargs):
+        # Keep the cache cold until another lookup tries to use the same entry.
+        assert waiting_for_probe.wait(timeout=5), "Concurrent BF16 lookup did not wait"
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "_bf16_discovery_lock", ObservedLock()
+    )
+    probe = Mock(side_effect=wait_for_second_lookup)
+    monkeypatch.setattr(subprocess, "run", probe)
+    discover = partial(
+        get_engine_params_by_name,
+        "image",
+        IDEOGRAM46_MODEL_NAME,
+        enable_virtual_env=False,
+    )
+
+    first, second = await asyncio.gather(
+        asyncio.to_thread(discover), asyncio.to_thread(discover)
+    )
+
+    assert first == second
+    probe.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "discover", [get_engine_params_by_name, get_engine_params_by_name_with_virtual_env]
+)
+@pytest.mark.parametrize("returncode", [0, 1], ids=["compatible", "incompatible"])
+def test_ideogram46_engine_discovery_checks_only_bf16_runtime(
+    monkeypatch, ideogram46_discovery_cache, discover, returncode
+):
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "check_lib", Mock(return_value=True)
+    )
+    probe = Mock(
+        return_value=SimpleNamespace(
+            returncode=returncode,
+            stderr="ImportError: cannot import name 'AutoencoderKLFlux2'",
+        )
+    )
+    monkeypatch.setattr(subprocess, "run", probe)
+    expected = {"BF16", "FP8", "NF4"}
+
+    virtualenv = get_engine_params_by_name_with_virtual_env(
+        "image", IDEOGRAM46_MODEL_NAME, enable_virtual_env=True
+    )
+    assert {entry["quantization"] for entry in virtualenv["diffusers"]} == expected
+    probe.assert_not_called()
+
+    discovered = discover("image", IDEOGRAM46_MODEL_NAME, enable_virtual_env=False)
+    entries = discovered["diffusers"]
+    available = {entry["quantization"] for entry in entries}
+    if returncode:
+        assert available == {"FP8", "NF4"}
+        for entry in entries:
+            reason = entry["unavailable_quantizations"]["BF16"]
+            assert "BF16" in reason
+            assert "AutoencoderKLFlux2" in reason
+    else:
+        assert available == expected
+        assert all("unavailable_quantizations" not in entry for entry in entries)
+
+    assert (
+        discover("image", IDEOGRAM46_MODEL_NAME, enable_virtual_env=False) == discovered
+    )
+    assert probe.call_count == 1
+    assert {
+        entry["quantization"]
+        for entry in IMAGE_ENGINES[IDEOGRAM46_MODEL_NAME]["diffusers"]
+    } == expected
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("interpreter busy"), subprocess.TimeoutExpired("python", 60)]
+)
+def test_ideogram46_engine_discovery_retries_transient_probe_error(
+    monkeypatch, ideogram46_discovery_cache, error
+):
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "check_lib", Mock(return_value=True)
+    )
+    probe = Mock(side_effect=[error, SimpleNamespace(returncode=0)])
+    monkeypatch.setattr(subprocess, "run", probe)
+    discover = partial(
+        get_engine_params_by_name,
+        "image",
+        IDEOGRAM46_MODEL_NAME,
+        enable_virtual_env=False,
+    )
+
+    unavailable = discover()["diffusers"]
+    assert {entry["quantization"] for entry in unavailable} == {"FP8", "NF4"}
+    assert str(error) in unavailable[0]["unavailable_quantizations"]["BF16"]
+    assert {entry["quantization"] for entry in discover()["diffusers"]} == {
+        "BF16",
+        "FP8",
+        "NF4",
+    }
+    assert probe.call_count == 2
+
+
+def test_ideogram46_default_precision_and_cache_identity(tmp_path, monkeypatch):
+    from .... import constants
+
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    for hub in ("huggingface", "modelscope"):
+        assert match_diffusion(IDEOGRAM46_MODEL_NAME, hub).quantization == "BF16"
+    with pytest.raises(ValueError, match="does not support quantization"):
+        match_diffusion(IDEOGRAM46_MODEL_NAME, quantization="INT8")
+
+    installed = match_diffusion(IDEOGRAM46_MODEL_NAME, "modelscope", quantization="FP8")
+    present = ImageCacheManager(installed).get_cache_dir()
+    Path(present).mkdir(parents=True)
+    versions = get_image_model_descriptions()[IDEOGRAM46_MODEL_NAME]
+    assert len({info["model_version"] for info in versions}) == 6
+    assert len({info["model_file_location"] for info in versions}) == 6
+    assert {
+        info["model_file_location"] for info in versions if info["cache_status"]
+    } == {present}
 
 
 @pytest.mark.parametrize("controlnet", [None, []], ids=["absent", "empty"])
@@ -615,6 +928,136 @@ def test_create_ocr_model_instance_caches_only_without_model_path(
     else:
         cache.assert_called_once_with()
     gguf_cache.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "model_name,key,value,message",
+    [
+        ("sd-turbo", "batching_max_size", 0, "must be >= 1, got 0"),
+        ("Fibo-2.0-dev", "batching_delay_ms", -1, "must be >= 0.0, got -1.0"),
+        (
+            "MOSS-Image-SFT",
+            "enable_image_batching",
+            "maybe",
+            "must be a boolean, got 'maybe'",
+        ),
+    ],
+)
+def test_create_image_model_instance_rejects_invalid_batching_before_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    key: str,
+    value: Any,
+    message: str,
+) -> None:
+    cache = Mock(return_value="/cache/model")
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+    with pytest.raises(ValueError) as exc_info:
+        create_image_model_instance(
+            "test",
+            model_name,
+            model_engine="diffusers",
+            download_hub="huggingface",
+            enable_virtual_env=False,
+            **{key: value},
+        )
+    assert str(exc_info.value) == f"{key} {message}"
+    cache.assert_not_called()
+
+
+def test_create_image_model_instance_validates_merged_batching_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    defaults = {"batching_max_size": 0, "batching_delay_ms": "2.5"}
+    spec = match_diffusion("sd-turbo", "huggingface").copy(
+        update={"default_model_config": defaults}
+    )
+    monkeypatch.setitem(BUILTIN_IMAGE_MODELS, "sd-turbo", [spec])
+    cache = Mock(return_value="/cache/model")
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+    launch = partial(
+        create_image_model_instance,
+        "test",
+        "sd-turbo",
+        model_engine="diffusers",
+        download_hub="huggingface",
+        enable_virtual_env=False,
+    )
+    with patch.object(
+        DiffusersImageModel,
+        "__init__",
+        autospec=True,
+        side_effect=DiffusersImageModel.__init__,
+    ) as constructor:
+        model = launch(batching_max_size="3")
+
+    cache.assert_called_once_with()
+    assert isinstance(model, DiffusersImageModel)
+    assert constructor.call_args.kwargs["batching_max_size"] == "3"
+    assert constructor.call_args.kwargs["batching_delay_ms"] == "2.5"
+    assert model._batching_config == ImageBatchingConfig(max_num_seqs=3, delay_ms=2.5)
+
+    cache.reset_mock()
+    error = "^batching_max_size must be >= 1, got 0$"
+    with pytest.raises(ValueError, match=error):
+        launch(_xinference_skip_runtime_preflight=True)
+    cache.assert_called_once_with()
+
+    cache.reset_mock()
+    with pytest.raises(ValueError, match=error):
+        launch()
+    cache.assert_not_called()
+
+
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+@pytest.mark.asyncio
+async def test_diffusers_worker_rejects_invalid_batching_before_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    launch_worker: SimpleNamespace,
+    enable_virtual_env: bool,
+) -> None:
+    from ....core.worker import WorkerActor
+    from ...core import create_model_instance
+
+    if not enable_virtual_env:
+        launch_worker._create_virtual_env_manager.return_value = None
+        monkeypatch.setattr(
+            "xinference.core.worker.resolve_virtualenv_python_path", lambda env: None
+        )
+    cache = Mock(return_value="/cache/model")
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+
+    async def download(**kwargs: Any):
+        model = create_model_instance(
+            kwargs["operation_uid"],
+            kwargs["model_type"],
+            kwargs["model_name"],
+            model_engine=kwargs["model_engine"],
+            model_format=kwargs["model_format"],
+            quantization=kwargs["quantization"],
+            download_hub=kwargs["download_hub"],
+            model_path=kwargs["model_path"],
+            **kwargs["model_kwargs"],
+        )
+        return model, SimpleNamespace(cancelled=False)
+
+    launch_worker._download_model_files.side_effect = download
+    with pytest.raises(ValueError, match="^batching_max_size must be >= 1, got 0$"):
+        await inspect.unwrap(WorkerActor.launch_builtin_model)(
+            launch_worker,
+            model_uid="test",
+            model_name="sd-turbo",
+            model_size_in_billions=None,
+            model_format="diffusers",
+            quantization="none",
+            model_engine="diffusers",
+            model_type="image",
+            n_gpu=None,
+            download_hub="huggingface",
+            enable_virtual_env=enable_virtual_env,
+            batching_max_size=0,
+        )
+    cache.assert_not_called()
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])

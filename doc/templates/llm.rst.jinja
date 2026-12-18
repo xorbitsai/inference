@@ -26,9 +26,9 @@ For SGLang, Xinference's model virtual environment uses the upstream Qwen4
 source build and requires Python 3.11 or newer.
 
 For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads
-the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select
+the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on Hugging Face or
+ModelScope, whichever download hub is selected. Select
 ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs.
-Set the download hub to ``modelscope`` when launching the model.
 
 Through Xinference, vLLM accepts text, images and video, and SGLang accepts
 text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
@@ -36,8 +36,25 @@ text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 Use ``--enable-thinking`` when launching from the CLI.
 
 On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual
-environment for text and image inputs with the ``oQ4e`` checkpoint. Set
-``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint.
+environment for text and image inputs with the ``oQ4e`` checkpoint, downloaded
+from Hugging Face or ModelScope.
+
+Strata
+^^^^^^
+
+.. versionadded:: v5.1.0
+
+Choose ``Compact`` or ``UD-Q4_K_XL``. Follow the
+:ref:`Strata launch example <strata_backend>`. Xinference creates the
+configuration file automatically.
+
+If you supply your own run config, use the filename listed below and set
+``model_name`` to ``qwen4-35b-a3b-compact`` or ``qwen4-35b-a3b-ud-q4_k_xl``
+to match the build. Stop any Strata server using the model before launch.
+
+The run config controls the context window and image input. On Apple Silicon,
+Strata prepares a GGUF representation of the dense weights for the ``Compact``
+package.
 
 {% endif %}
 Specifications
@@ -55,12 +72,20 @@ Model Spec {{ loop.index }} ({{ spec.model_format }}, {{ spec.model_size_in_bill
 {%- else -%}
 - **Engines**: {{ spec.engines | join(', ') }}
 {%- endif %}
+{% if spec.model_format == 'strata' -%}
+- **Strata run config:** ``{{ spec.strata_profile }}``
+
+.. code-block:: bash
+
+   xinference launch --model-engine Strata --model-name {{ model_name }} --quantization {{ spec.quantizations[0] }}{% if not loop.last %}
+
+{% endif %}{% else -%}
 - **Model ID:** {{ spec.model_id }}
 - **Model Hubs**:  {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
 
 Execute the following command to launch the model, remember to replace ``${{ '{' }}quantization{{ '}' }}`` with your
 chosen quantization method from the options listed above::
 
-   xinference launch --model-engine ${{ '{' }}engine{{ '}' }} --model-name {{ model_name }} --size-in-billions {{ spec.model_size_in_billions }} --model-format {{ spec.model_format }} --quantization ${{ '{' }}quantization{{ '}' }}{% if model_name == "qwen4-35b-a3b" and spec.model_format == "ggufv2" %} --download_hub modelscope{% endif %}
-
+   xinference launch --model-engine ${{ '{' }}engine{{ '}' }} --model-name {{ model_name }} --size-in-billions {{ spec.model_size_in_billions }} --model-format {{ spec.model_format }} --quantization ${{ '{' }}quantization{{ '}' }}
+{% endif %}
 {% endfor %}

@@ -45,6 +45,7 @@ import sse_starlette.sse
 import xoscar as xo
 from xoscar.api import IteratorWrapper
 
+from .. import inference_diagnostics
 from ..constants import (
     XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     XINFERENCE_LAUNCH_MODEL_RETRY,
@@ -654,25 +655,44 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     raise ValueError(self._replica_autoscaling_error)
             elif mode != "batch" or not isinstance(model, BatchMixin):
                 raise ValueError(self._replica_autoscaling_error)
-            if mode == "serialized" or (
-                mode == "native"
-                and self._lock is not None
-                and self._model_description.get("model_type") in {"rerank", "decision"}
-            ):
-                # These calls finish under the lock. Keep their waiters movable.
-                self._serialized_replica_admission = SerializedReplicaAdmission(
-                    replica_admission["queue_capacity"],
-                    replica_admission["queue_timeout_ms"] / 1000,
-                )
             self._replica_concurrency = min(
                 self._request_limits, replica_admission["concurrency_per_replica"]
             )
+            model_type = self._model_description.get("model_type")
+            native_decision = mode == "native" and model_type == "decision"
+            if (
+                mode == "serialized"
+                or native_decision
+                or (
+                    mode == "native"
+                    and self._lock is not None
+                    and model_type == "rerank"
+                )
+            ):
+                slots = 1
+                if native_decision and self._lock is None:
+                    # Leave the default executor available for load probes even
+                    # when every admitted HTTP request is waiting for a reply.
+                    slots = self._replica_concurrency
+                    self._decision_executor = ThreadPoolExecutor(max_workers=slots)
+                # Keep waiters movable until a local slot or native engine is available.
+                self._serialized_replica_admission = SerializedReplicaAdmission(
+                    replica_admission["queue_capacity"],
+                    replica_admission["queue_timeout_ms"] / 1000,
+                    slots=slots,
+                )
             if isinstance(model, BatchMixin):
                 self._replica_batch = model
                 model.enable_batch_redistribution(
                     replica_admission["queue_capacity"],
                     replica_admission["queue_timeout_ms"] / 1000,
                 )
+        self._routing_timings = inference_diagnostics.RoutingTimings()
+        limit_prefill = getattr(model, "limit_prefill_capacity", None)
+        if callable(limit_prefill):
+            capacity = getattr(self, "_replica_concurrency", self._request_limits)
+            if capacity != float("inf"):
+                limit_prefill(int(capacity))
         self._chat_reservations: Dict[str, asyncio.TimerHandle] = {}
         self._chat_preflight_reservations: set[str] = set()
         self._realtime_runtime = None
@@ -1027,6 +1047,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 messages,
                 generate_config,
             )
+        except InvalidModelRequestError:
+            # This Xinference exception already carries a client-safe message.
+            raise
         except Exception as exc:
             return self._safe_model_operation_error(exc, "multimodal_preflight")
 
@@ -1489,7 +1512,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
         os._exit(1)
 
-    def _to_generator(self, output_type: str, gen: Any, close_on_exit: bool = False):
+    def _to_generator(
+        self,
+        output_type: str,
+        gen: Any,
+        close_on_exit: bool = False,
+        diagnostics: Optional[inference_diagnostics.ChatDiagnostics] = None,
+    ):
         start_time = time.time()
         time_to_first_token = None
         final_usage = None
@@ -1499,6 +1528,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if XINFERENCE_TEST_OUT_OF_MEMORY_ERROR:
                 raise OutOfMemoryError("Test Out of Memory Error")
             for v in gen:
+                if diagnostics is not None:
+                    diagnostics.observe(v, stream=True)
                 if time_to_first_token is None:
                     time_to_first_token = (time.time() - start_time) * 1000
                 if output_type == "json":
@@ -1509,6 +1540,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                         output_type == "binary"
                     ), f"Unknown output type '{output_type}'"
                 yield sse_starlette.sse.ensure_bytes(v, None)
+            if diagnostics is not None:
+                diagnostics.finish()
         except OutOfMemoryError as ex:
             assert self._loop is not None
             asyncio.run_coroutine_threadsafe(
@@ -1540,6 +1573,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         output_type: str,
         gen: Any,
         close_on_exit: bool = False,
+        diagnostics: Optional[inference_diagnostics.ChatDiagnostics] = None,
     ):
         start_time = time.time()
         time_to_first_token = None
@@ -1550,6 +1584,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if XINFERENCE_TEST_OUT_OF_MEMORY_ERROR:
                 raise OutOfMemoryError("Test Out of Memory Error")
             async for v in gen:
+                if diagnostics is not None:
+                    diagnostics.observe(v, stream=True)
                 if time_to_first_token is None:
                     time_to_first_token = (time.time() - start_time) * 1000
                 final_usage = v.get("usage", None) if isinstance(v, dict) else None
@@ -1561,6 +1597,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                         output_type == "binary"
                     ), f"Unknown output type '{output_type}'"
                 yield await asyncio.to_thread(sse_starlette.sse.ensure_bytes, v, None)
+            if diagnostics is not None:
+                diagnostics.finish()
         except OutOfMemoryError as ex:
             await self._handle_oom_error(ex)
         finally:
@@ -1700,11 +1738,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     logger.exception("Failed to close an abandoned stream.")
 
     def _queue_realtime_file_stream(self, output_type: str, raw, request_id):
+        diagnostics = inference_diagnostics.current_chat.get()
         lease = _RealtimeFileStream(raw, request_id)
         stop = object()
         stream_out: Union[queue.Queue, asyncio.Queue]
         if _is_sync_stream(raw):
-            gen = self._to_generator(output_type, raw)
+            gen = self._to_generator(output_type, raw, diagnostics=diagnostics)
             stream_out = queue.Queue()
 
             def outputs():
@@ -1721,7 +1760,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
             result = outputs()
         else:
-            gen = self._to_async_gen(output_type, raw)
+            gen = self._to_async_gen(output_type, raw, diagnostics=diagnostics)
             stream_out = asyncio.Queue()
 
             async def async_outputs():
@@ -1947,7 +1986,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             or autoscaled
         )
 
+        diagnostics = inference_diagnostics.current_chat.get()
+
         async def _invoke():
+            if diagnostics is not None:
+                diagnostics.fields["actor_wait_ms"] = diagnostics.elapsed_ms()
             if inspect.iscoroutinefunction(fn):
                 if autoscaled:
                     return await _await_owned_task(
@@ -1980,6 +2023,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 # Admitted calls must not wait in a smaller shared executor's
                 # FIFO before reaching the engine's own execution capacity.
                 thread_task = self._run_priority_sync(fn, *args, **kwargs)
+            elif (executor := self.__dict__.get("_decision_executor")) is not None:
+                call = functools.partial(copy_context().run, fn, *args, **kwargs)
+                thread_task = asyncio.get_running_loop().run_in_executor(executor, call)
             else:
                 # Keep subprocess work owned until cancellation has reaped it.
                 thread_task = asyncio.create_task(
@@ -2015,12 +2061,22 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             )
 
             if _is_sync_stream(ret):
-                gen = self._to_generator(output_type, ret, close_on_exit=close_on_exit)
+                gen = self._to_generator(
+                    output_type,
+                    ret,
+                    close_on_exit=close_on_exit,
+                    diagnostics=diagnostics,
+                )
                 if close_on_exit:
                     next(gen)
                 return gen
             if _is_async_stream(ret):
-                gen = self._to_async_gen(output_type, ret, close_on_exit=close_on_exit)
+                gen = self._to_async_gen(
+                    output_type,
+                    ret,
+                    close_on_exit=close_on_exit,
+                    diagnostics=diagnostics,
+                )
                 if close_on_exit:
                     await gen.__anext__()
                 return gen
@@ -2031,7 +2087,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 stream_out: Union[queue.Queue, asyncio.Queue]
 
                 if _is_sync_stream(ret):
-                    gen = self._to_generator(output_type, ret)
+                    gen = self._to_generator(output_type, ret, diagnostics=diagnostics)
                     stream_out = queue.Queue()
                     stop = object()
                     cancelled = threading.Event()
@@ -2058,7 +2114,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     return out
 
                 if _is_async_stream(ret):
-                    gen = self._to_async_gen(output_type, ret)
+                    gen = self._to_async_gen(output_type, ret, diagnostics=diagnostics)
                     stream_out = asyncio.Queue()
                     stop = object()
                     cancelled = threading.Event()
@@ -2085,7 +2141,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     return out
 
         if output_type == "json":
-            return await asyncio.to_thread(json_dumps, ret)
+            result = await asyncio.to_thread(json_dumps, ret)
+            if diagnostics is not None:
+                diagnostics.observe(ret, stream=False)
+                diagnostics.finish()
+            return result
         else:
             assert output_type == "binary", f"Unknown output type '{output_type}'"
             return ret
@@ -2244,7 +2304,18 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
         start_time = time.time()
         response = None
+        token = inference_diagnostics.current_chat.set(
+            inference_diagnostics.start_chat(
+                kwargs.get("request_id") or kwargs.get("_priority_request_id"),
+                self._metrics_labels,
+                args[0] if args else kwargs.get("generate_config"),
+            )
+        )
         try:
+            diagnostics = inference_diagnostics.current_chat.get()
+            if diagnostics is not None:
+                diagnostics.routing = self._routing_timings
+                diagnostics.concurrency = self._serve_count
             # Directly delegate to model, let model decide how to handle (batching or not)
             kwargs.pop("raw_params", None)
             if hasattr(self._model, "chat"):
@@ -2272,6 +2343,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return response
             raise AttributeError(f"Model {self._model.model_spec} is not for chat.")
         finally:
+            inference_diagnostics.current_chat.reset(token)
             await self._record_non_stream_completion_metrics(response, start_time)
 
     async def _record_non_stream_completion_metrics(
@@ -2668,7 +2740,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
-        kwargs.pop("request_id", None)
+        request_id = kwargs.pop("request_id", None)
+        call_id = kwargs.pop("_speech_call_id", None)
+        if request_id and getattr(self._model, "realtime_native_async", False):
+            # Register the disconnect alias on the same RPC task. The wrapper
+            # still checks the public ID for duplicates and explicit aborts.
+            if call_id is not None and not stream:
+                self._add_running_task(call_id)
+            kwargs["_priority_request_id"] = request_id
         if hasattr(self._model, "speech"):
             from ..model.utils import resolve_media_seed
 
@@ -2871,7 +2950,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
+        # A disconnect targets this call, even when the public request ID
+        # is absent or shared by all pages of a document.
+        self._add_running_task(kwargs.pop("_ocr_call_id", None))
+        if hasattr(self._model, "async_ocr"):
+            kwargs["_cancel_async_on_abort"] = True
+            return await self._call_wrapper_json(
+                self._model.async_ocr, image, *args, **kwargs
+            )
         if hasattr(self._model, "ocr"):
+            # Synchronous adapters still own the image and model until they exit.
+            kwargs["_wait_for_sync_on_cancel"] = True
             return await self._call_wrapper_json(
                 self._model.ocr,
                 image,
@@ -2912,7 +3001,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 "The requested model does not support decision inference."
             )
         return await self._call_wrapper_json(
-            self._model.decide,
+            getattr(self._model, "async_decide", self._model.decide),
             payload,
             _priority_request_id=request_id,
             _wait_for_sync_on_cancel=True,
@@ -3130,7 +3219,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if self._model_state != "ready":
             return None
         read = getattr(self._model, "scheduler_metrics", None)
-        return self._serve_count, read() if callable(read) else []
+        samples = read() if callable(read) else []
+        prefill = ModelActor.get_prefill_metrics(self)
+        if prefill is not None:
+            # A single admission queue spans all engine cores.
+            samples = [*samples, {"engine_index": -1, "fresh": True, **prefill}]
+        return self._serve_count, samples
+
+    def get_prefill_metrics(self) -> Optional[Dict[str, float]]:
+        read = getattr(self._model, "prefill_metrics", None)
+        values = read() if callable(read) else None
+        return values if isinstance(values, dict) else None
 
     async def _export_scheduler_metrics(self) -> None:
         if not self._publishes_scheduler_metrics or self._model_state != "ready":
@@ -3184,7 +3283,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if replica_model_uid is None:
             return
         worker = await self._get_worker_ref()
-        labels = {**self._metrics_labels, "engine_index": str(index)}
+        if index == -1 and values is _ZERO_SCHEDULER_GAUGES:
+            from .metrics import PREFILL_GAUGES
+
+            values = {key: 0 for key in PREFILL_GAUGES}
+        labels = {
+            **self._metrics_labels,
+            "engine_index": "replica" if index == -1 else str(index),
+        }
         await worker.record_vllm_scheduler_gauges(
             replica_model_uid, self.address, os.getpid(), labels, values
         )
@@ -3216,6 +3322,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._replica_idle_since = time.monotonic()
 
     async def _close_engine_load_reporting(self) -> None:
+        executor = self.__dict__.pop("_decision_executor", None)
+        if executor is not None:
+            executor.shutdown(wait=False)
         reporter = self.__dict__.get("_engine_load_reporter")
         close = getattr(reporter, "close_engine_load_reporting", None)
         if close is not None:
@@ -3260,17 +3369,18 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return ReplicaLoad(
                     queued, oldest_wait, 0, engine_running=int(serial.running)
                 )
+            running = max(serial.running, engine.running)
             return ReplicaLoad(
                 queued,
                 oldest_wait,
-                int(
-                    not serial.running
-                    and not engine.running
-                    and _count_replica_work(self) < self._request_limits
+                (
+                    max(0, serial.slots - running)
+                    if _count_replica_work(self) < self._request_limits
+                    else 0
                 ),
                 engine.waiting,
                 engine.backlog_seconds,
-                max(int(serial.running), engine.running),
+                running,
             )
         queued, oldest_wait = (
             self._replica_batch.batch_queue_load()
@@ -3382,10 +3492,28 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def can_accept_chat_request(self) -> bool:
         return self._can_accept_chat_request()
 
+    async def get_chat_prefill_load(
+        self, *, include_timings: bool = False
+    ) -> tuple[
+        Optional[int], Optional[Dict[str, float]], Optional[tuple[float, float]]
+    ]:
+        # Only cache-aware routing needs a timing snapshot. Keep simple
+        # load probes independent of timing collection.
+        if include_timings:
+            load, timings = await self.get_chat_routing_cost()
+        else:
+            load, timings = await self.get_chat_routing_load(), None
+        return load, self.get_prefill_metrics(), timings
+
     async def get_chat_routing_load(self) -> Optional[int]:
         if not self._can_accept_chat_request():
             return None
         return _count_replica_work(self)
+
+    async def get_chat_routing_cost(
+        self,
+    ) -> tuple[Optional[int], Optional[tuple[float, float]]]:
+        return await self.get_chat_routing_load(), self._routing_timings.snapshot()
 
     async def get_chat_routing_tokens(
         self, messages: List[Dict], config: Dict

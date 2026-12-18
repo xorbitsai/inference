@@ -105,6 +105,75 @@ msgstr ""
 "使用单声道 PCM16 WAV 运行仓库探针，并从环境变量读取 ``XINFERENCE_API_KEY``。30–60 秒有效语音必须在末块音频和 "
 "``input.end`` 之前返回非空文本。客户端探针无法独立证明零媒体 RPC 或资源清理，须同时运行运行时集成测试。"
 
+#: user_guide/realtime.rst:59
+msgid "VibeVoice streaming ASR"
+msgstr "VibeVoice 流式语音识别"
+
+#: user_guide/realtime.rst:61
+msgid ""
+"Launch ``VibeVoice-ASR-Streaming-1.5B`` or ``VibeVoice-ASR-Streaming-"
+"7B`` with ``PyTorch``. Both models use the WebSocket protocol above "
+"and enable streaming at launch. File uploads to "
+"``/v1/audio/transcriptions`` are unsupported. Xinference bundles the "
+"PyTorch inference code for Microsoft's `VibeVoice streaming ASR "
+"<https://github.com/microsoft/VibeVoice/blob/main/docs/vibevoice-asr-"
+"streaming.md>`_. The model virtual environment installs Transformers "
+"4.57.6, Accelerate and SoXR. For offline use, cache the model weights "
+"and prepare the dependency wheels in advance."
+msgstr ""
+"使用 ``PyTorch`` 启动 ``VibeVoice-ASR-Streaming-1.5B`` 或 ``VibeVoice-ASR-"
+"Streaming-7B``。两款模型均使用上文的 WebSocket 协议，启动时自动启用流式转写，不支持向 "
+"``/v1/audio/transcriptions`` 上传文件。Xinference 内置了微软 `VibeVoice 流式语音识别 "
+"<https://github.com/microsoft/VibeVoice/blob/main/docs/vibevoice-asr-"
+"streaming.md>`_ 的 PyTorch 推理代码。模型虚拟环境会安装 Transformers "
+"4.57.6、Accelerate 和 SoXR。如需离线使用，请提前缓存模型权重并准备好依赖包的 wheel 文件。"
+
+#: user_guide/realtime.rst:79
+msgid ""
+"When ``xinference-local`` listens on ``0.0.0.0`` in a single "
+"container, add the following ``envs`` argument to ``launch_model`` so "
+"the gateway can reach the replica. For a separate worker, use an "
+"internal address reachable from the gateway."
+msgstr ""
+"如果在单个容器中运行的 ``xinference-local`` 监听 ``0.0.0.0``，请在调用 ``launch_model``"
+" 时添加以下 ``envs`` 参数，确保网关能连接到模型副本。如果 Worker 单独部署，请使用网关可访问的内网地址。"
+
+#: user_guide/realtime.rst:91
+msgid ""
+"Use ``\"parameters\": {\"language\": \"auto\", \"hotwords\": "
+"[\"Microsoft\", \"VibeVoice\"]}`` in ``session.start``. The model "
+"detects the language automatically even when ``language`` contains a "
+"language code. The adapter passes the hotwords to the model as comma-"
+"separated ``context_info``."
+msgstr ""
+"在 ``session.start`` 中设置 ``\"parameters\": {\"language\": \"auto\", "
+"\"hotwords\": [\"Microsoft\", \"VibeVoice\"]}``。即使在 ``language`` "
+"中指定了语言代码，模型仍会自动识别语言。适配器将热词用逗号连接成字符串，通过 ``context_info`` 传给模型。"
+
+#: user_guide/realtime.rst:96
+msgid ""
+"Each session continuously resamples the 16 kHz input to 24 kHz. The "
+"first decode requires a full chunk plus lookahead as defined in "
+"``preprocessor_config.json``. The current checkpoints need about 3.47 "
+"seconds of audio for that window. Shorter recordings may only return "
+"text after ``input.end``."
+msgstr ""
+"每个会话都会将 16 kHz 输入音频连续重采样到 24 kHz。首次解码需要一个完整的音频块和一段前瞻音频，两者的长度由 "
+"``preprocessor_config.json`` 指定。当前发布的模型需要约 3.47 "
+"秒的音频才能填满这个窗口。更短的录音可能要等发送 ``input.end`` 后才会返回文本。"
+
+#: user_guide/realtime.rst:102
+msgid ""
+"Display the ``sentences`` texts followed by ``partial`` without "
+"inserting spaces. The time ranges describe audio chunks, so they can "
+"split words or speaker turns. After ``input.end``, use the final "
+"``text`` for the complete transcript, including the model's speaker "
+"labels."
+msgstr ""
+"按顺序显示 ``sentences`` 中的文本，再接上 "
+"``partial``，中间不要插入空格。时间范围对应音频块，分块边界可能落在一个词或同一说话人的一段发言中间。发送 "
+"``input.end`` 后，从最终结果的 ``text`` 字段获取完整转写，其中包含模型生成的说话人标签。"
+
 #: user_guide/realtime.rst:54
 msgid "Nano launch options"
 msgstr "Nano 启动选项"
@@ -119,9 +188,9 @@ msgstr "默认不启用优化。这是候选配置，不保证延迟达标。删
 
 #: user_guide/realtime.rst:40
 msgid ""
-"For the Nano adapter, the limits and locking below apply. The Qwen3 engines "
-"use the separate defaults described later."
-msgstr "以下限制和锁机制适用于 Nano 适配器。Qwen3 引擎使用后文介绍的独立默认配置。"
+"The limits and locking below apply to Nano and VibeVoice. The Qwen3 "
+"engines use the separate defaults described later."
+msgstr "以下限制和锁机制适用于 Nano 和 VibeVoice。Qwen3 引擎使用后文介绍的另一组默认配置。"
 
 #: user_guide/realtime.rst:70
 msgid "Qwen3 audio with native batching"
@@ -199,3 +268,39 @@ msgid ""
 msgstr ""
 "ASR 的 ``max_num_seqs`` 必须为 1–128（默认 16）；``language=auto`` "
 "启用语言自动检测。原生引擎的构造目前会在加载期间阻塞模型 Actor 的事件循环；该副本的 RPC 会在初始化完成后恢复。"
+
+#: user_guide/realtime.rst:111
+msgid "Confucius4-R2T2 streaming ASR"
+msgstr "Confucius4-R2T2 流式语音识别"
+
+#: user_guide/realtime.rst:113
+msgid "Both models use the official stable-prefix decoder. GGUF uses ``LlamaNative`` in ``stream_llama`` mode. Launch either model and connect to the WebSocket above. Streaming is enabled by default. Each replica accepts two independent sessions by default and runs one native decode at a time."
+msgstr "两个模型均使用官方稳定前缀解码器。GGUF 通过 ``LlamaNative`` 使用 ``stream_llama`` 模式。启动任一模型即可连接上文的 WebSocket 接口。默认启用流式识别，每个副本默认允许两个独立会话，原生解码请求串行执行。"
+
+#: user_guide/realtime.rst:131
+msgid "Choose ``modelscope`` (revision ``master``) or ``huggingface`` (revision ``main``). For GGUF, ``quantization`` accepts ``f16``, ``Q8_0`` or ``Q4_K_M``. Set ``multimodal_projector`` to ``f16``, ``Q8_0`` or the full projector filename. Both default to ``f16``. Xinference caches each quantization separately and downloads the processor, tokenizer and configuration from the standard model repository unless you supply a local ``processor_path``."
+msgstr "可选 ``modelscope`` （版本 ``master``）或 ``huggingface`` （版本 ``main``）。GGUF 的 ``quantization`` 支持 ``f16``、``Q8_0`` 和 ``Q4_K_M``。``multimodal_projector`` 可填 ``f16``、``Q8_0`` 或完整的投影文件名。两个参数均默认为 ``f16``。Xinference 按量化精度分别缓存权重。若未通过 ``processor_path`` 指定本地目录，系统会从标准模型仓库下载处理器、分词器和配置文件。"
+
+#: user_guide/realtime.rst:133
+msgid "Xinference includes the R2T2 Python code. Both engines use ``qwen-asr==0.0.6``, ``transformers==4.57.6`` and a compatible PyTorch build. Only the vLLM engine requires ``vllm==0.14.0``."
+msgstr "Xinference 已内置 R2T2 的 Python 代码。两个引擎均使用 ``qwen-asr==0.0.6``、``transformers==4.57.6`` 和兼容的 PyTorch 版本。只有 vLLM 引擎需要 ``vllm==0.14.0``。"
+
+#: user_guide/realtime.rst:135
+msgid "For GGUF, add the directory containing a compatible ``qwen3asr_native`` extension to the worker’s ``PYTHONPATH`` before startup. Keep ``native/`` and ``bin/`` together. To build from source, run the following commands from the Xinference repository root with the model’s Python interpreter, a C++17 compiler and the matching CUDA toolkit."
+msgstr "使用 GGUF 时，请在启动 Worker 前将兼容的 ``qwen3asr_native`` 扩展所在目录加入 Worker 的 ``PYTHONPATH``。将 ``native/`` 与 ``bin/`` 放在同一父目录下。如需从源码构建，请使用模型环境的 Python 解释器、C++17 编译器和匹配的 CUDA 工具包，在 Xinference 仓库根目录执行以下命令。"
+
+#: user_guide/realtime.rst:153
+msgid "On NVIDIA GB10 with CUDA 13, add ``-DCMAKE_CUDA_ARCHITECTURES=121-real -DGGML_CUDA_NCCL=OFF`` to the CMake configuration command. For a CPU build, use ``-DGGML_CUDA=OFF`` and launch with ``use_gpu=False``. Rebuild for each Python ABI and target platform."
+msgstr "在使用 CUDA 13 的 NVIDIA GB10 上，请在 CMake 配置命令中添加 ``-DCMAKE_CUDA_ARCHITECTURES=121-real -DGGML_CUDA_NCCL=OFF``。如需构建 CPU 版本，请使用 ``-DGGML_CUDA=OFF``，并在启动模型时传入 ``use_gpu=False``。更换 Python ABI 或目标平台后需要重新构建。"
+
+#: user_guide/realtime.rst:155
+msgid "Set ``parameters`` in ``session.start`` to override the model’s ``realtime_options``. Use ``auto`` for language detection, ``zh``, ``en`` or a supported language name. The decoder combines ``hotwords`` and ``context`` into a prompt."
+msgstr "在 ``session.start`` 的 ``parameters`` 中覆盖模型的 ``realtime_options``。语言可设为 ``auto`` 自动识别，也可指定 ``zh``、``en`` 或受支持的语言名称。解码器会将 ``hotwords`` 与 ``context`` 合并成提示词。"
+
+#: user_guide/realtime.rst:167
+msgid "Set ``chunk_size_ms`` to 80–2000 ms (default 160) or use ``chunk_size_sec``. The first chunk includes 160 ms of extra audio. Keep ``unfixed_token_num=1`` for quality or set it to ``0`` for lower latency."
+msgstr "将 ``chunk_size_ms`` 设为 80–2000 毫秒（默认 160），或使用 ``chunk_size_sec``。首块额外读取 160 毫秒音频。质量优先时保留 ``unfixed_token_num=1``，低延迟模式设为 ``0``。"
+
+#: user_guide/realtime.rst:169
+msgid "Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true."
+msgstr "每次 ``output`` 的 ``data.sentences`` 包含累计确认的文本片段，``data.partial`` 只包含尚未确认的后缀。每次更新时替换上一次的快照。发送 ``input.end`` 处理剩余音频，待 ``data.is_final`` 为真时读取唯一一次返回的完整 ``data.text``。"

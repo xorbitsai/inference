@@ -216,15 +216,14 @@ class PytorchDirectChatMixin(ChatModelMixin):
                 if reasoning_chunk is not None:
                     yield cast(CompletionChunk, reasoning_chunk)
                 if tool_chunk is not None:
-                    processed_chunk = self._post_process_completion_chunk(
+                    for processed_chunk in self._post_process_completion_chunks(
                         self.model_family,
                         self.model_uid,
                         tool_chunk,
                         previous_texts=previous_tools_texts,
                         tool_call_state=tool_call_state,
                         tools=tools,
-                    )
-                    if processed_chunk:
+                    ):
                         yield cast(CompletionChunk, processed_chunk)
             else:
                 yield completion_chunk
@@ -248,15 +247,14 @@ class PytorchDirectChatMixin(ChatModelMixin):
                 previous_texts,
                 ensure_role=is_first_chunk,
             )
-            processed_chunk = self._post_process_completion_chunk(
+            for processed_chunk in self._post_process_completion_chunks(
                 self.model_family,
                 self.model_uid,
                 chat_chunk,
                 previous_texts=previous_tools_texts,
                 tool_call_state=tool_call_state,
                 tools=tools,
-            )
-            if processed_chunk:
+            ):
                 yield cast(CompletionChunk, processed_chunk)
         else:
             yield completion_chunk
@@ -280,15 +278,14 @@ class PytorchDirectChatMixin(ChatModelMixin):
                     previous_texts,
                     ensure_role=is_first_chunk,
                 )
-                processed_chunk = self._post_process_completion_chunk(
+                for processed_chunk in self._post_process_completion_chunks(
                     self.model_family,
                     self.model_uid,
                     chat_chunk,
                     previous_texts=previous_tools_texts,
                     tool_call_state=tool_call_state,
                     tools=tools,
-                )
-                if processed_chunk:
+                ):
                     yield cast(CompletionChunk, processed_chunk)
             else:
                 yield usage_chunk

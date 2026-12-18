@@ -68,6 +68,8 @@ def check_lmcache_available() -> None:
 class _LMCacheStorage:
     """The version-specific LMCache API is confined to this adapter."""
 
+    read_headroom_bytes = 0
+
     def __init__(
         self, config: dict, namespace: str, page_bytes: int, alignment: int = 1
     ):
@@ -402,6 +404,22 @@ class _LMCacheStorage:
                         pages = {keys[i]: page for i, page in zip(indices, copies)}
                 if objects is not None:
                     self.manager.finish_read_prefetched(hits)
+                    if result.l2_hit_count and self.read_headroom_bytes:
+                        # LMCache can retain L2 loads until its next eviction
+                        # tick. Leave room for the next page batch, releasing
+                        # only our disk hits after copy-out. Never force locks.
+                        try:
+                            used, total = self.manager.get_l1_usage()
+                            if total - used < self.read_headroom_bytes:
+                                indices = result.l2_hit_cells[0].get_indices_list()
+                                self.manager.delete_l1_keys(
+                                    [object_keys[i] for i in indices]
+                                )
+                        except Exception:
+                            logger.debug(
+                                "Failed to release LMCache L1 pages after copy-out",
+                                exc_info=True,
+                            )
         found = result.found_cells
         absent = (
             set(keys) - {keys[i] for i in found[0].get_indices_list()}
@@ -556,6 +574,14 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 self._page_bytes,
                 max(dtype.itemsize for _, dtype in self._schema.values()),
             )
+        if (
+            self._schema.keys() == {"page"}
+            and config.get("l2_backend", "filesystem") == "filesystem"
+        ):
+            # Match read_page_snapshots' bounded batch size.
+            self._storage.read_headroom_bytes = (
+                max(1, self.capacity // 8) * allocation_bytes
+            )
         self._pending: Optional[asyncio.Task] = None
         self._prefetch_idle = asyncio.Event()
         self._prefetch_idle.set()
@@ -699,6 +725,16 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             del self._known[victim]
             self.evicted.add(victim)
         return [key for key in accepted if key in self._known]
+
+    def can_warm_prefix(self) -> bool:
+        """Skip speculative reads when demand reads own staging or bypass L1."""
+        return (
+            self._config.get("_retain_prefetched_pages", True)
+            and not self._closing
+            and not self.leases
+            and self._pending is None
+            and self._prefetch_idle.is_set()
+        )
 
     async def prefetch(self, keys: List[int]) -> bool:
         if self._closing:

@@ -14,18 +14,26 @@
 
 from typing import Any, List
 
+from ...core import EmbeddingSpecV1
 from ...wemm import WeMMInput, normalize_wemm_inputs
+from ...wemm_omni import is_wemm_omni_model
 from ..chat import (
     build_chat_embedding_inputs,
     load_chat_media,
     load_embedding_chat_template,
 )
-from .base import SyncVLLMEmbeddingAdapter
+from .base import EngineMatch, SyncVLLMEmbeddingAdapter
 
 
 class WeMMAdapter(SyncVLLMEmbeddingAdapter):
     minimum_version = "0.27.0"
     model_label = "WeMM-Embedding"
+
+    @classmethod
+    def match_spec(cls, model_name: str, model_spec: EmbeddingSpecV1) -> EngineMatch:
+        if is_wemm_omni_model(model_name):
+            return False
+        return super().match_spec(model_name, model_spec)
 
     def configure_sync(self) -> None:
         self._chat_template = load_embedding_chat_template(

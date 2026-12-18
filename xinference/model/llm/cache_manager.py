@@ -246,6 +246,11 @@ class LLMCacheManager(CacheManager):
             and not os.path.isfile(os.path.join(cache_dir, projector))
         ):
             return False
+        if any(
+            not os.path.isfile(os.path.join(cache_dir, filename))
+            for filename in getattr(spec, "auxiliary_files", None) or ()
+        ):
+            return False
         # An interrupted split download leaves the first shard behind, which
         # must not make the directory look complete.
         shards, _, need_merge = generate_model_file_names_with_quantization_parts(spec)

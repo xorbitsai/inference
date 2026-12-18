@@ -188,11 +188,14 @@ async def test_real_actor_subprocess_reuses_loaded_model():
                     await ws.receive_json()
                     await ws.close()
                     # No Actor calls inside the media loop, including output.
-                for _ in range(100):
-                    after = await actor.observations()
-                    if after["active"] == 0:
-                        break
-                    await asyncio.sleep(0.01)
+                    # The server releases capacity after closing the socket.
+                    # Wait between sessions, outside the media loop.
+                    for _ in range(100):
+                        after = await actor.observations()
+                        if after["active"] == 0:
+                            break
+                        await asyncio.sleep(0.01)
+                    assert after["active"] == 0, after
             assert after == {
                 "pid": before["pid"],
                 "loads": 1,

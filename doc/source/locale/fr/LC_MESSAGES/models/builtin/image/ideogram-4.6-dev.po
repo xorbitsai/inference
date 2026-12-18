@@ -1,0 +1,133 @@
+# Xinference documentation translations.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-12 13:29+0800\n"
+"PO-Revision-Date: 2026-12-12 13:29+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: fr\n"
+"Language-Team: fr <LL@li.org>\n"
+"Plural-Forms: nplurals=3; plural=(n == 0 || n == 1) ? 0 : n != 0 && n % "
+"1000000 == 0 ? 1 : 2;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:5
+msgid "Ideogram-4.6-dev"
+msgstr "Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:7
+msgid "**Model Name:** Ideogram-4.6-dev"
+msgstr "**Nom du modèle:** Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:8
+msgid "**Model Family:** ideogram46"
+msgstr "**Famille du modèle:** ideogram46"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:9
+msgid "**Abilities:** text2image, image2image"
+msgstr "**Capacités:** text2image, image2image"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**ControlNet disponible:** Aucun"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:13
+msgid "Specifications"
+msgstr "Spécifications"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:15
+msgid "**Model ID:** ideogram-ai/Ideogram-4.6-dev"
+msgstr "**Identifiant du modèle:** ideogram-ai/Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:17
+msgid "Execute the following command to launch the model::"
+msgstr "Exécutez la commande suivante pour lancer le modèle::"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:22
+msgid "Checkpoints"
+msgstr "Points de contrôle"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:24
+msgid ""
+"BF16 is the default and uses the upstream Diffusers "
+"``Ideogram46Pipeline`` backported into Xinference on top of the PyPI "
+"release ``diffusers==0.43.0``. FP8 and NF4 use the official Ideogram "
+"loader bundled with Xinference. NF4 requires a CUDA or ROCm GPU. All "
+"three use the ``diffusers`` launch engine and are cached separately by "
+"hub and checkpoint."
+msgstr ""
+"BF16 est la précision par défaut. Elle utilise le pipeline "
+"``Ideogram46Pipeline`` de Diffusers, rétroporté dans Xinference à partir "
+"de la version PyPI ``diffusers==0.43.0``. FP8 et NF4 utilisent le "
+"chargeur officiel d’Ideogram fourni avec Xinference. NF4 nécessite un GPU"
+" compatible CUDA ou ROCm. Les trois précisions se lancent avec le moteur "
+"``diffusers``. Le cache est distinct pour chaque hub et chaque point de "
+"contrôle."
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:30
+msgid "**BF16**: ``ideogram-ai/Ideogram-4.6-dev``"
+msgstr "**BF16**: ``ideogram-ai/Ideogram-4.6-dev``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:31
+msgid "**FP8**: ``ideogram-ai/Ideogram-4.6-dev-fp8``"
+msgstr "**FP8**: ``ideogram-ai/Ideogram-4.6-dev-fp8``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:32
+msgid "**NF4**: ``ideogram-ai/Ideogram-4.6-dev-nf4``"
+msgstr "**NF4**: ``ideogram-ai/Ideogram-4.6-dev-nf4``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:34
+msgid ""
+"All checkpoint IDs are available on Hugging Face at ``main`` and on "
+"ModelScope at ``master``. Select a checkpoint with ``--quantization`` and"
+" optionally a download source with ``--download_hub``::"
+msgstr ""
+"Tous les identifiants des points de contrôle sont disponibles sur Hugging"
+" Face dans ``main`` et sur ModelScope dans ``master``. Sélectionnez un "
+"point de contrôle avec ``--quantization`` et, si nécessaire, une source "
+"de téléchargement avec ``--download_hub``::"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:42
+msgid ""
+"Send prompts to ``POST /v1/images/generations``. Send a prompt and one or"
+" more reference images to ``POST /v1/images/edits``. The model receives "
+"the images in multipart upload order. Inference defaults to 12 steps "
+"without classifier-free guidance. When supplying ``size``, each side must"
+" be a multiple of 16 and between 256 and 8192 pixels. The pixel count "
+"cannot exceed 4096² and the larger side cannot exceed six times the "
+"smaller side. In editing, omit ``size`` to preserve the first reference "
+"image's dimensions. Reference images share the official budget of 20,480 "
+"reference tokens per request."
+msgstr ""
+"Envoyez les prompts à ``POST /v1/images/generations``. Pour modifier une "
+"image, envoyez un prompt et une ou plusieurs images de référence à ``POST"
+" /v1/images/edits``. Le modèle reçoit les images dans l’ordre où elles "
+"ont été envoyées dans la requête multipart. Par défaut, l’inférence se "
+"déroule en 12 étapes et le guidage sans classifieur est désactivé. Si "
+"vous indiquez ``size``, chaque côté doit être un multiple de 16 et "
+"mesurer entre 256 et 8192 pixels. L’image ne peut pas dépasser 4096² "
+"pixels, et le côté le plus long ne peut pas dépasser six fois le plus "
+"court. Lors d’une modification, omettez ``size`` pour conserver les "
+"dimensions de la première image de référence. La limite officielle de 20 "
+"480 tokens de référence par requête s’applique à l’ensemble des images de"
+" référence."
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:51
+msgid ""
+"The separate `ComfyUI weights <https://huggingface.co/ideogram-"
+"ai/Ideogram-4.6-dev-Comfy>`_ and `prompt enhancer <https://huggingface.co"
+"/ideogram-ai/Ideogram-4.6-dev-prompt-enhancer>`_ are optional upstream "
+"downloads. Xinference uses the selected checkpoint repo."
+msgstr ""
+"Les `poids ComfyUI <https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-"
+"Comfy>`_ et le `module d’amélioration des prompts <https://huggingface.co"
+"/ideogram-ai/Ideogram-4.6-dev-prompt-enhancer>`_ sont des téléchargements"
+" facultatifs proposés par le projet en amont. Xinference utilise le dépôt"
+" du point de contrôle sélectionné."

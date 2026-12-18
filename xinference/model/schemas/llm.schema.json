@@ -95,6 +95,35 @@
         }
       ]
     },
+    "strataSpec": {
+      "type": "object",
+      "properties": {
+        "model_format": { "const": "strata" },
+        "model_size_in_billions": { "$ref": "common.schema.json#/$defs/size" },
+        "activated_size_in_billions": { "$ref": "common.schema.json#/$defs/size" },
+        "model_src": {
+          "type": "object",
+          "properties": {
+            "local": {
+              "type": "object",
+              "properties": {
+                "quantizations": { "$ref": "common.schema.json#/$defs/quantizations", "maxItems": 1 },
+                "strata_profile": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*\\.json$"
+                }
+              },
+              "required": ["quantizations", "strata_profile"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["local"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["model_format", "model_size_in_billions", "model_src"],
+      "additionalProperties": false
+    },
     "source": {
       "type": "object",
       "allOf": [
@@ -310,7 +339,12 @@
         "model_specs": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/spec"
+            "if": {
+              "properties": { "model_format": { "const": "strata" } },
+              "required": ["model_format"]
+            },
+            "then": { "$ref": "#/$defs/strataSpec" },
+            "else": { "$ref": "#/$defs/spec" }
           },
           "minItems": 1
         }

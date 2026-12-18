@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ast
 import os
 import subprocess
 import sys
@@ -135,23 +136,52 @@ def get_pip_config_args() -> dict[str, str | list[str]]:
                 continue
             raw_key, raw_value = line.split("=", 1)
             key = raw_key.strip()
-            value = raw_value.strip().strip("'\"")
+            value = _pip_config_value(raw_value)
             mapped_key = key_map.get(key)
             if mapped_key and value:
                 if mapped_key in ("extra_index_url", "find_links", "trusted_host"):
-                    existing = args.get(mapped_key)
-                    if existing is None:
-                        args[mapped_key] = value
-                    elif isinstance(existing, list):
-                        existing.append(value)
-                    else:
-                        args[mapped_key] = [existing, value]
+                    # pip reads these options as whitespace-separated lists;
+                    # a multi-line pip.conf entry holds several URLs.
+                    items = value.split()
+                    if (
+                        mapped_key == "find_links"
+                        and len(items) > 1
+                        and os.path.isdir(value.strip())
+                    ):
+                        # One existing local directory whose path has spaces
+                        # was always passed on whole; keep doing that.
+                        items = [value.strip()]
+                    for item in items:
+                        existing = args.get(mapped_key)
+                        if existing is None:
+                            args[mapped_key] = item
+                        elif isinstance(existing, list):
+                            existing.append(item)
+                        else:
+                            args[mapped_key] = [existing, item]
                 else:
-                    args[mapped_key] = value
+                    args[mapped_key] = value.strip()
 
         return args
     except subprocess.CalledProcessError:
         return {}
+
+
+def _pip_config_value(raw_value: str) -> str:
+    """Decode a value printed by ``pip config list``.
+
+    pip prints each value with ``repr``, so a multi-line entry arrives as
+    ``'\\nurl1\\nurl2'`` with escaped newlines rather than real ones.
+    """
+    value = raw_value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        try:
+            decoded = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            return value[1:-1]
+        if isinstance(decoded, str):
+            return decoded
+    return value.strip("'\"")
 
 
 def make_hashable(obj):

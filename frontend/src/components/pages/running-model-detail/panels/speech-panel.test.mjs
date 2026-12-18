@@ -95,6 +95,29 @@ test('music description remains required', () => {
   );
 });
 
+test('ACE-Music accepts empty lyrics, model controls and streaming only for its four formats', () => {
+  const music = [ModelAbility.Text2music];
+  for (const model_engine of ['PyTorch', 'vLLM']) {
+    const fields = fieldsFor(music, { model_name: 'ACE-Music-V1-Flash', model_engine });
+    assert.equal(fields.input.rules[0].required, false);
+    assert.equal(fields.instruct.rules[0].required, true);
+    assert.ok(fields.stream);
+    assert.ok(fields.model_kwargs);
+    assert.equal(fields.voice, undefined);
+    assert.equal(fields.speed, undefined);
+    assert.deepEqual(
+      fields.response_format.children.props.options.map(({ value }) => value),
+      ['mp3', 'wav', 'flac', 'pcm']
+    );
+  }
+
+  const existing = fieldsFor(music, { model_name: 'ACE-Step1.5' });
+  assert.ok(existing.input.rules[0].required);
+  assert.equal(existing.stream, undefined);
+  assert.equal(existing.model_kwargs, undefined);
+  assert.ok(existing.response_format.children.props.options.some(({ value }) => value === 'ogg'));
+});
+
 test('ordinary TTS does not gain an instruction field', () => {
   assert.equal(fieldsFor(['text2audio']).instruct, undefined);
 });

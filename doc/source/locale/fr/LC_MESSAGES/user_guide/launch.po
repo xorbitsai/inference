@@ -1016,3 +1016,35 @@ msgid ""
 "with ``enable_image_batching=0``. For video models, batching depends on "
 "the selected native engine and model. See :ref:`image` and :ref:`video`."
 msgstr ""
+
+#: ../../source/user_guide/launch.rst:129
+msgid "Xinference can recommend :ref:`strata_backend` for Qwen4 before installation. Downloads start only when you launch the model."
+msgstr "Xinference peut recommander :ref:`strata_backend` pour Qwen4 avant son installation. Les téléchargements ne commencent qu’au lancement du modèle."
+
+#: ../../source/user_guide/launch.rst:132
+msgid "For text on one CUDA or HIP GPU, Xinference first looks for a model of the same size that fits entirely in GPU memory. If none fits, it prefers Strata over options with unknown requirements when both GPU memory and system RAM are sufficient."
+msgstr "Pour l’inférence de texte sur un GPU CUDA ou HIP, à taille de modèle égale, Xinference privilégie les options qui tiennent entièrement en mémoire GPU. Si aucune ne tient et que la mémoire GPU et la RAM suffisent pour Strata, il privilégie Strata par rapport aux options dont les besoins en mémoire sont inconnus."
+
+#: ../../source/user_guide/launch.rst:137
+msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
+msgstr "Pour une nouvelle configuration, l’estimation se base sur un contexte de 131 072 tokens. Xinference omet cette estimation si ``user_args`` n’est pas vide."
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "Admission des longues requêtes (vLLM)"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency."
+msgstr "Le seuil ``long_tokens`` s’applique au nombre estimé de jetons d’entrée hors cache. Pour 40 000 jetons dont 36 000 en cache, le préremplissage traite 4 000 jetons. Les répliques vLLM ordinaires régulent les préremplissages longs selon la file de l’ordonnanceur, l’utilisation du cache KV et la latence des requêtes courtes."
+
+#: ../../source/user_guide/launch.rst:531
+msgid "Without Xavier, admission can discount a shared prefix only when prefix caching is enabled and the request has a ``cache_salt``. Otherwise it counts the full prompt even if vLLM later reports a cache hit. For multimodal prompts the estimate excludes additional image and video tokens."
+msgstr "Sans Xavier, le contrôle d’admission ne déduit un préfixe commun que si la mise en cache des préfixes est activée et que la requête contient ``cache_salt``. Sinon, il compte toute l’entrée, même si vLLM signale ensuite un accès au cache. Pour les entrées multimodales, l’estimation exclut les jetons supplémentaires des images et des vidéos."
+
+#: ../../source/user_guide/launch.rst:533
+msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
+msgstr "Utilisez ``max_long`` pour limiter les préremplissages longs actifs. Cette option est désactivée par défaut. Si ``request_limits`` ou la limite de concurrence par réplique autorise N requêtes (N ≥ 2), les préremplissages longs actifs et en attente sont limités à ``N - 1`` au total. Une place reste disponible pour les requêtes courtes. Toute requête longue supplémentaire est immédiatement rejetée. Si N = 1, une requête longue peut s’exécuter."
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "Les requêtes courtes évitent la file. Réglez ``prefill_admission`` sur ``false`` pour désactiver le contrôle d’admission et ``XINFERENCE_PREFILL_ROUTING=0`` sur le Supervisor pour désactiver le routage selon la charge. L’exemple modifie le budget du lot."

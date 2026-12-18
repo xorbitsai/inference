@@ -16,7 +16,10 @@ from .contract import KVCacheContract
 logger = logging.getLogger(__name__)
 
 
-class XavierHistoryProxy(xo.StatelessActor):
+from .backends.bytes.fragments import CanonicalFragments
+
+
+class XavierHistoryProxy(xo.StatelessActor, CanonicalFragments):
     def __init__(self, target: dict, capacity_bytes: int, read_timeout: float = 30):
         super().__init__()
         self.target = dict(target)
@@ -52,6 +55,7 @@ class XavierHistoryProxy(xo.StatelessActor):
             (await self._target()).configure(contract), self.read_timeout
         )
         self._contract = c
+        self._canonical_contract = c
         self._page_bytes = c.num_layers * c.layer_nbytes
         self._capacity_pages = min(
             metadata["capacity_pages"], self.capacity_bytes // self._page_bytes, 4096

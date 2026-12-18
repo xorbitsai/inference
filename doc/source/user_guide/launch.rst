@@ -124,6 +124,19 @@ Recommendation configs expose ``context_length`` as the total per-request budget
 including encoded image tokens. llama.cpp also returns ``n_parallel`` to match the
 estimated concurrency; the launch layer maps the unified budget to each engine.
 
+.. versionadded:: v5.1.0
+
+Xinference can recommend :ref:`strata_backend` for Qwen4 before installation.
+Downloads start only when you launch the model.
+
+For text on one CUDA or HIP GPU, Xinference first looks for a model of
+the same size that fits entirely in GPU memory. If none fits, it prefers
+Strata over options with unknown requirements when both GPU memory and
+system RAM are sufficient.
+
+The estimate assumes a 131,072-token context for a new configuration.
+Xinference skips the estimate if ``user_args`` is nonempty.
+
 .. code-block:: bash
 
     curl -X POST http://127.0.0.1:9997/v1/models/recommend \
@@ -509,6 +522,32 @@ progress or has an unknown outcome does not expire; retry it with the same
 While a drain has not finished, its model UID stays reserved even if the model
 went offline. A launch with that UID is rejected and Autostart waits. Retry the
 deletion with the same ``drain_id`` to finish cleanup and release the UID.
+
+Long prompt admission (vLLM)
+============================
+
+The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency.
+
+Without Xavier, admission can discount a shared prefix only when prefix caching is enabled and the request has a ``cache_salt``. Otherwise it counts the full prompt even if vLLM later reports a cache hit. For multimodal prompts the estimate excludes additional image and video tokens.
+
+Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run.
+
+Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget.
+
+.. code-block:: json
+
+    {
+      "enable_chunked_prefill": true,
+      "max_num_batched_tokens": 8192,
+      "long_prefill_token_threshold": 2048,
+      "prefill_admission": {
+        "long_tokens": 16384,
+        "kv_high_percent": 90,
+        "queue_capacity": 64,
+        "timeout_ms": 30000,
+        "prefix_ttl_seconds": 30
+      }
+    }
 
 GPU Allocation Strategy
 =======================

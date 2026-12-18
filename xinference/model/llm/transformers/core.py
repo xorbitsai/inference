@@ -1265,10 +1265,12 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 False,
                 "Qwen3.8-Flash-Next requires a dedicated multimodal Transformers adapter; use vLLM",
             )
-        if llm_family.has_architecture("KimiK3ForConditionalGeneration"):
+        if llm_family.has_architecture(
+            "KimiK3ForConditionalGeneration", "KimiK31ForConditionalGeneration"
+        ):
             return (
                 False,
-                "Kimi-K3 requires a dedicated multimodal Transformers adapter",
+                f"{llm_family.model_name} requires a dedicated multimodal Transformers adapter",
             )
         if llm_family.matches_supported_architectures(NON_DEFAULT_MODEL_LIST):
             return (
@@ -1363,7 +1365,9 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         super().prepare_batch_inference(req_list)
         for r in req_list:
             try:
-                if not r.stopped and r.is_prefill:
+                # A generate (completions) request carries a plain prompt
+                # string, which must not go through the chat template.
+                if not r.stopped and r.is_prefill and r.call_ability != "generate":
                     config = r.generate_config
                     tools = config.get("tools")
                     r.full_prompt = self._get_full_prompt(r.prompt, tools, config)
@@ -1449,7 +1453,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         delta["content"] = delta.pop("reasoning_content")
                     results.append(reasoning_chunk)
                 if tool_chunk is not None:
-                    parsed_chunk = self._post_process_completion_chunk(
+                    parsed_chunks = self._post_process_completion_chunks(
                         self.model_family,
                         self.model_uid,
                         tool_chunk,
@@ -1457,17 +1461,13 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         tool_call_state=tool_call_state,
                         tools=req.tools,
                     )
-                    if parsed_chunk is not None:
+                    if parsed_chunks and chunk.get("usage") is not None:
                         # The model actor reads the final chunk's usage for metrics.
-                        parsed_chunk["usage"] = chunk.get("usage")
-                        results.append(parsed_chunk)
+                        parsed_chunks[-1]["usage"] = chunk["usage"]
+                    results.extend(parsed_chunks)
 
         if req.stopped and req.include_usage:
-            usage_chunk = req.completion[-1]
-            if parse_tools:
-                results.append(self._get_usage_chat_completion_chunk(usage_chunk))
-            else:
-                results.append(self._get_final_chat_completion_chunk(usage_chunk))
+            results.append(self._get_usage_chat_completion_chunk(req.completion[-1]))
         req.completion = results
 
     def handle_batch_inference_results(self, req_list: List[InferenceRequest]):
@@ -1484,6 +1484,8 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                             break
                         else:
                             results.append(c)
+                    if req.stopped and req.include_usage:
+                        results.append(req.completion[-1])
                     req.completion = results
                     continue
 
