@@ -1,4 +1,5 @@
 import json
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -99,6 +100,147 @@ def test_runtime_log_rotation_uses_filesystem_archive_identity(tmp_path, monkeyp
     assert old["has_more"]
     active = log_reader.read_runtime_log(old["cursor"])
     assert active["text"] == "active line\n"
+
+
+def test_runtime_log_retries_when_active_path_rotates_after_stat(tmp_path, monkeypatch):
+    path = tmp_path / "xinference.log"
+    archive = tmp_path / "xinference.log.1"
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    path.write_bytes(b"old log data\n")
+    old_cursor = log_reader._cursor(path.stat(), 5)
+    new_text = b"new rotated log data that is longer than cursor\n"
+    real_stat = log_reader.os.stat
+    rotated = False
+
+    def rotate_after_stat(candidate, *args, **kwargs):
+        nonlocal rotated
+        if os.fspath(candidate) == str(path) and not rotated:
+            rotated = True
+            old_stat = real_stat(candidate, *args, **kwargs)
+            os.replace(path, archive)
+            path.write_bytes(new_text)
+            return old_stat
+        return real_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(log_reader.os, "stat", rotate_after_stat)
+
+    old = log_reader.read_runtime_log(old_cursor)
+
+    assert rotated
+    assert old["text"] == "og data\n"
+    assert old["reset"] is False
+    assert old["has_more"] is True
+    active = log_reader.read_runtime_log(old["cursor"])
+    assert active["text"] == new_text.decode()
+    assert active["reset"] is False
+    assert active["has_more"] is False
+
+
+def test_runtime_log_does_not_treat_new_file_length_as_old_cursor(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "xinference.log"
+    archive = tmp_path / "xinference.log.1"
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    old_text = b"same length\n"
+    path.write_bytes(old_text)
+    old_cursor = log_reader._cursor(path.stat(), len(old_text))
+    new_text = b"other text!\n"
+    assert len(new_text) == len(old_text)
+    real_stat = log_reader.os.stat
+    rotated = False
+
+    def rotate_after_stat(candidate, *args, **kwargs):
+        nonlocal rotated
+        if os.fspath(candidate) == str(path) and not rotated:
+            rotated = True
+            old_stat = real_stat(candidate, *args, **kwargs)
+            os.replace(path, archive)
+            path.write_bytes(new_text)
+            return old_stat
+        return real_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(log_reader.os, "stat", rotate_after_stat)
+
+    old = log_reader.read_runtime_log(old_cursor)
+
+    assert old["text"] == ""
+    assert old["reset"] is False
+    assert old["has_more"] is True
+    active = log_reader.read_runtime_log(old["cursor"])
+    assert active["text"] == new_text.decode()
+
+
+def test_runtime_log_retries_when_selected_archive_rotates_after_stat(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "xinference.log"
+    archive = tmp_path / "xinference.log.1"
+    older_archive = tmp_path / "xinference.log.2"
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    archive.write_bytes(b"old archive data\n")
+    old_cursor = log_reader._cursor(archive.stat(), 4)
+    path.write_bytes(b"middle active data\n")
+    latest = b"latest active data\n"
+    real_stat = log_reader.os.stat
+    rotated = False
+
+    def rotate_archive_after_stat(candidate, *args, **kwargs):
+        nonlocal rotated
+        if os.fspath(candidate) == str(archive) and not rotated:
+            rotated = True
+            old_archive_stat = real_stat(candidate, *args, **kwargs)
+            os.replace(archive, older_archive)
+            os.replace(path, archive)
+            path.write_bytes(latest)
+            return old_archive_stat
+        return real_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(log_reader.os, "stat", rotate_archive_after_stat)
+
+    older = log_reader.read_runtime_log(old_cursor)
+    middle = log_reader.read_runtime_log(older["cursor"])
+    active = log_reader.read_runtime_log(middle["cursor"])
+
+    assert rotated
+    assert older["text"] == "archive data\n"
+    assert older["has_more"] is True
+    assert middle["text"] == "middle active data\n"
+    assert middle["has_more"] is True
+    assert active["text"] == latest.decode()
+    assert active["has_more"] is False
+
+
+def test_runtime_log_resets_instead_of_reusing_cursor_after_repeated_path_changes(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "xinference.log"
+    archive = tmp_path / "xinference.log.1"
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    path.write_bytes(b"previous log\n")
+    stale_stat = path.stat()
+    cursor = log_reader._cursor(stale_stat, 3)
+    os.replace(path, archive)
+    latest = b"latest complete log\n"
+    path.write_bytes(latest)
+    real_stat = log_reader.os.stat
+    path_stat_calls = 0
+
+    def keep_returning_stale_path_stat(candidate, *args, **kwargs):
+        nonlocal path_stat_calls
+        if os.fspath(candidate) == str(path):
+            path_stat_calls += 1
+            return stale_stat
+        return real_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(log_reader.os, "stat", keep_returning_stale_path_stat)
+
+    result = log_reader.read_runtime_log(cursor)
+
+    assert path_stat_calls == log_reader._MAX_FILE_IDENTITY_RETRIES + 1
+    assert result["text"] == latest.decode()
+    assert result["reset"] is True
+    assert result["cursor"] == log_reader._cursor(real_stat(path), len(latest))
 
 
 def test_runtime_log_read_is_bounded(tmp_path, monkeypatch):
