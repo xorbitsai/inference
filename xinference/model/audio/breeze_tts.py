@@ -23,6 +23,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
+
 if TYPE_CHECKING:
     import torch
 
@@ -78,9 +80,13 @@ def _validate_cfg_scale(value: Any) -> float:
     try:
         cfg_scale = float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"cfg_scale must be greater than 0, got {value!r}") from None
+        raise InvalidModelRequestError(
+            f"cfg_scale must be greater than 0, got {value!r}"
+        ) from None
     if not math.isfinite(cfg_scale) or cfg_scale <= 0:
-        raise ValueError(f"cfg_scale must be greater than 0, got {value!r}")
+        raise InvalidModelRequestError(
+            f"cfg_scale must be greater than 0, got {value!r}"
+        )
     return cfg_scale
 
 
@@ -395,21 +401,23 @@ class BreezeTTS2Model:
         **kwargs,
     ):
         if not isinstance(input, str) or not input.strip():
-            raise ValueError("input must be a non-empty string")
+            raise InvalidModelRequestError("input must be a non-empty string")
         if self._runtime is None:
             raise RuntimeError("Breeze-TTS-2 model is not loaded")
 
         prompt_speech = kwargs.pop("prompt_speech", None)
         if prompt_speech is not None:
             if not isinstance(prompt_speech, (bytes, bytearray)) or not prompt_speech:
-                raise ValueError("prompt_speech must contain reference audio bytes")
+                raise InvalidAudioInputError(
+                    "prompt_speech must contain reference audio bytes"
+                )
             prompt_speech = bytes(prompt_speech)
 
         prompt_text = kwargs.pop("prompt_text", None)
         if prompt_text is not None:
             prompt_text = str(prompt_text).strip()
         if prompt_speech is not None and not prompt_text:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "Breeze-TTS-2 requires the reference audio transcript in "
                 "`prompt_text` when `prompt_speech` is provided."
             )

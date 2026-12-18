@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import pickle
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +23,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from ....core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from .. import breeze_tts as breeze_tts_module
 from .. import load_model_family_from_json
 from ..breeze_tts import BreezeTTS2Model, _validate_cfg_scale
@@ -93,7 +96,9 @@ def test_validate_cfg_scale(value):
 
 @pytest.mark.parametrize("value", [0, -1, float("inf"), float("nan"), "bad"])
 def test_validate_cfg_scale_rejects_invalid_values(value):
-    with pytest.raises(ValueError, match="cfg_scale must be greater than 0"):
+    with pytest.raises(
+        InvalidModelRequestError, match="cfg_scale must be greater than 0"
+    ):
         _validate_cfg_scale(value)
 
 
@@ -251,7 +256,7 @@ def test_voice_clone_requires_reference_transcript(model_spec):
     model = BreezeTTS2Model("breeze", "/models/breeze", model_spec)
     model._runtime = object()
 
-    with pytest.raises(ValueError, match="`prompt_text`"):
+    with pytest.raises(InvalidModelRequestError, match="`prompt_text`"):
         model.speech(
             input="Missing transcript.",
             voice="",
@@ -458,3 +463,20 @@ def test_create_audio_model_instance_dispatches_breeze(monkeypatch, model_spec):
         "breeze", "Breeze-TTS-2", model_path="/models/breeze"
     )
     assert isinstance(model, BreezeTTS2Model)
+
+
+@pytest.mark.parametrize(
+    "options, error, match",
+    [
+        ({"input": "  "}, InvalidModelRequestError, "non-empty"),
+        ({"prompt_speech": "/server/ref.wav"}, InvalidAudioInputError, "audio bytes"),
+        ({"prompt_speech": b""}, InvalidAudioInputError, "audio bytes"),
+    ],
+)
+def test_speech_rejects_invalid_request_inputs(model_spec, options, error, match):
+    model = BreezeTTS2Model("breeze", "/models/breeze", model_spec)
+    model._runtime = object()
+    request = {"input": "Hello.", "voice": "", **options}
+
+    with pytest.raises(error, match=match):
+        model.speech(**request)
