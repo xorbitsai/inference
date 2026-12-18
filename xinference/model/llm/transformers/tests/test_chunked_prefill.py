@@ -470,6 +470,35 @@ async def test_chunked_stop_sequence(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_stream_leaves_out_stop_token(monkeypatch, tmp_path, chunked):
+    """A stop token is left out of the streamed text, as in the
+    non-streaming result."""
+    torch.manual_seed(2)
+    overrides = {"enable_chunked_prefill": chunked}
+    if chunked:
+        overrides["prefill_chunk_size"] = 2
+    model = _make_model(monkeypatch, tmp_path, _config(**overrides))
+    assert isinstance(model._batch_scheduler, ChunkedPrefillScheduler) is chunked
+    config = {"max_tokens": 8, "temperature": 0.0, "stream_interval": 1}
+    tokens = (await _chat(model, "stop test", config))["choices"][0]["message"][
+        "content"
+    ].split()
+    # Stop on the first token that does not appear earlier in the output.
+    index = next(i for i in range(2, len(tokens)) if tokens[i] not in tokens[:i])
+    config["stop_token_ids"] = [int(tokens[index])]
+
+    result = await _chat(model, "stop test", config)
+    text, finish_reason = await _stream_text_and_reason(model, "stop test", config)
+
+    expected = " ".join(tokens[:index])
+    assert result["choices"][0]["message"]["content"] == expected
+    assert result["choices"][0]["finish_reason"] == "stop"
+    assert text == expected
+    assert finish_reason == "stop"
+
+
+@pytest.mark.asyncio
 async def test_chunked_abort(monkeypatch, tmp_path):
     torch.manual_seed(3)
     model = _make_model(
