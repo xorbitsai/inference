@@ -242,8 +242,8 @@ class HiDreamO1Model(SDAPIDiffusionModelMixin):
 
         if self._model is None or self._processor is None:
             raise RuntimeError("HiDream-O1-Image is not loaded")
-        if n < 1:
-            raise InvalidModelRequestError("n must be greater than 0")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be a positive integer")
         if isinstance(prompt, list):
             if len(prompt) != 1:
                 raise InvalidModelRequestError(

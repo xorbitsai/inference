@@ -424,7 +424,8 @@ async def test_image_engines_reject_invalid_sizes(size):
 @pytest.mark.parametrize(
     "prompt,n,detail",
     [
-        ("a fox", 0, "n must be greater than 0"),
+        ("a fox", 0, "n must be a positive integer"),
+        ("a fox", None, "n must be a positive integer"),
         (["a fox", "a cat"], 1, "one prompt per request"),
     ],
 )
