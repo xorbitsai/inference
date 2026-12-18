@@ -6362,7 +6362,11 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model(model_uid)
         self._set_trace_model_type("flexible")
         self._check_model_access(request, model_uid, None)
+        # Launchers such as YOLO take keyword arguments only, so "args" may be
+        # omitted or null.
         args = payload.get("args")
+        if args is None:
+            args = []
 
         exclude = {"model", "args"}
         kwargs = {key: value for key, value in payload.items() if key not in exclude}
