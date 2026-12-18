@@ -55,7 +55,7 @@ class RerankRequest(BaseModel):
     model: str
     query: Union[str, Dict[str, Any]]
     documents: List[Union[str, Dict[str, Any]]]
-    top_n: Optional[int] = None
+    top_n: Optional[int] = Field(default=None, ge=0)
     return_documents: Optional[bool] = False
     return_len: Optional[bool] = False
     max_chunks_per_doc: Optional[int] = None
