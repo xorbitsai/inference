@@ -200,6 +200,33 @@ def _has_server_reasoning(response: Any) -> bool:
     return False
 
 
+class _ServerReasoningGuard:
+    """One request's view of the reasoning parser that turns itself off once
+    llama-server sends ``reasoning_content``.
+
+    llama-server does not promise that reasoning arrives before the answer.
+    If answer text comes first, the parser starts in the usual way. From the
+    first chunk with ``reasoning_content`` on, the server's split is kept as
+    is. Text that was already streamed cannot be relabelled.
+    """
+
+    def __init__(self, parser: Any):
+        self._parser = parser
+        self.server_split = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._parser, name)
+
+    def check_content_parser(self) -> bool:
+        return not self.server_split and self._parser.check_content_parser()
+
+    def watch(self, chunks: Iterator[Any]) -> Iterator[Any]:
+        for chunk in chunks:
+            if not self.server_split and _has_server_reasoning(chunk):
+                self.server_split = True
+            yield chunk
+
+
 def _first_text_field(chunk: Any) -> Optional[str]:
     if not isinstance(chunk, dict):
         return None
@@ -853,9 +880,12 @@ class XllamaCppModel(LLM, ChatModelMixin):
                             parser = None
                         if field is not None:
                             break
-                yield from self._to_chat_completion_chunks(
-                    itertools.chain(held, chunks), parser
-                )
+                stream_chunks = itertools.chain(held, chunks)
+                if parser is not None:
+                    guard = _ServerReasoningGuard(parser)
+                    stream_chunks = guard.watch(stream_chunks)
+                    parser = cast(Any, guard)
+                yield from self._to_chat_completion_chunks(stream_chunks, parser)
 
             return _owned_native_stream(_to_chat_chunks(), native_task)
         else:

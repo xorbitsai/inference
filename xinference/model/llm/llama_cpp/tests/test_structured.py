@@ -432,6 +432,45 @@ def test_llamacpp_chat_still_parses_reasoning_left_in_content():
     assert reasoning == "Two plus two is four."
 
 
+# llama-server does not promise that reasoning comes first. Once it sends
+# reasoning_content, the rest of the stream must not go through the parser.
+@pytest.mark.parametrize("auto_insert_start_tag", [True, False])
+def test_llamacpp_chat_stops_parsing_when_server_reasoning_arrives_late(
+    auto_insert_start_tag,
+):
+    model = _new_fake_llamacpp_model(
+        [
+            _server_split_chunk({"role": "assistant", "content": None}),
+            _server_split_chunk({"content": "Sure."}),
+            _server_split_chunk({"reasoning_content": "Two plus two"}),
+            _server_split_chunk({"reasoning_content": " is four."}),
+            _server_split_chunk({"content": " The answer"}),
+            _server_split_chunk({"content": " is 4."}),
+            _server_split_chunk({}, "stop"),
+        ]
+    )
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=True,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        auto_insert_start_tag=auto_insert_start_tag,
+    )
+
+    content = reasoning = ""
+    for chunk in model.chat(
+        [{"role": "user", "content": "What is 2+2?"}], {"stream": True}
+    ):
+        for choice in chunk["choices"]:
+            content += choice["delta"].get("content") or ""
+            reasoning += choice["delta"].get("reasoning_content") or ""
+
+    # Text streamed before the switch has already been sent as the parser
+    # labelled it; everything after it keeps the server's split.
+    assert content.endswith(" The answer is 4.")
+    assert reasoning.endswith("Two plus two is four.")
+    assert "<think>" not in content + reasoning
+
+
 class CarType(str, Enum):
     sedan = "sedan"
     suv = "SuV"
