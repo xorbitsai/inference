@@ -933,13 +933,13 @@ class DiffusersVideoModel:
 
         if self.model_spec.model_family == "WanAnimate2":
             if n != 1:
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "Wan-Animate-2 only supports generating one video per request"
                 )
 
             video = generate_kwargs.pop("video", None)
             if video is None:
-                raise ValueError("`video` is required for Wan-Animate-2")
+                raise InvalidModelRequestError("`video` is required for Wan-Animate-2")
 
             fps = generate_kwargs.get("fps", 24)
             temp_video_path = None

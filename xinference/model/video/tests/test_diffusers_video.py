@@ -190,6 +190,31 @@ def test_firstlastframe_to_video_without_max_area(monkeypatch):
     assert output["last_image"].size == (832, 480)
 
 
+@pytest.mark.parametrize(
+    "kwargs, detail",
+    [
+        ({"n": 2, "video": b"mp4"}, "one video per request"),
+        ({}, "`video` is required"),
+    ],
+)
+def test_wan_animate_request_errors_are_client_errors(kwargs, detail):
+    model = DiffusersVideoModel(
+        "mock",
+        "/tmp/mock",
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="WanAnimate2",
+            model_ability=["image2video"],
+            default_generate_config={},
+        ),
+    )
+    model._model = MagicMock()
+    # /v1/video/generations/image answers 400 only for InvalidModelRequestError;
+    # a plain ValueError becomes a 500.
+    with pytest.raises(InvalidModelRequestError, match=detail):
+        model.image_to_video(Image.new("RGB", (64, 64)), "a dancer", **kwargs)
+    model._model.assert_not_called()
+
+
 @pytest.mark.parametrize("has_image_encoder", [True, False])
 def test_load_wan_image_to_video_without_image_encoder(
     monkeypatch, tmp_path, has_image_encoder
