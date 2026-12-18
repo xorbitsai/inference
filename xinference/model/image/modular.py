@@ -210,7 +210,9 @@ class ModularDiffusionModel(SDAPIDiffusionModelMixin):
         if self._model is None:
             raise RuntimeError(f"{self._display_name} is not loaded")
         if not isinstance(prompt, str):
-            raise ValueError(f"{self._display_name} requires a string prompt")
+            raise InvalidModelRequestError(
+                f"{self._display_name} requires a string prompt"
+            )
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             raise InvalidModelRequestError("n must be a positive integer")
         config = (self._model_spec.default_generate_config or {}).copy()
@@ -291,7 +293,9 @@ class ModularDiffusionModel(SDAPIDiffusionModelMixin):
         if isinstance(prompt, list) and len(prompt) == 1:
             prompt = prompt[0]
         if not isinstance(prompt, str):
-            raise ValueError(f"{self._display_name} requires a string prompt")
+            raise InvalidModelRequestError(
+                f"{self._display_name} requires a string prompt"
+            )
         images = list(image) if isinstance(image, (list, tuple)) else [image]
         references = kwargs.pop("reference_images", None)
         if references is not None:
@@ -299,7 +303,7 @@ class ModularDiffusionModel(SDAPIDiffusionModelMixin):
                 references if isinstance(references, (list, tuple)) else [references]
             )
         if not 1 <= len(images) <= self._max_reference_images:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"{self._display_name} requires 1 to "
                 f"{self._max_reference_images} reference images"
             )

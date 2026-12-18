@@ -29,6 +29,7 @@ import pytest
 import torch
 from PIL import Image
 
+from ....core.exceptions import InvalidModelRequestError
 from .. import load_model_family_from_json
 from ..core import create_image_model_instance
 from ..engine import DiffusersImageModel, MiniMaxH3DiffusersImageModel
@@ -762,6 +763,26 @@ def test_sixteen_ordered_references_and_url_output(monkeypatch, loaded_model, tm
     assert calls.generated[0]["prompt"] == "combine"
     assert "width" not in calls.generated[0]
     assert Path(result["data"][0]["url"]).is_file()
+
+
+@pytest.mark.parametrize("images", [[], [Image.new("RGB", (16, 16))] * 17])
+def test_reference_count_is_a_client_error(loaded_model, images):
+    # The image routes answer 400 only for InvalidModelRequestError; a plain
+    # ValueError becomes a 500.
+    model, calls = loaded_model
+    with pytest.raises(InvalidModelRequestError, match="reference images"):
+        model.image_to_image(images, prompt="edit")
+    assert not calls.generated
+
+
+@pytest.mark.parametrize("prompt", [None, ["a", "b"]])
+def test_non_string_prompt_is_a_client_error(loaded_model, prompt):
+    model, calls = loaded_model
+    with pytest.raises(InvalidModelRequestError, match="requires a string prompt"):
+        model.text_to_image(prompt)
+    with pytest.raises(InvalidModelRequestError, match="requires a string prompt"):
+        model.image_to_image([Image.new("RGB", (16, 16))], prompt=prompt)
+    assert not calls.generated
 
 
 @pytest.mark.parametrize("images", [[], [Image.new("RGB", (16, 16))] * 17, ["invalid"]])
