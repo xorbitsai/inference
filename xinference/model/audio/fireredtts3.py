@@ -18,6 +18,8 @@ import os
 import sys
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
+
 if TYPE_CHECKING:
     import torch
 
@@ -286,7 +288,9 @@ class FireRedTTS3Model:
         **kwargs,
     ):
         if stream:
-            raise ValueError("FireRedTTS3 does not support streaming generation.")
+            raise InvalidModelRequestError(
+                "FireRedTTS3 does not support streaming generation."
+            )
 
         prompt_speech = kwargs.pop("prompt_speech", None)
         prompt_text = kwargs.pop("prompt_text", None)
@@ -299,7 +303,7 @@ class FireRedTTS3Model:
         if self._is_instruct:
             if prompt_speech:
                 if not prompt_text or not str(prompt_text).strip():
-                    raise ValueError(
+                    raise InvalidModelRequestError(
                         "FireRedTTS3-Instruct requires the reference audio "
                         "transcript in `prompt_text` when `prompt_speech` is provided."
                     )
@@ -313,17 +317,17 @@ class FireRedTTS3Model:
                 # reference audio it remains the prompt transcript.
                 instruct = instruct or prompt_text
                 if not instruct or not str(instruct).strip():
-                    raise ValueError(
+                    raise InvalidModelRequestError(
                         "FireRedTTS3-Instruct requires a voice design instruction "
                         "in `prompt_text` or `instruct`."
                     )
         else:
             if not prompt_speech:
-                raise ValueError(
+                raise InvalidAudioInputError(
                     "FireRedTTS3-Base requires reference audio in `prompt_speech`."
                 )
             if not prompt_text or not str(prompt_text).strip():
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "FireRedTTS3-Base requires the reference audio transcript in "
                     "`prompt_text`."
                 )
@@ -348,7 +352,9 @@ class FireRedTTS3Model:
             seed = int(seed)
         cross_fade_ms = float(kwargs.pop("cross_fade_ms", 50.0))
         if cross_fade_ms < 0:
-            raise ValueError("cross_fade_ms must be greater than or equal to 0")
+            raise InvalidModelRequestError(
+                "cross_fade_ms must be greater than or equal to 0"
+            )
         if kwargs:
             logger.warning("Ignoring unsupported FireRedTTS3 speech kwargs: %s", kwargs)
 
