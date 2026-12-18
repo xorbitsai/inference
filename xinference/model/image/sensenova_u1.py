@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 
 import PIL.Image
 
+from ...core.exceptions import InvalidModelRequestError
 from .sdapi import SDAPIDiffusionModelMixin
 from .utils import handle_image_result, resolve_image_seed_list
 
@@ -320,7 +321,7 @@ class SenseNovaU1Model(SDAPIDiffusionModelMixin):
     def _parse_size(size: str) -> Tuple[int, int]:
         dimensions = [int(value) for value in re.split(r"[^\d]+", size) if value]
         if len(dimensions) != 2:
-            raise ValueError(f"Invalid image size: {size!r}.")
+            raise InvalidModelRequestError(f"Invalid image size: {size!r}.")
         width, height = dimensions
         SenseNovaU1Model._validate_size(width, height)
         return width, height
@@ -328,9 +329,9 @@ class SenseNovaU1Model(SDAPIDiffusionModelMixin):
     @staticmethod
     def _validate_size(width: int, height: int) -> None:
         if width <= 0 or height <= 0:
-            raise ValueError("Image width and height must be positive.")
+            raise InvalidModelRequestError("Image width and height must be positive.")
         if width % _IMAGE_GRID_FACTOR or height % _IMAGE_GRID_FACTOR:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "SenseNova-U1 image width and height must both be multiples of "
                 f"{_IMAGE_GRID_FACTOR}, got {width}x{height}."
             )
@@ -402,7 +403,9 @@ class SenseNovaU1Model(SDAPIDiffusionModelMixin):
         if self._tokenizer is None:
             raise RuntimeError("SenseNova-U1 model is not loaded.")
         if not isinstance(prompt, str):
-            raise ValueError("SenseNova-U1 text-to-image requires a string prompt.")
+            raise InvalidModelRequestError(
+                "SenseNova-U1 text-to-image requires a string prompt."
+            )
 
         import torch
 
@@ -460,7 +463,7 @@ class SenseNovaU1Model(SDAPIDiffusionModelMixin):
             )
         pixels = int(value)
         if pixels < _MIN_INPUT_MAX_PIXELS:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"input_max_pixels must be at least {_MIN_INPUT_MAX_PIXELS}."
             )
         return pixels
@@ -525,12 +528,16 @@ class SenseNovaU1Model(SDAPIDiffusionModelMixin):
         if self._tokenizer is None:
             raise RuntimeError("SenseNova-U1 model is not loaded.")
         if prompt is None:
-            raise ValueError("SenseNova-U1 image editing requires a prompt.")
+            raise InvalidModelRequestError(
+                "SenseNova-U1 image editing requires a prompt."
+            )
         # A plain prompt field of /v1/images/variations arrives as a one-element list.
         if isinstance(prompt, list) and len(prompt) == 1:
             prompt = prompt[0]
         if not isinstance(prompt, str):
-            raise ValueError("SenseNova-U1 image editing requires a string prompt.")
+            raise InvalidModelRequestError(
+                "SenseNova-U1 image editing requires a string prompt."
+            )
 
         import torch
 
@@ -540,7 +547,9 @@ class SenseNovaU1Model(SDAPIDiffusionModelMixin):
             reference_images = [reference_images]
         images.extend(reference_images)
         if not images:
-            raise ValueError("SenseNova-U1 image editing requires at least one image.")
+            raise InvalidModelRequestError(
+                "SenseNova-U1 image editing requires at least one image."
+            )
 
         do_resize = kwargs.pop("do_resize", True)
         input_max_pixels = self._resolve_input_max_pixels(
