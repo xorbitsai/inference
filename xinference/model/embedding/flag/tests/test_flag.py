@@ -110,3 +110,57 @@ async def test_embedding_model_with_flag(tmp_path):
 
         dense = await model.create_embedding(inputs)
         assert [len(row["embedding"]) for row in dense["data"]] == [384] * count
+
+
+class _FakeBGEM3:
+    def __init__(self):
+        self.batches = []
+
+    def encode(self, sentences, **kwargs):
+        self.batches.append(list(sentences))
+        return {
+            "dense_vecs": torch.tensor([[float(len(s)), 1.0] for s in sentences]),
+        }
+
+
+def _flag_model_with_fake_encoder(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    from ...embed_family import match_embedding
+    from ..core import FlagEmbeddingModel
+
+    flag_module = types.ModuleType("FlagEmbedding")
+    flag_module.BGEM3FlagModel = _FakeBGEM3
+    monkeypatch.setitem(sys.modules, "FlagEmbedding", flag_module)
+
+    family = match_embedding("bge-small-en-v1.5", "pytorch", "none")
+    model = FlagEmbeddingModel("mock", str(tmp_path), family, device="cpu")
+    model._model = _FakeBGEM3()
+    return model
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+def test_flag_rejects_non_positive_batch_size(monkeypatch, tmp_path, batch_size):
+    from .....core.exceptions import InvalidModelRequestError
+
+    model = _flag_model_with_fake_encoder(monkeypatch, tmp_path)
+
+    # A request error lets the batcher fail only this caller; a plain error
+    # (or an empty result) would fail every request sharing the batch round.
+    with pytest.raises(InvalidModelRequestError, match="batch_size must be"):
+        model._create_embedding(["hello", "hi"], batch_size=batch_size)
+    assert model._model.batches == []
+
+
+def test_flag_splits_requests_by_batch_size(monkeypatch, tmp_path):
+    model = _flag_model_with_fake_encoder(monkeypatch, tmp_path)
+
+    result = model._create_embedding(["hi", "hello", "hey"], batch_size=2)
+
+    assert model._model.batches == [["hello", "hey"], ["hi"]]
+    assert [row["embedding"] for row in result["data"]] == [
+        [2.0, 1.0],
+        [5.0, 1.0],
+        [3.0, 1.0],
+    ]

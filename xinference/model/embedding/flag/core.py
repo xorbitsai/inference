@@ -35,7 +35,12 @@ from ....types import Embedding, EmbeddingData, EmbeddingUsage
 from ....utils import dependency_import_guard
 from ...batch import BatchMixin
 from ...utils import check_dependency_available
-from ..core import EmbeddingModel, EmbeddingModelFamilyV2, EmbeddingSpecV1
+from ..core import (
+    EmbeddingModel,
+    EmbeddingModelFamilyV2,
+    EmbeddingSpecV1,
+    _get_sentence_batch_ranges,
+)
 
 FLAG_EMBEDDER_MODEL_LIST = support_native_bge_model_list() if flag_installed else []
 from ...utils import allow_trust_remote_code
@@ -189,7 +194,7 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
                By default, a list of tensors is returned. If convert_to_tensor, a stacked tensor is returned. If convert_to_numpy, a numpy matrix is returned.
             """
             import torch
-            from tqdm.autonotebook import trange
+            from tqdm.autonotebook import tqdm
 
             if show_progress_bar is None:
                 show_progress_bar = (
@@ -222,16 +227,14 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
             )
             sentences_sorted = [sentences[idx] for idx in length_sorted_idx]
 
-            for start_index in trange(
-                0,
-                len(sentences),
-                batch_size,
+            for start_index, end_index in tqdm(
+                _get_sentence_batch_ranges(
+                    sentences_sorted, batch_size, split_by_length=False
+                ),
                 desc="Batches",
                 disable=not show_progress_bar,
             ):
-                sentences_batch = sentences_sorted[
-                    start_index : start_index + batch_size
-                ]
+                sentences_batch = sentences_sorted[start_index:end_index]
 
                 with torch.no_grad():
                     out_features = model.encode(sentences_batch, **kwargs)
