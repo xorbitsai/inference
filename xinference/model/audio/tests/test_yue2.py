@@ -20,6 +20,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from ....core.exceptions import InvalidModelRequestError
 from ... import utils as model_utils
 from .. import yue2 as yue2_module
 from ..yue2 import YuE2Model
@@ -155,7 +156,7 @@ def test_speech_validates_requests(model_spec, speech_kwargs, message):
     model = YuE2Model("yue2-test", "/unused", model_spec)
     model._model = Mock()
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(InvalidModelRequestError, match=message):
         model.speech(**speech_kwargs)
 
     model._model.assert_not_called()
