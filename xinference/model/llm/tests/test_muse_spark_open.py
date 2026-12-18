@@ -828,10 +828,12 @@ def test_muse_request_visibility(visible):
         chat_context_var.reset(token)
 
 
-def test_muse_literal_parameter():
+@pytest.mark.parametrize(
+    "value", ['<atem:parameter name="x">', "a</atem:invoke>b", "</atem:invoke>"]
+)
+def test_muse_literal_parameter(value):
     from ..tool_parsers.abstract_tool_parser import request_tools_var
 
-    value = '<atem:parameter name="x">'
     raw = _CALL.replace(
         "</atem:invoke>", _PARAM.replace(">1<", ">" + value + "<") + "</atem:invoke>"
     )
@@ -850,18 +852,22 @@ def test_muse_literal_parameter():
         request_tools_var.reset(token)
 
 
-def test_muse_multimodal_tool_replay():
-    from jinja2 import Environment, StrictUndefined
+@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+def test_muse_multimodal_tool_replay(engine, monkeypatch):
+    import asyncio
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
-    from ..utils import ChatModelMixin
+    from jinja2 import Environment, StrictUndefined
 
     # Minimal native template contract. Results may arrive out of call order.
     template = """
-    {%- set names = {} -%}
+    {{- tools[0].function.name -}}{%- set names = {} -%}
     {%- for message in messages -%}
       {%- if message.role == 'user' -%}
         {%- for item in message.content -%}
-          {%- if item.type == 'image_url' -%}<|image|>
+          {%- if item.type == 'image' -%}<|image|>
           {%- else -%}{{ item.text }}{%- endif -%}
         {%- endfor -%}
       {%- elif message.role == 'assistant' -%}
@@ -874,7 +880,7 @@ def test_muse_multimodal_tool_replay():
           {%- endfor -%}
         {%- endfor -%}
       {%- elif message.role == 'tool' -%}
-        {{ names[message.tool_call_id] }}={{ message.content }}
+        {{ names[message.tool_call_id] }}={{ message.content[0].text }}
       {%- endif -%}
     {%- endfor -%}
     """
@@ -906,19 +912,48 @@ def test_muse_multimodal_tool_replay():
         {"role": "tool", "tool_call_id": "two", "content": "blue"},
         {"role": "tool", "tool_call_id": "one", "content": "red"},
     ]
-    prepared = ChatModelMixin()._prepare_chat_template_messages(messages, template)
-    assert [
-        part["image_url"]["url"]
-        for part in prepared[0]["content"]
-        if part["type"] == "image_url"
-    ] == ["first", "second"]
-    rendered = (
-        Environment(undefined=StrictUndefined)
-        .from_string(template)
-        .render(messages=prepared)
+    model = _muse_engine(engine)
+    model.model_family = model.model_family.copy(deep=True)
+    model.model_family.chat_template = None
+
+    def render(messages, **kwargs):
+        return (
+            Environment(undefined=StrictUndefined)
+            .from_string(template)
+            .render(messages=messages, **kwargs)
+        )
+
+    tokenizer = SimpleNamespace(chat_template=template, apply_chat_template=render)
+
+    def vision(messages, **kwargs):
+        images = [
+            item["image"] for item in messages[0]["content"] if item["type"] == "image"
+        ]
+        return (images, None, {}) if kwargs else (images, None)
+
+    media = SimpleNamespace(
+        process_vision_info=vision, process_mm_info=None, process_audio_info=None
     )
+    monkeypatch.setattr(
+        engine.__module__ + ".materialize_messages_media", lambda *args: None
+    )
+    monkeypatch.setitem(sys.modules, "qwen_omni_utils", media)
+    monkeypatch.setitem(sys.modules, "qwen_vl_utils", media)
+    config = {"tools": [{"type": "function", "function": {"name": "inspect"}}]}
+    if engine is VLLMMultiModel:
+        model._get_chat_template_and_tokenizer = AsyncMock(
+            return_value=(template, tokenizer)
+        )
+        config["stop_token_ids"] = []
+        inputs, *_ = asyncio.run(model._prepare_chat_inputs(messages, config))
+        rendered = inputs["prompt"]
+        images = inputs["multi_modal_data"]["image"]
+    else:
+        model._get_tokenizer = lambda *args: tokenizer
+        rendered, images, *_ = asyncio.run(model._prepare_chat_inputs(messages, config))
+    assert images == ["first", "second"]
     assert rendered == (
-        "<|image|>compare<|image|>"
+        "inspect<|image|>compare<|image|>"
         'to=left<|message|><atem:parameter name="image">1</atem:parameter>'
         'to=right<|message|><atem:parameter name="image">2</atem:parameter>'
         "right=blueleft=red"
@@ -961,3 +996,274 @@ def test_muse_forced_tools_with_json(engine, stream, fmt, choice):
         asyncio.run(chat(model, [], config))
     model._prepare_chat_inputs.assert_not_awaited()
     model.async_generate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("fmt,q", [("fp4", "FP4"), ("pytorch", "none")])
+def test_muse_sglang_expert_parallelism(fmt, q):
+    model = _muse_engine(SGLANGVisionModel)
+    model.model_family = match_llm("Muse-Spark-Open", fmt, 816, q)
+    model.model_spec = model.model_family.model_specs[0]
+    model._n_worker = 2
+    model._get_cuda_count = lambda: 8
+    assert model._sanitize_model_config({})["ep_size"] == 16
+    assert model._sanitize_model_config({"tp_size": 8, "ep_size": 8})["ep_size"] == 8
+    for config in [{"ep_size": 1}, {"tp_size": 3}]:
+        with pytest.raises(ValueError, match="ep_size"):
+            model._sanitize_model_config(config)
+
+
+@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+@pytest.mark.parametrize(
+    "choice", ["required", {"type": "function", "function": {"name": "a"}}, "none"]
+)
+@pytest.mark.parametrize("stream", [True, False])
+def test_muse_anthropic_tool_choice(engine, choice, stream, monkeypatch):
+    import asyncio
+    from types import MethodType
+    from unittest.mock import AsyncMock
+
+    model = _muse_engine(engine)
+    if engine is VLLMMultiModel:
+        monkeypatch.setattr(engine.__module__ + ".StructuredOutputsParams", object)
+        model.async_chat = MethodType(engine.async_chat.__wrapped__, model)
+
+    async def prepare(messages, config):
+        context = config["chat_template_kwargs"]
+        assert not config.get("tools")
+        if choice != "none":
+            assert config["response_format"]["type"] == "json_schema"
+        if engine is VLLMMultiModel:
+            return {}, None, context, config
+        return "prompt", None, None, context, config
+
+    model._prepare_chat_inputs = prepare
+    raw = (
+        '[{"name":"a","arguments":{}}]' if choice != "none" else " to=user<|message|>ok"
+    )
+
+    async def feed():
+        yield _chunk((0, raw, None))
+        yield _chunk((0, "", "stop"))
+
+    model.async_generate = AsyncMock(
+        return_value=(
+            feed()
+            if stream and choice == "none"
+            else {**_chunk((0, raw, "stop")), "usage": {}}
+        )
+    )
+
+    async def run():
+        config = {
+            "_anthropic_request": True,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "stream": stream,
+            "tool_choice": choice,
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {"name": "user" if choice == "none" else "a"},
+                }
+            ],
+        }
+        result = await model.async_chat([], config)
+        if choice == "none" and stream:
+            assert (
+                "".join(
+                    [
+                        c["choices"][0]["delta"].get("content") or ""
+                        async for c in result
+                    ]
+                )
+                == "ok"
+            )
+        elif choice == "none":
+            assert result["choices"][0]["message"]["content"] == "ok"
+        elif stream:
+            chunks = [c async for c in result]
+            calls = [
+                t
+                for c in chunks
+                for ch in c["choices"]
+                for t in ch["delta"].get("tool_calls") or []
+            ]
+            assert calls[0]["function"]["name"] == "a"
+        else:
+            assert (
+                result["choices"][0]["message"]["tool_calls"][0]["function"]["name"]
+                == "a"
+            )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("gap", ["", "\n  "])
+@pytest.mark.parametrize("args", [{}, {"x": "OK"}])
+@pytest.mark.parametrize("prefix", [False, True])
+def test_muse_recover_after_unclosed_parameter(gap, args, prefix):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    first = '<atem:invoke name="a"></atem:invoke>' if prefix else ""
+    broken = '<atem:invoke name="a"><atem:parameter name="x">hello</atem:invoke>'
+    parameter = '<atem:parameter name="x">OK</atem:parameter>' if args else ""
+    raw = (
+        " to=tool<|message|><atem:function_calls>"
+        f'{first}{broken}{gap}<atem:invoke name="b">{parameter}</atem:invoke>'
+        "</atem:function_calls>"
+    )
+    _, text = MuseReasoningParser().extract_reasoning_content(raw)
+    schema = {"properties": {"x": {"type": "string"}}}
+    token = request_tools_var.set(
+        [{"function": {"name": name, "parameters": schema}} for name in ("a", "b")]
+    )
+    try:
+        parser = MuseToolParser()
+        truncated = text.split("</atem:function_calls>")[0]
+        assert (
+            parser.extract_tool_calls_streaming(
+                [truncated[:-1]], truncated, truncated[-1]
+            )
+            is None
+        )
+        expected = ([(None, "a", {})] if prefix else []) + [(None, "b", args)]
+        assert parser.extract_tool_calls(text) == expected
+        events = [
+            parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
+            for i, c in enumerate(text)
+        ]
+        assert len(list(filter(None, events))) == int(prefix)
+        assert not parser.flush_streaming_tool_calls(text, "length")
+        events.extend(parser.flush_streaming_tool_calls(text, "stop"))
+        assert list(filter(None, events)) == [
+            (*call, index) for index, call in enumerate(expected)
+        ]
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("recipient", ["a", "tool"])
+@pytest.mark.parametrize("embedded", ["a", "b"])
+@pytest.mark.parametrize("gap", ["", "\n  "])
+@pytest.mark.parametrize("wrapper", ["", "</atem:function_calls>"])
+def test_muse_literal_sibling_in_string(recipient, embedded, gap, wrapper):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    value = f'hello</atem:invoke>{gap}<atem:invoke name="{embedded}"></atem:invoke>{wrapper}world'
+    raw = (
+        f" to={recipient}<|message|><atem:function_calls>"
+        f'<atem:invoke name="a"><atem:parameter name="x">{value}</atem:parameter></atem:invoke>'
+        "</atem:function_calls>"
+    )
+    _, text = MuseReasoningParser().extract_reasoning_content(raw)
+    schema = {"properties": {"x": {"type": "string"}}}
+    token = request_tools_var.set(
+        [{"function": {"name": name, "parameters": schema}} for name in ("a", "b")]
+    )
+    try:
+        parser = MuseToolParser()
+        expected = (None, "a", {"x": value})
+        assert parser.extract_tool_calls(text) == [expected]
+        events = []
+        for i, char in enumerate(text):
+            event = parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], char)
+            if event:
+                assert "</atem:parameter></atem:invoke>" in text[: i + 1]
+                events.append(event)
+        assert events == [(*expected, 0)]
+        assert not parser.flush_streaming_tool_calls(text, "stop")
+        following = (
+            text.rsplit("</atem:function_calls>", 1)[0]
+            + '<atem:invoke name="a"></atem:invoke></atem:function_calls>'
+        )
+        assert parser.extract_tool_calls(following) == [expected, (None, "a", {})]
+        streamed = [
+            parser.extract_tool_calls_streaming([following[:i]], following[: i + 1], c)
+            for i, c in enumerate(following)
+        ]
+        assert list(filter(None, streamed)) == [(*expected, 0), (None, "a", {}, 1)]
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_muse_multiple_siblings_after_broken_parameter(async_mode):
+    raw = (
+        " to=tool<|message|><atem:function_calls>"
+        '<atem:invoke name="a"><atem:parameter name="x">bad</atem:invoke>'
+        '<atem:invoke name="a"></atem:invoke>'
+        '<atem:invoke name="a"><atem:parameter name="x">ok</atem:parameter></atem:invoke>'
+        "</atem:function_calls>"
+    )
+    _, text = MuseReasoningParser().extract_reasoning_content(raw)
+    assert MuseToolParser().extract_tool_calls(text) == [
+        (None, "a", {}),
+        (None, "a", {"x": "ok"}),
+    ]
+    next_channel = raw + _SEP + _CALL
+    choices = _stream(
+        [_chunk((0, c, None)) for c in next_channel] + [_chunk((0, "", "stop"))],
+        async_mode,
+    )
+    assert [
+        call["index"]
+        for choice in choices
+        for call in choice["delta"].get("tool_calls") or []
+    ] == [0, 1, 2]
+    for reason in ("stop", "length"):
+        choices = _stream(
+            [_chunk((0, c, None)) for c in raw] + [_chunk((0, "", reason))], async_mode
+        )
+        calls = [
+            call
+            for choice in choices
+            for call in choice["delta"].get("tool_calls") or []
+        ]
+        assert [call["index"] for call in calls] == ([0, 1] if reason == "stop" else [])
+
+
+def test_muse_truncated_sibling_recovery():
+    from ..utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.reasoning_parser = MuseReasoningParser()
+    model.tool_parser = MuseToolParser()
+    family = match_llm("Muse-Spark-Open", "pytorch", 816, "none")
+    raw = (
+        " to=tool<|message|><atem:function_calls>"
+        '<atem:invoke name="a"><atem:parameter name="x">hello</atem:invoke>'
+        '<atem:invoke name="a"></atem:invoke></atem:function_calls>'
+    )
+    for text, reason, count in [
+        (raw, "length", 0),
+        (_CALL + _SEP + raw, "length", 1),
+        (raw + _SEP + _CALL, "length", 2),
+        (raw, "stop", 1),
+        (raw, "tool_calls", 1),
+    ]:
+        choice = model._post_process_completion(
+            family,
+            "muse",
+            _chunk((0, text, reason)),
+            tools=[{"type": "function", "function": {"name": "a"}}],
+        )["choices"][0]
+        assert choice["finish_reason"] == (
+            "length" if reason == "length" else "tool_calls"
+        )
+        assert len(choice["message"]["tool_calls"]) == count
+
+
+def test_muse_ambiguous_nested_argument():
+    raw = (
+        " to=tool<|message|><atem:function_calls>"
+        '<atem:invoke name="a"><atem:parameter name="x">hello</atem:invoke>'
+        '<atem:invoke name="b"><atem:parameter name="x">ok</atem:parameter></atem:invoke>'
+        "world</atem:parameter></atem:invoke></atem:function_calls>"
+    )
+    _, text = MuseReasoningParser().extract_reasoning_content(raw)
+    parser = MuseToolParser()
+    assert parser.extract_tool_calls(text) == [("", None, None)]
+    assert not parser.flush_streaming_tool_calls(text, "stop")
+    assert not any(
+        parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
+        for i, c in enumerate(text)
+    )

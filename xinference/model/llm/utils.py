@@ -1834,10 +1834,17 @@ class ChatModelMixin:
         # Then, extract tool calls from the processed text (without thinking tags)
         tool_calls = []
         failed_contents = []
+        finish_reason = choice.get("finish_reason") or "stop"
         token = request_tools_var.set(tools)
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
                 tool_result = self.tool_parser.extract_tool_calls(c)
+            elif hasattr(
+                type(self.tool_parser), "extract_tool_calls_with_finish_reason"
+            ):
+                tool_result = self.tool_parser.extract_tool_calls_with_finish_reason(
+                    text, finish_reason
+                )
             else:
                 tool_result = self.tool_parser.extract_tool_calls(text)
         finally:
@@ -1869,7 +1876,6 @@ class ChatModelMixin:
 
         # Like the streaming path, keep "length" so a client can tell that
         # the output, possibly a later call, was cut off.
-        finish_reason = choice.get("finish_reason") or "stop"
         if tool_calls and finish_reason == "stop":
             finish_reason = "tool_calls"
 

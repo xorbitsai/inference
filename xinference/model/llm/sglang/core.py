@@ -98,6 +98,7 @@ class SGLANGModelConfig(TypedDict, total=False):
     tokenizer_mode: str
     trust_remote_code: bool
     tp_size: int
+    ep_size: int
     mem_fraction_static: float
     log_level: str
     launch_timeout: float
@@ -761,6 +762,15 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             and XINFERENCE_TRUST_REMOTE_CODE
         )
         model_config.setdefault("tp_size", cuda_count * self._n_worker)
+        if is_muse_family(self.model_family):
+            # Both BF16 and NVFP4 require expert tensor parallelism of one.
+            tp = model_config["tp_size"]
+            ep = model_config.setdefault("ep_size", tp)
+            if ep != tp or ep < 1 or 256 % ep:
+                raise ValueError(
+                    "Muse-Spark-Open requires ep_size == tp_size and ep_size "
+                    f"to divide 256 experts (got ep_size={ep}, tp_size={tp})"
+                )
         # See https://github.com/sgl-project/sglang/blob/00023d622a6d484e67ef4a0e444f708b8fc861c8/python/sglang/srt/server_args.py#L100-L109
         mem_fraction_static = model_config.get("mem_fraction_static")
         if mem_fraction_static is None:
@@ -1582,8 +1592,17 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         prompt, images, tools, context, config = await self._prepare_chat_inputs(
             messages, config
         )
+        # Forced Anthropic tools recurse with a JSON grammar. With thinking
+        # disabled the grammar applies from token zero, before any Muse header.
+        if (
+            muse
+            and anthropic
+            and config.get("_require_structured_output")
+            and (context or {}).get("enable_thinking") is False
+        ):
+            raw_muse_output = True
         should_parse_tools = bool(tools) and not raw_muse_output
-        parser = None if plain_json else self.reasoning_parser
+        parser = None if plain_json or raw_muse_output else self.reasoning_parser
         if parser is not None:
             parser = parser.for_request(tools)
         context = {**context, "_anthropic_request": anthropic}

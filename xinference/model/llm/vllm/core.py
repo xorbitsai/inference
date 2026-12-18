@@ -5133,6 +5133,15 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         generate_config = generate_config or {}
         if anthropic:
             generate_config["_anthropic_request"] = True
+        # Forced Anthropic tools recurse with a JSON grammar. With thinking
+        # disabled the grammar applies from token zero, before any Muse header.
+        if (
+            muse
+            and anthropic
+            and generate_config.get("_require_structured_output")
+            and (chat_template_kwargs or {}).get("enable_thinking") is False
+        ):
+            raw_muse_output = True
         should_parse_tools = bool(tools) and not raw_muse_output
         parser = None if raw_muse_output else self.reasoning_parser
         if parser is not None:

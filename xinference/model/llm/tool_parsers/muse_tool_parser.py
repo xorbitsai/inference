@@ -38,7 +38,7 @@ def muse_python_error(family: Any) -> Optional[str]:
 
 def validate_muse_tools(config: Dict[str, Any]) -> None:
     """Keep one-shot iterables available for prompt rendering after validation."""
-    if "tools" not in config:
+    if config.get("tool_choice") == "none" or "tools" not in config:
         return
     tools = list(config["tools"] or [])
     config["tools"] = tools
@@ -85,6 +85,11 @@ def _pending_tool_header(body: str) -> int:
 
 
 def muse_messages(text: str, streaming: bool = False):
+    for recipient, body, _ in _channels(text, streaming):
+        yield recipient, body
+
+
+def _channels(text: str, streaming: bool, complete: bool = True):
     """Only release a channel after its complete recipient is known."""
     for match in _HEADER.finditer(text):
         end = _BOUNDARY.search(text, match.end())
@@ -93,22 +98,80 @@ def muse_messages(text: str, streaming: bool = False):
             pending = ToolParser._partial_marker_length(body, _BOUNDARIES)
             if pending:
                 body = body[:-pending]
+        settled = end is not None or (complete and not streaming)
         recipient = match[1] or "self"
         if recipient == "self":
             direct = _DIRECT_TOOL.search(body)
             if direct and direct[1] not in ("user", "self", "commentary"):
-                yield "self", body[: direct.start()]
-                yield direct[1], body[direct.end() :]
+                yield "self", body[: direct.start()], True
+                yield direct[1], body[direct.end() :], settled
                 continue
             if streaming and end is None:
                 held = _pending_tool_header(body)
                 if held:
                     body = body[:-held]
-        yield recipient, body
+        yield recipient, body, settled
 
 
-_INVOKE = re.compile(r'<atem:invoke name="([^"]+)">(.*?)</atem:invoke>', re.S)
+_INVOKE_OPEN = re.compile(r'<atem:invoke name="([^"]+)">')
+_INVOKE_CLOSE = "</atem:invoke>"
+_PARAMETER_CLOSE = "</atem:parameter>"
+_CALLS_CLOSE = "</atem:function_calls>"
+_SIBLING = re.compile(r'</atem:invoke>\s*(<atem:invoke name="[^"]+">)\s*')
+_ARGUMENT_BOUNDARY = re.compile(r'<atem:parameter name="[^"]+">|</atem:invoke>')
 _PARAMETER = re.compile(r'<atem:parameter name="([^"]+)">(.*?)</atem:parameter>', re.S)
+
+
+def _recover_siblings(body: str, offset: int):
+    """Accept only a complete sequence of calls ending at the wrapper close."""
+    calls = []
+    while opening := _INVOKE_OPEN.match(body, offset):
+        offset = opening.end()
+        while True:
+            while offset < len(body) and body[offset].isspace():
+                offset += 1
+            if body.startswith(_INVOKE_CLOSE, offset):
+                break
+            param = _PARAMETER.match(body, offset)
+            if not param or _SIBLING.search(param[2]):
+                return []
+            offset = param.end()
+        calls.append((html.unescape(opening[1]), body[opening.end() : offset]))
+        offset += len(_INVOKE_CLOSE)
+        while offset < len(body) and body[offset].isspace():
+            offset += 1
+    return calls if body[offset:].rstrip() == _CALLS_CLOSE else []
+
+
+def _invocations(body: str, settled: bool):
+    """Only an invoke closer outside a parameter terminates the call."""
+    offset = 0
+    while opening := _INVOKE_OPEN.search(body, offset):
+        offset = opening.end()
+        while boundary := _ARGUMENT_BOUNDARY.search(body, offset):
+            if boundary[0] == _INVOKE_CLOSE:
+                yield html.unescape(opening[1]), body[opening.end() : boundary.start()]
+                offset = boundary.end()
+                break
+            start = boundary.end()
+            end = body.find(_PARAMETER_CLOSE, start)
+            # A single string may contain complete examples, including a
+            # wrapper close. Never recover from a temporary streaming suffix.
+            siblings = _SIBLING.finditer(body, start, end if end >= 0 else len(body))
+            first = next(siblings, None)
+            if first and (
+                end < 0
+                or _PARAMETER.match(body, first.end())
+                or any(_PARAMETER.match(body, m.end()) for m in siblings)
+            ):
+                if settled:
+                    yield from _recover_siblings(body, first.start(1))
+                return
+            if end < 0:
+                return
+            offset = end + len(_PARAMETER_CLOSE)
+        else:
+            return
 
 
 @register_tool_parser("muse")
@@ -161,7 +224,9 @@ class MuseToolParser(ToolParser):
         # Standalone parsing has no request schema. An explicit list is authoritative.
         return args if tools is None else None
 
-    def _events(self, model_output: str, streaming: bool = False):
+    def _events(
+        self, model_output: str, streaming: bool = False, *, complete: bool = True
+    ):
         events: List[Union[_TextEvent, _ToolEvent]] = []
         # Only the first channel can start without an explicit end marker.
         if not model_output.startswith(_START):
@@ -177,22 +242,40 @@ class MuseToolParser(ToolParser):
             if not end:
                 return events
             model_output = rest
-        for name, body in muse_messages(model_output, streaming):
+        for name, body, settled in _channels(model_output, streaming, complete):
             if name in {"user", "commentary"} and body:
                 events.append((body, None, None))
             if name in {"user", "commentary", "self"}:
                 continue
-            for invocation in _INVOKE.finditer(body):
-                function_name = html.unescape(invocation[1])
+            for function_name, arguments in _invocations(body, settled):
                 if name != "tool" and function_name != name:
                     continue
-                args = self._parse_parameters(function_name, invocation[2])
+                args = self._parse_parameters(function_name, arguments)
                 if args is not None:
                     events.append((None, function_name, args))
         return events
 
     def extract_tool_calls(self, model_output: str):
-        return self._events(model_output) or [("", None, None)]
+        return self.extract_tool_calls_with_finish_reason(model_output, "stop")
+
+    def extract_tool_calls_with_finish_reason(
+        self, model_output: str, finish_reason: str
+    ):
+        # A truncated final parameter may contain literal sibling invocation tags.
+        # Keep complete calls and visible text, but defer ambiguous recovery.
+        complete = finish_reason in ("stop", "tool_calls")
+        return self._events(model_output, complete=complete) or [("", None, None)]
+
+    def flush_streaming_tool_calls(self, text: str, finish_reason: str):
+        if finish_reason not in ("stop", "tool_calls") or not _SIBLING.search(text):
+            return []
+        emitted = sum(bool(name) for _, name, _ in self._events(text, True))
+        calls = [(name, args) for _, name, args in self._events(text) if name]
+        return [
+            (None, name, args, i)
+            for i, (name, args) in enumerate(calls)
+            if i >= emitted
+        ]
 
     def flush_streaming_content(self, text: str) -> Optional[str]:
         if text and _START.startswith(text) and text != _START:

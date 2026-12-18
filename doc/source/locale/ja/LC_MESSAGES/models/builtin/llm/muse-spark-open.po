@@ -79,9 +79,9 @@ msgstr "**モデル ID:** meta-models/Muse-Spark-Open-816B-A42B"
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
 msgstr "**モデルの配布元**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
 
-#: models/builtin/llm/muse-spark-open.rst:36
-msgid "Execute the following command to launch the model, remember to replace ``${quantization}`` with your chosen quantization method from the options listed above::"
-msgstr "以下のコマンドでモデルを起動します。``${quantization}`` を上記の量子化方式のいずれかに置き換えてください："
+#: models/builtin/llm/muse-spark-open.rst:36 models/builtin/llm/muse-spark-open.rst:52
+msgid "For SGLang, Xinference defaults expert parallelism to tensor parallelism (EP = TP). Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::"
+msgstr "SGLang では既定で EP = TP です。モデルと KV キャッシュに十分な GPU メモリを確保し、ワーカー数と GPU 数に合わせて TP と EP を調整してください。::"
 
 #: models/builtin/llm/muse-spark-open.rst:42
 msgid "Model Spec 2 (fp4, 816 Billion)"

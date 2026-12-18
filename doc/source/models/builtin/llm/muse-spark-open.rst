@@ -33,10 +33,10 @@ Model Spec 1 (pytorch, 816 Billion)
 - **Model ID:** meta-models/Muse-Spark-Open-816B-A42B
 - **Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__
 
-Execute the following command to launch the model, remember to replace ``${quantization}`` with your
-chosen quantization method from the options listed above::
+For SGLang, Xinference defaults expert parallelism to tensor parallelism (EP = TP).
+Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::
 
-   xinference launch --model-engine ${engine} --model-name Muse-Spark-Open --size-in-billions 816 --model-format pytorch --quantization ${quantization}
+   xinference launch --model-engine SGLang --model-name Muse-Spark-Open --size-in-billions 816 --model-format pytorch --quantization none --n-worker 2 --n-gpu 8 --tp_size 16 --ep_size 16
 
 
 Model Spec 2 (fp4, 816 Billion)
@@ -49,7 +49,7 @@ Model Spec 2 (fp4, 816 Billion)
 - **Model ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4
 - **Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__
 
-Execute the following command to launch the model, remember to replace ``${quantization}`` with your
-chosen quantization method from the options listed above::
+For SGLang, Xinference defaults expert parallelism to tensor parallelism (EP = TP).
+Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::
 
-   xinference launch --model-engine ${engine} --model-name Muse-Spark-Open --size-in-billions 816 --model-format fp4 --quantization ${quantization}
+   xinference launch --model-engine SGLang --model-name Muse-Spark-Open --size-in-billions 816 --model-format fp4 --quantization FP4 --n-worker 1 --n-gpu 8 --tp_size 8 --ep_size 8
