@@ -44,6 +44,9 @@ if TYPE_CHECKING:
 
 
 _EMPTY_TEXT_PLACEHOLDER = "NULL"
+_EMPTY_VIDEO_FRAMES_ERROR = (
+    "Qwen3-VL video frame lists must contain at least one frame."
+)
 
 
 def _qwen3_vl_version_error() -> Optional[str]:
@@ -261,9 +264,7 @@ class Qwen3VLAdapter(StructuredInputAdapter):
 
     def _prepare_qwen3_vl_frame_list(self, frames: List[str]) -> List["Image"]:
         if not frames:
-            raise ValueError(
-                "Qwen3-VL video frame lists must contain at least one frame."
-            )
+            raise ValueError(_EMPTY_VIDEO_FRAMES_ERROR)
 
         from transformers.image_utils import load_image
 
@@ -301,21 +302,26 @@ class Qwen3VLAdapter(StructuredInputAdapter):
         if isinstance(sample, str) and not sample:
             sample = _EMPTY_TEXT_PLACEHOLDER
         if isinstance(sample, dict) and not (
-            {"messages", "role", "content", "image_url", "video_url"}.intersection(
-                sample
-            )
+            {"messages", "role", "content"}.intersection(sample)
         ):
-            # Keep the legacy media order, and keep a list of frames as one video.
-            content = [
-                {"type": key, key: sample[key]}
-                for key in ("video", "image", "text")
-                if sample.get(key) is not None and (key != "text" or sample[key])
-            ]
-            sample = {
-                "role": "user",
-                "content": content
-                or [{"type": "text", "text": _EMPTY_TEXT_PLACEHOLDER}],
-            }
+            video = sample.get("video")
+            if isinstance(video, list) and not video:
+                raise ValueError(_EMPTY_VIDEO_FRAMES_ERROR)
+            if not {"image_url", "video_url"}.intersection(sample):
+                # Keep the legacy media order, and keep a list of frames as one video.
+                content = [
+                    {"type": key, key: sample[key]}
+                    for key in ("video", "image", "text")
+                    if sample.get(key) is not None and (key != "text" or sample[key])
+                ]
+                sample = {
+                    "role": "user",
+                    "content": content
+                    or [{"type": "text", "text": _EMPTY_TEXT_PLACEHOLDER}],
+                }
+            elif "video" in sample and video is None:
+                sample = sample.copy()
+                sample.pop("video")
         return normalize_embedding_messages(
             sample, model_name=self.engine.model_family.model_name
         )

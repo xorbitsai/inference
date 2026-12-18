@@ -1573,8 +1573,17 @@ async def _post_concurrently(api_client, engine, inputs, **options):
 @pytest.mark.parametrize(
     "options", [{}, {"truncate_prompt_tokens": 0}], ids=["default", "zero-budget"]
 )
+@pytest.mark.parametrize(
+    "media_url_key,video",
+    [
+        pytest.param(None, [], id="legacy"),
+        pytest.param("image_url", [], id="image-url"),
+        pytest.param("video_url", [], id="video-url"),
+        pytest.param("image_url", None, id="null-video"),
+    ],
+)
 async def test_qwen3_vl_empty_video_only_fails_its_own_request(
-    api_client, monkeypatch, options
+    api_client, monkeypatch, options, media_url_key, video
 ):
     import numpy as np
 
@@ -1607,10 +1616,28 @@ async def test_qwen3_vl_empty_video_only_fails_its_own_request(
         "xinference.model.llm.media.fetch_media", Mock(return_value=frame.getvalue())
     )
 
+    good_input: dict[str, object] = {"video": ["https://example.com/frame.png"]}
+    flat_input: dict[str, object] = {"video": []}
+    if media_url_key is not None:
+        media_urls = {
+            "image_url": "data:image/png;base64,"
+            + base64.b64encode(frame.getvalue()).decode(),
+            "video_url": "data:video/mp4;base64,YQ==",
+        }
+        mixed_input = {
+            "text": "caption",
+            media_url_key: media_urls[media_url_key],
+            "video": video,
+        }
+        if video is None:
+            good_input = mixed_input
+        else:
+            flat_input = mixed_input
+
     # Materialize the valid frame before the empty list triggers a batch retry.
     inputs = [
-        {"video": ["https://example.com/frame.png"]},
-        {"video": []},
+        good_input,
+        flat_input,
         {"type": "video", "video": [], "text": "caption"},
         {"content": [{"type": "video", "video": []}]},
     ]

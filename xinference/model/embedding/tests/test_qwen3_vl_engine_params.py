@@ -287,24 +287,59 @@ def qwen3_vl_st_stub():
     return model
 
 
-def test_qwen3_vl_st_flat_null_media_is_absent(qwen3_vl_st_stub):
+@pytest.fixture
+def qwen3_vl_png_data_uri() -> str:
+    from PIL import Image
+
+    with BytesIO() as png:
+        Image.new("RGB", (64, 64)).save(png, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
+
+
+@pytest.mark.parametrize("mixed", [False, True], ids=["legacy", "image-url"])
+def test_qwen3_vl_st_flat_null_media_is_absent(
+    qwen3_vl_st_stub, qwen3_vl_png_data_uri, mixed
+):
     adapter = qwen3_vl_st_stub._adapter
-    assert adapter._qwen3_vl_messages(
-        {"text": "hi", "video": None, "image": None}
-    ) == adapter._qwen3_vl_messages({"text": "hi"})
+    sample = {"text": "hi"}
+    if mixed:
+        sample["image_url"] = qwen3_vl_png_data_uri
+    with_null = {**sample, "video": None}
+    if not mixed:
+        with_null["image"] = None
+    assert adapter._qwen3_vl_messages(with_null) == adapter._qwen3_vl_messages(sample)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("key,value", [("video", []), ("image", "")])
+@pytest.mark.parametrize(
+    "key,value,media_url_key",
+    [
+        pytest.param("video", [], None, id="legacy-video"),
+        pytest.param("image", "", None, id="legacy-image"),
+        pytest.param("video", [], "image_url", id="image-url"),
+        pytest.param("video", [], "video_url", id="video-url"),
+    ],
+)
 async def test_qwen3_vl_st_rejects_empty_flat_media_like_typed(
-    qwen3_vl_st_stub, key, value
+    qwen3_vl_st_stub, qwen3_vl_png_data_uri, key, value, media_url_key
 ):
     model = qwen3_vl_st_stub
+    flat_input = {key: value}
+    if media_url_key is not None:
+        media_urls = {
+            "image_url": qwen3_vl_png_data_uri,
+            "video_url": "data:video/mp4;base64,YQ==",
+        }
+        flat_input = {
+            "text": "caption",
+            media_url_key: media_urls[media_url_key],
+            **flat_input,
+        }
     try:
         with pytest.raises(InvalidModelRequestError) as typed_error:
             await model.create_embedding({"content": [{"type": key, key: value}]})
         with pytest.raises(InvalidModelRequestError) as flat_error:
-            await model.create_embedding({key: value})
+            await model.create_embedding(flat_input)
         assert flat_error.value.client_message == typed_error.value.client_message
         model._model.encode.assert_not_called()
     finally:
