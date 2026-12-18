@@ -287,6 +287,7 @@ async def test_image_edits_auto_selects_model_for_required_ability(
             "model_type": "image",
             "model_ability": ["inpainting"],
         },
+        "unspecified": {"model_type": "image", "model_ability": None},
     }
     supervisor = SimpleNamespace(
         list_models=AsyncMock(return_value=models),

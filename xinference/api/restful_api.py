@@ -6099,7 +6099,7 @@ class RESTfulAPI(CancelMixin):
                     name
                     for name, info in models.items()
                     if info.get("model_type") == "image"
-                    and required_ability in info.get("model_ability", [])
+                    and required_ability in (info.get("model_ability") or [])
                 ]
                 if not image_models:
                     raise HTTPException(
