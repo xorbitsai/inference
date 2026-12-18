@@ -260,14 +260,14 @@ class Qwen3VLAdapter(StructuredInputAdapter):
             ) from exc
 
     def _prepare_qwen3_vl_frame_list(self, frames: List[str]) -> List["Image"]:
-        from transformers.image_utils import load_image
-
-        from ..qwen3_vl import DEFAULT_TOTAL_PIXELS
-
         if not frames:
             raise ValueError(
                 "Qwen3-VL video frame lists must contain at least one frame."
             )
+
+        from transformers.image_utils import load_image
+
+        from ..qwen3_vl import DEFAULT_TOTAL_PIXELS
 
         assert self.engine._model is not None
         processor = self.engine._model[0].processor.video_processor
@@ -309,7 +309,7 @@ class Qwen3VLAdapter(StructuredInputAdapter):
             content = [
                 {"type": key, key: sample[key]}
                 for key in ("video", "image", "text")
-                if sample.get(key)
+                if sample.get(key) is not None and (key != "text" or sample[key])
             ]
             sample = {
                 "role": "user",

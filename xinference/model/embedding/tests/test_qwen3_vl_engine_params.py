@@ -14,6 +14,7 @@
 
 # CI: linux
 
+import asyncio
 import base64
 import os
 import site
@@ -27,6 +28,7 @@ import torch
 
 from xinference.constants import XINFERENCE_VIRTUAL_ENV_DIR
 from xinference.core import worker as worker_mod
+from xinference.core.exceptions import InvalidModelRequestError
 from xinference.core.worker import WorkerActor
 from xinference.model.embedding import _install
 from xinference.model.embedding.cache_manager import EmbeddingCacheManager
@@ -275,6 +277,43 @@ def test_qwen3_vl_st_version_check_respects_virtualenv(monkeypatch):
             virtualenv_discovery_var.reset(token)
 
 
+@pytest.fixture
+def qwen3_vl_st_stub():
+    family = match_embedding("Qwen3-VL-Embedding-2B", "pytorch", "none")
+    model = st_core.SentenceTransformerEmbeddingModel(
+        "qwen", "unused", family, batch_size=1
+    )
+    model._model = SimpleNamespace(encode=Mock(return_value=torch.ones(1, 1)))
+    return model
+
+
+def test_qwen3_vl_st_flat_null_media_is_absent(qwen3_vl_st_stub):
+    adapter = qwen3_vl_st_stub._adapter
+    assert adapter._qwen3_vl_messages(
+        {"text": "hi", "video": None, "image": None}
+    ) == adapter._qwen3_vl_messages({"text": "hi"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key,value", [("video", []), ("image", "")])
+async def test_qwen3_vl_st_rejects_empty_flat_media_like_typed(
+    qwen3_vl_st_stub, key, value
+):
+    model = qwen3_vl_st_stub
+    try:
+        with pytest.raises(InvalidModelRequestError) as typed_error:
+            await model.create_embedding({"content": [{"type": key, key: value}]})
+        with pytest.raises(InvalidModelRequestError) as flat_error:
+            await model.create_embedding({key: value})
+        assert flat_error.value.client_message == typed_error.value.client_message
+        model._model.encode.assert_not_called()
+    finally:
+        task = model._process_batch_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 def test_qwen3_vl_st_native_encode_preserves_request_order():
     model = st_core.SentenceTransformerEmbeddingModel.__new__(
         st_core.SentenceTransformerEmbeddingModel
@@ -308,7 +347,10 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
                 "fps": 2,
                 "max_frames": 3,
             },
-            {"video": [image] * 10, "text": "EEEEE"},
+            {"text": "EEEEE", "image": image, "video": [image] * 10},
+            "",
+            {"text": ""},
+            {},
         ],
         dimensions=1,
         normalize_embedding=False,
@@ -319,11 +361,17 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
         [3.0],
         [4.0],
         [5.0],
+        [4.0],
+        [4.0],
+        [4.0],
     ]
     assert result["usage"]["prompt_tokens"] == -1
-    assert result.token_counts == [-1] * 5
+    assert result.token_counts == [-1] * 8
     default, instructed, video, frames = model._model.encode.call_args_list
     assert default.kwargs["prompt"] is None
+    assert [messages[0]["content"] for messages in default.args[0][-3:]] == [
+        [{"type": "text", "text": "NULL"}]
+    ] * 3
     assert instructed.kwargs["prompt"] == "Find images."
     assert instructed.kwargs["truncate_dim"] == 1
     assert instructed.kwargs["normalize_embeddings"] is False
@@ -342,7 +390,11 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
     assert frames.kwargs["processing_kwargs"] == {
         "video": {"do_sample_frames": False, "do_resize": False}
     }
-    assert frames.args[0][0][0]["content"][0]["video"] == [image, image]
+    assert frames.args[0][0][0]["content"] == [
+        {"type": "video", "video": [image, image]},
+        {"type": "image", "image": image},
+        {"type": "text", "text": "EEEEE"},
+    ]
 
 
 @pytest.fixture(scope="module")
