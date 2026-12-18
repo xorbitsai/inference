@@ -38,6 +38,7 @@ pytest.importorskip("PIL")
 import numpy as np  # noqa: E402
 import PIL.Image  # noqa: E402
 
+from .....core.exceptions import InvalidModelRequestError  # noqa: E402
 from ..deepdoc import (  # noqa: E402
     DEFAULT_IMAGE_SCOPE,
     DEFAULT_PARSE_ZOOMIN,
@@ -331,8 +332,18 @@ class TestParseTaskRouting:
 
     def test_unsupported_task_lists_parse(self):
         model = make_model(FakePdfParser([]))
-        with pytest.raises(ValueError, match="'parse'"):
+        with pytest.raises(InvalidModelRequestError, match="'parse'"):
             model.ocr(make_image(), task="nope")
+
+    @pytest.mark.parametrize("task", ["layout", "table"])
+    def test_invalid_threshold_is_a_client_error(self, task):
+        # Image uploads go through the per-page route, which only maps
+        # InvalidModelRequestError to 400; a plain ValueError becomes a 500.
+        model = make_model(FakePdfParser([]))
+        model._layout_recognizer = FakeLayoutRecognizer()
+        model._table_recognizer = FakeTableRecognizer()
+        with pytest.raises(InvalidModelRequestError, match="Invalid threshold"):
+            model.ocr(make_image(), task=task, threshold="high")
 
 
 class TestParserStateIsReleased:
