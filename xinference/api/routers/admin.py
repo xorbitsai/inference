@@ -1804,10 +1804,12 @@ def _parse_relative_time(
             return None
     # ISO 8601 timestamp (e.g. "2026-05-28T03:00:00.000Z")
     try:
-        return datetime.fromisoformat(expr.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(expr.replace("Z", "+00:00"))
     except (ValueError, TypeError):
-        pass
-    return None
+        return None
+    # Without an offset the time is read as UTC, like the stored log times, so
+    # it can be compared with them.
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def _freeze_es_time_bounds(
@@ -2069,16 +2071,8 @@ async def _search_audit_from_file(
                 if not isinstance(entry, dict):
                     continue
 
-                ts_str = entry.get("@timestamp", "")
-                if t_from or t_to:
-                    try:
-                        ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    except (ValueError, TypeError):
-                        continue
-                    if t_from and ts < t_from:
-                        continue
-                    if t_to and ts > t_to:
-                        continue
+                if not _audit_entry_in_time_range(entry, t_from, t_to):
+                    continue
 
                 if not all(
                     _match_substring(entry.get(field), needle)
