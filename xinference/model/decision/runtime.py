@@ -462,22 +462,34 @@ class _BatchedDecisionModel(DecisionModel, BatchMixin):
     def __init__(
         self,
         *args,
-        batch_size: Optional[int] = None,
-        batch_interval: Optional[float] = None,
+        batch_size: int | str | None = None,
+        batch_interval: float | str | None = None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         BatchMixin.__init__(self, self.async_decide)  # type: ignore
+        size, interval = self._parse_batch_options(batch_size, batch_interval)
+        # The model subprocess can have different BatchMixin defaults.
+        if batch_size is not None:
+            self.batch_size = size
+        if batch_interval is not None:
+            self.batch_interval = interval
+
+    @classmethod
+    def _parse_batch_options(
+        cls, batch_size: int | str | None, batch_interval: float | str | None
+    ) -> tuple[int, float]:
         if isinstance(batch_size, (float, bool)):
             raise ValueError("Decision batch_size must be a positive integer.")
-        if batch_size is not None:
-            self.batch_size = int(batch_size)
-        if batch_interval is not None:
-            self.batch_interval = float(batch_interval)
-        if self.batch_size < 1:
+        size = cls.batch_size if batch_size is None else int(batch_size)
+        interval = (
+            cls.batch_interval if batch_interval is None else float(batch_interval)
+        )
+        if size < 1:
             raise ValueError("Decision batch_size must be a positive integer.")
-        if not math.isfinite(self.batch_interval) or self.batch_interval < 0:
+        if not math.isfinite(interval) or interval < 0:
             raise ValueError("Decision batch_interval must be finite and nonnegative.")
+        return size, interval
 
     def _get_batch_size(self, payload):
         # Reserve an entire batch for media so the native image path stays isolated.

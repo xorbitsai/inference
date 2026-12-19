@@ -105,8 +105,32 @@ def test_model_creation_for_all_native_engines(
             {"mem_fraction_static": 0.91},
             "SGLang mem_fraction_static must be between 0 and 1.",
         ),
+        (
+            "transformers",
+            {"batch_size": 0},
+            {"batch_size": 2, "batch_interval": 0.01},
+            "Decision batch_size must be a positive integer.",
+        ),
+        (
+            "transformers",
+            {"batch_size": 2.5},
+            {"batch_size": 2, "batch_interval": 0.01},
+            "Decision batch_size must be a positive integer.",
+        ),
+        (
+            "transformers",
+            {"batch_interval": -1},
+            {"batch_size": 2, "batch_interval": 0.01},
+            "Decision batch_interval must be finite and nonnegative.",
+        ),
     ],
-    ids=["max-model-len", "sglang-memory-fraction"],
+    ids=[
+        "max-model-len",
+        "sglang-memory-fraction",
+        "batch-size-zero",
+        "batch-size-float",
+        "batch-interval-negative",
+    ],
 )
 def test_decision_launch_validates_options_before_caching(
     tmp_path, monkeypatch, engine, invalid, valid, error
@@ -151,6 +175,81 @@ def test_decision_launch_validates_options_before_caching(
         assert response.status_code == 400, response.text
         assert response.json() == {"detail": error}
         cache.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "options, error",
+    [
+        pytest.param({"batch_size": 0}, "batch_size", id="size-zero"),
+        pytest.param(
+            {"batch_interval": float("nan")}, "batch_interval", id="interval-nan"
+        ),
+    ],
+)
+def test_d3_launch_validates_batch_options_before_caching(
+    tmp_path, monkeypatch, options, error
+):
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(core.CacheManager, "cache", cache)
+
+    with pytest.raises(ValueError, match=error):
+        create_model_instance(
+            "replica", "decision", "d3-edge", "Transformers", **options
+        )
+
+    cache.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["clef-flash", "d3-edge"])
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        pytest.param({}, (1, 0.25), id="omitted"),
+        pytest.param(
+            {"batch_size": None, "batch_interval": 0}, (1, 0.0), id="zero-interval"
+        ),
+        pytest.param(
+            {"batch_size": "2", "batch_interval": "0.01"}, (2, 0.01), id="strings"
+        ),
+    ],
+)
+def test_cached_decision_batch_options(tmp_path, monkeypatch, name, options, expected):
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(core.CacheManager, "cache", cache)
+    monkeypatch.setattr(runtime.BatchMixin, "batch_size", 8)
+    monkeypatch.setattr(runtime.BatchMixin, "batch_interval", 0.125)
+
+    model = create_model_instance(
+        "replica", "decision", name, "Transformers", **options
+    )
+
+    cache.assert_called_once()
+    # Simulate a model subprocess with different XINFERENCE_BATCH_* settings.
+    monkeypatch.setattr(runtime.BatchMixin, "batch_size", 1)
+    monkeypatch.setattr(runtime.BatchMixin, "batch_interval", 0.25)
+    assert (model.batch_size, model.batch_interval) == expected
+
+
+@pytest.mark.parametrize(
+    "name, engine, kind",
+    [
+        ("clef-omni", "Transformers", TransformersDecisionModel),
+        ("clef-flash", "vLLM", HTTPDecisionModel),
+        ("clef-flash", "llama.cpp", GGUFDecisionModel),
+    ],
+)
+def test_non_batched_decision_launch_ignores_batch_options(
+    tmp_path, monkeypatch, name, engine, kind
+):
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(core.CacheManager, "cache", cache)
+
+    model = create_model_instance(
+        "replica", "decision", name, engine, batch_size=0, batch_interval=-1
+    )
+
+    cache.assert_called_once()
+    assert type(model) is kind
 
 
 @pytest.fixture
