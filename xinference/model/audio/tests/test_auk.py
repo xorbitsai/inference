@@ -168,7 +168,9 @@ def test_speech_without_prompt_uses_instruction_tts(model_spec, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("speed", [0, -1, "bad"])
+@pytest.mark.parametrize(
+    "speed", [0, -1, "bad", None, float("nan"), pytest.param(10**400, id="huge")]
+)
 def test_speech_rejects_invalid_speed(model_spec, speed):
     model = AukModel("auk", "/models/auk", model_spec)
     with pytest.raises(InvalidModelRequestError, match="speed must be greater than 0"):
@@ -186,7 +188,16 @@ def test_speech_rejects_streaming(model_spec):
     [
         ({"input": "  "}, "input must be a non-empty string"),
         ({"gen_seconds": 0}, "gen_seconds must be greater than 0"),
+        ({"gen_seconds": "bad"}, "gen_seconds must be greater than 0"),
+        ({"gen_seconds": float("inf")}, "gen_seconds must be greater than 0"),
+        pytest.param(
+            {"gen_seconds": 10**400}, "gen_seconds must be greater than 0", id="huge-gs"
+        ),
         ({"nfe": 0}, "nfe must be greater than 0"),
+        ({"nfe": None}, "nfe must be greater than 0"),
+        ({"nfe": "bad"}, "nfe must be greater than 0"),
+        ({"nfe": True}, "nfe must be greater than 0"),
+        ({"nfe": float("inf")}, "nfe must be greater than 0"),
     ],
 )
 def test_speech_rejects_invalid_request_options(model_spec, kwargs, message):

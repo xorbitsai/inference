@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -47,6 +48,26 @@ def _audio_to_bytes(response_format: str, sample_rate: int, audio) -> bytes:
     from .utils import audio_to_bytes
 
     return audio_to_bytes(response_format, sample_rate, audio)
+
+
+def _positive_float(name: str, value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        number = math.nan
+    if not math.isfinite(number) or number <= 0:
+        raise InvalidModelRequestError(f"{name} must be greater than 0, got {value!r}")
+    return number
+
+
+def _positive_int(name: str, value: Any) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        number = 0
+    if isinstance(value, bool) or number <= 0:
+        raise InvalidModelRequestError(f"{name} must be greater than 0, got {value!r}")
+    return number
 
 
 def _estimate_gen_seconds(text: str, speed: float) -> float:
@@ -159,16 +180,7 @@ class AukModel:
             raise InvalidModelRequestError("AuK does not support streaming generation.")
         if not input or not input.strip():
             raise InvalidModelRequestError("input must be a non-empty string")
-        try:
-            speed = float(speed)
-        except (TypeError, ValueError):
-            raise InvalidModelRequestError(
-                f"speed must be greater than 0, got {speed!r}"
-            ) from None
-        if speed <= 0:
-            raise InvalidModelRequestError(
-                f"speed must be greater than 0, got {speed!r}"
-            )
+        speed = _positive_float("speed", speed)
         if voice:
             logger.warning(
                 "AuK does not use preset OpenAI voices; ignoring voice=%r.", voice
@@ -181,7 +193,7 @@ class AukModel:
         options.pop("prompt_text", None)
         instruction = self._pop_instruction(options)
         gen_seconds = options.pop("gen_seconds", None)
-        nfe = int(options.pop("nfe", 32))
+        nfe = _positive_int("nfe", options.pop("nfe", 32))
         cfg_strength = float(options.pop("cfg_strength", 2.0))
         sway_sampling_coef = options.pop("sway_sampling_coef", -1.0)
         t_grid = options.pop("t_grid", None)
@@ -191,11 +203,7 @@ class AukModel:
         if gen_seconds is None:
             gen_seconds = _estimate_gen_seconds(input, speed)
         else:
-            gen_seconds = float(gen_seconds)
-            if gen_seconds <= 0:
-                raise InvalidModelRequestError("gen_seconds must be greater than 0")
-        if nfe <= 0:
-            raise InvalidModelRequestError("nfe must be greater than 0")
+            gen_seconds = _positive_float("gen_seconds", gen_seconds)
         if seed is not None:
             seed = int(seed)
 
