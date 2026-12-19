@@ -180,3 +180,43 @@ async def test_async_stream_parses_reasoning_per_sample(
         )
     ]
     assert _split(chat_chunks) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat", [False, True], ids=["text", "chat"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_empty_stop_flushes_only_unfinished_samples(chat, mode):
+    usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+    chunks = [
+        _chunk([(0, "<think>value </thin"), (1, "<think>other </th")], chat),
+        _chunk((1, "", "length"), chat),
+        {"choices": [], "usage": usage},
+        {"choices": []},
+    ]
+
+    async def stream():
+        for chunk in chunks:
+            yield chunk
+
+    if mode == "sync":
+        results = list(
+            ChatModelMixin._to_chat_completion_chunks(iter(chunks), _parser(False))
+        )
+    else:
+        results = [
+            chunk
+            async for chunk in ChatModelMixin._async_to_chat_completion_chunks(
+                stream(), _parser(False)
+            )
+        ]
+
+    assert _split(results) == {
+        0: {"reasoning": "value </thin", "content": ""},
+        1: {"reasoning": "other </th", "content": ""},
+    }
+    assert results[2]["choices"] == []
+    assert results[2]["usage"] == usage
+    assert results[3]["id"] == results[0]["id"]
+    assert results[3]["choices"][0]["delta"]["reasoning_content"] == "</thin"
+    assert results[3]["choices"][0]["finish_reason"] is None
+    assert results[4]["choices"][0]["finish_reason"] == "stop"
