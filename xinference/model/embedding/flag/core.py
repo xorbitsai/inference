@@ -30,6 +30,7 @@ try:
 except ImportError:
     flag_installed = False
 
+from ....core.exceptions import InvalidModelRequestError
 from ....device_utils import get_available_device
 from ....types import Embedding, EmbeddingData, EmbeddingUsage
 from ....utils import dependency_import_guard
@@ -41,6 +42,20 @@ from ..core import (
     EmbeddingSpecV1,
     _get_sentence_batch_ranges,
 )
+
+
+def _validate_batch_size(batch_size: Any) -> None:
+    # Checked per request: a TypeError from range() would fail the whole
+    # batch round, while InvalidModelRequestError fails only this caller.
+    if (
+        isinstance(batch_size, bool)
+        or not isinstance(batch_size, int)
+        or batch_size <= 0
+    ):
+        raise InvalidModelRequestError(
+            f"batch_size must be a positive integer, got {batch_size!r}"
+        )
+
 
 FLAG_EMBEDDER_MODEL_LIST = support_native_bge_model_list() if flag_installed else []
 from ...utils import allow_trust_remote_code
@@ -152,6 +167,11 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
             )
         self._tokenizer = self._model.tokenizer
 
+    def _prepare_batch_inputs(self, sentences: List[Any], **kwargs) -> List[Any]:
+        if "batch_size" in kwargs:
+            _validate_batch_size(kwargs["batch_size"])
+        return super()._prepare_batch_inputs(sentences, **kwargs)
+
     def _create_embedding(
         self,
         sentences: Union[str, List[str]],
@@ -162,6 +182,8 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
         # flag embed dose not have this param
         # kwargs.setdefault("normalize_embeddings", True)
         model_uid = kwargs.pop("model_uid", None)
+        if "batch_size" in kwargs:
+            _validate_batch_size(kwargs["batch_size"])
 
         @no_type_check
         def encode(

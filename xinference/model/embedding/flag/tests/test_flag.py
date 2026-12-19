@@ -140,8 +140,8 @@ def _flag_model_with_fake_encoder(monkeypatch, tmp_path):
     return model
 
 
-@pytest.mark.parametrize("batch_size", [0, -1])
-def test_flag_rejects_non_positive_batch_size(monkeypatch, tmp_path, batch_size):
+@pytest.mark.parametrize("batch_size", [0, -1, 1.5, "2", None, True])
+def test_flag_rejects_invalid_batch_size(monkeypatch, tmp_path, batch_size):
     from .....core.exceptions import InvalidModelRequestError
 
     model = _flag_model_with_fake_encoder(monkeypatch, tmp_path)
@@ -164,3 +164,27 @@ def test_flag_splits_requests_by_batch_size(monkeypatch, tmp_path):
         [5.0, 1.0],
         [3.0, 1.0],
     ]
+
+
+@pytest.mark.parametrize("batch_size", [0, -1, 1.5, "2", None, True])
+def test_flag_invalid_batch_size_fails_only_its_caller(
+    monkeypatch, tmp_path, batch_size
+):
+    from xoscar.batch import _ExtensibleWrapper
+
+    from .....core.exceptions import InvalidModelRequestError
+    from ....batch import BatchRequestError
+
+    model = _flag_model_with_fake_encoder(monkeypatch, tmp_path)
+
+    # BatchMixin replaces create_embedding on the instance; _func is the
+    # batched method that the batch processor calls for one round.
+    bad, good = model._func.batch(
+        _ExtensibleWrapper.delay(["hello"], batch_size=batch_size),
+        _ExtensibleWrapper.delay(["hi", "hey"]),
+    )
+
+    assert isinstance(bad, BatchRequestError)
+    assert isinstance(bad.error, InvalidModelRequestError)
+    assert [row["embedding"] for row in good["data"]] == [[2.0, 1.0], [3.0, 1.0]]
+    assert model._model.batches == [["hey", "hi"]]
