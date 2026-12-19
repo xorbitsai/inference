@@ -886,6 +886,23 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 except ValueError as error:
                     results_with_index.append((i, BatchRequestError(error)))
                     continue
+            elif (
+                self._vl_reranker is None
+                and extra_kwargs.get("max_chunks_per_doc") is not None
+            ):
+                # Reject it here so that only this caller fails, not every
+                # request that shares the batch round.
+                results_with_index.append(
+                    (
+                        i,
+                        BatchRequestError(
+                            InvalidModelRequestError(
+                                "rerank hasn't support `max_chunks_per_doc` parameter."
+                            )
+                        ),
+                    )
+                )
+                continue
 
             key = make_hashable(extra_kwargs)
             group = grouped[key]

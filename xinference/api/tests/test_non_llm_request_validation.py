@@ -729,6 +729,49 @@ async def test_sentence_transformers_rerank_rejects_max_chunks_per_doc(
 
 
 @pytest.mark.asyncio
+async def test_sentence_transformers_rerank_max_chunks_per_doc_fails_only_its_caller(
+    api_client,
+):
+    import torch
+
+    from ...model.rerank import _install
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.sentence_transformers.core import (
+        SentenceTransformerRerankModel,
+    )
+
+    _install()
+    family = BUILTIN_RERANK_MODELS["bge-reranker-base"][0]
+    model = SentenceTransformerRerankModel(
+        "test", "unused", family, "none", device="cpu"
+    )
+    model.batch_size = 4
+    # Long enough for both requests to land in the same batch round.
+    model.batch_interval = 0.3
+    model._model = Mock()
+    model._model.predict.return_value = torch.tensor([-1.0])
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+
+    request = {"model": "test", "query": "q", "documents": ["text"]}
+    async with api_client.client as client:
+        bad, good = await asyncio.gather(
+            client.post("/v1/rerank", json={**request, "max_chunks_per_doc": 1}),
+            client.post("/v1/rerank", json=request),
+        )
+    assert bad.status_code == 400, bad.text
+    assert bad.json() == {
+        "detail": "rerank hasn't support `max_chunks_per_doc` parameter."
+    }
+    assert good.status_code == 200, good.text
+    assert [item["index"] for item in good.json()["results"]] == [0]
+    model._model.predict.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_nemotron_rerank_reports_only_backend_failure(
     api_client, nemotron_rerank_predict
 ):
