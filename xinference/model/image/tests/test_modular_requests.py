@@ -14,22 +14,28 @@
 
 # CI: linux
 
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from PIL import Image
 
 from ....core.exceptions import InvalidModelRequestError
+from ..core import ImageModelFamilyV2
 from ..modular import ModularDiffusionModel
 
 
 def _model(max_reference_images: int = 2) -> ModularDiffusionModel:
-    model = object.__new__(ModularDiffusionModel)
+    spec = ImageModelFamilyV2(
+        model_family="modular",
+        model_name="test-modular",
+        model_id="test/modular",
+        model_revision="main",
+        model_ability=["text2image", "image2image"],
+    )
+    model = ModularDiffusionModel("test", "/unused", spec)
     model._display_name = "Test Modular Image"
     model._component_label = "Test Modular Image"
     model._max_reference_images = max_reference_images
-    model._model_spec = SimpleNamespace(default_generate_config={})
     pipeline = Mock()
     pipeline.blocks.input_names = ["prompt"]
     pipeline.return_value = ["image"]
