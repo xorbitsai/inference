@@ -114,12 +114,12 @@ Build args: `PLATFORM` (amd64/arm64), `CUDA_SUFFIX` (default cu130), and
 `xinference/deploy/docker/requirements-runtime.txt`, which is also consumed by
 the slim GPU runtime Dockerfile.
 
-CI (`.github/workflows/build-pypiserver-image.yaml`) builds both architectures;
-published runs merge them into a multi-arch manifest. Release tags publish both
-`:<tag>` and `:latest`. A manual run builds without publishing by default; set
-`push_to_dockerhub` to publish the requested `image_tag`. Manual runs never
-replace `:latest`, and the first authenticated push creates the Docker Hub
-repository if it does not exist yet.
+CI (`.github/workflows/build-pypiserver-image.yaml`) builds both architectures.
+By default, manual runs test layer compression and image export without
+publishing or retaining an image artifact. To publish a multi-arch manifest
+for the requested `image_tag`, set `push_to_dockerhub`. Only release tags
+publish both `:<tag>` and `:latest`. The first authenticated push creates the
+Docker Hub repository if it does not exist yet.
 
 ## Verifying offline behavior end to end
 

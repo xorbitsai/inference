@@ -403,6 +403,7 @@ def test_pip_download_forwards_package_build_environment(monkeypatch, tmp_path):
     )
 
     assert calls[0][1]["env"] is build_env
+    assert "--no-cache-dir" in calls[0][0]
 
 
 @pytest.mark.parametrize("success_attempt", [1, 2, 3, None])
