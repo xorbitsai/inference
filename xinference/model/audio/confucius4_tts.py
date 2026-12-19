@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 from unittest.mock import patch
 
-from ...core.exceptions import InvalidAudioInputError
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -177,9 +177,11 @@ class Confucius4TTSModel:
         from .utils import apply_audio_seed, audio_to_bytes
 
         if stream:
-            raise ValueError("Confucius4-TTS does not support streaming generation.")
+            raise InvalidModelRequestError(
+                "Confucius4-TTS does not support streaming generation."
+            )
         if not isinstance(input, str) or not input.strip():
-            raise ValueError("input must be a non-empty string")
+            raise InvalidModelRequestError("input must be a non-empty string")
         if self._model is None:
             raise RuntimeError("Confucius4-TTS model is not loaded")
         prompt_speech = kwargs.pop("prompt_speech", None)
@@ -189,7 +191,9 @@ class Confucius4TTSModel:
             )
         language = str(kwargs.pop("language", kwargs.pop("lang", "zh"))).lower()
         if language not in _LANGUAGES:
-            raise ValueError(f"Unsupported Confucius4-TTS language: {language}")
+            raise InvalidModelRequestError(
+                f"Unsupported Confucius4-TTS language: {language}"
+            )
         kwargs.pop("prompt_text", None)  # The reference transcript is unnecessary.
         apply_audio_seed(kwargs)
         if speed != 1.0:
