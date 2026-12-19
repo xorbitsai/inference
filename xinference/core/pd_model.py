@@ -193,7 +193,7 @@ class PDModelActor(xo.StatelessActor):
     async def __pre_destroy__(self):
         await asyncio.gather(
             *[
-                self.free_prefill_model_cache(request_id)
+                self._finish_request(request_id, self._request_owners.get(request_id))
                 for request_id in list(self._request_set)
             ],
             return_exceptions=True,
@@ -336,7 +336,8 @@ class PDModelActor(xo.StatelessActor):
 
     def _claim_cleanup(self, request_id: str, owner: Optional[_PDRequest]) -> bool:
         current = self._request_owners.get(request_id)
-        if current is _RELEASING or (owner is not None and current is not owner):
+        # None matches only a legacy request without an owner.
+        if current is _RELEASING or current is not owner:
             return False
         # Keep the ID reserved until all backend calls addressed by ID have drained.
         self._request_set.add(request_id)
@@ -345,8 +346,13 @@ class PDModelActor(xo.StatelessActor):
 
     @log_async(logger=logger)
     async def free_prefill_model_cache(self, request_id: str):
-        """Release the current request for ID-only scheduler callbacks."""
-        await self._finish_request(request_id, None)
+        """Handle legacy ID-only unpin callbacks.
+
+        This router never registers an unpin handler. A delayed callback
+        cannot identify the owner of a new request that reused the ID.
+        """
+        if request_id in self._request_set:
+            await self._finish_request(request_id, None)
 
     def _complete_handoff(self, request_id: str, owner: _PDRequest) -> None:
         # Mark success before awaiting stream teardown, which can race with abort.
@@ -1082,8 +1088,8 @@ class PDModelActor(xo.StatelessActor):
 
     @log_async(logger=logger)
     async def abort_request(self, request_id, block_duration=30, stream_uid=None):
+        owner = self._request_owners.get(request_id)
         if stream_uid is not None:
-            owner = self._request_owners.get(request_id)
             stream = self._generators.get(stream_uid)
             if (
                 owner is None
@@ -1092,7 +1098,7 @@ class PDModelActor(xo.StatelessActor):
                 or owner.stream_ref() is not stream
             ):
                 return "NO_OP"
-        if not self._claim_cleanup(request_id, None):
+        if not self._claim_cleanup(request_id, owner):
             return "NOT_FOUND"
         try:
             results = await asyncio.gather(

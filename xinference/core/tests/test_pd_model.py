@@ -1276,6 +1276,38 @@ async def test_cross_engine_router_releases_trt_source_owner(
 
 
 @pytest.mark.asyncio
+async def test_late_unpin_cannot_release_reused_trt_request(router):
+    actor, prefill, decode = router
+    actor._model_engine = "trt-llm"
+    prefill.release_trt_pd_request = AsyncMock()
+
+    async def chunks():
+        yield b"chunk"
+
+    async def start():
+        decode.generate.return_value = chunks()
+        return await actor._infer(
+            "generate", "prompt", {"stream": True}, request_id="r"
+        )
+
+    old = await start()
+    await actor.abort_request("r", block_duration=0)
+    new = await start()
+    try:
+        await old.aclose()
+        await actor.free_prefill_model_cache("r")
+        prefill.release_trt_pd_request.assert_awaited_once()
+        assert "r" in actor._request_set
+        assert await anext(new) == b"chunk"
+        await actor.__pre_destroy__()
+        assert prefill.release_trt_pd_request.await_count == 2
+        assert not actor._request_set and not actor._request_owners
+    finally:
+        await new.aclose()
+    assert prefill.release_trt_pd_request.await_count == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recovered", [False, True])
 @pytest.mark.parametrize("finish", [False, True])
 async def test_late_stream_cleanup_preserves_reused_pd_request(
@@ -1320,6 +1352,7 @@ async def test_late_stream_cleanup_preserves_reused_pd_request(
             assert [chunk async for chunk in old] == [b"last"]
         else:
             await old.destroy()
+        await actor.free_prefill_model_cache("r")
         decode.decrease_serve_count.assert_awaited_once()
         decode.abort_request.assert_not_awaited()
         prefill.release_trt_pd_request.assert_not_awaited()
