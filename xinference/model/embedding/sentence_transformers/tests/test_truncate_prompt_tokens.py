@@ -28,7 +28,7 @@ from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
-from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, processors
 from transformers import PreTrainedTokenizerFast
 
 from .....core.exceptions import InvalidModelRequestError
@@ -320,6 +320,37 @@ def test_truncate_zero_yields_empty_with_tokenizer():
     -> ''. Matches vLLM (xinference/model/llm/vllm/core.py::_tokenize)."""
     model = _DummyEmbeddingModel(tokenizer=_StrTokenizer(), max_tokens=8192)
     assert model._truncate_sentences(LONG_TEXT, 0) == ""
+
+
+def _bert_like_tokenizer() -> PreTrainedTokenizerFast:
+    words = "[UNK] [CLS] [SEP] the quick brown fox jumps".split()
+    tokenizer = Tokenizer(
+        models.WordLevel({word: i for i, word in enumerate(words)}, unk_token="[UNK]")
+    )
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer.decoder = decoders.WordPiece()
+    tokenizer.post_processor = processors.TemplateProcessing(
+        single="[CLS] $A [SEP]", special_tokens=[("[CLS]", 1), ("[SEP]", 2)]
+    )
+    return PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer,
+        unk_token="[UNK]",
+        cls_token="[CLS]",
+        sep_token="[SEP]",
+    )
+
+
+@pytest.mark.parametrize(
+    "limit, expected",
+    [(0, ""), (1, ""), (2, ""), (3, "the"), (4, "the quick")],
+)
+def test_truncate_text_below_special_tokens_with_real_tokenizer(limit, expected):
+    """A real tokenizer that adds [CLS]/[SEP] ignores max_length=0 and any
+    limit too small for its special tokens, returning the text untouched."""
+    model = _DummyEmbeddingModel(tokenizer=_bert_like_tokenizer(), max_tokens=512)
+    text = "the quick brown fox jumps"
+    assert model._truncate_sentences(text, limit) == expected
+    assert model._truncate_sentences([text], limit) == [expected]
 
 
 _MODELS = ["WeMM-Embedding-2B", "Ovis-VL-Embedding-2B", "Qwen3-VL-Embedding-2B"]
