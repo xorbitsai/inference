@@ -26,6 +26,7 @@ import numpy as np
 import torch
 from xoscar import extensible
 
+from ....core.exceptions import InvalidModelRequestError
 from ....device_utils import get_available_device
 from ....types import Document, DocumentObj, Meta, Rerank, RerankTokens
 from ....utils import dependency_import_guard, make_hashable
@@ -540,7 +541,9 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             return self._rerank_instinct(documents, query, instruction, return_len)
         assert self._model is not None
         if max_chunks_per_doc is not None:
-            raise ValueError("rerank hasn't support `max_chunks_per_doc` parameter.")
+            raise InvalidModelRequestError(
+                "rerank hasn't support `max_chunks_per_doc` parameter."
+            )
         logger.info("Rerank with kwargs: %s, model: %s", kwargs, self._model)
         # ``instruction`` is applied to the query text below; it is not an
         # argument of CrossEncoder.predict() or of the model forward.
@@ -883,6 +886,23 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 except ValueError as error:
                     results_with_index.append((i, BatchRequestError(error)))
                     continue
+            elif (
+                self._vl_reranker is None
+                and extra_kwargs.get("max_chunks_per_doc") is not None
+            ):
+                # Reject it here so that only this caller fails, not every
+                # request that shares the batch round.
+                results_with_index.append(
+                    (
+                        i,
+                        BatchRequestError(
+                            InvalidModelRequestError(
+                                "rerank hasn't support `max_chunks_per_doc` parameter."
+                            )
+                        ),
+                    )
+                )
+                continue
 
             key = make_hashable(extra_kwargs)
             group = grouped[key]
