@@ -4,7 +4,8 @@ import importlib
 import importlib.util
 import json
 import sys
-from concurrent.futures import Future
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from enum import Enum
 from types import SimpleNamespace
 from typing import Any, Dict
@@ -469,6 +470,101 @@ def test_llamacpp_chat_stops_parsing_when_server_reasoning_arrives_late(
     assert content.endswith(" The answer is 4.")
     assert reasoning.endswith("Two plus two is four.")
     assert "<think>" not in content + reasoning
+
+
+def _collect_stream(response):
+    content = reasoning = ""
+    for chunk in response:
+        for choice in chunk["choices"]:
+            content += choice["delta"].get("content") or ""
+            reasoning += choice["delta"].get("reasoning_content") or ""
+    return content, reasoning
+
+
+# A whitespace-only delta does not show whether llama-server split the
+# thinking out, so the decision waits for real text and keeps the whitespace.
+@pytest.mark.parametrize("reasoning_content", [True, False])
+def test_llamacpp_chat_waits_past_leading_whitespace(reasoning_content):
+    model = _new_fake_llamacpp_model(
+        [
+            _server_split_chunk({"role": "assistant", "content": None}),
+            _server_split_chunk({"content": "\n"}),
+            _server_split_chunk({"reasoning_content": "thought"}),
+            _server_split_chunk({"content": "answer"}),
+            _server_split_chunk({}, "stop"),
+        ]
+    )
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=reasoning_content,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        auto_insert_start_tag=True,
+    )
+
+    content, reasoning = _collect_stream(
+        model.chat([{"role": "user", "content": "q"}], {"stream": True})
+    )
+
+    assert content == "\nanswer"
+    if reasoning_content:
+        assert reasoning == "thought"
+
+
+class _BlockingToolCallServer:
+    """Sends the first tool-call delta, then waits until the test has read it."""
+
+    def __init__(self):
+        self.release = threading.Event()
+        self.timed_out = False
+
+    def handle_chat_completions(self, data, callback):
+        callback(_server_split_chunk({"role": "assistant", "content": None}))
+        callback(
+            _server_split_chunk(
+                {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_0",
+                            "type": "function",
+                            "function": {"name": "get_weather", "arguments": "{"},
+                        }
+                    ]
+                }
+            )
+        )
+        self.timed_out = not self.release.wait(timeout=2)
+        callback(
+            _server_split_chunk(
+                {"tool_calls": [{"index": 0, "function": {"arguments": "}"}}]}
+            )
+        )
+        callback(_server_split_chunk({}, "tool_calls"))
+
+
+def test_llamacpp_chat_streams_tool_call_deltas_with_reasoning_parser():
+    model = _new_fake_llamacpp_model([])
+    server = _BlockingToolCallServer()
+    model._llm = server
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=True,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        model._executor = executor
+        stream = model.chat([{"role": "user", "content": "q"}], {"stream": True})
+        try:
+            for chunk in stream:
+                if any(c["delta"].get("tool_calls") for c in chunk["choices"]):
+                    break
+            # The first tool delta must arrive while the server still waits.
+            assert not server.timed_out
+        finally:
+            server.release.set()
+            for _ in stream:
+                pass
 
 
 class CarType(str, Enum):

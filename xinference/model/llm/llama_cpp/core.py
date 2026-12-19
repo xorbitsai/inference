@@ -227,17 +227,25 @@ class _ServerReasoningGuard:
             yield chunk
 
 
-def _first_text_field(chunk: Any) -> Optional[str]:
+def _first_stream_field(chunk: Any) -> Optional[str]:
+    """The first field of a streamed delta that settles how to parse the rest.
+
+    Whitespace-only text does not count, since it does not show whether
+    llama-server split the thinking out. A tool call ends the wait, so its
+    arguments keep streaming as they arrive.
+    """
     if not isinstance(chunk, dict):
         return None
     for choice in chunk.get("choices") or []:
         delta = choice.get("delta") if isinstance(choice, dict) else None
         if not isinstance(delta, dict):
             continue
-        if delta.get("reasoning_content"):
-            return "reasoning_content"
-        if delta.get("content"):
-            return "content"
+        for field in ("reasoning_content", "content"):
+            text = delta.get(field)
+            if isinstance(text, str) and text.strip():
+                return field
+        if delta.get("tool_calls"):
+            return "tool_calls"
     return None
 
 
@@ -875,7 +883,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
                     # llama-server split the thinking out itself.
                     for chunk in chunks:
                         held.append(chunk)
-                        field = _first_text_field(chunk)
+                        field = _first_stream_field(chunk)
                         if field == "reasoning_content":
                             parser = None
                         if field is not None:
