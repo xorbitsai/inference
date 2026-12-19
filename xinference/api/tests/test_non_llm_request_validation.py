@@ -21,6 +21,7 @@ import base64
 import io
 import json
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -46,6 +47,9 @@ from ...model.audio.vllm_omni import VLLMOmniTTSModel
 from ...model.audio.whisper import WhisperModel
 from ...model.batch import BatchMixin
 from ...model.embedding.core import _EMBEDDING_TRUNCATE_CHAR_PER_TOKEN, EmbeddingModel
+from ...model.embedding.sentence_transformers.tests.test_wemm_omni import (
+    fake_pyav as fake_pyav,
+)
 from ...model.image import load_model_family_from_json
 from ...model.image.engine import Flux3ImageModel, MiniMaxH3DiffusersImageModel
 from ...model.image.sglang.core import SGLangDiffusionModel
@@ -2310,6 +2314,124 @@ async def test_wemm_bad_input_does_not_fail_concurrent_request(
     assert detail in bad.json()["detail"]
     assert good.json()["data"][0]["embedding"] == [1.0, 0.0]
     api_client.api._report_error_event.assert_not_awaited()
+
+
+def _wemm_omni_engine(batch_size):
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = SimpleNamespace(
+        model_name="WeMM-Embedding-Omni-0.9B",
+        dimensions=1024,
+        max_tokens=8192,
+        model_specs=[None],
+        to_description=lambda: {},
+    )
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=batch_size, batch_interval=1
+    )
+    engine._model = MagicMock()
+    engine._model[0].config.matryoshka_dimensions = [64]
+    return engine
+
+
+def _wemm_omni_video(data):
+    return {"video": "data:video/mp4;base64," + base64.b64encode(data).decode()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("cat", "bad", "dog"),
+        ("clip", "bad", "cat"),
+    ],
+    ids=["beside-text", "beside-valid-video"],
+)
+async def test_wemm_omni_undecodable_video_does_not_fail_concurrent_request(
+    api_client, fake_pyav, names
+):
+    import numpy as np
+
+    inputs = {
+        "bad": _wemm_omni_video(b"x" * 400),
+        "clip": _wemm_omni_video(b"clip"),
+        "cat": "a cat on a sofa",
+        "dog": "a dog on a rug",
+    }
+    slots = {"cat": 0, "dog": 1, "clip": 2}
+    names_by_text = {
+        "a cat on a sofa": "cat",
+        "a dog on a rug": "dog",
+        "<video>": "clip",
+    }
+    engine = _wemm_omni_engine(batch_size=len(names))
+    batches = []
+
+    def encode(samples, *, dimension, **kwargs):
+        batches.append(len(samples))
+        rows = np.zeros((len(samples), dimension))
+        for row, sample in zip(rows, samples):
+            for item in sample["media"]:
+                if not Path(item["path"]).read_bytes().startswith(b"clip"):
+                    # The checkpoint's decoder chain ends here when PyAV rejects
+                    # the file and the optional TorchCodec is not installed.
+                    raise ModuleNotFoundError(
+                        "No module named 'torchcodec'", name="torchcodec"
+                    )
+            text = sample["conversations"][0]["value"]
+            row[slots[names_by_text[text]]] = 1
+        return rows
+
+    engine._model.encode.side_effect = encode
+    responses = await _post_embedding_requests(
+        api_client,
+        engine,
+        [{"input": inputs[name], "dimensions": 64} for name in names],
+    )
+
+    assert [response.status_code for response in responses] == [
+        400 if name == "bad" else 200 for name in names
+    ], [response.text for response in responses]
+    for name, response in zip(names, responses):
+        if name == "bad":
+            detail = response.json()["detail"]
+            assert detail.startswith(
+                "WeMM-Embedding-Omni could not process the input: video could not "
+                "be decoded: "
+            )
+            assert "torchcodec" not in detail
+        else:
+            vector = response.json()["data"][0]["embedding"]
+            assert len(vector) == 64 and vector.index(1.0) == slots[name]
+    # One merged attempt, then each caller alone to find the failing one.
+    assert batches == [len(names)] + [1] * len(names)
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_wemm_omni_missing_decoder_for_a_decodable_video_stays_a_server_error(
+    api_client, fake_pyav
+):
+    engine = _wemm_omni_engine(batch_size=2)
+    engine._model.encode.side_effect = ModuleNotFoundError(
+        "No module named 'torchcodec'", name="torchcodec"
+    )
+    responses = await _post_embedding_requests(
+        api_client,
+        engine,
+        [
+            {"input": _wemm_omni_video(b"clip"), "dimensions": 64},
+            {"input": "a cat on a sofa", "dimensions": 64},
+        ],
+    )
+
+    assert [response.status_code for response in responses] == [500, 500]
+    assert {response.json()["detail"] for response in responses} == {
+        "No module named 'torchcodec'"
+    }
+    assert api_client.api._report_error_event.await_count == 2
 
 
 @pytest.mark.asyncio
