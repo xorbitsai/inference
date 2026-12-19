@@ -551,6 +551,37 @@ def test_stop_strings_use_earliest_match(monkeypatch, stream, stop, suffix):
     assert request.finish_reason == "stop"
 
 
+@pytest.mark.parametrize(
+    "stop,expected,finish_reason",
+    [("22", "5", "stop"), ("23", "5222", "length"), (["9", "222"], "5", "stop")],
+)
+def test_stream_holds_back_partial_stop_strings(
+    monkeypatch, stop, expected, finish_reason
+):
+    # The tokens decode to "5222"; streamed chunks must not contain the start
+    # of a stop string that completes on a later token.
+    request = _make_token_limit_request(4, stream=True, stop=stop)
+
+    _run_step(monkeypatch, request, decode_round=5)
+
+    chunks = [chunk for chunk in request.completion if isinstance(chunk, dict)]
+    assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == expected
+    assert request.finish_reason == finish_reason
+
+
+def test_stream_opens_once_while_stop_prefix_is_held(monkeypatch):
+    # "5", "52" and "522" are all held as prefixes of the stop string, so no
+    # text is sent before it completes; the stream must still open only once.
+    request = _make_token_limit_request(4, stream=True, stop="522")
+
+    _run_step(monkeypatch, request, decode_round=5)
+
+    assert request.completion.count("<bos_stream>") == 1
+    chunks = [chunk for chunk in request.completion if isinstance(chunk, dict)]
+    assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == ""
+    assert request.finish_reason == "stop"
+
+
 def _chunk(text):
     return {
         "id": "test",

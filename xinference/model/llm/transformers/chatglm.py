@@ -556,7 +556,8 @@ class ChatglmPytorchChatModel(PytorchChatModel):
                             else:
                                 results.append(
                                     self._to_chat_completion_chunk(
-                                        c, ensure_role=not results
+                                        c,
+                                        ensure_role=not (results or req.stream_started),
                                     )
                                 )
             else:
@@ -567,7 +568,9 @@ class ChatglmPytorchChatModel(PytorchChatModel):
                         break
                     else:
                         results.append(
-                            self._to_chat_completion_chunk(c, ensure_role=not results)
+                            self._to_chat_completion_chunk(
+                                c, ensure_role=not (results or req.stream_started)
+                            )
                         )
         else:
             if response and response[-1] != "�":
@@ -579,7 +582,9 @@ class ChatglmPytorchChatModel(PytorchChatModel):
                         if c == "<bos_stream>":
                             continue
                         results.append(
-                            self._to_chat_completion_chunk(c, ensure_role=not results)
+                            self._to_chat_completion_chunk(
+                                c, ensure_role=not (results or req.stream_started)
+                            )
                         )
 
         if req.stopped and req.include_usage:
