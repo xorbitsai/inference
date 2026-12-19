@@ -169,6 +169,9 @@ class SpeechRequest(BaseModel):
 
     @validator("speed", pre=True)
     def validate_speed(cls, value: Any) -> float:
+        # Older clients may send JSON null to request the default speed.
+        if value is None:
+            return 1.0
         # Multipart forms supply numbers as strings. Check booleans before
         # conversion so that true cannot silently become 1.0.
         message = "speed must be a finite positive number"

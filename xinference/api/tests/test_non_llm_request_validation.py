@@ -3500,9 +3500,7 @@ async def test_translations_unsupported_by_model_returns_400(api_client, make_mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "speed", [True, False, None, 0, -1, "nan", "inf", "bad", 10**400]
-)
+@pytest.mark.parametrize("speed", [True, False, 0, -1, "nan", "inf", "bad", 10**400])
 async def test_invalid_speech_speed_before_lookup(api_client, speed):
     async with api_client.client as client:
         response = await client.post(
@@ -3511,6 +3509,18 @@ async def test_invalid_speech_speed_before_lookup(api_client, speed):
     _assert_client_error(response, api_client)
     assert "speed" in response.json()["detail"]
     api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"speed": None}])
+async def test_speech_defaults_omitted_or_null_speed(api_client, options):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech", json={"model": "test", "input": "hello", **options}
+        )
+    assert response.status_code == 200, response.text
+    api_client.model.speech.assert_awaited_once()
+    assert api_client.model.speech.await_args.kwargs["speed"] == 1.0
 
 
 @pytest.mark.asyncio
