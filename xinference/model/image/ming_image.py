@@ -189,6 +189,12 @@ class MingImageModel(SDAPIDiffusionModelMixin):
                 raise InvalidModelRequestError(f"Invalid image size: {size!r}")
             resolution = max(dimensions)
         if width is None:
+            if resolution is not None and (
+                isinstance(resolution, bool)
+                or not isinstance(resolution, int)
+                or resolution <= 0
+            ):
+                raise InvalidModelRequestError("resolution must be a positive integer")
             resolution = self._infer.resolve_task_resolution(task, resolution)
         steps = config.get("num_inference_steps", config.get("steps"))
         cfg = config.get("guidance_scale", config.get("cfg"))
@@ -198,8 +204,12 @@ class MingImageModel(SDAPIDiffusionModelMixin):
             if task == "layer-decompose"
             else 1
         )
-        if isinstance(num_layers, bool) or not isinstance(num_layers, int):
-            raise InvalidModelRequestError("num_layers must be an integer")
+        if (
+            isinstance(num_layers, bool)
+            or not isinstance(num_layers, int)
+            or num_layers < 1
+        ):
+            raise InvalidModelRequestError("num_layers must be a positive integer")
         self._profile.validate_task(
             task, has_reference_image=image is not None, num_layers=num_layers
         )

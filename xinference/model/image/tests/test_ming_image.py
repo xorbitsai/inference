@@ -418,6 +418,42 @@ def test_ming_image_text_to_image_route_rejects_invalid_size(
 
 
 @pytest.mark.parametrize(
+    "name,options,detail",
+    [
+        ("Ming-Image-0.2-Design-Layer", {"num_layers": 0}, "num_layers"),
+        ("Ming-Image-0.2-Design-Layer", {"num_layers": -2}, "num_layers"),
+        ("Ming-Image-0.2-Design-Layer", {"num_layers": "2"}, "num_layers"),
+        ("Ming-Image-0.1-Design", {"resolution": -1}, "resolution"),
+        ("Ming-Image-0.1-Design", {"resolution": 0}, "resolution"),
+        ("Ming-Image-0.1-Design", {"resolution": "1024"}, "resolution"),
+    ],
+)
+def test_ming_image_edit_rejects_invalid_options(name, options, detail):
+    from xinference.thirdparty.ming_image.infer import resolve_task_resolution
+
+    run_generation = Mock(
+        side_effect=AssertionError("invalid request reached inference")
+    )
+    model = MingImageModel("ming", "/unused", _spec(name))
+    model._model = object()
+    model._processor = object()
+    model._profile = SimpleNamespace(
+        resolve_sampling_parameters=lambda **kwargs: SimpleNamespace(**kwargs),
+        validate_task=lambda *args, **kwargs: None,
+    )
+    model._infer = SimpleNamespace(
+        resolve_task_resolution=resolve_task_resolution,
+        parse_num_layers=lambda prompt: 2,
+        run_generation=run_generation,
+    )
+    model._dtype = torch.bfloat16
+
+    with pytest.raises(InvalidModelRequestError, match=detail):
+        model.image_to_image(Image.new("RGB", (8, 8)), "edit", **options)
+    run_generation.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "body, detail",
     [
         ({"prompt": ["a poster", "a flyer"]}, "exactly one prompt"),
