@@ -341,7 +341,8 @@ class ToolParser:
         if isinstance(value, int):
             return ("integer", "number")
         if isinstance(value, float):
-            return ("number",)
+            # JSON Schema counts a number with no fractional part as an integer.
+            return ("integer", "number") if value.is_integer() else ("number",)
         if isinstance(value, str):
             return ("string",)
         if isinstance(value, list):

@@ -426,6 +426,16 @@ def test_string_or_array_parameters_still_decode_arrays(parser_name):
             "404",
         ),
         (
+            {"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "integer"}]},
+            "404.0",
+            "404.0",
+        ),
+        (
+            {"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "integer"}]},
+            "4e2",
+            "4e2",
+        ),
+        (
             {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "integer"}]},
             "404",
             404,
