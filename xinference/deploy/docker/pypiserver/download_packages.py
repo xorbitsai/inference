@@ -21,7 +21,7 @@ directory in four passes:
    then lock each engine set with ``uv pip compile`` and fetch the fully-pinned
    locks with ``pip download --no-deps`` — one coherent resolution per engine,
    so unpinned specs cannot fan out into many versions of the same package.
-2. Fetch per-model concrete pins with their transitive dependencies,
+2. Resolve per-model pins independently and share exact wheel downloads,
    constrained to the versions already locked (falling back to an
    unconstrained fetch when a pin genuinely conflicts — availability wins
    over minimization; every fallback is recorded in the report).
@@ -48,6 +48,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
+import model_wheels
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import (
     InvalidSdistFilename,
@@ -501,16 +502,57 @@ def main() -> None:
         return proc
 
     pins = json.loads((manifest_dir / "pins.json").read_text())
-    for entry in pins:
-        spec = entry["spec"]
-        extra_index_urls = list(
-            dict.fromkeys((entry.get("extra_index_urls") or []) + [args.pytorch_index])
-        )
+    cached = model_wheels.cache_indexes(
+        {args.pytorch_index}
+        | {url for pin in pins for url in pin.get("extra_index_urls", [])},
+        work,
+    )
+    plans = []
+    unique: Set[model_wheels.Wheel] = set()
+
+    def model_constraints(spec: str) -> Path:
         pin_name = spec_name(spec)
         pruned = work / "constraints-pruned.txt"
         pruned.write_text(
             "".join(f"{line}\n" for n, line in merged.items() if n != pin_name)
         )
+        return pruned
+
+    for i, entry in enumerate(pins, 1):
+        spec = entry["spec"]
+        indexes = list(
+            dict.fromkeys((entry.get("extra_index_urls") or []) + [args.pytorch_index])
+        )
+        if i == 1 or i % 25 == 0:
+            print(f"Resolving model pin {i}/{len(pins)}: {spec}", flush=True)
+        wheels, retried = model_wheels.resolve_pin(
+            spec,
+            model_constraints(spec),
+            [args.index_url, *indexes],
+            cached,
+            args.python_version,
+            python_platform,
+        )
+        plans.append((spec, indexes, wheels, retried))
+        unique.update(wheels)
+
+    print(
+        f"Fetching {len(unique)} distinct wheels for "
+        f"{sum(bool(plan) for _, _, plan, _ in plans)}/{len(pins)} model pins",
+        flush=True,
+    )
+    missing = model_wheels.fetch_wheels(unique, dest, pip_download, package_build_env)
+    pip_fallbacks: List[str] = []
+    for spec, extra_index_urls, wheels, retried in plans:
+        if wheels and wheels.isdisjoint(missing):
+            if retried:
+                unconstrained_fallbacks.append(spec)
+            continue
+        # Source packages and incomplete wheel locks need the original pip
+        # metadata / build path, with the pin's own indexes and extras.
+        pip_fallbacks.append(spec)
+        print(f"Falling back to pip for {spec}", flush=True)
+        pruned = model_constraints(spec)
         proc = download_model_artifacts(
             [spec],
             extra_index_urls,
@@ -665,6 +707,8 @@ def main() -> None:
         "runtime_constraints": list(runtime_pins.values()),
         "unconstrained_fallbacks": unconstrained_fallbacks,
         "raw_sdist_fallbacks": raw_sdist_fallbacks,
+        "model_pip_fallbacks": pip_fallbacks,
+        "model_wheel_count": len(unique),
         "sdist_left": sdist_left,
         "file_count": len(files),
         "total_size_bytes": total_size,

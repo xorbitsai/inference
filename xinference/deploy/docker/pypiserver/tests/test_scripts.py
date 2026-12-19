@@ -34,6 +34,11 @@ SCRIPT_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SCRIPT_DIR.parents[3]
 
 
+@pytest.fixture(autouse=True)
+def _script_path(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT_DIR))
+
+
 def _write_runtime_constraints(path: Path) -> None:
     path.write_text(
         "torch==2.11.0\n"
@@ -955,6 +960,64 @@ def test_default_cuda_manifest_marks_minicpm5_online_only_engines(
     assert ".zip#subdirectory=python" in archive
 
 
+def test_model_plan_only_retries_affected_pins(tmp_path, monkeypatch):
+    downloader = _load_script("download_packages")
+    mirror = downloader.model_wheels
+    constraints = tmp_path / "runtime.txt"
+    _write_runtime_constraints(constraints)
+    dest = tmp_path / "packages"
+    specs = ["one", "two[gpu]", "three"]
+    (tmp_path / "pins.json").write_text(json.dumps([{"spec": s} for s in specs]))
+    (tmp_path / "urls.txt").write_text("")
+    common = mirror.Wheel("shared", "1", "https://pypi.org/simple")
+    missing = mirror.Wheel("absent", "1", common.index_url)
+    calls = []
+
+    def compile_engine(in_file, out_file, **kwargs):
+        out_file.write_text(constraints.read_text())
+        return subprocess.CompletedProcess([], 0)
+
+    def resolve(spec, pruned, indexes, *args):
+        assert "torch==2.11.0" in pruned.read_text()
+        return ({common, missing} if spec == specs[1] else {common}), spec == specs[0]
+
+    def fetch(wheels, *args):
+        assert wheels == {common, missing}
+        return {missing}
+
+    def download(args, *a, **kwargs):
+        if args[0] != "-r":
+            calls.append(args)
+        return subprocess.CompletedProcess([], 0)
+
+    monkeypatch.setattr(downloader, "uv_compile", compile_engine)
+    monkeypatch.setattr(downloader, "pip_download", download)
+    monkeypatch.setattr(mirror, "cache_indexes", lambda *_: {})
+    monkeypatch.setattr(mirror, "resolve_pin", resolve)
+    monkeypatch.setattr(mirror, "fetch_wheels", fetch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "download_packages.py",
+            "--manifest-dir",
+            str(tmp_path),
+            "--dest",
+            str(dest),
+            "--platform",
+            "amd64",
+            "--runtime-constraints",
+            str(constraints),
+        ],
+    )
+    downloader.main()
+    assert calls == [["two[gpu]"]]
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["unconstrained_fallbacks"] == ["one"]
+    assert report["model_pip_fallbacks"] == ["two[gpu]"]
+    assert report["model_wheel_count"] == 2
+
+
 @pytest.mark.parametrize("platform", ["amd64", "arm64"])
 @pytest.mark.parametrize(
     "model_indexes",
@@ -1058,6 +1121,10 @@ def test_download_packages_main_orchestration_skips_git(
             (output_dir / wheel_name).write_text("wheel")
         return subprocess.CompletedProcess(cmd, 0)
 
+    monkeypatch.setattr(downloader.model_wheels, "cache_indexes", lambda *_: {})
+    monkeypatch.setattr(
+        downloader.model_wheels, "resolve_pin", lambda *_: (set(), False)
+    )
     monkeypatch.setattr(downloader, "uv_compile", fake_uv_compile)
     monkeypatch.setattr(downloader, "pip_download", fake_pip_download)
     monkeypatch.setattr(
