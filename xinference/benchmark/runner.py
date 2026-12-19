@@ -205,13 +205,15 @@ class BenchmarkRunner:
                 if output.success:
                     actual_output_lens.append(output.completion_tokens)
                     total_input += output.prompt_len
-                    if output.completion_tokens > 1:
+                    if output.last_token_latency > 0:
+                        ttfts.append(output.ttft)
+                    # Usage and [DONE] can arrive well after the last token.
+                    if output.completion_tokens > 1 and output.itl:
                         tpots.append(
-                            (output.latency - output.ttft)
+                            (output.last_token_latency - output.ttft)
                             / (output.completion_tokens - 1)
                         )
                     itls += output.itl
-                    ttfts.append(output.ttft)
                     completed += 1
                 else:
                     actual_output_lens.append(0)
