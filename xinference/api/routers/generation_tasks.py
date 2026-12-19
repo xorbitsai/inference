@@ -1,0 +1,381 @@
+"""Resumable UI image and video jobs, independent of the submission connection."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import uuid
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any, Dict, Literal, Optional
+
+from fastapi import Depends, HTTPException, Request, Response, Security
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+
+from ...constants import XINFERENCE_HOME
+from ..generation_store import ACTIVE, GenerationStore
+from ..schemas.requests import TextToImageRequest, TextToVideoRequest
+
+logger = logging.getLogger(__name__)
+PREFIX = "/v1/generation-tasks"
+
+
+def _failure_reason(exc: Exception) -> str:
+    """Keep the media API's client-facing reason, not a worker traceback."""
+    if not isinstance(exc, HTTPException):
+        return "Generation failed"
+    detail = exc.detail
+    if isinstance(detail, dict):
+        detail = detail.get("message")
+    fallback = f"Generation failed (HTTP {exc.status_code})"
+    if not isinstance(detail, str):
+        return fallback
+    # Remote exceptions can include the worker address and PID on every line.
+    message = re.sub(r"\[address=[^\]\n]*\]\s*", "", detail).strip()
+    if not message:
+        return fallback
+    if re.search(r"\b(?:CUDA|GPU) out of memory\b", message, re.I):
+        return "GPU out of memory"
+    # Do not persist raw stack frames, file paths, request bodies or credentials.
+    if re.search(
+        r"traceback|[\\/]|\b(?:authorization|bearer|password|secret|api[_ -]?key|"
+        r"access[_ -]?token|cookie|input_value|prompt)\b\s*['\"]?\s*[:=]|"
+        r"\bbearer\s+|\b(?:sk-|hf_)[\w-]+|\b(?:\d{1,3}\.){3}\d{1,3}\b",
+        message,
+        re.I,
+    ):
+        return fallback
+    return message.splitlines()[0][:512]
+
+
+class Submission(BaseModel):
+    type: Literal["text_to_image", "text_to_video"]
+    client_request_id: str = Field(min_length=1, max_length=128)
+    model_name: str = Field(min_length=1, max_length=512)
+    parameters: Dict[str, Any]
+
+
+def _parameters(body: Submission) -> dict:
+    image = body.type == "text_to_image"
+    schema = TextToImageRequest if image else TextToVideoRequest
+    try:
+        data = schema.parse_obj(body.parameters).dict(exclude_none=True)
+        kwargs = json.loads(data.get("kwargs") or "{}")
+        if not isinstance(kwargs, dict) or not data["model"].strip():
+            raise ValueError()
+        for key in ("request_id", "response_format"):
+            kwargs.pop(key, None)
+        # The UI sends negative_prompt at the top level, while the model
+        # accepts it through kwargs. Keep the form field for restoration.
+        negative = body.parameters.get("negative_prompt")
+        if negative is not None:
+            if not isinstance(negative, str):
+                raise ValueError()
+            data["negative_prompt"] = kwargs["negative_prompt"] = negative
+        data.pop("user", None)
+        if image:
+            data["response_format"] = "b64_json"
+        else:
+            kwargs["response_format"] = "b64_json"
+        data["kwargs"] = json.dumps(kwargs, sort_keys=True, allow_nan=False)
+        json.dumps(data, allow_nan=False)
+        return data
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(400, "Invalid generation parameters") from None
+
+
+def _model_request(request: Request, params: dict, request_id: str) -> Request:
+    # Use a private ASGI message. No access to receive/send on the original connection.
+    scope = dict(request.scope)
+    scope["state"] = {"model_request_id": request_id}
+    payload = json.dumps(params).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    return Request(scope, receive)
+
+
+class GenerationTasks:
+    def __init__(self, api):
+        self.api = api
+        self.root = Path(XINFERENCE_HOME) / "generations"
+        self.store: GenerationStore
+        self.start_lock = asyncio.Lock()
+        self.invocations: Dict[str, asyncio.Task] = {}
+        self.closing = False
+        self.running: Dict[str, asyncio.Task] = {}
+        self.cleaner: Optional[asyncio.Task] = None
+        self.admissions: set[asyncio.Task] = set()
+
+    @property
+    def ttl(self):
+        return getattr(self.api._app.state, "generation_task_retention_seconds", 86400)
+
+    async def start(self):
+        async with self.start_lock:
+            if self.cleaner is not None:
+                return
+            self.closing = False
+            self.store = await asyncio.to_thread(GenerationStore, self.root)
+            await asyncio.to_thread(self.store.cleanup, self.ttl)
+            self.cleaner = asyncio.create_task(
+                self.maintain(), name="generation-cleanup"
+            )
+
+    async def maintain(self):
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await asyncio.to_thread(self.store.cleanup, self.ttl)
+            except Exception:
+                logger.exception("Could not clean up expired generation tasks")
+
+    async def close(self):
+        self.closing = True
+        if self.admissions:
+            await asyncio.gather(*list(self.admissions), return_exceptions=True)
+        pending = list(self.running.values())
+        if self.cleaner is not None:
+            pending.append(self.cleaner)
+            self.cleaner.cancel()
+        for invocation in self.invocations.values():
+            invocation.cancel()
+        # A completed invocation may still be writing files or committing its
+        # final state. Let those operations finish before closing the app.
+        await asyncio.gather(*pending, return_exceptions=True)
+        self.cleaner = None
+
+    async def submit(self, request, owner, body, params):
+        item, created = await asyncio.to_thread(
+            self.store.create,
+            owner,
+            body.client_request_id,
+            body.type,
+            body.model_name,
+            params,
+        )
+        if created:
+            task_id = item["task_id"]
+            future = asyncio.create_task(
+                self.execute(request, item, owner), name=f"generation-{task_id}"
+            )
+            self.running[task_id] = future
+            future.add_done_callback(lambda _: self.running.pop(task_id, None))
+        return item
+
+    async def execute(self, request, item, owner):
+        task_id = item["task_id"]
+        status = "failed"
+        files = None
+        error = None
+        try:
+            observer = getattr(self.api._app.state, "generation_task_observer", None)
+            observation = None
+            context = nullcontext()
+            if observer:
+                audit = getattr(request.state, "audit_identity", None) or {}
+                observation = {**item, "owner": owner, "username": audit.get("user")}
+                context = observer(observation)
+            async with context as trace_id:
+                if trace_id:
+                    await asyncio.to_thread(
+                        self.store.set_trace, task_id, str(trace_id)
+                    )
+                params = item["parameters"].copy()
+                kwargs = json.loads(params["kwargs"])
+                kwargs["request_id"] = item["request_id"]
+                params["kwargs"] = json.dumps(kwargs)
+                invoke = (
+                    self.api.create_images
+                    if item["type"] == "text_to_image"
+                    else self.api.create_videos
+                )
+                current = await asyncio.to_thread(self.store.get, owner, task_id)
+                if self.closing or current["status"] == "cancelling":
+                    raise asyncio.CancelledError()
+                # CancelMixin tracks the current asyncio task. Isolate inference
+                # from the lifetime of the job, especially while saving a file.
+                self.invocations[task_id] = asyncio.create_task(
+                    invoke(_model_request(request, params, item["request_id"]))
+                )
+                try:
+                    response = await self.invocations[task_id]
+                except HTTPException as exc:
+                    # Existing synchronous media routes translate cancellation to 409.
+                    if exc.status_code == 409 and "cancel" in str(exc.detail).lower():
+                        raise asyncio.CancelledError() from exc
+                    raise
+                finally:
+                    self.invocations.pop(task_id, None)
+                if response.status_code >= 400:
+                    raise ValueError("Unexpected generation response")
+                files = await asyncio.to_thread(
+                    self.store.save_media, task_id, response.body, item["type"]
+                )
+                status = "succeeded"
+                # Only the observer sees the transient response, never the task store.
+                if observation is not None and trace_id:
+                    observation["response_body"] = response.body
+        except asyncio.CancelledError:
+            status = (
+                "cancelled"
+                if (await asyncio.to_thread(self.store.get, owner, task_id))["status"]
+                == "cancelling"
+                else "interrupted"
+            )
+        except Exception as exc:
+            logger.warning("Generation %s failed (%s)", task_id, type(exc).__name__)
+            error = _failure_reason(exc)
+        finally:
+            await asyncio.to_thread(
+                self.store.finish, task_id, status, self.ttl, files, error
+            )
+
+    async def progress(self, item):
+        if item["status"] in ACTIVE:
+            try:
+                supervisor = await self.api._get_supervisor_ref()
+                snapshot = await asyncio.wait_for(
+                    supervisor.get_progress_snapshot(item["request_id"]), timeout=2
+                )
+                for key in ("progress", "elapsed_seconds", "eta_seconds"):
+                    if key in snapshot:
+                        item[key] = snapshot[key]
+            except Exception:
+                # Not every engine reports progress. Only the result sets the final state.
+                logger.debug("No progress for %s", item["task_id"])
+        return item
+
+
+def register_routes(api) -> None:
+    router = api._router
+    authenticated = api.is_authenticated()
+    user_session = (
+        Security(api._auth_service, scopes=["models:read"])
+        if authenticated
+        else Depends(lambda: None)
+    )
+    # Keep authentication visible to API extensions that add admission
+    # dependencies. FastAPI caches this same dependency for owner() below.
+    guard = [user_session] if authenticated else []
+    jobs = GenerationTasks(api)
+    api._app.state.generation_tasks = jobs
+
+    async def owner(request: Request, user=user_session) -> str:
+        if getattr(request.state, "authenticated_api_key", None) is not None:
+            raise HTTPException(403, "A user session is required")
+        if authenticated:
+            if (
+                not isinstance(user, dict)
+                or type(user.get("id")) is not int
+                or user["id"] <= 0
+            ):
+                raise HTTPException(403, "A user session is required")
+            identity = f"user:{user['id']}"
+        else:
+            if request.headers.get("authorization") or request.headers.get("x-api-key"):
+                raise HTTPException(403, "A browser session is required")
+            try:
+                key = uuid.UUID(request.headers.get("X-Generation-Session", ""))
+            except ValueError:
+                raise HTTPException(403, "A browser session is required") from None
+            identity = "browser:" + hashlib.sha256(key.bytes).hexdigest()
+        await jobs.start()
+        return identity
+
+    @router.post(PREFIX, status_code=202, dependencies=guard)
+    async def create_generation_task(
+        request: Request, body: Submission, identity: str = Depends(owner)
+    ) -> Response:
+        params = _parameters(body)
+        api._check_model_access(
+            request,
+            params["model"],
+            "image" if body.type == "text_to_image" else "video",
+        )
+        # Admission must finish even if the client disappears between the INSERT and the reply.
+        admission = asyncio.create_task(jobs.submit(request, identity, body, params))
+        jobs.admissions.add(admission)
+        admission.add_done_callback(jobs.admissions.discard)
+        item = await asyncio.shield(admission)
+        request.state.generation_task_id = item["task_id"]
+        return JSONResponse(
+            item, status_code=202, headers={"Cache-Control": "no-store"}
+        )
+
+    @router.get(PREFIX, dependencies=guard)
+    async def list_generation_tasks(
+        identity: str = Depends(owner),
+        model_uid: Optional[str] = None,
+        type: Optional[str] = None,
+    ) -> Response:
+        rows = await asyncio.to_thread(jobs.store.recent, identity, model_uid, type)
+        return JSONResponse({"items": rows}, headers={"Cache-Control": "no-store"})
+
+    @router.get(PREFIX + "/{task_id}", dependencies=guard)
+    async def get_generation_task(
+        task_id: str, identity: str = Depends(owner)
+    ) -> Response:
+        item = await asyncio.to_thread(jobs.store.get, identity, task_id)
+        return JSONResponse(
+            await jobs.progress(item), headers={"Cache-Control": "no-store"}
+        )
+
+    @router.post(PREFIX + "/{task_id}/cancel", dependencies=guard)
+    async def cancel_generation_task(
+        request: Request, task_id: str, identity: str = Depends(owner)
+    ) -> Response:
+        item = await asyncio.to_thread(jobs.store.get, identity, task_id)
+        if item["status"] == "running" and await asyncio.to_thread(
+            jobs.store.cancelling, identity, task_id
+        ):
+            try:
+                await api.abort_request(
+                    _model_request(request, {}, item["request_id"]),
+                    item["model_uid"],
+                    item["request_id"],
+                )
+            except Exception:
+                await asyncio.to_thread(jobs.store.retry_cancel, task_id)
+                raise
+            future = jobs.invocations.get(task_id)
+            if (
+                future is not None
+                and not future.done()
+                and not getattr(future, "cancelling", lambda: 0)()
+            ):
+                future.cancel()
+        return JSONResponse(await asyncio.to_thread(jobs.store.get, identity, task_id))
+
+    @router.delete(PREFIX + "/{task_id}", status_code=204, dependencies=guard)
+    async def delete_generation_task(
+        task_id: str, identity: str = Depends(owner)
+    ) -> Response:
+        await asyncio.to_thread(jobs.store.delete, identity, task_id)
+        return Response(status_code=204)
+
+    @router.get(PREFIX + "/{task_id}/artifacts/{file_id}", dependencies=guard)
+    async def get_generation_artifact(
+        task_id: str, file_id: str, identity: str = Depends(owner)
+    ) -> Response:
+        item = await asyncio.to_thread(jobs.store.get, identity, task_id)
+        artifact = next((a for a in item["artifacts"] if a["id"] == file_id), None)
+        if not artifact:
+            raise HTTPException(404, "Artifact not found")
+        path = jobs.root / item["task_id"] / artifact["id"]
+        if not path.is_file():
+            raise HTTPException(404, "Artifact not found")
+        return FileResponse(
+            path,
+            media_type=artifact["mime_type"],
+            filename=f"{task_id}-{file_id}",
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )

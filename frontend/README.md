@@ -4,6 +4,14 @@ This is the Xinference Web UI, a Next.js app. In production it is built as a
 **static export**, bundled into the `xinference` Python package, and served by
 the Xinference backend itself — a single process, no Node.js runtime needed.
 
+## Image and video generation
+
+Use `/v1/images/generations` and `/v1/video/generations` for API clients.
+The web UI uses `/v1/generation-tasks` to keep text-to-image and text-to-video
+jobs running across navigation and refreshes. Returning to a model restores
+an active job. Finished jobs are available from **Recent generations** in
+the top bar. Direct API calls do not create entries in that history.
+
 ## Local Development
 
 Start the backend first:

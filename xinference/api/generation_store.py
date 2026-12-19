@@ -1,0 +1,244 @@
+"""Private generation history for the web UI. Model API calls do not use this store."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Dict, Iterator, Optional
+
+import psutil
+from fastapi import HTTPException
+
+ACTIVE = ("running", "cancelling")
+
+
+class GenerationStore:
+    def __init__(self, root: Path):
+        self.root = root
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.database = root / "tasks.db"
+        with self.connect() as db:
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS tasks (
+                    task_id TEXT PRIMARY KEY, owner TEXT NOT NULL, client_id TEXT NOT NULL,
+                    digest TEXT NOT NULL, model_uid TEXT NOT NULL, model_name TEXT NOT NULL,
+                    type TEXT NOT NULL, parameters TEXT NOT NULL, request_id TEXT NOT NULL,
+                    created_at REAL NOT NULL, finished_at REAL, expires_at REAL,
+                    status TEXT NOT NULL, artifacts TEXT NOT NULL DEFAULT '[]',
+                    error TEXT, trace_id TEXT, pid INTEGER NOT NULL,
+                    UNIQUE (owner, client_id)
+                );
+                CREATE INDEX IF NOT EXISTS recent ON tasks(owner, created_at DESC);
+                CREATE INDEX IF NOT EXISTS expiry ON tasks(expires_at);
+                CREATE UNIQUE INDEX IF NOT EXISTS in_progress ON tasks(owner,model_uid,type)
+                    WHERE status IN ('running','cancelling');
+            """
+            )
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        db = sqlite3.connect(self.database)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def create(self, owner: str, client_id: str, kind: str, name: str, params: dict):
+        payload = json.dumps(
+            params, sort_keys=True, ensure_ascii=False, allow_nan=False
+        )
+        digest = hashlib.sha256((kind + payload).encode()).hexdigest()
+        task_id = uuid.uuid4().hex
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute(
+                "SELECT task_id,digest FROM tasks WHERE owner=? AND client_id=?",
+                (owner, client_id),
+            ).fetchone()
+            if existing:
+                if existing["digest"] != digest:
+                    raise HTTPException(
+                        409, "Submission ID already used with other parameters"
+                    )
+                return self.get(owner, existing["task_id"]), False
+            try:
+                db.execute(
+                    """INSERT INTO tasks(task_id,owner,client_id,digest,model_uid,model_name,type,
+                    parameters,request_id,created_at,status,pid) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        task_id,
+                        owner,
+                        client_id,
+                        digest,
+                        params["model"],
+                        name,
+                        kind,
+                        payload,
+                        uuid.uuid4().hex,
+                        time.time(),
+                        "running",
+                        os.getpid(),
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                raise HTTPException(
+                    409, "A generation is already active for this model"
+                )
+        return self.get(owner, task_id), True
+
+    def get(self, owner: str, task_id: str) -> Dict[str, Any]:
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT * FROM tasks WHERE owner=? AND task_id=?
+                AND (expires_at IS NULL OR expires_at>?)""",
+                (owner, task_id, time.time()),
+            ).fetchone()
+        if not row:
+            raise HTTPException(404, "Task not found")
+        return self._item(row)
+
+    def recent(self, owner: str, model_uid=None, kind=None):
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT task_id,model_uid,model_name,type,request_id,created_at,finished_at,
+                expires_at,status,error,trace_id,artifacts FROM tasks WHERE owner=?
+                AND (? IS NULL OR model_uid=?) AND (? IS NULL OR type=?) AND (expires_at IS NULL OR expires_at>?) ORDER BY finished_at IS NULL DESC,
+                created_at DESC LIMIT 100""",
+                (owner, model_uid, model_uid, kind, kind, time.time()),
+            ).fetchall()
+        return [self._item(r) for r in rows]
+
+    @staticmethod
+    def _item(row: sqlite3.Row):
+        t = dict(row)
+        for key in ("owner", "pid", "digest", "client_id"):
+            t.pop(key, None)
+        if "parameters" in t:
+            t["parameters"] = json.loads(t["parameters"])
+        t["artifacts"] = json.loads(t["artifacts"])
+        t["elapsed_seconds"] = max(
+            0, (t.pop("finished_at") or time.time()) - t["created_at"]
+        )
+        t["progress"] = 1.0 if t["status"] == "succeeded" else None
+        t["eta_seconds"] = None
+        return t
+
+    def set_trace(self, task_id: str, trace_id: str):
+        with self.connect() as db:
+            db.execute(
+                "UPDATE tasks SET trace_id=? WHERE task_id=?", (trace_id, task_id)
+            )
+
+    def cancelling(self, owner: str, task_id: str) -> bool:
+        with self.connect() as db:
+            return (
+                db.execute(
+                    "UPDATE tasks SET status='cancelling' WHERE owner=? AND task_id=? AND status='running'",
+                    (owner, task_id),
+                ).rowcount
+                == 1
+            )
+
+    def finish(
+        self,
+        task_id: str,
+        status: str,
+        ttl: int,
+        artifacts: Optional[list] = None,
+        error: Optional[str] = None,
+    ):
+        now = time.time()
+        with self.connect() as db:
+            db.execute(
+                """UPDATE tasks SET status=?,finished_at=?,expires_at=?,artifacts=?,error=?
+                WHERE task_id=? AND status IN ('running','cancelling')""",
+                (status, now, now + ttl, json.dumps(artifacts or []), error, task_id),
+            )
+
+    def delete(self, owner: str, task_id: str):
+        task = self.get(owner, task_id)
+        if task["status"] in ACTIVE:
+            raise HTTPException(409, "Stop the running task before deleting it")
+        self._remove(task_id)
+
+    def _remove(self, task_id: str):
+        directory = self.root / task_id
+        try:
+            shutil.rmtree(directory)
+        except FileNotFoundError:
+            pass
+        with self.connect() as db:
+            db.execute("DELETE FROM tasks WHERE task_id=?", (task_id,))
+
+    def cleanup(self, ttl: int):
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT task_id,pid,created_at,expires_at FROM tasks WHERE expires_at IS NULL OR expires_at<=?",
+                (time.time(),),
+            ).fetchall()
+        for row in rows:
+            if row["expires_at"] is not None:
+                self._remove(row["task_id"])
+            else:
+                # A restarted container often reuses PID 1. Check the process
+                # lifetime too, without interrupting live sibling workers.
+                try:
+                    if psutil.Process(row["pid"]).create_time() <= row["created_at"]:
+                        continue
+                except psutil.NoSuchProcess:
+                    pass
+                except psutil.AccessDenied:
+                    continue
+                self.finish(row["task_id"], "interrupted", ttl)
+
+    def save_media(self, task_id: str, body: bytes, kind: str) -> list:
+        directory = self.root / task_id
+        directory.mkdir(mode=0o700)
+        artifacts = []
+        try:
+            for i, item in enumerate(json.loads(body)["data"]):
+                # Request inline media only. Never dereference a model-provided URL or path.
+                raw = base64.b64decode(item["b64_json"], validate=True)
+                if kind == "text_to_video":
+                    ext, mime = "mp4", "video/mp4"
+                elif raw.startswith(b"\xff\xd8"):
+                    ext, mime = "jpg", "image/jpeg"
+                elif raw[8:12] == b"WEBP":
+                    ext, mime = "webp", "image/webp"
+                else:
+                    ext, mime = "png", "image/png"
+                if not raw:
+                    raise ValueError("Empty generation result")
+                file_id = f"{i}.{ext}"
+                (directory / file_id).write_bytes(raw)
+                artifacts.append(
+                    {
+                        "id": file_id,
+                        "mime_type": mime,
+                        "url": f"/v1/generation-tasks/{task_id}/artifacts/{file_id}",
+                    }
+                )
+            if not artifacts:
+                raise ValueError("No generated media")
+            return artifacts
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+
+    def retry_cancel(self, task_id: str):
+        with self.connect() as db:
+            db.execute(
+                "UPDATE tasks SET status='running' WHERE task_id=? AND status='cancelling'",
+                (task_id,),
+            )

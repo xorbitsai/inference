@@ -1,5 +1,8 @@
 'use client';
 
+import { useModelGeneration } from './use-model-generation';
+import type { GenerationInput } from '@/lib/generation-tasks';
+import { StopGeneration, TaskOutput } from '@/components/layout/generation-drawer';
 import { modelInstanceUrl } from '@/lib/model-instance-url';
 import {
   type ReactNode,
@@ -43,6 +46,7 @@ interface CapabilityTaskPanelProps {
   config: CapabilityConfig;
   model: RunningModelDetail;
   modelUid: string;
+  reuse?: GenerationInput;
 }
 
 export interface CapabilityTaskPanelMethod {
@@ -70,7 +74,7 @@ function audioFileName(modelName: string, blob: Blob) {
 }
 
 const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTaskPanelProps>(
-  ({ config, model, modelUid }, ref) => {
+  ({ config, model, modelUid, reuse }, ref) => {
     const { t } = useI18n();
     const overrides = config.getInitialValueOverrides?.(model);
     // Changing initialValues alone does not replace mounted field values.
@@ -81,6 +85,18 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
     const initialValues = modelDefaults
       ? { ...config.initialValues, ...modelDefaults }
       : config.initialValues;
+    const generation = useModelGeneration(
+      form,
+      modelUid,
+      model.model_name || modelUid,
+      config.ability === ModelAbility.Text2image
+        ? 'text_to_image'
+        : config.ability === ModelAbility.Text2video
+          ? 'text_to_video'
+          : undefined,
+      reuse
+    );
+    const job = generation.task;
     const runTokenRef = useRef(0);
     const activeRequestRef = useRef<
       { modelUid: string; requestId: string; runToken: number } | undefined
@@ -207,6 +223,12 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
     }, []);
 
     const submit = () => {
+      if (generation.enabled) {
+        void generation.submit(() =>
+          config.transformValues({ modelUid, model, values: form.getFieldsValue(), t })
+        );
+        return;
+      }
       disposeAudioStream();
       disposeCompletionStream();
       const runToken = runTokenRef.current + 1;
@@ -403,6 +425,10 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
       }
     };
     const reset = () => {
+      if (generation.enabled) {
+        if (generation.busy) return;
+        generation.reset();
+      }
       abortActiveRequest();
       disposeAudioStream();
       disposeCompletionStream();
@@ -429,8 +455,13 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
     }));
     const actionBar = (
       <div className="flex items-center gap-3">
-        <Button type="submit" className="h-11 flex-1 rounded-full" loading={loading}>
-          <Sparkles className={cn('size-4', loading && 'hidden')} />
+        <Button
+          type="submit"
+          className="h-11 flex-1 rounded-full"
+          loading={loading || generation.busy}
+          disabled={generation.busy}
+        >
+          <Sparkles className={cn('size-4', (loading || generation.busy) && 'hidden')} />
           {config.submitLabelKey
             ? t(config.submitLabelKey)
             : config.submitLabel || t('runningModels.detail.generate')}
@@ -441,10 +472,11 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
           size="icon"
           className="size-11 rounded-full"
           disabled={
-            loading &&
-            !config.showProgress &&
-            audioStreamRef.current === undefined &&
-            !completionStreaming
+            generation.busy ||
+            (loading &&
+              !config.showProgress &&
+              audioStreamRef.current === undefined &&
+              !completionStreaming)
           }
           onClick={reset}
           aria-label={t('runningModels.detail.reset')}
@@ -482,8 +514,8 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
     );
 
     return (
-      <div className="grid min-h-[calc(100vh-216px)] grid-cols-1 gap-5 xl:grid-cols-[400px_minmax(0,1fr)]">
-        <section className="rounded-xl border bg-card shadow-sm flex flex-col">
+      <div className="grid flex-none grid-cols-1 gap-5 xl:min-h-80 xl:flex-1 xl:grid-cols-[400px_minmax(0,1fr)] xl:grid-rows-1">
+        <section className="flex min-h-0 min-w-0 flex-col rounded-xl border bg-card shadow-sm">
           <div className="border-b px-4 py-3 shrink-0">
             <div className="flex items-center gap-3">
               <span className="flex size-8 items-center justify-center rounded-2xl bg-primary/10 text-primary">
@@ -510,7 +542,7 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
             onFinish={submit}
             className="flex-1 min-h-0 flex flex-col"
           >
-            <div className="min-h-0 flex-1 space-y-5 p-4">
+            <div className="min-h-0 flex-1 space-y-5 p-4 xl:overflow-y-auto">
               <FormPanel
                 form={form}
                 model={model}
@@ -524,32 +556,40 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
 
         <section
           className={cn(
-            'relative min-w-0 overflow-hidden rounded-xl border bg-background shadow-sm',
-            config.ability === ModelAbility.Embed && 'flex h-[calc(100dvh-216px)] min-h-0 flex-col',
-            hasMeshResult && 'flex flex-col'
+            'relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-background shadow-sm',
+            config.ability === ModelAbility.Embed && 'max-xl:max-h-[75dvh]'
           )}
         >
           {hasMeshResult ? (
             <MeshResultPanel blob={result} renderHeader={renderResultHeader} />
           ) : (
             <>
-              {renderResultHeader()}
+              {renderResultHeader(
+                job && (job.status === 'running' || job.status === 'cancelling') ? (
+                  <StopGeneration task={job} />
+                ) : undefined
+              )}
               <div
-                className={cn(
-                  'min-w-0 p-4',
-                  config.ability === ModelAbility.Embed &&
-                    'min-h-0 flex-1 overflow-auto overscroll-contain'
-                )}
+                className="min-h-0 min-w-0 flex-auto overflow-auto p-4"
                 tabIndex={config.ability === ModelAbility.Embed ? 0 : undefined}
               >
-                <ResultPanel
-                  result={result}
-                  values={resultValues}
-                  loading={loading}
-                  progress={progress}
-                  progressTiming={progressTiming}
-                  ability={config.ability}
-                />
+                {generation.enabled && generation.loadError && (
+                  <Button type="button" variant="outline" onClick={generation.refresh}>
+                    {t('generations.retry')}
+                  </Button>
+                )}
+                {job && !generation.busy ? (
+                  <TaskOutput task={job} />
+                ) : (
+                  <ResultPanel
+                    result={result}
+                    values={resultValues}
+                    loading={loading || generation.busy}
+                    progress={job?.progress != null ? job.progress * 100 : progress}
+                    progressTiming={job ? normalizeProgressTiming(job) : progressTiming}
+                    ability={config.ability}
+                  />
+                )}
               </div>
             </>
           )}

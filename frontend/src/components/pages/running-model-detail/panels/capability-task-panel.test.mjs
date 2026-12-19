@@ -1460,3 +1460,184 @@ test('latency is shown only for a successful completion and cleared by Reset', a
   assert.equal(panel.result().loading, false);
   assert.doesNotMatch(document.body.textContent, /Latency/);
 });
+
+for (const [ability, type, mime] of [
+  ['text2image', 'text_to_image', 'image/png'],
+  ['text2video', 'text_to_video', 'video/mp4'],
+]) {
+  test(
+    ability + ' submits once, restores progress and retrieves the result after remount',
+    async (t) => {
+      const { dom, root } = mountTestDom(t);
+      const previousCssLoader = require.extensions['.css'];
+      require.extensions['.css'] = () => {};
+      t.after(() => {
+        if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+        else delete require.extensions['.css'];
+      });
+      const { I18nProvider } = require('@/contexts/i18n-context');
+      const { GenerationContext } = require('@/components/layout/generation-context');
+      const { generationApi } = require('@/lib/generation-tasks');
+      const { CAPABILITY_CONFIGS } = require('../capability-config.tsx');
+      const Panel = require('./capability-task-panel.tsx').default;
+      const { formPanel: FormPanel, ...settings } = CAPABILITY_CONFIGS[ability];
+      const model = {
+        model_type: ability === 'text2video' ? 'video' : 'image',
+        model_name: 'demo',
+      };
+      let task, form;
+      const config = {
+        ...settings,
+        formPanel: (props) => {
+          form = props.form;
+          return React.createElement(FormPanel, props);
+        },
+      };
+      const create = t.mock.method(generationApi, 'create', async (body) => {
+        task = {
+          ...body,
+          task_id: 'my-task',
+          model_uid: 'uid',
+          created_at: 100,
+          status: 'running',
+          progress: 0.35,
+          elapsed_seconds: 4,
+          eta_seconds: 7,
+          artifacts: [],
+        };
+        return task;
+      });
+      const cancel = t.mock.method(generationApi, 'cancel', async () => {});
+      const detail = t.mock.method(generationApi, 'detail', async () => task);
+      const file = t.mock.method(
+        generationApi,
+        'url',
+        async () => new Blob(['media'], { type: mime })
+      );
+      const context = { watch: () => () => {}, update: () => {}, refresh: () => {}, tasks: [] };
+      const render = async (key) =>
+        act(async () => {
+          const items = task ? [{ ...task, parameters: undefined, progress: null }] : [];
+          root.render(
+            React.createElement(
+              I18nProvider,
+              null,
+              React.createElement(
+                GenerationContext.Provider,
+                { value: { ...context, tasks: items } },
+                React.createElement(Panel, { config, model, modelUid: 'uid', key })
+              )
+            )
+          );
+        });
+      await render('before');
+      await act(async () =>
+        form.setFieldsValue({ prompt: 'mountains', negative_prompt: 'blurry', seed: '31' })
+      );
+      await act(async () => {
+        document
+          .querySelector('form')
+          .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      });
+      assert.equal(create.mock.callCount(), 1);
+      assert.equal(task.type, type);
+      assert.equal(task.parameters.model, 'uid');
+      assert.ok(task.client_request_id);
+      await render('before');
+      await act(async () => root.render(null));
+      assert.equal(cancel.mock.callCount(), 0);
+      await render('after');
+      assert.ok(detail.mock.callCount() > 0);
+      assert.equal(form.getFieldValue('prompt'), 'mountains');
+      assert.equal(form.getFieldValue('negative_prompt'), 'blurry');
+      assert.equal(String(form.getFieldValue('seed')), '31');
+      assert.equal(document.querySelector('button[type=submit]').disabled, true);
+      await act(async () => form.setFieldValue('prompt', 'next prompt'));
+      task = {
+        ...task,
+        status: 'succeeded',
+        progress: 1,
+        artifacts: [{ id: '0', mime_type: mime, url: '/result' }],
+      };
+      await render('after');
+      assert.equal(form.getFieldValue('prompt'), 'next prompt');
+      assert.equal(document.querySelector('button[type=submit]').disabled, false);
+      assert.ok(document.querySelector('a[download]'));
+      assert.equal(file.mock.callCount(), 1);
+      const reads = detail.mock.callCount();
+      for (const status of ['succeeded', 'failed', 'cancelled']) {
+        task = { ...task, status };
+        await render('returned-' + status);
+        assert.equal(form.getFieldValue('prompt') || '', '');
+        assert.equal(form.getFieldValue('negative_prompt') || '', '');
+        assert.equal(document.querySelector('a[download]'), null);
+        assert.equal(document.querySelector('button[type=submit]').disabled, false);
+        assert.equal(detail.mock.callCount(), reads);
+        assert.equal(file.mock.callCount(), 1);
+      }
+      assert.equal(create.mock.callCount(), 1);
+      assert.equal(cancel.mock.callCount(), 0);
+    }
+  );
+}
+
+for (const watching of [true, false]) {
+  test('generation failure stays inline without a toast, watching=' + watching, async (t) => {
+    const { root } = mountTestDom(t);
+    const { I18nProvider } = require('@/contexts/i18n-context');
+    const { GenerationProvider } = require('@/components/layout/generation-tasks');
+    const { useGenerationTasks } = require('@/components/layout/generation-context');
+    const { TaskOutput } = require('@/components/layout/generation-drawer');
+    const { generationApi } = require('@/lib/generation-tasks');
+    const { toast } = require('sonner');
+    const notify = t.mock.method(toast, 'error', () => {});
+    let task = { task_id: 'task', model_name: 'demo', status: 'running' };
+    const list = t.mock.method(generationApi, 'list', async () => ({ items: [task] }));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    function View() {
+      const { watch, tasks } = useGenerationTasks();
+      React.useEffect(() => (watching ? watch('task') : undefined), [watch]);
+      return tasks?.length ? React.createElement(TaskOutput, { task: tasks[0] }) : null;
+    }
+    await act(async () =>
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(GenerationProvider, null, React.createElement(View))
+        )
+      )
+    );
+    assert.equal(list.mock.callCount(), 1);
+    // A hidden tab still polls and refreshes on visibility changes.
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(list.mock.callCount(), 2);
+    await act(async () => {
+      t.mock.timers.tick(4999);
+    });
+    assert.equal(list.mock.callCount(), 2);
+    await act(async () => {
+      t.mock.timers.tick(1);
+    });
+    assert.equal(list.mock.callCount(), 3);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    task = { ...task, status: 'failed', error: 'index 51 is out of bounds' };
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(list.mock.callCount(), 4);
+    assert.ok(document.body.textContent.includes(task.error));
+    await act(async () => {
+      t.mock.timers.tick(29999);
+    });
+    assert.equal(list.mock.callCount(), 4);
+    await act(async () => {
+      t.mock.timers.tick(1);
+    });
+    assert.equal(list.mock.callCount(), 5);
+    assert.equal(notify.mock.callCount(), 0);
+  });
+}
