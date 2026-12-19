@@ -154,6 +154,25 @@ async def test_invalid_wait_does_not_reach_supervisor(control_client, phase, wai
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [0, 10])
+async def test_zero_width_window_does_not_reach_supervisor(control_client, wait):
+    client, get_supervisor = control_client
+    response = await client.post(
+        "/v1/models/model/cache_sessions",
+        json={
+            "id": "agent",
+            "revision": 1,
+            "phase": "waiting",
+            "expected_wait_ms": wait,
+            "wait_window_ms": [wait, wait],
+        },
+    )
+    assert response.status_code == 400
+    assert "wait_window_ms" in response.json()["detail"]
+    get_supervisor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_control_authorizes_model_and_reports_stale_revision():
     api = object.__new__(RESTfulAPI)
     api._check_model_access = Mock()

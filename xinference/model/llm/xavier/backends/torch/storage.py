@@ -114,7 +114,7 @@ class XavierCacheActor(xo.StatelessActor):
             if due:
                 for key in due:
                     del self._warmup_due[key]
-                timed = due & registry.wait_deadlines.keys()
+                timed = due & registry.wait_windows.keys()
                 if timed:
                     await self._warm_waiting_prefix(timed)
                 # An evicted timer must not trigger an unguarded refresh.
@@ -156,7 +156,7 @@ class XavierCacheActor(xo.StatelessActor):
             # Preserve the all-waiters refresh only among untimed sessions.
             session_ids = (
                 self._sessions.prefixes.keys()
-                - self._sessions.registry.wait_deadlines.keys()
+                - self._sessions.registry.wait_windows.keys()
             )
         elif not store.can_warm_prefix():
             return

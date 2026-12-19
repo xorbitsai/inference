@@ -537,5 +537,5 @@ msgid "For image and video generation, use a positive integer for ``n`` (default
 msgstr "生成图片和视频时，``n`` 必须是正整数，默认值为 ``1``。合成语音时，``speed`` 必须是有限正数，默认值为 ``1.0``。传入零或负数会返回 HTTP 400。"
 
 #: user_guide/client_api.rst:146
-msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. Timed LMCache prefetch starts at the first offset."
-msgstr "如有实测的返回时间范围，请在 ``waiting`` 更新中同时发送 ``wait_window_ms`` 和 ``expected_wait_ms``。前者包含两个相对当前时间的整数偏移量（0 至 300000 毫秒），预估值必须在此范围内。该范围会覆盖固定的缓存保留时间窗。LMCache 定时预取从第一个偏移量开始。"
+msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes."
+msgstr "如有实测的返回时间范围，请在 ``waiting`` 更新中同时发送 ``wait_window_ms`` 和 ``expected_wait_ms``。前者包含两个相对当前时间的整数偏移量（0 至 300000 毫秒），预估值必须在此范围内。该范围会覆盖固定的缓存保留时间窗。结束时间必须晚于开始时间。LMCache 计划在时间窗开始时预取。如果工作线程在时间窗结束后才唤醒，则跳过本次预取。"

@@ -198,9 +198,16 @@ async def test_waiting_disk_warmup_does_not_delay_control_or_escape_shutdown(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("window, start", [(None, 29.5), ([12000, 36000], 12)])
+@pytest.mark.parametrize(
+    "window, wake_at, expected_hits",
+    [
+        (None, 29.5, 1),
+        ([12000, 36000], 12, 1),
+        ([12000, 36000], 36.000001, 0),
+    ],
+)
 async def test_timed_warmup_coalesces_and_rechecks_before_read(
-    monkeypatch, window, start
+    monkeypatch, window, wake_at, expected_hits
 ):
     backend, storages = mock_lmcache_backend(monkeypatch)
     actor = XavierHistoryCacheActor(backend)
@@ -228,13 +235,13 @@ async def test_timed_warmup_coalesces_and_rechecks_before_read(
         assert actor.update_cache_session(session("finished", 2, "done"))
         assert not actor.update_cache_session(session("waiting", 1, "done"))
         assert actor.get_stats()["backend_stats"]["l2_hits"] == 0
-        # Wake the worker at the lead boundary. Heartbeats cannot move the ETA.
-        now[0] = start
+        # A heartbeat wakes the worker but cannot reopen a missed window.
+        now[0] = wake_at
         wait = dict(session("waiting", 1, "later"), expected_wait_ms=30_000)
         assert actor.update_cache_session(wait)
         assert actor._session_warmup is worker
         await asyncio.wait_for(worker, 2)
-        assert actor.get_stats()["backend_stats"]["l2_hits"] == 1
+        assert actor.get_stats()["backend_stats"]["l2_hits"] == expected_hits
         assert actor.update_cache_session(wait)
         assert actor._session_warmup is worker
         assert not actor._store.leases

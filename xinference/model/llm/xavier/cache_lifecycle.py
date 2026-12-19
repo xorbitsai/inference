@@ -83,9 +83,11 @@ def validate_cache_session(value: Any, *, control: bool = False) -> dict:
             or len(window) != 2
             or any(type(ms) is not int for ms in window)
             or not 0 <= window[0] <= wait <= window[1] <= 300_000
+            or window[0] == window[1]
         ):
             raise ValueError(
-                "cache_session.wait_window_ms must bracket expected_wait_ms within 0..300000"
+                "cache_session.wait_window_ms must bracket expected_wait_ms within "
+                "0..300000 and end after it starts"
             )
         data["wait_window_ms"] = list(window)
     return data
@@ -108,12 +110,10 @@ class CacheSessionRegistry:
         self.scope_capacity = min(scope_capacity, capacity)
         self.scopes: Dict[str, OrderedDict[str, None]] = {}
         self.session_scopes: Dict[str, str] = {}
-        self.wait_deadlines: Dict[str, float] = {}
         self.wait_windows: Dict[str, tuple[float, float]] = {}
 
     def _remove(self, session_id: str) -> None:
         self.states.pop(session_id)
-        self.wait_deadlines.pop(session_id, None)
         self.wait_windows.pop(session_id, None)
         scope = self.session_scopes.pop(session_id)
         sessions = self.scopes[scope]
@@ -141,16 +141,17 @@ class CacheSessionRegistry:
         # A retry or heartbeat extends the TTL, never the estimated return.
         if previous is None or revision > previous[0]:
             if phase == "waiting" and session.get("expected_wait_ms") is not None:
-                deadline = now + session["expected_wait_ms"] / 1000
-                self.wait_deadlines[session_id] = deadline
                 window = session.get("wait_window_ms")
-                self.wait_windows[session_id] = (
-                    (now + window[0] / 1000, now + window[1] / 1000)
-                    if window is not None
-                    else (deadline - WAIT_LEAD_SECONDS, deadline + WAIT_GRACE_SECONDS)
-                )
+                if window is None:
+                    deadline = now + session["expected_wait_ms"] / 1000
+                    start, end = (
+                        deadline - WAIT_LEAD_SECONDS,
+                        deadline + WAIT_GRACE_SECONDS,
+                    )
+                else:
+                    start, end = now + window[0] / 1000, now + window[1] / 1000
+                self.wait_windows[session_id] = (start, end)
             else:
-                self.wait_deadlines.pop(session_id, None)
                 self.wait_windows.pop(session_id, None)
         self.states[session_id] = revision, phase, now + self.ttl
         self.states.move_to_end(session_id)
@@ -174,7 +175,7 @@ class CacheSessionRegistry:
             for session_id in session_ids
             if (state := self.states.get(session_id)) is not None and state[2] > now
         }
-        if for_retention and self.wait_deadlines:
+        if for_retention and self.wait_windows:
             for session_id in phases:
                 window = self.wait_windows.get(session_id)
                 if window is not None and not window[0] <= now <= window[1]:

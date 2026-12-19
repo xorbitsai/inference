@@ -513,5 +513,5 @@ msgid "For image and video generation, use a positive integer for ``n`` (default
 msgstr "画像・動画の生成では、``n`` に正の整数を指定します（既定値は ``1``）。音声合成では、``speed`` に正の有限数を指定します（既定値は ``1.0``）。ゼロまたは負の値を指定すると HTTP 400 が返されます。"
 
 #: user_guide/client_api.rst:146
-msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. Timed LMCache prefetch starts at the first offset."
-msgstr "実測した復帰時間の範囲を使うには、 ``waiting`` の更新時に ``wait_window_ms`` と ``expected_wait_ms`` を一緒に送信します。現在からの 2 つの整数オフセット（0～300000 ミリ秒）の範囲内に推定値が収まる必要があります。この範囲が固定の保持期間に優先します。LMCache の予約プリフェッチは最初のオフセットで開始します。"
+msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes."
+msgstr "実測した復帰時間の範囲を使うには、 ``waiting`` の更新時に ``wait_window_ms`` と ``expected_wait_ms`` を一緒に送信します。現在からの 2 つの整数オフセット（0～300000 ミリ秒）の範囲内に推定値が収まる必要があります。この範囲が固定の保持期間に優先します。終了時刻は開始時刻より後に設定してください。LMCache は開始時刻にプリフェッチを予定し、ワーカーが終了時刻を過ぎてから起動した場合はスキップします。"

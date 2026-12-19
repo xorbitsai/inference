@@ -143,7 +143,7 @@ Waiting prefixes receive a soft retention preference: vLLM reorders free GPU blo
 
 On a ``waiting`` update, omit ``expected_wait_ms`` or send ``null`` to keep the usual preference throughout the wait. Chat requests ignore this field. With an estimate (an integer from 0 to 299000 ms), the preference starts 500 ms before the expected return and ends 1 second after it, even if the tool takes longer. Increase the revision to change the estimate. vLLM refreshes on request admission and can miss this window. Only single-pool LMCache stores that retain prefetched pages can prefetch on a timer. Busy stores skip the attempt without retrying.
 
-For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. Timed LMCache prefetch starts at the first offset.
+For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes.
 
 The registry holds at most 4096 sessions per model and 1024 per credential scope. Requests without credentials share one anonymous scope. Lifecycle IDs are independent of ``cache_salt``; use distinct session IDs for independent workflows, including workflows with different salts.
 
