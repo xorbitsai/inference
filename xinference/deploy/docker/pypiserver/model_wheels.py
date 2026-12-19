@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from html import escape
 from html.parser import HTMLParser
 from http.client import HTTPException
@@ -91,6 +91,7 @@ def cache_indexes(indexes: Set[str], work: Path) -> Dict[str, str]:
         for index in sorted(indexes):
             if not _CUDA_INDEX.fullmatch(index):
                 continue
+            futures: List[Future[None]] = []
             try:
                 projects = set()
                 for attrs in _links(index + "/"):
@@ -109,11 +110,15 @@ def cache_indexes(indexes: Set[str], work: Path) -> Dict[str, str]:
                 futures = [
                     pool.submit(_cache_project, index, p, root) for p in projects
                 ]
-                for future in futures:
+                for future in as_completed(futures):
                     future.result()
                 cached[index] = root.resolve().as_uri()
                 print(f"Cached {len(projects)} projects from {index}", flush=True)
             except (OSError, HTTPException, ValueError) as exc:
+                # A partial snapshot is unusable. Leave running requests alone
+                # and free the shared workers for the next index.
+                for future in futures:
+                    future.cancel()
                 print(f"WARN: using live index {index}: {exc}", flush=True)
     return cached
 

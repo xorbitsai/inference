@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
@@ -57,6 +58,33 @@ def test_incomplete_snapshot_uses_live_index(mirror, tmp_path, monkeypatch):
     monkeypatch.setattr(mirror, "urlopen", get)
     monkeypatch.setattr(mirror.time, "sleep", lambda *_: None)
     assert mirror.cache_indexes({INDEX}, tmp_path) == {}
+
+
+def test_failed_snapshot_cancels_pending_requests(mirror, tmp_path, monkeypatch):
+    # Control task states without racing real workers for the last queued page.
+    failed, running, queued = Future(), Future(), Future()
+    failed.set_exception(OSError("interrupted"))
+    running.set_running_or_notify_cancel()
+    requests = iter([failed, running, queued])
+    healthy = "https://download.pytorch.org/whl/cu131"
+
+    def links(url):
+        if url == INDEX + "/":
+            return [{"href": name + "/"} for name in ("a", "b", "c")]
+        assert queued.cancelled()
+        return [{"href": "pkg/" if url == healthy + "/" else "pkg.whl"}]
+
+    submit = mirror.ThreadPoolExecutor.submit
+
+    def submit_page(pool, fn, index, *args):
+        if index == INDEX:
+            return next(requests)
+        return submit(pool, fn, index, *args)
+
+    monkeypatch.setattr(mirror, "_links", links)
+    monkeypatch.setattr(mirror.ThreadPoolExecutor, "submit", submit_page)
+    assert set(mirror.cache_indexes({INDEX, healthy}, tmp_path)) == {healthy}
+    assert running.running()
 
 
 def test_cuda_indexes_prefer_runtime_channel_and_retain_other_sources(mirror):
