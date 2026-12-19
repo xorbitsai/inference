@@ -1493,7 +1493,13 @@ class RESTfulAPI(CancelMixin):
         # this lifespan owns, keeping the pre-existing owner's policy intact.
         gc.collect()
         gc.freeze()
+        jobs = getattr(getattr(_app, "state", None), "generation_tasks", None)
         try:
+            if jobs is not None and (jobs.root / "tasks.db").is_file():
+                try:
+                    await jobs.start()
+                except Exception:
+                    logger.exception("Unable to initialize generation history")
             if not is_metrics_disabled():
                 self._cluster_metrics_task = asyncio.create_task(
                     self._cluster_metrics_update_loop(),
@@ -1501,6 +1507,8 @@ class RESTfulAPI(CancelMixin):
                 )
             yield
         finally:
+            if jobs is not None:
+                await jobs.close()
             if owns_gc_freeze:
                 gc.unfreeze()
             if getattr(self, "_benchmark_service", None) is not None:

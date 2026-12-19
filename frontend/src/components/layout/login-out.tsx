@@ -39,7 +39,8 @@ const LoginOut = ({ className }: LoginOutProps) => {
         className={cn('text-muted-foreground hover:text-foreground transition-colors', className)}
         aria-label={t('common.loginOut')}
       >
-        <SquareArrowRightExit className="h-5 w-5" />
+        <SquareArrowRightExit className="size-4" />
+        {t('common.loginOut')}
       </button>
     </InfoTooltip>
   );
