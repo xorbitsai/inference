@@ -39,7 +39,7 @@ def _read_runtime_log(cursor: str, retries: int) -> Dict[str, object]:
     try:
         current = os.stat(path)
     except FileNotFoundError:
-        return {"text": "", "cursor": "", "has_more": False, "reset": False}
+        return {"text": "", "cursor": cursor, "has_more": False, "reset": False}
 
     position = _parse_cursor(cursor) if cursor else None
     read_path = path

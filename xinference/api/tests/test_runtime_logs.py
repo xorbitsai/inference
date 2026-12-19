@@ -280,6 +280,35 @@ def test_runtime_log_retries_open_after_active_path_disappears(tmp_path, monkeyp
     assert active["text"] == new_text.decode()
 
 
+def test_runtime_log_preserves_cursor_when_active_path_is_missing_between_polls(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "xinference.log"
+    archive = tmp_path / "xinference.log.1"
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    path.write_bytes(b"prefix unread archived suffix\n")
+    cursor = log_reader._cursor(path.stat(), len(b"prefix "))
+    os.replace(path, archive)
+
+    missing = log_reader.read_runtime_log(cursor)
+
+    assert missing == {
+        "text": "",
+        "cursor": cursor,
+        "has_more": False,
+        "reset": False,
+    }
+
+    new_text = b"new active content\n"
+    path.write_bytes(new_text)
+    archived = log_reader.read_runtime_log(missing["cursor"])
+    active = log_reader.read_runtime_log(archived["cursor"])
+
+    assert archived["text"] == "unread archived suffix\n"
+    assert archived["has_more"] is True
+    assert active["text"] == new_text.decode()
+
+
 def test_runtime_log_resets_instead_of_reusing_cursor_after_repeated_path_changes(
     tmp_path, monkeypatch
 ):
