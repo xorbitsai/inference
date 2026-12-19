@@ -10000,21 +10000,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             not xavier_config.get("cpu_prefix_cache")
             or xavier_config.get("gpu_cache_bytes") is not None
         )
+        cache_config = launch_args.get("_xavier_cache_config") or {}
+        cache_role = cache_config.get("role")
+        is_cache_pd = cache_role in ("prefill", "decode")
         supervisor_ref = await self.get_supervisor_ref(add_worker=False)
         if uses_xavier_collective:
             rank = xavier_config.get("rank")
             await supervisor_ref.call_collective_manager(
                 origin_uid, "unregister_rank", rank
             )
-        elif launch_args.get("_nixl_config") or launch_args.get(
-            "_xavier_cache_config", {}
-        ).get("role") in ("prefill", "decode"):
+        elif launch_args.get("_nixl_config") or is_cache_pd:
             await supervisor_ref.unregister_pd_replica(origin_uid, rep_model_uid)
-            cache_config = launch_args.get("_xavier_cache_config", {})
-            if (
-                cache_config.get("role") in ("prefill", "decode")
-                and "rank" in cache_config
-            ):
+            if is_cache_pd and "rank" in cache_config:
                 directory = await xo.actor_ref(
                     address=cache_config["address"], uid=cache_config["uid"]
                 )
@@ -10040,9 +10037,25 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 and xavier_config.get("role") in ("prefill", "decode")
             )
             or launch_args.get("_nixl_config")
-            or launch_args.get("_xavier_cache_config", {}).get("role")
-            in ("prefill", "decode")
+            or is_cache_pd
         ):
+            model_ref = self._model_uid_to_model[rep_model_uid]
+            model_engine = launch_args.get("model_engine")
+            # Mixed routers need the source engine to release TRT-LLM requests.
+            if (
+                cache_config.get("heterogeneous")
+                and cache_role == "prefill"
+                and model_engine
+            ):
+                try:
+                    await supervisor_ref.register_pd_replica(
+                        origin_uid, rep_model_uid, model_ref, model_engine=model_engine
+                    )
+                    return
+                except TypeError as exc:
+                    # Workers upgrade before the supervisor.
+                    if "unexpected keyword argument 'model_engine'" not in str(exc):
+                        raise
             await supervisor_ref.register_pd_replica(
-                origin_uid, rep_model_uid, self._model_uid_to_model[rep_model_uid]
+                origin_uid, rep_model_uid, model_ref
             )

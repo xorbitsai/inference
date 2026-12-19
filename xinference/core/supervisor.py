@@ -12738,13 +12738,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         collective_manager_ref = self._collective_manager_mapping[model_uid]
         await getattr(collective_manager_ref, func_name)(*args, **kwargs)
 
-    async def register_pd_replica(self, model_uid: str, replica_uid: str, model_ref):
+    async def register_pd_replica(
+        self,
+        model_uid: str,
+        replica_uid: str,
+        model_ref,
+        model_engine: Optional[str] = None,
+    ) -> None:
         """Refresh the router after a worker recreates a replica's actor."""
         pd_ref = self._pd_model_mapping.get(model_uid)
         _, replica_idx = parse_replica_model_uid(replica_uid)
         role = self._pd_roles.get(model_uid, {}).get(replica_idx)
         if pd_ref is not None and role in ("prefill", "decode"):
-            await getattr(pd_ref, f"add_{role}_actor")(replica_uid, model_ref)
+            kwargs = {}
+            if role == "prefill" and model_engine:
+                kwargs["model_engine"] = model_engine
+            await getattr(pd_ref, f"add_{role}_actor")(replica_uid, model_ref, **kwargs)
 
     async def unregister_pd_replica(self, model_uid: str, replica_uid: str):
         pd_ref = self._pd_model_mapping.get(model_uid)
