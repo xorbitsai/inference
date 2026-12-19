@@ -63,7 +63,14 @@ def test_resolve_duration_factor_rejects_invalid_explicit_value(duration_factor)
 
 @pytest.mark.parametrize(
     ("speed", "duration_factor"),
-    [(3.0, None), ("fast", None), (1.0, 0.1), (1.0, "slow")],
+    [
+        (3.0, None),
+        ("fast", None),
+        pytest.param(10**400, None, id="huge-speed"),
+        (1.0, 0.1),
+        (1.0, "slow"),
+        pytest.param(1.0, 10**400, id="huge-duration-factor"),
+    ],
 )
 def test_resolve_duration_factor_raises_client_error(speed, duration_factor):
     # /v1/audio/speech returns 400 only for InvalidModelRequestError and

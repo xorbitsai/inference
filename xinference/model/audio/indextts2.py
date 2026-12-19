@@ -33,7 +33,7 @@ _SPEED_FACTOR_MAX = 2.0
 def _validate_speed_factor(name: str, value: float) -> float:
     try:
         normalized_value = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise InvalidModelRequestError(
             f"{name} must be between {_SPEED_FACTOR_MIN} and "
             f"{_SPEED_FACTOR_MAX}, got {value!r}"
