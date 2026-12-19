@@ -224,10 +224,18 @@ are starting points to check against the actual model and traffic.
   one second without progress. The default step is one long threshold.
   With no pending short prompt and no slow-prompt penalty, a probe can
   grow by up to one second of recently measured uncached throughput.
-  The extra budget can cover at most the missing tokens of the next
-  eligible request. It requires enough KV space, queue-free samples from
-  every core within the last second, no excess running sequences, and
-  a throughput sample within 30 seconds. An empty idle queue resets the limit.
+  The current fair head's uncached shortfall bounds the larger step.
+  The resulting budget persists and may admit multiple smaller requests
+  if the fair order changes. It remains subject to KV and sequence limits.
+  Larger steps require a throughput sample within 30 seconds, no live
+  decoder, and queue-free samples within the last second from every core
+  managed by this client. Each possible destination must have a spare
+  running slot (`max_num_active_seqs` when set, otherwise `max_num_seqs`)
+  and enough KV space for the head. A larger step also leaves room for
+  a short prompt under `max_num_queued_reqs` when configured. With multiple
+  ranks, the default step applies unless the per-rank block override
+  matches the aggregate capacity.
+  An empty idle queue resets the limit.
 - Among queued prompts, prefer the scope with the fewest admitted tokens
   during its busy period. A trusted gateway supplies an organization cache
   salt. Without a salt all requests share one FIFO. At half the queue

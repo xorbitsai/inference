@@ -5,6 +5,7 @@
 import asyncio
 import hashlib
 import json
+import math
 import time
 from array import array
 from collections import OrderedDict, deque
@@ -74,6 +75,8 @@ class EnginePressure:
     # Only populated for a complete, queue-free sample from this probe interval.
     peak_kv_usage: Optional[float] = None
     running: int = 0
+    # Verified capacity per destination, only with a spare native running slot.
+    rank_kv_tokens: Optional[int] = None
 
 
 @dataclass
@@ -109,6 +112,7 @@ class PrefillAdmission:
         self.active_tokens = 0
         self.pending = 0
         self.short_pending = 0
+        self._decoding = 0
         # A busy scope pays for admitted tokens until its backlog has drained.
         # With no competitor it can borrow all available capacity.
         self._service: dict[bytes, int] = {}
@@ -193,18 +197,20 @@ class PrefillAdmission:
             or not self.active  # An idle replica already admits one head.
             or self.short_pending
             or capacity is None
-            or self.active_tokens + head_cost > capacity
             or not self._fits(head_cost, capacity)
+            or self._decoding
+            or load.running != self.active
             or load.peak_kv_usage is None
-            or load.peak_kv_usage >= self.policy.kv_high_percent / 100
-            or load.running > self.active
+            or load.rank_kv_tokens is None
+            or math.ceil(load.rank_kv_tokens * load.peak_kv_usage) + head_cost
+            > load.rank_kv_tokens * self.policy.kv_high_percent // 100
             or now - self._rate_updated > _RATE_MAX_AGE
             # A newly cached waiter may be awake but not yet in short_pending.
             or any(item.cost < step for item in self.waiting.values())
         ):
             return step
-        # Grow by at most one probe interval of measured work. Extra credit
-        # can only close the gap for the next fair head, never a whole burst.
+        # The current head bounds the increment. The resulting window persists
+        # and later fair heads can share it if the queue order changes.
         gap = self.active_tokens + head_cost - base
         return max(step, min(gap, int(self._rate * RECOVERY_SECONDS)))
 
@@ -508,6 +514,7 @@ class PrefillAdmission:
             self.short_pending += 1
         held = False
         released = False
+        decoding = False
         iterator: Optional[AsyncIterator[Any]] = None
 
         def release(*, progress: bool = False) -> None:
@@ -593,9 +600,19 @@ class PrefillAdmission:
                         self.recent.popitem(last=False)
                     if keys and self.waiting:
                         self._refresh_waiting(now)
+                    # A new claim can mask this decoder in the scheduler's
+                    # running count. Mark it before release wakes the queue.
+                    if not getattr(output, "finished", False):
+                        decoding = True
+                        self._decoding += 1
                     release(progress=True)
+                elif decoding and getattr(output, "finished", False):
+                    decoding = False
+                    self._decoding -= 1
                 yield output
         finally:
+            if decoding:
+                self._decoding -= 1
             release()
             close = getattr(iterator, "aclose", None)
             if close is not None:

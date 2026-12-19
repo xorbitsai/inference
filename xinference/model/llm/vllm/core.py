@@ -2321,34 +2321,69 @@ class VLLMModel(WeightCachedModel, LLM):
         cache = getattr(config, "cache_config", None)
         blocks = normalize_runtime_positive_int(getattr(cache, "num_gpu_blocks", None))
         block_size = normalize_runtime_positive_int(getattr(cache, "block_size", None))
+        # vLLM sums the block counts of the engines managed by this client.
+        kv_tokens = blocks * block_size if blocks and block_size else None
         scheduler = getattr(config, "scheduler_config", None)
         sequences = normalize_runtime_positive_int(
-            getattr(scheduler, "max_num_seqs", None)
-        )
-        # The 30s metrics retention window is too long for increasing
-        # admission. Require a queue-free report from every core this tick.
-        parallel = getattr(config, "parallel_config", None)
-        expected = normalize_runtime_positive_int(
-            getattr(parallel, "data_parallel_size", None)
-        )
-        cutoff = time.monotonic() - RECOVERY_SECONDS
+            getattr(scheduler, "max_num_active_seqs", None)
+        ) or normalize_runtime_positive_int(getattr(scheduler, "max_num_seqs", None))
+        # Hybrid and external load balancers may manage only a subset of DP.
         loads = self.__dict__.get("_scheduler_stats", {})
-        clear = len(fresh) == cores == (expected or cores) and all(
-            stat["waiting"] == 0
-            and type(stat["running"]) is int
-            and stat["running"] >= 0
-            and stat["kv_cache_usage"] is not None
-            and 0 <= stat["kv_cache_usage"] <= 1
-            and getattr(loads.get(stat["engine_index"]), "updated_at", 0) >= cutoff
-            for stat in fresh
+        client = getattr(self._engine, "engine_core", None)
+        managed = getattr(client, "engine_ranks_managed", None)
+        if managed is not None:
+            complete = set(managed) == loads.keys()
+        else:
+            parallel = getattr(config, "parallel_config", None)
+            if getattr(parallel, "data_parallel_external_lb", False):
+                expected: Optional[int] = 1
+            elif getattr(parallel, "data_parallel_hybrid_lb", False):
+                expected = getattr(parallel, "data_parallel_size_local", None)
+            else:
+                expected = getattr(parallel, "data_parallel_size", 1)
+            complete = cores == normalize_runtime_positive_int(expected)
+        # The 30s metrics retention window is too long for increasing admission.
+        cutoff = time.monotonic() - RECOVERY_SECONDS
+        clear = (
+            complete
+            and len(fresh) == cores
+            and all(
+                stat["waiting"] == 0
+                and type(stat["running"]) is int
+                and stat["running"] >= 0
+                and stat["kv_cache_usage"] is not None
+                and 0 <= stat["kv_cache_usage"] <= 1
+                and getattr(loads.get(stat["engine_index"]), "updated_at", 0) >= cutoff
+                for stat in fresh
+            )
         )
+        running = sum(s["running"] for s in fresh) if clear else 0
+        frontend_limit = normalize_runtime_positive_int(
+            getattr(scheduler, "max_num_queued_reqs", None)
+        )
+        # vLLM picks the destination after admission. Require a running slot
+        # on every rank and leave the last frontend slot for a short prompt.
+        rank_tokens = None
+        if (
+            clear
+            and sequences
+            and all(s["running"] < sequences for s in fresh)
+            and (frontend_limit is None or running + 1 < frontend_limit)
+        ):
+            # Aggregate blocks alone cannot prove equal capacity across ranks.
+            override = normalize_runtime_positive_int(
+                getattr(cache, "num_gpu_blocks_override", None)
+            )
+            if kv_tokens and (cores == 1 or (override and blocks == override * cores)):
+                rank_tokens = kv_tokens // cores
         return EnginePressure(
             waiting=waiting,
             kv_usage=usage,
-            kv_tokens=blocks * block_size * cores if blocks and block_size else None,
+            kv_tokens=kv_tokens,
+            rank_kv_tokens=rank_tokens,
             max_sequences=sequences * cores if sequences else None,
             peak_kv_usage=max(s["kv_cache_usage"] for s in fresh) if clear else None,
-            running=sum(s["running"] for s in fresh) if clear else 0,
+            running=running,
         )
 
     def limit_prefill_capacity(self, request_limit: int) -> None:

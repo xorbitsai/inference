@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -156,13 +157,26 @@ def test_continuous_short_traffic_recovers_after_engine_backlog():
     assert gate._window(26) == int(gate._rate * 0.5)
 
 
+def _clear_pressure(**changes):
+    return replace(
+        EnginePressure(
+            kv_tokens=400000,
+            peak_kv_usage=0.1,
+            running=1,
+            max_sequences=12,
+            rank_kv_tokens=400000,
+        ),
+        **changes,
+    )
+
+
 @pytest.mark.asyncio
-async def test_recovery_uses_fair_heads_uncached_cost_without_burst(monkeypatch):
+async def test_recovery_uses_fair_heads_uncached_cost(monkeypatch):
     from ..llm.vllm import prefill
 
     now = 100.0
     monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: now))
-    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    pressure = _clear_pressure()
     gate = PrefillAdmission(PrefillPolicy(), lambda: pressure)
 
     async def hold():
@@ -188,7 +202,7 @@ async def test_recovery_uses_fair_heads_uncached_cost_without_burst(monkeypatch)
 
     # A fresh probe can cover exactly the 39,415-token fair head. The larger
     # first arrival must neither set the budget nor jump ahead of that head.
-    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1, running=1)
+    pressure = _clear_pressure()
     now += 0.5
     gate._wake()
     assert not any(task.done() for task in tasks)
@@ -211,8 +225,138 @@ async def test_recovery_uses_fair_heads_uncached_cost_without_burst(monkeypatch)
     assert not (gate.active or gate.pending or gate._timer or gate.waiting)
 
 
+def _recovery_model(ranks=(0,), **scheduler_options):
+    from ..llm.vllm.core import VLLMModel
+    from ..vllm_load import VLLMSchedulerLoad
+
+    model = VLLMModel.__new__(VLLMModel)
+    model._engine = SimpleNamespace(
+        engine_core=SimpleNamespace(engine_ranks_managed=list(ranks)),
+        vllm_config=SimpleNamespace(
+            cache_config=SimpleNamespace(
+                num_gpu_blocks=6250 * len(ranks), block_size=16
+            ),
+            parallel_config=SimpleNamespace(data_parallel_size=len(ranks)),
+            scheduler_config=SimpleNamespace(max_num_seqs=256, **scheduler_options),
+        ),
+    )
+    model._scheduler_stats = {}
+    for rank in ranks:
+        load = VLLMSchedulerLoad()
+        load.update(0, 1)
+        load.kv_cache_usage = 0.1
+        model._scheduler_stats[rank] = load
+    return model
+
+
+def test_fast_recovery_respects_native_running_limit():
+    model = _recovery_model(max_num_active_seqs=1, max_num_queued_reqs=2)
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 39415, 10)
+    gate._record_long(39415, 11)
+    gate._budget = 0
+    window = gate._window(12, head_cost=39415)
+    assert not gate._fits(39415, window)
+    assert model._prefill_pressure().max_sequences == 1
+    assert gate.snapshot()["prefill_budget_fast_recoveries"] == 0
+    # Without a separate active limit, the runner's sequence limit applies.
+    scheduler = model._engine.vllm_config.scheduler_config
+    scheduler.max_num_active_seqs = None
+    assert model._prefill_pressure().max_sequences == 256
+    # A native slot is free but a larger step would use the last frontend slot.
+    assert not gate._fits(39415, gate._window(13, head_cost=39415))
+    scheduler.max_num_queued_reqs = None
+    gate._budget = 0
+    assert gate._fits(39415, gate._window(14, head_cost=39415))
+    assert gate.snapshot()["prefill_budget_fast_recoveries"] == 1
+
+
+def test_dp_recovery_needs_known_headroom_on_every_possible_rank():
+    model = _recovery_model((2, 3), max_num_active_seqs=2)
+    for load in model._scheduler_stats.values():
+        load.kv_cache_usage = 0.7
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 75000, 10)
+    gate._claim(b"b", 75000, 10)
+    gate._record_long(75000, 11)
+    gate._budget = 0
+    assert model._prefill_pressure().kv_tokens == 200000
+    assert not gate._fits(60000, gate._window(12, head_cost=60000))
+
+    # An aggregate fit does not tell us where the next request will land.
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 20000, 10)
+    gate._claim(b"b", 20000, 10)
+    gate._record_long(60000, 11)
+    config = model._engine.vllm_config
+    model._scheduler_stats[2].kv_cache_usage = 0.1
+
+    def probe(now):
+        gate._budget = 0
+        return gate._window(now, head_cost=40000)
+
+    assert probe(12) == 40000 + 16384  # Unknown per-rank capacities.
+    config.cache_config.num_gpu_blocks_override = 6250
+    assert probe(13) == 40000 + 16384  # Rank 3 has too little KV left.
+    model._scheduler_stats[3].kv_cache_usage = 0.1
+    model._scheduler_stats[2].running = 2
+    model._scheduler_stats[3].running = 0
+    assert probe(14) == 40000 + 16384  # Rank 2 lacks a running slot.
+    model._scheduler_stats[2].running = model._scheduler_stats[3].running = 1
+    assert probe(15) == 80000
+
+
+@pytest.mark.parametrize("ranks", [(2, 3), (3,)])
+def test_recovery_checks_client_managed_ranks_instead_of_global_dp(ranks):
+    model = _recovery_model(ranks)
+    config = model._engine.vllm_config
+    config.parallel_config.data_parallel_size = 4
+    config.cache_config.num_gpu_blocks_override = 6250
+    assert model._prefill_pressure().rank_kv_tokens == 100000
+    # Even with the right count a sample from an unmanaged rank is insufficient.
+    model._scheduler_stats[0] = model._scheduler_stats.pop(3)
+    assert model._prefill_pressure().peak_kv_usage is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", [False, True])
+async def test_decoding_request_cannot_be_hidden_by_a_new_claim(monkeypatch, finish):
+    from ..llm.vllm import prefill
+
+    now = 10.0
+    monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: now))
+    model = _recovery_model()
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+
+    async def engine():
+        yield output(())
+        yield output()
+        final = output((1, 2))
+        final.finished = True
+        yield final
+
+    first = gate.submit("a", 40000, [], engine)
+    second = gate.submit("b", 40000, [], engine)
+    await anext(first)
+    now += 1
+    await anext(first)  # A releases prefill but is still decoding.
+    await anext(second)  # B is claimed but not yet in the scheduler sample.
+    assert gate.active == model._prefill_pressure().running == 1
+    gate._budget = 0
+    assert gate._window(now + 1, head_cost=40000) == 40000 + 16384
+    if finish:
+        await anext(first)
+    else:
+        await first.aclose()
+    assert gate._window(now + 2, head_cost=40000) == 80000
+    await first.aclose()
+    await second.aclose()
+    assert gate._decoding == 0
+    assert gate.snapshot()["prefill_budget_fast_recoveries"] == 1
+
+
 def test_recovery_respects_measured_rate_and_existing_credit():
-    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    pressure = _clear_pressure()
     gate = PrefillAdmission(PrefillPolicy(), lambda: pressure)
     gate._claim(b"first", 30000, 10)
     gate._record_long(30000, 11)
@@ -228,12 +372,14 @@ def test_recovery_respects_measured_rate_and_existing_credit():
 @pytest.mark.parametrize(
     "pressure",
     [
-        EnginePressure(kv_tokens=400000),
-        EnginePressure(peak_kv_usage=0.1),
-        EnginePressure(kv_tokens=400000, peak_kv_usage=0.9),
-        EnginePressure(kv_tokens=400000, peak_kv_usage=0.1, running=2),
-        EnginePressure(kv_tokens=70000, peak_kv_usage=0.1),
-        EnginePressure(kv_tokens=400000, peak_kv_usage=0.1, max_sequences=1),
+        _clear_pressure(peak_kv_usage=None),
+        _clear_pressure(kv_tokens=None),
+        _clear_pressure(rank_kv_tokens=None),
+        _clear_pressure(peak_kv_usage=0.9),
+        _clear_pressure(running=2),
+        _clear_pressure(running=0),
+        _clear_pressure(kv_tokens=70000),
+        _clear_pressure(max_sequences=1),
     ],
 )
 def test_recovery_falls_back_if_spare_capacity_is_uncertain(pressure):
@@ -251,7 +397,7 @@ async def test_recovery_defers_to_a_waiter_that_just_became_short(monkeypatch):
 
     now = 10.0
     monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: now))
-    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    pressure = _clear_pressure()
     gate = PrefillAdmission(PrefillPolicy(), lambda: pressure)
 
     async def hold():
@@ -266,7 +412,7 @@ async def test_recovery_defers_to_a_waiter_that_just_became_short(monkeypatch):
     cold = gate.submit("cold", 40000, [], hold)
     tasks = [asyncio.create_task(anext(item)) for item in (warm, cold)]
     await asyncio.sleep(0)
-    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    pressure = _clear_pressure()
     now += 1
     gate._reprice(gate.waiting["warm"], 1000)
     gate._wake()
@@ -282,7 +428,7 @@ async def test_recovery_defers_to_a_waiter_that_just_became_short(monkeypatch):
 
 
 def test_recovery_preserves_short_and_kv_guards():
-    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    pressure = _clear_pressure()
     gate = PrefillAdmission(PrefillPolicy(short_ttft_target_ms=250), lambda: pressure)
     gate._claim(b"a", 40000, 10)
     gate._record_long(40000, 11)
