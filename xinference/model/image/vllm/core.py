@@ -22,6 +22,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....types import LoRA
 from ....utils import dependency_import_guard
@@ -595,6 +596,8 @@ class VLLMDiffusionModel:
     ):
         self._raise_if_unavailable()
         assert self._model is not None
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be a positive integer")
         width, height = parse_image_size(size)
         generate_config: Dict[str, Any] = (
             self._model_spec.default_generate_config or {}  # type: ignore
