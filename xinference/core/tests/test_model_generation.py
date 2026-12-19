@@ -1268,3 +1268,146 @@ async def test_snapshot_preserves_replica_uid_interpreter_and_assistant_owner(
     import os
 
     assert os.environ[flag] == "1"
+
+
+class KVGeneration(ServingGeneration):
+    def __init__(self, name, healthy=True):
+        super().__init__(name, healthy)
+        self._model._kv_handoff = True
+        self._model._device_count = 4
+
+    async def release_kv_generation(self):
+        assert self._serve_count == 0
+        self.stop_engine()
+
+    async def restore_kv_generation(self):
+        if self.name == "broken":
+            raise RuntimeError("Cannot restart")
+        self.stopped = False
+
+    async def load(self):
+        await asyncio.sleep(0.01)
+
+    async def wait_for_load(self):
+        pass
+
+    def kv_generation_stats(self):
+        return dict(blocks=17, ranks=4)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["success", "timeout", "rollback", "broken"])
+async def test_single_writer_generation_drains_streams_and_reopens_admission(outcome):
+    from ...model.llm.weight_cache import ModelReloadError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        source = await xo.create_actor(
+            KVGeneration,
+            "broken" if outcome == "broken" else "old",
+            uid="old",
+            address=pool.external_address,
+        )
+        target = await xo.create_actor(
+            KVGeneration,
+            "new",
+            outcome in ("success", "timeout"),
+            uid="new",
+            address=pool.external_address,
+        )
+        stream = await source.chat(stream=True)
+        assert (await stream.__anext__()).endswith(":0")
+        await source.begin_generation_reload("upgrade")
+        upgrade = asyncio.create_task(
+            source.replace_kv_generation(
+                target,
+                "upgrade",
+                "cache",
+                source.uid,
+                0.05 if outcome == "timeout" else 3,
+            )
+        )
+        try:
+            for _ in range(100):
+                if (await source.get_reload_status())["stage"] == "draining":
+                    break
+                await asyncio.sleep(0.005)
+            queued = asyncio.create_task(source.chat())
+            await asyncio.sleep(0.01)
+            assert not queued.done()
+            if outcome == "success":
+                assert await source.get_chat_prefill_load() == (None, None, None)
+                assert not await source.reserve_chat_request("new")
+                second = asyncio.create_task(source.chat())
+                await asyncio.sleep(0.01)
+                with pytest.raises(RuntimeError, match="Rate limit"):
+                    await asyncio.wait_for(source.chat(), 1)
+            assert not (await source.get_reload_status())["engine_stopped"]
+            if outcome == "timeout":
+                with pytest.raises(ModelReloadError, match="Timed out"):
+                    await upgrade
+                assert await queued == "old"
+            assert len([item async for item in stream]) == 9
+            await _release_model_stream(source, stream)
+            if outcome == "success":
+                await upgrade
+                assert await queued == await second == "new"
+                state = await source.get_reload_status()
+                assert (
+                    state["kv_cache_reused_blocks"] == 17
+                    and state["kv_cache_ranks"] == 4
+                )
+                await _wait_for_retirement(source)
+            elif outcome in ("rollback", "broken"):
+                with pytest.raises(ModelReloadError, match="failed"):
+                    await upgrade
+                assert (await target.get_reload_status())["engine_stopped"]
+                if outcome == "rollback":
+                    assert await queued == "old"
+                else:
+                    await source.fail_generation_reload("upgrade", "outer exception")
+                    assert not (await source.get_reload_status())["restored"]
+                    with pytest.raises(RuntimeError):
+                        await queued
+        finally:
+            await stream.destroy()
+            stream._gc_destroy = False
+            await asyncio.gather(upgrade, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["torch", "vllm", "kv_handoff_protocol"])
+async def test_incompatible_target_rejected_before_handoff(monkeypatch, change):
+    from .. import model_generation
+
+    versions = dict(vllm="0.34.0", torch="2.14.0", kv_handoff_protocol=1)
+    snapshot = dict(
+        engine="vllm",
+        engine_version=versions["vllm"],
+        torch_version=versions["torch"],
+        generation_uid=b"source",
+        kv_source="old",
+        env={},
+        python_executable=sys.executable,
+    )
+    versions[change] = "changed"
+    monkeypatch.setattr(
+        model_generation, "probe_environment", AsyncMock(return_value=versions)
+    )
+    anchor = SimpleNamespace(
+        model_generation_protocol=AsyncMock(return_value=1),
+        get_reload_status=AsyncMock(return_value={}),
+        begin_generation_reload=AsyncMock(),
+        export_model_generation=AsyncMock(return_value=snapshot),
+        fail_generation_reload=AsyncMock(),
+        replace_kv_generation=AsyncMock(),
+    )
+    worker = SimpleNamespace(
+        _model_uid_to_model={"model": anchor},
+        _model_uid_to_launch_args={"model": {}},
+        _append_sub_pool_protected=AsyncMock(),
+    )
+    with pytest.raises(ValueError, match="matching vLLM"):
+        await replace_model_generation(worker, "model", {}, operation_id="job")
+    worker._append_sub_pool_protected.assert_not_called()
+    anchor.replace_kv_generation.assert_not_called()
+    anchor.fail_generation_reload.assert_awaited_once()

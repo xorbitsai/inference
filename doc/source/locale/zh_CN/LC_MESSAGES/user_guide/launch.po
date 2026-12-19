@@ -939,3 +939,11 @@ msgstr "可用 ``max_long`` 限制同时执行的长请求预填充数，默认�
 #: ../../source/user_guide/launch.rst:535
 msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
 msgstr "短请求可绕过队列。将 ``prefill_admission`` 设为 ``false`` 可关闭准入控制。在 Supervisor 上设置 ``XINFERENCE_PREFILL_ROUTING=0`` 可关闭负载路由。以下示例手动指定批次预算。"
+
+#: ../../source/user_guide/launch.rst:726
+msgid "To reuse one GPU KV pool across reloads, launch with ``enable_kv_cache_handoff=True`` and set ``kv_cache_memory_bytes`` per GPU to a positive multiple of 1024. This opt-in mode requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0, eager execution and a text model with one full-attention group. Keep one Worker per replica, one GPU per rank, fixed TP and PP, and identical model, PyTorch and vLLM versions. Only batch limits and supported parser settings can change. P/D, adapters, speculative decoding and external KV connectors are unsupported."
+msgstr "如需在重载时复用同一块 GPU KV 缓存池，请在启动时设置 ``enable_kv_cache_handoff=True``，并将每张卡的 ``kv_cache_memory_bytes`` 设为 1024 的正整数倍。此模式默认关闭，需要保留权重，使用 Linux、NVIDIA GPU、vLLM 0.34.0 和 eager 执行模式，仅支持具有单个全注意力组的文本模型。每个副本使用一个 Worker，每个 rank 使用一张卡，TP、PP、模型以及 PyTorch 和 vLLM 版本必须保持不变。只可调整批处理上限和受支持的解析器设置。不支持 P/D、适配器、推测解码和外部 KV 连接器。"
+
+#: ../../source/user_guide/launch.rst:728
+msgid "In this mode new requests wait while existing requests drain and the replacement takes over the pool. If ``drain_timeout`` expires, the old engine keeps serving. If loading or validation fails after shutdown, Xinference tries to restart the previous configuration with a cold cache. Check ``restored`` on failure. On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
+msgstr "此模式下，新请求需等待已有请求完成且新引擎接管缓存池。若超过 ``drain_timeout``，原引擎继续服务。如果原引擎停止后加载或校验失败，Xinference 会尝试按原配置重启并使用冷缓存。失败时请检查 ``restored``。成功时，重载状态中的 ``kv_cache_reused_blocks`` 表示复用的完整前缀块数，``kv_cache_ranks`` 表示参与的 rank 数。"

@@ -77,6 +77,11 @@ def _update_progress(status: Dict[str, Any], active: bool = False) -> None:
         and completed == len(replicas)
         and all(replica.get("weights_reused") is True for replica in replicas)
     )
+    for metric in ("kv_cache_reused_blocks", "kv_cache_ranks"):
+        if replicas and all(metric in r and r["status"] == "ready" for r in replicas):
+            status[metric] = sum(r[metric] for r in replicas)
+        else:
+            status.pop(metric, None)
     failed = next((r for r in replicas if r["status"] == "error"), None)
     if failed is not None and status["status"] != "cancelled":
         error = failed.get("error", "Reload failed")

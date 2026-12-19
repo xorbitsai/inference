@@ -1122,3 +1122,17 @@ async def test_parser_reload_keeps_operation_identity_on_each_replica():
     assert status["status"] == "error" and status["outcome_unknown"]
     assert status["completed_replicas"] == 2
     assert not status["weights_reused"]
+
+
+def test_handoff_progress_aggregates_only_complete_sets():
+    from ..model_reload import _update_progress
+
+    first = dict(status="ready", kv_cache_reused_blocks=7, kv_cache_ranks=2)
+    second = dict(status="reloading")
+    status = dict(status="reloading", replicas=[first, second])
+    _update_progress(status, active=True)
+    assert "kv_cache_reused_blocks" not in status
+    second.update(status="ready", kv_cache_reused_blocks=5, kv_cache_ranks=4)
+    _update_progress(status)
+    assert status["kv_cache_reused_blocks"] == 12
+    assert status["kv_cache_ranks"] == 6
