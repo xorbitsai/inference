@@ -118,6 +118,30 @@ MERGED_INSERT_EXPECTED = {
 
 CASES = [
     pytest.param(False, CHUNKS, EXPECTED, id="interleaved"),
+    pytest.param(
+        False,
+        [
+            (0, "<think>plan A</thin"),
+            (1, "plan B and more</"),
+            (0, "k>answer A"),
+            (1, "think>answer B"),
+            [(0, "", "stop"), (1, "", "stop")],
+        ],
+        EXPECTED,
+        id="split-end-tag",
+    ),
+    pytest.param(
+        False,
+        [(0, "<think>value </thin"), (0, "", "length")],
+        {0: {"reasoning": "value </thin", "content": ""}},
+        id="truncated-marker",
+    ),
+    pytest.param(
+        False,
+        [(0, "<think>3 <"), (0, " 4</th"), (0, "ink>answer <", "stop")],
+        {0: {"reasoning": "3 < 4", "content": "answer <"}},
+        id="end-tag-in-finish-chunk",
+    ),
     pytest.param(True, AUTO_INSERT_CHUNKS, AUTO_INSERT_EXPECTED, id="auto-start-tag"),
     pytest.param(True, MERGED_CHUNKS, MERGED_EXPECTED, id="merged-then-single"),
     pytest.param(

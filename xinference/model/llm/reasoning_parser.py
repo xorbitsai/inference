@@ -120,10 +120,15 @@ class ReasoningParser:
                     break
         return text[:-overlap] if overlap else text
 
-    def extract_reasoning_content_for_tool_stream(
-        self, previous_texts: List[str], text: str, *, finished: bool, keep_tags: bool
+    def extract_reasoning_content_for_stream(
+        self,
+        previous_texts: List[str],
+        text: str,
+        *,
+        finished: bool,
+        keep_tags: bool = False,
     ) -> ChatCompletionChunkDelta:
-        """Split reasoning before tool parsing, holding any unfinished tag."""
+        """Split reasoning on complete markers, releasing unfinished text at the end."""
         previous_text = previous_texts[-1]
         current_text = previous_texts[-1] = previous_text + text
         if self.reasoning_end_tag not in previous_text:
@@ -144,6 +149,8 @@ class ReasoningParser:
                 : len(text) - len(delta.get("content") or "")
             ]
         return delta
+
+    extract_reasoning_content_for_tool_stream = extract_reasoning_content_for_stream
 
     def extract_reasoning_content_streaming(
         self,
