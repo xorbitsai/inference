@@ -340,6 +340,42 @@ def test_nullable_string_parameters_stay_text(parser_name, schema):
 
 
 @pytest.mark.parametrize("parser_name", PARSERS)
+def test_nullable_enum_parameters_follow_allowed_values(parser_name):
+    parser_cls, render = PARSERS[parser_name]
+    model = _model(parser_cls)
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "save",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"enum": ["foo", None]},
+                        "flag": {"enum": ["true", False]},
+                    },
+                },
+            },
+        }
+    ]
+    args = [("mode", '"foo"'), ("flag", "true")]
+
+    expected = {"mode": "foo", "flag": "true"}
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(render(args)), tools
+    )
+
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in tool_calls] == [
+        expected
+    ]
+
+    chunks = model._to_tool_completion_chunks(_chunks(render(args)), tools=tools)
+    assert _streamed_arguments(chunks) == [expected]
+
+
+@pytest.mark.parametrize("parser_name", PARSERS)
 def test_string_or_array_parameters_still_decode_arrays(parser_name):
     parser_cls, render = PARSERS[parser_name]
     model = _model(parser_cls)
@@ -394,6 +430,12 @@ def test_string_or_array_parameters_still_decode_arrays(parser_name):
         ({"type": "integer"}, "404", 404),
         ({}, "404", 404),
         ({"type": ["string", "null"]}, "not json", "not json"),
+        ({"enum": ["foo", None]}, '"foo"', "foo"),
+        ({"enum": ["foo", None]}, "foo", "foo"),
+        ({"anyOf": [{"const": "foo"}, {"type": "null"}]}, '"foo"', "foo"),
+        ({"enum": ["true", False]}, "true", "true"),
+        ({"enum": ["true", False]}, "false", False),
+        ({"enum": ["1", 0]}, "1", "1"),
     ],
 )
 def test_decode_argument(schema, text, expected):

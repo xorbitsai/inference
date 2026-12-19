@@ -394,6 +394,37 @@ class ToolParser:
         )
 
     @staticmethod
+    def _schema_accepts(schema: Any, value: Any) -> bool:
+        """
+        Return whether a value passes the schema's ``type``, ``enum`` and
+        ``const`` checks, following ``anyOf``, ``oneOf`` and ``allOf``.
+        """
+        if not isinstance(schema, dict):
+            return True
+        kind = schema.get("type")
+        kinds = [kind] if isinstance(kind, str) else kind
+        if isinstance(kinds, list) and not any(
+            item in kinds for item in ToolParser._json_types(value)
+        ):
+            return False
+        values = [schema["const"]] if "const" in schema else schema.get("enum")
+        if isinstance(values, list) and not any(
+            item == value and isinstance(item, bool) == isinstance(value, bool)
+            for item in values
+        ):
+            return False
+        for key in ("anyOf", "oneOf"):
+            options = schema.get(key)
+            if isinstance(options, list) and options:
+                if not any(ToolParser._schema_accepts(o, value) for o in options):
+                    return False
+        options = schema.get("allOf")
+        if isinstance(options, list):
+            if not all(ToolParser._schema_accepts(o, value) for o in options):
+                return False
+        return True
+
+    @staticmethod
     def _decode_argument(
         function_name: Optional[str], parameter_name: str, value: str
     ) -> Any:
@@ -404,7 +435,9 @@ class ToolParser:
         When the schema accepts strings as well as other types, such as
         ``Optional[str]`` or ``str | list[str]``, the decoded value is kept only
         if it matches one of the other types. ``404`` then stays text for
-        ``Optional[str]`` while ``null`` becomes None.
+        ``Optional[str]`` while ``null`` becomes None. When ``enum`` or
+        ``const`` allows only one of the text and the decoded value, that one
+        is kept, so ``"foo"`` decodes for ``{"enum": ["foo", null]}``.
 
         Callers pass the text as they decode it. Parsers that strip the
         whitespace around a value before decoding keep the stripped text, so
@@ -414,11 +447,13 @@ class ToolParser:
             decoded = json.loads(value)
         except Exception:
             return value
-        types = ToolParser._schema_types(
-            ToolParser._parameter_schema(function_name, parameter_name)
-        )
+        schema = ToolParser._parameter_schema(function_name, parameter_name)
+        types = ToolParser._schema_types(schema)
         if types is None or "string" not in types:
             return decoded
+        text_allowed = ToolParser._schema_accepts(schema, value)
+        if text_allowed != ToolParser._schema_accepts(schema, decoded):
+            return value if text_allowed else decoded
         others = types - {"string"}
         if any(kind in others for kind in ToolParser._json_types(decoded)):
             return decoded
