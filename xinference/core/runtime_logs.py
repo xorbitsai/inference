@@ -88,6 +88,7 @@ def _read_runtime_log(cursor: str, retries: int) -> Dict[str, object]:
             reset = True
 
     try:
+        opened_file_changed = False
         with open(read_path, "rb") as stream:
             stat = os.fstat(stream.fileno())
             if (stat.st_dev, stat.st_ino) != (
@@ -101,6 +102,7 @@ def _read_runtime_log(cursor: str, retries: int) -> Dict[str, object]:
                 # cursor offset.
                 position = None
                 reset = bool(cursor)
+                opened_file_changed = True
             if position and position[2] <= stat.st_size:
                 start = position[2]
             else:
@@ -119,7 +121,9 @@ def _read_runtime_log(cursor: str, retries: int) -> Dict[str, object]:
     except _RetryRuntimeLogRead:
         return _read_runtime_log(cursor, retries + 1)
     except FileNotFoundError:
-        return {"text": "", "cursor": "", "has_more": False, "reset": True}
+        if retries < _MAX_FILE_IDENTITY_RETRIES:
+            return _read_runtime_log(cursor, retries + 1)
+        return {"text": "", "cursor": cursor, "has_more": False, "reset": False}
 
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     text = decoder.decode(data)
@@ -131,7 +135,10 @@ def _read_runtime_log(cursor: str, retries: int) -> Dict[str, object]:
     else:
         text += decoder.decode(b"", final=True)
 
-    if read_path != path and offset >= stat.st_size:
+    if opened_file_changed:
+        next_cursor = _cursor(stat, offset)
+        has_more = offset < stat.st_size
+    elif read_path != path and offset >= stat.st_size:
         # Resume from the next retained archive, then continue into the active file.
         if archive_index is not None and archive_index + 1 < len(archives):
             next_stat = archives[archive_index + 1][2]

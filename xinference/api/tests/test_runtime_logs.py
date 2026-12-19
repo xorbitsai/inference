@@ -211,6 +211,75 @@ def test_runtime_log_retries_when_selected_archive_rotates_after_stat(
     assert active["has_more"] is False
 
 
+def test_runtime_log_retry_exhaustion_uses_opened_archive_cursor(tmp_path, monkeypatch):
+    path = tmp_path / "xinference.log"
+    archive = tmp_path / "xinference.log.1"
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    archive.write_bytes(b"old archive\n")
+    cursor = log_reader._cursor(archive.stat(), 0)
+    path.write_bytes(b"active log\n")
+    real_open = open
+    opened_paths = []
+    rotate_on_open = True
+
+    def rotate_archive_before_open(candidate, mode="r", *args, **kwargs):
+        nonlocal rotate_on_open
+        candidate = os.fspath(candidate)
+        if rotate_on_open and mode == "rb" and candidate.startswith(f"{path}."):
+            suffix = int(candidate.rsplit(".", 1)[1])
+            os.replace(candidate, f"{path}.{suffix + 1}")
+            with open(candidate, "wb") as stream:
+                stream.write(b"B\n")
+            opened_paths.append(candidate)
+        return real_open(candidate, mode, *args, **kwargs)
+
+    monkeypatch.setattr(log_reader, "open", rotate_archive_before_open, raising=False)
+
+    result = log_reader.read_runtime_log(cursor)
+
+    assert result["text"] == "B\n"
+    assert result["reset"] is True
+    assert result["cursor"] == log_reader._cursor(os.stat(opened_paths[-1]), 2)
+
+    rotate_on_open = False
+    next_result = log_reader.read_runtime_log(result["cursor"])
+    assert next_result["text"] != "B\n"
+
+
+def test_runtime_log_retries_open_after_active_path_disappears(tmp_path, monkeypatch):
+    path = tmp_path / "xinference.log"
+    archive = tmp_path / "xinference.log.1"
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    path.write_bytes(b"prefix unread archived suffix\n")
+    cursor = log_reader._cursor(path.stat(), len(b"prefix "))
+    new_text = b"new active content\n"
+    real_open = open
+    gap_created = False
+
+    def open_with_rotation_gap(candidate, mode="r", *args, **kwargs):
+        nonlocal gap_created
+        if os.fspath(candidate) == str(path) and mode == "rb" and not gap_created:
+            gap_created = True
+            os.replace(path, archive)
+            try:
+                return real_open(candidate, mode, *args, **kwargs)
+            except FileNotFoundError:
+                path.write_bytes(new_text)
+                raise
+        return real_open(candidate, mode, *args, **kwargs)
+
+    monkeypatch.setattr(log_reader, "open", open_with_rotation_gap, raising=False)
+
+    archived = log_reader.read_runtime_log(cursor)
+    active = log_reader.read_runtime_log(archived["cursor"])
+
+    assert gap_created
+    assert archived["text"] == "unread archived suffix\n"
+    assert archived["reset"] is False
+    assert archived["has_more"] is True
+    assert active["text"] == new_text.decode()
+
+
 def test_runtime_log_resets_instead_of_reusing_cursor_after_repeated_path_changes(
     tmp_path, monkeypatch
 ):
