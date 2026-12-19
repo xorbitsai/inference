@@ -13,8 +13,10 @@
 # limitations under the License.
 import io
 import logging
+import math
 from typing import TYPE_CHECKING, Optional
 
+from ...core.exceptions import InvalidModelRequestError
 from ..utils import allow_trust_remote_code, set_all_random_seed
 
 if TYPE_CHECKING:
@@ -180,6 +182,16 @@ class CosyVoiceModel:
         stream: bool = False,
         **kwargs,
     ):
+        # CosyVoice resizes the mel spectrogram to its length / speed, so zero
+        # divides by zero and a negative speed gives a negative size.
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or speed <= 0
+        ):
+            raise InvalidModelRequestError("speed must be a positive number")
+
         prompt_speech: Optional[bytes] = kwargs.pop("prompt_speech", None)
         prompt_text: Optional[str] = kwargs.pop("prompt_text", None)
         instruct_text: Optional[str] = kwargs.pop("instruct_text", None)
