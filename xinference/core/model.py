@@ -2392,6 +2392,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 # a replacement with the same ID. Never cancel that replacement.
                 return AbortRequestMessage.NO_OP.name
 
+        if stream_uid is None and (
+            self.__dict__.get("_kv_gate") is not None
+            or request_id in self.__dict__.get("_kv_waiters", {})
+            or request_id in self.__dict__.get("_kv_blocked", {})
+        ):
+            if self._abort_kv_waiter(request_id, block_duration):
+                return AbortRequestMessage.DONE.name
+
         stream_cancelled = False
         for stream in self.__dict__.get("_realtime_file_streams", ()):
             if stream.request_id == request_id:

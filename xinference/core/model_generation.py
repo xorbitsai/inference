@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import xoscar as xo
 
+from .exceptions import RequestIdConflictError
+
 logger = logging.getLogger(__name__)
 
 # These messages operate on the stable address, rather than on the serving
@@ -171,6 +173,12 @@ class ModelGenerationMixin:
 
         def _require_ready(self) -> None: ...
 
+        async def get_runtime_context_length(self) -> Optional[int]: ...
+
+        def get_reload_config(self) -> Dict[str, Any]: ...
+
+        def is_vllm_backend(self) -> bool: ...
+
         async def validate_reload(self, config: Dict[str, Any]) -> Dict[str, Any]: ...
 
     async def close_model_generations(self):
@@ -197,27 +205,81 @@ class ModelGenerationMixin:
     def model_generation_protocol(self) -> int:
         return 1
 
+    async def kv_generation_metadata(self) -> Dict[str, Any]:
+        # The two context probes use the same live limit. ModelActor.chat
+        # checks the actual admitting engine's setup and limit again.
+        context = await self.get_runtime_context_length()
+        return {
+            "get_runtime_context_length": context,
+            "get_assistant_runtime_context_length": context,
+            "get_reload_config": self.get_reload_config(),
+            "is_vllm_backend": self.is_vllm_backend(),
+        }
+
+    def _abort_kv_waiter(self, request_id: str, block_duration: float) -> bool:
+        # The serving actor may change before a queued request is dispatched.
+        # Keep its abort window on the stable actor across that boundary.
+        waiters = self.__dict__.get("_kv_waiters", {})
+        blocked = self.__dict__.setdefault("_kv_blocked", {})
+        timer = blocked.pop(request_id, None)
+        if timer is not None:
+            timer.cancel()
+        if block_duration > 0:
+            blocked[request_id] = asyncio.get_running_loop().call_later(
+                block_duration, blocked.pop, request_id, None
+            )
+        waiter = waiters.pop(request_id, None)
+        if waiter is None:
+            return False
+        waiter.set()
+        return True
+
+    async def _wait_for_kv_generation(self, request_id: Optional[str]) -> None:
+        waiters = self.__dict__.setdefault("_kv_waiters", {})
+        key = request_id if request_id is not None else object()
+        if key in waiters:
+            raise RequestIdConflictError(f"Duplicate request id: {request_id}")
+        if len(waiters) >= self._request_limits:
+            raise RuntimeError(
+                f"Rate limit reached for the model. Request limit {self._request_limits} during KV handoff"
+            )
+        waiter = waiters[key] = asyncio.Event()
+        try:
+            await waiter.wait()
+            # Aborting removes this particular waiter even if the ID has
+            # already become reusable by the time the task resumes.
+            if waiters.get(key) is not waiter:
+                raise RequestIdConflictError(
+                    f"The request has been aborted: {request_id}"
+                )
+        finally:
+            if waiters.get(key) is waiter:
+                del waiters[key]
+
     async def __on_receive__(self, message):
         method, call_method, args, kwargs = message
         if not method.startswith("_") and method not in LOCAL_METHODS:
-            gate = self.__dict__.get("_kv_gate")
-            while gate is not None:
+            inference = method in ("chat", "generate")
+            request_id = None
+            if inference and isinstance(kwargs, dict):
+                request_id = kwargs.get("_priority_request_id") or kwargs.get(
+                    "request_id"
+                )
+            if request_id is not None and request_id in self.__dict__.get(
+                "_kv_blocked", {}
+            ):
+                raise RequestIdConflictError(
+                    f"The request has been aborted: {request_id}"
+                )
+            while (gate := self.__dict__.get("_kv_gate")) is not None:
                 if method in _KV_BUSY:
                     return _KV_BUSY[method]
-                if method in ("chat", "generate"):
-                    waiting = self.__dict__.get("_kv_waiting", 0)
-                    if waiting >= self._request_limits:
-                        raise RuntimeError(
-                            f"Rate limit reached for the model. Request limit {self._request_limits} during KV handoff"
-                        )
-                    self._kv_waiting = waiting + 1
-                    try:
-                        await gate.wait()
-                    finally:
-                        self._kv_waiting -= 1
+                if method in self._kv_metadata:
+                    return copy.deepcopy(self._kv_metadata[method])
+                if inference:
+                    await self._wait_for_kv_generation(request_id)
                 else:
                     await gate.wait()
-                gate = self.__dict__.get("_kv_gate")
             target = self.__dict__.get("_serving_generation")
             if target is None and not getattr(
                 self.__dict__.get("_model"), "_kv_handoff", False
@@ -447,15 +509,18 @@ class ModelGenerationMixin:
 
         previous = self.__dict__.get("_serving_generation")
         current = self if previous is None else previous
+        metadata = await current.kv_generation_metadata()
         status = self._reload_status
         if (
-            current.uid != expected_uid
+            self.__dict__.get("_serving_generation") != previous
+            or current.uid != expected_uid
             or status.get("operation_id") != operation_id
             or status.get("status") != "reloading"
             or self.__dict__.get("_kv_gate") is not None
             or not getattr(self._model, "_kv_handoff", False)
         ):
             raise RuntimeError("Serving generation changed before KV handoff")
+        self._kv_metadata = metadata
         gate = self._kv_gate = asyncio.Event()
         released = False
 
@@ -519,7 +584,10 @@ class ModelGenerationMixin:
             ) from exc
         finally:
             self.__dict__.pop("_kv_gate", None)
+            self.__dict__.pop("_kv_metadata", None)
             gate.set()
+            for waiter in self.__dict__.get("_kv_waiters", {}).values():
+                waiter.set()
 
     async def commit_model_generation(
         self,
@@ -1015,15 +1083,14 @@ async def replace_model_generation(
                     source_generation_uid,
                     drain_timeout,
                 )
-                committed = True
-                return
-            await anchor.commit_model_generation(
-                candidate,
-                operation_id,
-                reused,
-                cache["directory"],
-                source_generation_uid,
-            )
+            else:
+                await anchor.commit_model_generation(
+                    candidate,
+                    operation_id,
+                    reused,
+                    cache["directory"],
+                    source_generation_uid,
+                )
             committed = True
 
         commit_started = True

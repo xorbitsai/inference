@@ -76,7 +76,7 @@ class ServingGeneration(ModelGenerationMixin, xo.StatelessActor):
 
     @request_limit
     @xo.generator
-    async def chat(self, stream=False):
+    async def chat(self, stream=False, request_id=None):
         if self.stopped:
             raise RuntimeError("Engine is stopped")
         if not stream:
@@ -1276,6 +1276,26 @@ class KVGeneration(ServingGeneration):
         self._model._kv_handoff = True
         self._model._device_count = 4
 
+    abort_request = ModelActor.abort_request
+    get_assistant_runtime_context_length = (
+        ModelActor.get_assistant_runtime_context_length
+    )
+
+    def get_reload_config(self):
+        return {"generation": self.name}
+
+    def is_vllm_backend(self):
+        return True
+
+    async def get_runtime_context_length(self):
+        return 4096 if self.name == "old" else 8192
+
+    def get_reload_status(self):
+        return {
+            **super().get_reload_status(),
+            "waiting": len(self.__dict__.get("_kv_waiters", {})),
+        }
+
     async def release_kv_generation(self):
         assert self._serve_count == 0
         self.stop_engine()
@@ -1372,6 +1392,96 @@ async def test_single_writer_generation_drains_streams_and_reopens_admission(out
             await stream.destroy()
             stream._gc_destroy = False
             await asyncio.gather(upgrade, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_kv_handoff_keeps_preflight_live_and_aborts_queued_chat():
+    from ..exceptions import RequestIdConflictError
+    from ..model_runtime import check_assistant_chat_admission
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        source, target, last = [
+            await xo.create_actor(
+                KVGeneration, name, uid=name, address=pool.external_address
+            )
+            for name in ("old", "new", "last")
+        ]
+        for current, candidate, name, context in (
+            (source, target, "old", 4096),
+            (target, last, "new", 8192),
+        ):
+            stream = await source.chat(stream=True)
+            await stream.__anext__()
+            await source.begin_generation_reload(name)
+            upgrade = asyncio.create_task(
+                source.replace_kv_generation(candidate, name, "cache", current.uid, 5)
+            )
+            try:
+
+                async def wait_until(field, expected):
+                    while (await source.get_reload_status())[field] != expected:
+                        await asyncio.sleep(0.005)
+
+                await asyncio.wait_for(wait_until("stage", "draining"), 2)
+                preflight = asyncio.gather(
+                    check_assistant_chat_admission(source, "model"),
+                    source.get_runtime_context_length(),
+                    source.get_assistant_runtime_context_length(),
+                    source.get_reload_config(),
+                    source.is_vllm_backend(),
+                )
+                assert await asyncio.wait_for(preflight, 1) == [
+                    None,
+                    context,
+                    context,
+                    {"generation": name},
+                    True,
+                ]
+                queued = asyncio.create_task(source.chat(request_id=name))
+                await asyncio.wait_for(wait_until("waiting", 1), 2)
+                with pytest.raises(RequestIdConflictError, match="Duplicate"):
+                    await source.chat(request_id=name)
+                assert await source.abort_request(name) == "DONE"
+                with pytest.raises(RequestIdConflictError, match="aborted"):
+                    await asyncio.wait_for(queued, 1)
+                assert (await source.get_reload_status())["waiting"] == 0
+                assert len([item async for item in stream]) == 9
+                await _release_model_stream(source, stream)
+                await upgrade
+                with pytest.raises(RequestIdConflictError, match="aborted"):
+                    await source.chat(request_id=name)
+                assert (
+                    await source.chat(request_id="unrelated") == candidate.uid.decode()
+                )
+                await _wait_for_retirement(source)
+            finally:
+                await stream.destroy()
+                stream._gc_destroy = False
+                await asyncio.gather(upgrade, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_kv_abort_between_gate_release_and_dispatch():
+    from ..exceptions import RequestIdConflictError
+
+    actor = KVGeneration("old")
+    actor._kv_gate = asyncio.Event()
+    actor._kv_metadata = {}
+    target = actor._serving_generation = SimpleNamespace(
+        uid=b"new", generate=AsyncMock(return_value="new")
+    )
+    message = ("generate", 0, ("prompt", {}), {"request_id": "queued"})
+    task = asyncio.create_task(actor.__on_receive__(message))
+    await asyncio.sleep(0)
+    # The handoff has signalled the waiter, which has not resumed yet.
+    actor._kv_gate = None
+    actor._kv_waiters["queued"].set()
+    assert await actor.abort_request("queued", block_duration=0) == "DONE"
+    with pytest.raises(RequestIdConflictError, match="aborted"):
+        await task
+    target.generate.assert_not_called()
+    assert await actor.__on_receive__(message) == "new"
+    target.generate.assert_awaited_once()
 
 
 @pytest.mark.asyncio

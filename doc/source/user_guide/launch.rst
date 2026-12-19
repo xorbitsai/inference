@@ -683,7 +683,7 @@ Checkpoints declaring ``quantization_method="compressed-tensors"`` use native we
 
    Open Reconfigure / upgrade model from the model's detail view.
 
-With retained weights enabled, Xinference prepares a replacement model process while the current engine keeps serving. The replacement shares compatible cached weights and builds its own KV cache and CUDA graphs. New requests switch only after loading and a health check succeed; existing requests, including streams, finish on their original engine. Failed preparation leaves the current engine serving. The model UID and GPU reservation stay the same. Terminating the model releases its processes and cached weights.
+With weight retention enabled and KV handoff disabled, Xinference prepares a replacement model process while the current engine keeps serving. The replacement shares compatible cached weights and builds its own KV cache and CUDA graphs. New requests switch only after loading and a health check succeed; existing requests, including streams, finish on their original engine. Failed preparation leaves the current engine serving. The model UID and GPU reservation stay the same. Terminating the model releases its processes and cached weights.
 
 For multiple replicas, reload validates the patch on every replica before changing any engine, then updates replicas one at a time. Status includes ``replicas``, ``completed_replicas`` and ``replica_count``. A failure stops the rollout: later replicas are ``skipped``, successful replicas keep their new settings, and the failed replica reports whether its previous engine was ``restored``. ``partial=true`` indicates that only some replicas completed; retry reload to finish the rollout. The Web UI shows per-replica progress and partial failures. Adding or removing replicas during reload returns HTTP 409; terminating the whole model can cancel the operation.
 
@@ -695,17 +695,17 @@ If an unexpected Supervisor restart loses reload state, actor reports cannot pro
 
 For an unconfirmed result, **Reapply displayed settings** in the Web UI submits the values currently shown, even if unchanged. Blank or mixed fields are omitted until you set a value.
 
-``POST /v1/models/{model_uid}/reload`` accepts a partial ``model_config`` object and optional ``python_executable`` and ``drain_timeout`` fields. It returns HTTP 202 with an ``operation_id``. Poll ``GET /v1/models/{model_uid}/reload`` until ``status`` is ``ready`` or ``error``. On error, ``restored=true`` means the previous engine is serving. Query ``GET /v1/models/{model_uid}/reload/config`` for supported parameters, current values, engine version and Python executable. Invalid patches return HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` controls the wait for parser-only updates (default 300 seconds, maximum 3600); engine replacements never force existing requests to stop.
+``POST /v1/models/{model_uid}/reload`` accepts a partial ``model_config`` object and optional ``python_executable`` and ``drain_timeout`` fields. It returns HTTP 202 with an ``operation_id``. Poll ``GET /v1/models/{model_uid}/reload`` until ``status`` is ``ready`` or ``error``. On error, ``restored=true`` means the previous engine is serving. Query ``GET /v1/models/{model_uid}/reload/config`` for supported parameters, current values, engine version and Python executable. Invalid patches return HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` limits how long parser-only updates and KV handoffs wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements never force existing requests to stop.
 
-Both engines need runtime memory during the switch: shared weights do not share KV cache or CUDA graphs. Reserve enough GPU memory for both engines. Before starting a replacement, Xinference checks free memory while preserving the current engine's configured budget, and rejects insufficient memory or unavailable driver process accounting. Both Xinference environments, and the version that originally launched the model, must support seamless model replacement.
+Without KV handoff, each engine needs its own KV cache and CUDA graphs during the switch. Reserve enough GPU memory for both engines. Before starting a replacement, Xinference checks free memory while preserving the current engine's configured budget, and rejects insufficient memory or unavailable driver process accounting. Both Xinference environments, and the version that originally launched the model, must support seamless model replacement.
 
-Insufficient memory never triggers an in-place rebuild. Even models launched with the default 0.9 memory fraction need enough spare memory for replacement; otherwise reload fails while inference continues on the current engine.
+In this two-engine mode, insufficient memory never triggers an in-place rebuild. Even models launched with the default 0.9 memory fraction need enough spare memory for replacement; otherwise reload fails while inference continues on the current engine.
 
 For consecutive upgrades, ``drain_timeout`` also bounds waiting for previous engine retirement. A timeout leaves current requests running; a later upgrade retries failed retirement.
 
 When authentication is enabled, selecting ``python_executable`` requires administrator access. The current interpreter path is only included in reload metadata for administrators.
 
-To change the model environment, set ``python_executable`` to an installed absolute Python path on the Worker machine. The target must already contain Xinference and the model engine; packages are not installed by reload. Compatible engine and PyTorch versions reuse the retained weights. Different versions use a separate weight cache and need additional GPU memory; upstream compatibility checks remain enabled. In the Web UI, use **Reconfigure / upgrade model** in the running model's detail view.
+To change the model environment, set ``python_executable`` to an installed absolute Python path on the Worker machine. The target must already contain Xinference and the model engine; packages are not installed by reload. Compatible engine and PyTorch versions reuse the retained weights. Without KV handoff, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With KV handoff, Xinference rejects version mismatches before stopping the current engine. In the Web UI, use **Reconfigure / upgrade model** in the running model's detail view.
 
 .. code-block:: python
 
@@ -721,7 +721,7 @@ To change the model environment, set ``python_executable`` to an installed absol
     xinference reload --model-uid my-model \
       --python-executable /opt/xinference-new/bin/python
 
-vLLM supports changing ``max_num_seqs``, ``max_num_batched_tokens``, ``max_model_len``, ``gpu_memory_utilization`` and ``enforce_eager``.
+Without KV handoff, vLLM supports changing ``max_num_seqs``, ``max_num_batched_tokens``, ``max_model_len``, ``gpu_memory_utilization`` and ``enforce_eager``.
 
 To reuse one GPU KV pool across reloads, launch with ``enable_kv_cache_handoff=True`` and set ``kv_cache_memory_bytes`` per GPU to a positive multiple of 1024. This opt-in mode requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0, eager execution and a text model with one full-attention group. Keep one Worker per replica, one GPU per rank, fixed TP and PP, and identical model, PyTorch and vLLM versions. Only batch limits and supported parser settings can change. P/D, adapters, speculative decoding and external KV connectors are unsupported.
 
@@ -735,7 +735,7 @@ SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``con
 
 For SGLang vision models launched with weight retention, ``limit_mm_data_per_request`` accepts a partial image-count patch, for example ``{"image": 8}``. The engine is rebuilt with retained weights so the new tokenizer process applies the limit. Other modality limits are preserved in the engine, recovery and automatic-startup configuration. An initially unlimited or zero image count can become a positive count because this setting only validates request counts; it does not disable the vision encoder. New image limits must be positive integers. Returning to an unlimited or zero image count requires relaunching the model. With an initial zero image count, Xinference skips SGLang's default image warmup.
 
-Parallelism, GPU placement, model path, precision, quantization and weight-layout options cannot change through reload. Pipeline/data parallelism, replicas sharded across Workers, LoRA, speculative decoding, weight offloading and PD deployments are not supported by this integration yet. Quantized models must pass the upstream IPC compatibility checks. For vLLM, multi-GPU caching uses its native multiprocessing executor. In the running-model detail page, choose **Reconfigure / upgrade model** to edit the supported values and follow progress.
+Parallelism, GPU placement, model path, precision, quantization and weight-layout options cannot change through reload. Only KV handoff supports fixed pipeline parallelism. Data parallelism, replicas sharded across Workers, LoRA, speculative decoding, weight offloading and PD deployments are not supported by this integration yet. Quantized models must pass the upstream IPC compatibility checks. For vLLM, multi-GPU caching uses its native multiprocessing executor. In the running-model detail page, choose **Reconfigure / upgrade model** to edit the supported values and follow progress.
 
 .. code-block:: python
 

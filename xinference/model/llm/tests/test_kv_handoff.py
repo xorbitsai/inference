@@ -145,3 +145,105 @@ def test_only_fixed_eager_engine_supported(monkeypatch):
             configure({**config, key: value}, "0.34.0")
     with pytest.raises(ValueError):
         configure(config, "0.35.0")
+
+
+@pytest.fixture
+def handoff_engine():
+    if (
+        sys.platform != "linux"
+        or pytest.importorskip("vllm").__version__.split("+")[0] != "0.34.0"
+    ):
+        pytest.skip("Requires the Linux vLLM 0.34.0 worker API")
+    from ..vllm import kv_handoff_engine
+
+    return kv_handoff_engine
+
+
+def test_fixed_pool_preserves_vllm_memory_check(handoff_engine, monkeypatch):
+    import math
+
+    gpu_worker = handoff_engine.gpu_worker
+    gib = 1024**3
+    snapshot = SimpleNamespace(
+        device_="cuda:0", total_memory=24 * gib, free_memory=9 * gib
+    )
+    config = SimpleNamespace(
+        resolved_gpu_memory_utilization=0.3,
+        kv_cache_memory_bytes=12 * gib,
+        enable_extensible_kv_cache=False,
+    )
+    original = gpu_worker.request_memory
+    monkeypatch.setattr(
+        gpu_worker.Worker,
+        "init_device",
+        lambda self: gpu_worker.request_memory(snapshot, config, gib),
+    )
+    worker = object.__new__(handoff_engine.HandoffWorker)
+    for fraction in (0.3, 0.9):
+        config.resolved_gpu_memory_utilization = fraction
+        assert worker.init_device() == math.ceil(24 * gib * fraction) - gib
+        assert snapshot.free_memory == 9 * gib
+    snapshot.free_memory = 2 * gib
+    with pytest.raises(ValueError, match="Free memory"):
+        worker.init_device()
+    assert gpu_worker.request_memory is original
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_flashinfer_warmup_preserves_all_pages(
+    handoff_engine, monkeypatch, tmp_path, fail
+):
+    import torch
+    from vllm.v1.worker.gpu.block_table import BlockTables
+
+    # Exercise the installed block table's real write redirection with two
+    # kernel pages per manager block, using CPU storage for this test.
+    cache = torch.arange(32).reshape(4, 8).T
+    original = cache.clone()
+    ids = []
+    table = SimpleNamespace(
+        gpu=SimpleNamespace(shape=(1, 4)),
+        stage_write=lambda row, start, blocks: ids.extend(blocks),
+    )
+    tables = object.__new__(BlockTables)
+    tables.num_kv_cache_groups = 1
+    tables.block_tables = [table]
+    tables.num_blocks = SimpleNamespace(np={})
+    worker = object.__new__(handoff_engine.HandoffWorker)
+    worker._path = tmp_path
+    (tmp_path / "source").touch()
+    worker.model_runner = SimpleNamespace(
+        block_tables=tables,
+        kv_block_zeroer=None,
+        req_states=SimpleNamespace(req_id_to_index={}),
+        kv_cache_config=SimpleNamespace(
+            kv_cache_groups=[
+                SimpleNamespace(kv_cache_spec=SimpleNamespace(block_size=32))
+            ]
+        ),
+        kernel_block_sizes=[16],
+        kv_caches_by_layer={"layer": cache},
+    )
+    records = []
+    worker._record = records.append
+
+    def warmup(self):
+        tables.append_block_ids(0, ([1, 2],), overwrite=True)
+        for block in ids:
+            cache[2 * block : 2 * block + 2].fill_(-1)
+        if fail:
+            raise RuntimeError("warmup failed")
+        return 42
+
+    monkeypatch.setattr(
+        handoff_engine.gpu_worker.Worker, "compile_or_warm_up_model", warmup
+    )
+    if fail:
+        with pytest.raises(RuntimeError, match="warmup failed"):
+            worker.compile_or_warm_up_model()
+        assert not records
+    else:
+        assert worker.compile_or_warm_up_model() == 42
+        assert records == ["ready"]
+    assert ids == [0, 0] and not tables.redirect_writes_to_null_block
+    assert torch.equal(cache, original)

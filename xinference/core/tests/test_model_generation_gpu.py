@@ -15,7 +15,9 @@ for CUDA Graph capture. Leave enough free memory for two serving engines.
 To test KV handoff, set XINFERENCE_TEST_KV_HANDOFF=1 and select
 test_gpu_kv_handoff. XINFERENCE_TEST_GENERATION_PP defaults to 1. Expose
 one GPU per TP x PP rank. To test larger caches, set XINFERENCE_TEST_KV_MIB
-and XINFERENCE_TEST_KV_UTILIZATION. The test forces a bad handoff to check recovery.
+and XINFERENCE_TEST_KV_UTILIZATION. Set XINFERENCE_TEST_KV_ATTENTION_BACKEND
+to FLASHINFER to exercise mixed-batch warmup. The test forces a bad handoff
+to check recovery.
 Results and service logs are saved under the pytest temporary directory.
 Only this test's process descendants are stopped, with PID identity checks.
 """
@@ -55,7 +57,25 @@ else:
 
 GPU_TEST_POLICY = """
 try:
+    import os
     from xinference.core import worker
+
+    if os.getenv("XINFERENCE_TEST_KV_HANDOFF") == "1":
+        import json
+        from xinference.model.llm.vllm import kv_handoff
+        generation = kv_handoff.generation
+
+        # The source has finished exporting, and the new scheduler cannot
+        # start until the candidate has constructed its generation directory.
+        def prepare_generation(root, config, previous):
+            if previous and (root / previous / "inject-bad-geometry").exists():
+                index = root / previous / "index.json"
+                invalid = json.loads(index.read_text())
+                invalid["geometry"]["blocks"] += 1
+                kv_handoff.write_record(index, invalid)
+            return generation(root, config, previous)
+
+        kv_handoff.generation = prepare_generation
 
     async def no_reap(*args, **kwargs):
         return []
@@ -316,6 +336,8 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     cuda_graph_backend_prefill="disabled",
                 )
             if handoff:
+                if backend := os.getenv("XINFERENCE_TEST_KV_ATTENTION_BACKEND"):
+                    options["attention_backend"] = backend
                 options.update(
                     enable_kv_cache_handoff=True,
                     pipeline_parallel_size=pp,
@@ -758,6 +780,20 @@ async def _verify_handoff(
             )
 
         await until(exporting)
+        # Preflight must read the committed configuration while inference
+        # waits. A duplicate POST must reach the rollout conflict check.
+        config = await http.get(reload_url + "/config", timeout=3)
+        config.raise_for_status()
+        assert (
+            config.json()["model_config"]["max_num_seqs"]
+            == before["config"]["max_num_seqs"]
+        )
+        duplicate = await http.post(reload_url, json=payload, timeout=3)
+        assert duplicate.status_code == 409, duplicate.text
+        assert (
+            await asyncio.wait_for(model.get_assistant_runtime_context_length(), 3)
+            == 4096
+        )
 
         async def queued_request():
             start = time.monotonic()
@@ -786,20 +822,14 @@ async def _verify_handoff(
 
     # Corrupt only this test's closed scheduler metadata. A candidate which
     # cannot validate it must never publish these hashes against the GPU pool.
-    index = root / before["kv_source"] / "index.json"
-    response = await http.post(reload_url, json={"model_config": {"max_num_seqs": 5}})
+    (root / before["kv_source"] / "inject-bad-geometry").touch()
+    payload = {"model_config": {"max_num_seqs": 5}}
+    if target_python:
+        # Run the test launcher again even if the committed interpreter's
+        # environment dropped the original sitecustomize search path.
+        payload["python_executable"] = target_python
+    response = await http.post(reload_url, json=payload)
     response.raise_for_status()
-
-    async def exported():
-        if index.exists():
-            return True
-        await finished()
-        return False
-
-    await until(exported)
-    invalid = json.loads(index.read_text())
-    invalid["geometry"]["blocks"] += 1
-    index.write_text(json.dumps(invalid))
 
     async def failed():
         state = (await http.get(reload_url)).json()
@@ -808,6 +838,11 @@ async def _verify_handoff(
 
     report["failed_upgrade"] = await until(failed)
     assert report["failed_upgrade"]["restored"]
+    assert any(
+        "ValueError: Incompatible KV block geometry or prefix key configuration"
+        in log.read_text(errors="replace")
+        for log in Path(report["folder"]).glob("*.log")
+    )
     assert await request("tenant-a") == cold
     assert await request("tenant-a") == warm
     assert (await model.export_model_generation({}))["config"]["max_num_seqs"] == 4

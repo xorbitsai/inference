@@ -1,6 +1,7 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
 """vLLM 0.34 extensions. Imported only inside the native MP engine."""
+import copy
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,7 @@ from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.kv_cache_interface import FullAttentionSpec
 from vllm.v1.worker import gpu_worker
 from vllm.v1.worker.gpu import attn_utils
+from vllm.v1.worker.gpu.eplb_utils import preserve_serving_state
 
 from ..xavier.backends.torch.cuda_ipc import close_imports, import_caches
 from .kv_handoff import PROTOCOL, restore, snapshot, validated_entries, write_record
@@ -28,16 +30,16 @@ class HandoffWorker(gpu_worker.Worker):
     _lease = None
 
     def init_device(self):
-        # The engine sees free memory *after* the parent allocated the KV pool.
-        # Account for it alongside IPC weights in vLLM's own budget check.
         original = gpu_worker.request_memory
 
         def request_memory(snapshot, config, external_weight_memory=0):
             if external_weight_memory <= 0:
                 raise RuntimeError("KV handoff requires external IPC weights")
-            return original(
-                snapshot, config, external_weight_memory + config.kv_cache_memory_bytes
-            )
+            # Reconstruct free memory before the parent allocated the fixed
+            # pool. Only IPC weights count against vLLM's fractional budget.
+            before_pool = copy.copy(snapshot)
+            before_pool.free_memory += config.kv_cache_memory_bytes
+            return original(before_pool, config, external_weight_memory)
 
         gpu_worker.request_memory = request_memory
         try:
@@ -142,9 +144,26 @@ class HandoffWorker(gpu_worker.Worker):
         )
 
     def compile_or_warm_up_model(self):
-        result = super().compile_or_warm_up_model()
-        if (self._path / "source").exists():
-            self._record("ready")
+        if not (self._path / "source").exists():
+            return super().compile_or_warm_up_model()
+
+        # Even eager FlashInfer runs a mixed batch with real block IDs. Use
+        # vLLM's warmup guard on every PP rank to redirect writes to block 0.
+        # Restore that reserved block too, as the checksum covers all bytes.
+        runner = self.model_runner
+        spec = runner.kv_cache_config.kv_cache_groups[0].kv_cache_spec
+        pages = spec.block_size // runner.kernel_block_sizes[0]
+        with torch.inference_mode():
+            reserved = [view[:pages] for view in runner.kv_caches_by_layer.values()]
+            saved = [block.clone() for block in reserved]
+        try:
+            with preserve_serving_state(runner):
+                result = super().compile_or_warm_up_model()
+        finally:
+            with torch.inference_mode():
+                for block, data in zip(reserved, saved):
+                    block.copy_(data)
+        self._record("ready")
         return result
 
     def shutdown(self):

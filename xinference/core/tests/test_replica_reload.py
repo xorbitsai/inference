@@ -785,11 +785,15 @@ async def test_generation_commit_preserves_operation_order_for_reconstruction(
     monkeypatch.setattr("xinference.core.model_generation.time.time", lambda: 30)
     await anchor.commit_model_generation(candidate, "newer-engine", True, "cache")
     assert anchor.get_reload_status()["started_at"] == 20
+    anchor._reload_status.update(kv_cache_reused_blocks=7, kv_cache_ranks=2)
     # The peer has not received the new rollout yet when the Supervisor is lost.
     status = await owner.get_model_reload_status("test")
     assert status["operation_id"] == "newer-engine"
     assert status["status"] == "error" and status["outcome_unknown"]
     assert [row["replica_uid"] for row in status["replicas"]] == uids[:1]
+    assert "kv_cache_reused_blocks" not in status and "kv_cache_ranks" not in status
+    assert status["replicas"][0]["kv_cache_reused_blocks"] == 7
+    assert status["replicas"][0]["kv_cache_ranks"] == 2
 
 
 @pytest.mark.asyncio
