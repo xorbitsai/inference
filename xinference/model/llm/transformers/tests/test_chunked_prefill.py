@@ -2749,3 +2749,43 @@ def test_sync_cleanup_late_success_after_timeout_removes_entry(monkeypatch, tmp_
             except Exception:  # pragma: no cover - defensive
                 pass
         model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+@pytest.mark.parametrize("stream", [False, True], ids=["nostream", "stream"])
+async def test_empty_stop_string_in_list_is_ignored(
+    monkeypatch, tmp_path, chunked, stream
+):
+    """stop=[""] should behave like stop="", which is ignored, instead of
+    ending generation before the first token."""
+    torch.manual_seed(2)
+    overrides = {"enable_chunked_prefill": chunked}
+    if chunked:
+        overrides["prefill_chunk_size"] = 2
+    model = _make_model(monkeypatch, tmp_path, _config(**overrides))
+    config = {"max_tokens": 8, "temperature": 0.0, "stream_interval": 1}
+
+    async def run(stop):
+        cfg = dict(config)
+        if stop is not None:
+            cfg["stop"] = stop
+        if stream:
+            text, chunks = await _stream_text(model, "stop test", cfg)
+            reasons = [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]]
+            return text, reasons[-1] if reasons else None
+        choice = (await _chat(model, "stop test", cfg))["choices"][0]
+        return choice["message"]["content"], choice["finish_reason"]
+
+    try:
+        baseline = await run(None)
+        assert baseline[0]
+        assert await run([""]) == baseline
+
+        # A real stop string next to the empty one still stops.
+        words = baseline[0].split()
+        stop_word = words[len(words) // 2]
+        assert await run(["", stop_word]) == await run([stop_word])
+        assert (await run([stop_word]))[1] == "stop"
+    finally:
+        await model.stop_scheduler()
