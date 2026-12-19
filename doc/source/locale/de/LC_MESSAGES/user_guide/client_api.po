@@ -582,3 +582,7 @@ msgstr "Bei visionfähigen Modellen akzeptiert Chat Completions Base64-kodierte 
 #: user_guide/client_api.rst:37
 msgid "For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400."
 msgstr "Verwenden Sie für die Bild- und Videogenerierung eine positive ganze Zahl für ``n`` (Standardwert ``1``). Für die Sprachsynthese muss ``speed`` eine endliche positive Zahl sein (Standardwert ``1.0``). Bei null oder negativen Werten wird HTTP 400 zurückgegeben."
+
+#: user_guide/client_api.rst:146
+msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. Timed LMCache prefetch starts at the first offset."
+msgstr "Für ein gemessenes Rückkehrfenster senden Sie bei einem ``waiting``-Update ``wait_window_ms`` zusammen mit ``expected_wait_ms``. Die beiden ganzzahligen Zeitabstände ab jetzt (0 bis 300000 ms) müssen den Schätzwert einschließen. Sie ersetzen das feste Aufbewahrungsfenster. Der zeitgesteuerte LMCache-Vorabruf beginnt beim ersten Wert."

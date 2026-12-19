@@ -575,3 +575,7 @@ msgstr "Con los modelos compatibles con visión, Chat Completions acepta datos P
 #: user_guide/client_api.rst:37
 msgid "For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400."
 msgstr "Para generar imágenes y vídeos, use un entero positivo para ``n`` (valor predeterminado ``1``). Para sintetizar voz, use un número positivo finito para ``speed`` (valor predeterminado ``1.0``). El cero y los valores negativos devuelven HTTP 400."
+
+#: user_guide/client_api.rst:146
+msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. Timed LMCache prefetch starts at the first offset."
+msgstr "Para un intervalo de retorno medido, envíe ``wait_window_ms`` con ``expected_wait_ms`` en la actualización ``waiting``. Los dos desplazamientos enteros desde ahora (de 0 a 300000 ms) deben abarcar la estimación. Sustituyen a la ventana de retención fija. La precarga programada de LMCache comienza en el primer desplazamiento."

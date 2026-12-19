@@ -14,7 +14,7 @@ import torch
 import xoscar as xo
 from async_timeout import timeout
 
-from ...cache_lifecycle import WAIT_LEAD_SECONDS, SessionPrefixPolicy
+from ...cache_lifecycle import SessionPrefixPolicy
 from ...contract import KVCacheContract, fingerprint_metadata
 from ..bytes.pools import PoolPageStore
 from ..config import normalize_cache_backend
@@ -81,7 +81,7 @@ class XavierCacheActor(xo.StatelessActor):
     def update_cache_session(self, session):
         registry = self._sessions.registry
         session_id = session["id"]
-        previous = registry.wait_deadlines.get(session_id)
+        previous = registry.wait_windows.get(session_id)
         accepted = registry.update(session)
         self._order_waiting_prefixes()
         if not accepted or self._backend_name != "lmcache" or self._store is None:
@@ -90,14 +90,14 @@ class XavierCacheActor(xo.StatelessActor):
         # hints, and never reschedule a timed read on a heartbeat.
         for key in self._warmup_due.keys() - self._sessions.prefixes.keys():
             del self._warmup_due[key]
-        deadline = registry.wait_deadlines.get(session_id)
+        window = registry.wait_windows.get(session_id)
         if session["phase"] != "waiting":
             self._warmup_due.pop(session_id, None)
         elif session_id in self._sessions.prefixes and (
-            deadline is None or deadline != previous
+            window is None or window != previous
         ):
             self._warmup_due[session_id] = (
-                registry.clock() if deadline is None else deadline - WAIT_LEAD_SECONDS
+                registry.clock() if window is None else window[0]
             )
         self._warmup_changed.set()
         if self._warmup_due and (

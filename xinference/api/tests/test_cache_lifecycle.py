@@ -160,7 +160,13 @@ async def test_control_authorizes_model_and_reports_stale_revision():
     supervisor = SimpleNamespace(update_cache_session=AsyncMock(return_value=False))
     api._get_supervisor_ref = AsyncMock(return_value=supervisor)
     request = _Request(
-        {"id": "agent", "revision": 1, "phase": "waiting", "expected_wait_ms": 800}
+        {
+            "id": "agent",
+            "revision": 1,
+            "phase": "waiting",
+            "expected_wait_ms": 800,
+            "wait_window_ms": [250, 1100],
+        }
     )
     response = await api.update_cache_session("model", request)
     assert json.loads(response.body) == {"accepted": False}
@@ -169,6 +175,7 @@ async def test_control_authorizes_model_and_reports_stale_revision():
     assert sent[0] == "model" and sent[1]["id"] != "agent"
     assert sent[1]["phase"] == "waiting"
     assert sent[1]["expected_wait_ms"] == 800
+    assert sent[1]["wait_window_ms"] == [250, 1100]
 
 
 @pytest.mark.asyncio

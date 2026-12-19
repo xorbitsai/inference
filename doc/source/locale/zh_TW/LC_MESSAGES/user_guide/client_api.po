@@ -495,3 +495,7 @@ msgstr "對於支援視覺輸入的模型，Chat Completions 接受使用者訊�
 #: user_guide/client_api.rst:37
 msgid "For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400."
 msgstr "產生圖片和影片時，``n`` 必須是正整數，預設值為 ``1``。合成語音時，``speed`` 必須是有限正數，預設值為 ``1.0``。傳入零或負數會回傳 HTTP 400。"
+
+#: user_guide/client_api.rst:146
+msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. Timed LMCache prefetch starts at the first offset."
+msgstr "若有實測的返回時間範圍，請在 ``waiting`` 更新中同時傳送 ``wait_window_ms`` 和 ``expected_wait_ms``。前者包含兩個相對目前時間的整數偏移量（0 至 300000 毫秒），預估值必須在此範圍內。此範圍會覆蓋固定的快取保留時段。LMCache 定時預取從第一個偏移量開始。"
