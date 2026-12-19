@@ -82,8 +82,16 @@ jobs:
             "$HOME/.rustup" "$HOME/.cargo"
           sudo docker system prune -af
           df -h /
-          (while sleep 15; do df -BM --output=avail / | tail -1; done) \
-            </dev/null >"$RUNNER_TEMP/mirror-space.log" 2>&1 &
+          # Keep samples off the root filesystem. If the runner itself runs
+          # out of space, the final report step may never start.
+          space_log=$(mktemp /dev/shm/mirror-space.XXXXXX)
+          sample_space() {
+            df -BM --output=avail / | awk 'NR == 2 {print $1}'
+          }
+          sample_space | tee "$space_log"
+          echo "SPACE_LOG=$space_log" >> "$GITHUB_ENV"
+          (while sleep 15; do sample_space; done) \
+            </dev/null >>"$space_log" 2>/dev/null &
           echo "SPACE_MONITOR_PID=$!" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
@@ -138,7 +146,12 @@ jobs:
         run: |
           kill "$SPACE_MONITOR_PID" || true
           df -h /
-          echo "Minimum free space sampled during build: $(sort -n "$RUNNER_TEMP/mirror-space.log" | head -1)"
+          minimum=""
+          if [[ -s "$SPACE_LOG" ]]; then
+            minimum=$(sort -n "$SPACE_LOG" | head -1)
+          fi
+          echo "Minimum free space sampled during build: ${minimum:-no samples recorded}"
+          rm -f "$SPACE_LOG"
 
   # ------------------------------------------------------------------
   # Merge architecture-specific images into multi-arch manifest lists.
