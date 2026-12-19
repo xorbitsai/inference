@@ -353,14 +353,15 @@ def test_nullable_enum_parameters_follow_allowed_values(parser_name):
                     "properties": {
                         "mode": {"enum": ["foo", None]},
                         "flag": {"enum": ["true", False]},
+                        "slug": {"type": ["string", "null"], "pattern": "^[a-z]+$"},
                     },
                 },
             },
         }
     ]
-    args = [("mode", '"foo"'), ("flag", "true")]
+    args = [("mode", '"foo"'), ("flag", "true"), ("slug", '"foo"')]
 
-    expected = {"mode": "foo", "flag": "true"}
+    expected = {"mode": "foo", "flag": "true", "slug": "foo"}
 
     result = model._post_process_completion(
         None, "test-model", _completion(render(args)), tools
@@ -456,6 +457,8 @@ def test_string_or_array_parameters_still_decode_arrays(parser_name):
         ({"enum": ["true", False]}, "true", "true"),
         ({"enum": ["true", False]}, "false", False),
         ({"enum": ["1", 0]}, "1", "1"),
+        ({"type": ["string", "null"], "pattern": "^[a-z]+$"}, '"foo"', "foo"),
+        ({"type": ["string", "null"], "pattern": "^[a-z]+$"}, "null", None),
     ],
 )
 def test_decode_argument(schema, text, expected):

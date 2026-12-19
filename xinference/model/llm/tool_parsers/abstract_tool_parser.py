@@ -397,38 +397,22 @@ class ToolParser:
     @staticmethod
     def _schema_accepts(schema: Any, value: Any) -> bool:
         """
-        Return whether a value passes the schema's ``type``, ``enum`` and
-        ``const`` checks, following ``anyOf``, ``oneOf`` and ``allOf``. A
-        ``oneOf`` passes only when exactly one of its branches does.
+        Return whether a value is valid against the schema. A schema that
+        cannot be checked, such as one with an unresolvable ``$ref``, accepts
+        any value.
         """
         if not isinstance(schema, dict):
             return True
-        kind = schema.get("type")
-        kinds = [kind] if isinstance(kind, str) else kind
-        if isinstance(kinds, list) and not any(
-            item in kinds for item in ToolParser._json_types(value)
-        ):
-            return False
-        values = [schema["const"]] if "const" in schema else schema.get("enum")
-        if isinstance(values, list) and not any(
-            item == value and isinstance(item, bool) == isinstance(value, bool)
-            for item in values
-        ):
-            return False
-        options = schema.get("anyOf")
-        if isinstance(options, list) and options:
-            if not any(ToolParser._schema_accepts(o, value) for o in options):
-                return False
-        options = schema.get("oneOf")
-        if isinstance(options, list) and options:
-            # oneOf needs exactly one matching branch.
-            if sum(ToolParser._schema_accepts(o, value) for o in options) != 1:
-                return False
-        options = schema.get("allOf")
-        if isinstance(options, list):
-            if not all(ToolParser._schema_accepts(o, value) for o in options):
-                return False
-        return True
+        from jsonschema import Draft202012Validator
+        from jsonschema.validators import validator_for
+        from referencing import Registry
+
+        try:
+            validator_cls = validator_for(schema, default=Draft202012Validator)
+            # Resolve local references without retrieving external schemas.
+            return validator_cls(schema, registry=Registry()).is_valid(value)
+        except Exception:
+            return True
 
     @staticmethod
     def _decode_argument(
@@ -441,9 +425,10 @@ class ToolParser:
         When the schema accepts strings as well as other types, such as
         ``Optional[str]`` or ``str | list[str]``, the decoded value is kept only
         if it matches one of the other types. ``404`` then stays text for
-        ``Optional[str]`` while ``null`` becomes None. When ``enum`` or
-        ``const`` allows only one of the text and the decoded value, that one
-        is kept, so ``"foo"`` decodes for ``{"enum": ["foo", null]}``.
+        ``Optional[str]`` while ``null`` becomes None. When the schema allows
+        only one of the text and the decoded value, such as through ``enum`` or
+        ``pattern``, that one is kept, so ``"foo"`` decodes for
+        ``{"enum": ["foo", null]}``.
 
         Callers pass the text as they decode it. Parsers that strip the
         whitespace around a value before decoding keep the stripped text, so
