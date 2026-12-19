@@ -1011,6 +1011,60 @@ async def test_completion_disconnect_aborts_propagated_request_id(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind,method", [("chat", "chat"), ("completion", "generate")])
+async def test_queued_sse_disconnect_preserves_live_stream(monkeypatch, kind, method):
+    from ...core.tests.test_request_priority import _close, _wait_for
+    from ...core.tests.test_request_tracking import _start, _streaming_actor
+
+    actor, closed, _ = _streaming_actor(method, native=True)
+    stream = await _start(actor, method)
+    await anext(stream)
+    actor._kv_gate = asyncio.Event()
+    actor._kv_metadata = {}
+
+    async def infer(*args, **kwargs):
+        return await actor.__on_receive__((method, 0, args, kwargs))
+
+    async def disconnect():
+        await _wait_for(lambda: "r" in actor.__dict__.get("_kv_waiters", {}))
+        assert await actor.abort_request("r", pending_stream_id="stale") == "NO_OP"
+        assert "r" in actor._kv_waiters
+        return {"type": "http.disconnect"}
+
+    try:
+        response, model, _ = await _create_streaming_response(
+            monkeypatch, kind, None, extra_body={"request_id": "r"}
+        )
+        getattr(model, method).side_effect = infer
+        model.abort_request.side_effect = actor.abort_request
+        await asyncio.wait_for(
+            response({"type": "http", "method": "POST"}, disconnect, AsyncMock()), 5
+        )
+        model.abort_request.assert_awaited_once()
+        assert not actor._kv_waiters and not actor.__dict__.get("_kv_blocked")
+        assert not closed.is_set()
+        actor._model.abort_request.assert_not_awaited()
+    finally:
+        await _close(stream)
+        await actor.decrease_serve_count()
+
+
+@pytest.mark.asyncio
+async def test_pending_sse_disconnect_supports_older_actors():
+    aborted = []
+
+    async def abort_request(request_id):
+        aborted.append(request_id)
+
+    controller = restful_api._SSERequestAbortController(
+        SimpleNamespace(abort_request=abort_request), "r", _Request({}), "chat"
+    )
+    controller.bind_pending_stream({})
+    await controller.abort()
+    assert aborted == ["r"]
+
+
+@pytest.mark.asyncio
 async def test_sse_disconnect_precedes_deferred_close_handler():
     # sse-starlette 4 cancels the stream as soon as its listener returns.
     abort = AsyncMock()

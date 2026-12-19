@@ -64,6 +64,12 @@ _KV_BUSY = {
 }
 
 
+class _KVWaiter(asyncio.Event):
+    def __init__(self, stream_id: Optional[str]):
+        super().__init__()
+        self.stream_id = stream_id
+
+
 class _KVExportSetupError(RuntimeError):
     """The source could not prepare the export and has not started shutdown."""
 
@@ -183,6 +189,10 @@ class ModelGenerationMixin:
 
         def is_vllm_backend(self) -> bool: ...
 
+        def supports_chat_priority(self) -> bool: ...
+
+        async def get_reasoning_capabilities(self) -> Any: ...
+
         async def validate_reload(self, config: Dict[str, Any]) -> Dict[str, Any]: ...
 
     async def close_model_generations(self):
@@ -218,6 +228,8 @@ class ModelGenerationMixin:
             "get_assistant_runtime_context_length": context,
             "get_reload_config": self.get_reload_config(),
             "is_vllm_backend": self.is_vllm_backend(),
+            "supports_chat_priority": self.supports_chat_priority(),
+            "get_reasoning_capabilities": await self.get_reasoning_capabilities(),
         }
 
     def _abort_kv_waiter(self, request_id: str, block_duration: float) -> bool:
@@ -238,7 +250,9 @@ class ModelGenerationMixin:
         waiter.set()
         return True
 
-    async def _wait_for_kv_generation(self, request_id: Optional[str]) -> None:
+    async def _wait_for_kv_generation(
+        self, request_id: Optional[str], stream_id: Optional[str]
+    ) -> None:
         waiters = self.__dict__.setdefault("_kv_waiters", {})
         key = request_id if request_id is not None else object()
         if key in waiters:
@@ -247,7 +261,7 @@ class ModelGenerationMixin:
             raise RuntimeError(
                 f"Rate limit reached for the model. Request limit {self._request_limits} during KV handoff"
             )
-        waiter = waiters[key] = asyncio.Event()
+        waiter = waiters[key] = _KVWaiter(stream_id)
         try:
             await waiter.wait()
             # Aborting removes this particular waiter even if the ID has
@@ -281,7 +295,11 @@ class ModelGenerationMixin:
                 if method in self._kv_metadata:
                     return copy.deepcopy(self._kv_metadata[method])
                 if inference:
-                    await self._wait_for_kv_generation(request_id)
+                    raw = kwargs.get("raw_params") if isinstance(kwargs, dict) else None
+                    stream_id = (
+                        raw.get("_pending_stream_id") if isinstance(raw, dict) else None
+                    )
+                    await self._wait_for_kv_generation(request_id, stream_id)
                 else:
                     await gate.wait()
             target = self.__dict__.get("_serving_generation")
@@ -376,8 +394,10 @@ class ModelGenerationMixin:
         config.update(copy.deepcopy(patch))
         handoff = getattr(model, "_kv_handoff", False)
         if handoff:
-            await asyncio.to_thread(model._weight_cache.client_config)
+            cache = await asyncio.to_thread(model._weight_cache.export)
             config["enable_kv_cache_handoff"] = True
+        else:
+            cache = model._weight_cache.export()
         return {
             "module": type(model).__module__,
             "class": type(model).__name__,
@@ -395,7 +415,7 @@ class ModelGenerationMixin:
             "model_engine": self._metrics_labels["engine"],
             "engine_version": version(model._weight_cache_engine),
             "torch_version": version("torch"),
-            "cache": model._weight_cache.export(),
+            "cache": cache,
             "python_executable": sys.executable,
             "runtime_env": {
                 key: os.environ[key]

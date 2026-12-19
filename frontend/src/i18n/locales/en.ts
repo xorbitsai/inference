@@ -946,7 +946,7 @@ const en = {
       environmentHint:
         'Use a prepared environment with Xinference and the engine installed. Different engine versions may need extra GPU memory.',
       handoffEnvironmentHint:
-        'Install Xinference in the target environment. KV handoff requires the same vLLM and PyTorch versions as the current environment.',
+        'Install Xinference in the target environment. Its version may differ if it supports the same KV handoff protocol. Match the current vLLM and PyTorch versions.',
       weightsRetained: 'GPU weights retained',
       engineSettings: 'Engine settings',
       responseSettings: 'Response options',

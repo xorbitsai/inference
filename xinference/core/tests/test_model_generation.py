@@ -1271,6 +1271,32 @@ async def test_snapshot_preserves_replica_uid_interpreter_and_assistant_owner(
     assert os.environ[flag] == "1"
 
 
+@pytest.mark.asyncio
+async def test_kv_snapshot_probes_daemon_once_off_loop(monkeypatch):
+    import importlib.metadata
+    import threading
+
+    from .test_model_reload import make_actor
+
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "1.0")
+    actor = make_actor()
+    actor._n_worker = 1
+    actor._request_limits = 2
+    actor._metrics_labels = {"engine": "vLLM"}
+    model = actor._model
+    model._kv_handoff = True
+    model._kv_generation = SimpleNamespace(name="old")
+    model.raw_model_uid = "model-rep0"
+    model.model_family = SimpleNamespace(dict=lambda: {})
+    model.model_path = "/model"
+    cache = model._weight_cache
+    cache.client_config = MagicMock(side_effect=threading.get_ident)
+    cache.export = lambda: {"thread": cache.client_config()}
+    snapshot = await actor.export_model_generation({})
+    cache.client_config.assert_called_once_with()
+    assert snapshot["cache"]["thread"] != threading.get_ident()
+
+
 class KVGeneration(ServingGeneration, CancelMixin):
     def __init__(self, name, healthy=True):
         super().__init__(name, healthy)
@@ -1288,6 +1314,12 @@ class KVGeneration(ServingGeneration, CancelMixin):
 
     def is_vllm_backend(self):
         return True
+
+    def supports_chat_priority(self):
+        return self.name == "old"
+
+    async def get_reasoning_capabilities(self):
+        return {"supports_thinking_budget": self.name == "new"}
 
     async def get_runtime_context_length(self):
         return 4096 if self.name == "old" else 8192
@@ -1414,6 +1446,8 @@ async def test_kv_handoff_keeps_preflight_live_and_aborts_queued_chat():
         ):
             stream = await source.chat(stream=True)
             await stream.__anext__()
+            blocked = f"pre-{name}"
+            await source.abort_request(blocked, block_duration=30)
             await source.begin_generation_reload(name)
             upgrade = asyncio.create_task(
                 source.replace_kv_generation(candidate, name, "cache", current.uid, 5)
@@ -1425,12 +1459,16 @@ async def test_kv_handoff_keeps_preflight_live_and_aborts_queued_chat():
                         await asyncio.sleep(0.005)
 
                 await asyncio.wait_for(wait_until("stage", "draining"), 2)
+                with pytest.raises(RequestIdConflictError, match="aborted"):
+                    await asyncio.wait_for(source.chat(request_id=blocked), 1)
                 preflight = asyncio.gather(
                     check_assistant_chat_admission(source, "model"),
                     source.get_runtime_context_length(),
                     source.get_assistant_runtime_context_length(),
                     source.get_reload_config(),
                     source.is_vllm_backend(),
+                    source.supports_chat_priority(),
+                    source.get_reasoning_capabilities(),
                 )
                 assert await asyncio.wait_for(preflight, 1) == [
                     None,
@@ -1438,6 +1476,8 @@ async def test_kv_handoff_keeps_preflight_live_and_aborts_queued_chat():
                     context,
                     {"generation": name},
                     True,
+                    name == "old",
+                    {"supports_thinking_budget": name == "new"},
                 ]
                 queued = asyncio.create_task(source.chat(request_id=name))
                 await asyncio.wait_for(wait_until("waiting", 1), 2)
@@ -1450,6 +1490,8 @@ async def test_kv_handoff_keeps_preflight_live_and_aborts_queued_chat():
                 assert len([item async for item in stream]) == 9
                 await _release_model_stream(source, stream)
                 await upgrade
+                with pytest.raises(RequestIdConflictError, match="aborted"):
+                    await source.chat(request_id=blocked)
                 with pytest.raises(RequestIdConflictError, match="aborted"):
                     await source.chat(request_id=name)
                 assert (

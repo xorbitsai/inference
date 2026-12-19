@@ -915,7 +915,7 @@ const zhTW = {
       environmentHint:
         '目標環境需預先安裝 Xinference 與模型引擎。切換引擎版本可能需要額外顯示記憶體。',
       handoffEnvironmentHint:
-        '目標環境需預先安裝 Xinference。KV 快取交接要求 vLLM 和 PyTorch 版本與目前環境一致。',
+        '目標環境需預裝 Xinference，版本可以不同，但必須支援相同的 KV 快取交接協定。vLLM 和 PyTorch 版本須與目前環境一致。',
       weightsRetained: 'GPU 權重已保留',
       engineSettings: '引擎參數',
       responseSettings: '回應選項',

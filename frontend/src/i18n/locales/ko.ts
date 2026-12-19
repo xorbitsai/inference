@@ -929,7 +929,7 @@ const ko = {
       environmentHint:
         '대상 환경에 Xinference와 모델 엔진이 미리 설치되어 있어야 합니다. 엔진 버전을 변경하면 추가 GPU 메모리가 필요할 수 있습니다.',
       handoffEnvironmentHint:
-        '대상 환경에 Xinference를 설치하세요. KV 캐시를 인계하려면 vLLM과 PyTorch 버전이 현재 환경과 같아야 합니다.',
+        '대상 환경에 Xinference를 설치하세요. 동일한 KV 캐시 인계 프로토콜을 지원하면 Xinference 버전은 달라도 됩니다. vLLM과 PyTorch 버전은 현재 환경과 같아야 합니다.',
       weightsRetained: 'GPU 가중치 유지',
       engineSettings: '엔진 설정',
       responseSettings: '응답 옵션',

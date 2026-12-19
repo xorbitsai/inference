@@ -61,8 +61,42 @@ try:
     from xinference.core import worker
 
     if os.getenv("XINFERENCE_TEST_KV_HANDOFF") == "1":
+        import asyncio
         import json
+        from xinference.core.model import ModelActor
         from xinference.model.llm.vllm import kv_handoff
+
+        # Hold the second read of the real HTTP stream until the test has
+        # observed both the live iterator and the queued inference RPC.
+        next_chunk = ModelActor.__xoscar_next__
+
+        async def read_chunk(self, uid):
+            if self.__dict__.get("_held_uid") == uid:
+                await asyncio.wait_for(self._resume_stream.wait(), 120)
+                self._held_uid = None
+            chunk = await next_chunk(self, uid)
+            if "_held_uid" not in self.__dict__:
+                self._held_uid = uid
+                self._resume_stream = asyncio.Event()
+            return chunk
+
+        get_status = ModelActor.get_reload_status
+
+        def test_handoff_state(self, probe=False, resume=False):
+            status = get_status(self)
+            if not probe:
+                return status
+            if resume:
+                self._resume_stream.set()
+            return {
+                "stage": status.get("stage"),
+                "live": self._get_request_stream(self.__dict__.get("_held_uid")) is not None,
+                "waiting": len(self.__dict__.get("_kv_waiters", {})),
+            }
+
+        ModelActor.__xoscar_next__ = read_chunk
+        ModelActor.get_reload_status = test_handoff_state
+
         generation = kv_handoff.generation
 
         # The source has finished exporting, and the new scheduler cannot
@@ -156,6 +190,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
     env = dict(
         os.environ,
         XINFERENCE_HOME=str(folder / "home"),
+        XINFERENCE_TEST_KV_HANDOFF="1" if handoff else "0",
         XINFERENCE_ENABLE_VIRTUAL_ENV="0",
         XINFERENCE_DISABLE_METRICS="1",
         XINFERENCE_TOKEN_ROUTER_ENABLED="0",
@@ -770,34 +805,7 @@ async def _verify_handoff(
             raise RuntimeError(result)
         return result if result["status"] == "ready" else None
 
-    cold, warm = await request("tenant-a"), await request("tenant-a")
-    assert cold[0] == warm[0] and cold[1] == 0 and warm[1] > 0
-    report.update(cold=cold, warm=warm, upgrades=[])
-    await start_stream()
-    for limit in (6, 4):
-        payload = {"model_config": {"max_num_seqs": limit}}
-        if limit == 6 and target_python:
-            payload["python_executable"] = target_python
-        response = await http.post(reload_url, json=payload)
-        print("RELOAD", response.text, flush=True)
-        response.raise_for_status()
-        if limit == 6:
-            # Only the original stream can hold a serving slot at this point.
-            assert response.status_code == 202
-            assert (
-                await model.generation_serve_count() > 0
-            ), "Stream ended before reload"
-
-        async def exporting():
-            result = (await http.get(reload_url)).json()
-            if result["status"] != "reloading":
-                raise RuntimeError(result)
-            return (
-                result["stage"] == "exporting"
-                or (root / before["kv_source"] / "index.json").exists()
-            )
-
-        await until(exporting)
+    async def check_preflight(payload):
         # Preflight must read the committed configuration while inference
         # waits. A duplicate POST must reach the rollout conflict check.
         config = await http.get(reload_url + "/config", timeout=3)
@@ -813,14 +821,54 @@ async def _verify_handoff(
             == 4096
         )
 
+    cold, warm = await request("tenant-a"), await request("tenant-a")
+    assert cold[0] == warm[0] and cold[1] == 0 and warm[1] > 0
+    report.update(cold=cold, warm=warm, upgrades=[])
+    await start_stream()
+    for limit in (6, 4):
+        payload = {"model_config": {"max_num_seqs": limit}}
+        if limit == 6 and target_python:
+            payload["python_executable"] = target_python
+        response = await http.post(reload_url, json=payload)
+        print("RELOAD", response.text, flush=True)
+        response.raise_for_status()
+        assert response.status_code == 202
+
+        async def draining():
+            state = await model.get_reload_status(probe=True)
+            assert state["live"] and not report.get("stream_completed"), state
+            return state["stage"] == "draining"
+
+        async def exporting():
+            result = (await http.get(reload_url)).json()
+            if result["status"] != "reloading":
+                raise RuntimeError(result)
+            return (
+                result["stage"] == "exporting"
+                or (root / before["kv_source"] / "index.json").exists()
+            )
+
         async def queued_request():
             start = time.monotonic()
             output = await request("tenant-a")
             report.setdefault("wait_seconds", []).append(time.monotonic() - start)
             return output
 
+        async def waiting():
+            state = await model.get_reload_status(probe=True)
+            assert not queued.done(), state
+            if limit == 6:
+                assert state["stage"] == "draining" and state["live"], state
+            return state if state["waiting"] == 1 else None
+
+        await until(draining if limit == 6 else exporting, timeout=90)
         queued = asyncio.create_task(queued_request())
         try:
+            report.setdefault("queued", []).append(await until(waiting, timeout=15))
+            if limit == 6:
+                await model.get_reload_status(probe=True, resume=True)
+                await until(exporting)
+            await check_preflight(payload)
             state = await until(finished)
             assert await queued == warm
         finally:

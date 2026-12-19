@@ -934,7 +934,7 @@ const ja = {
       environmentHint:
         '対象環境に Xinference とモデルエンジンを事前にインストールしてください。エンジンのバージョン変更には追加の GPU メモリが必要な場合があります。',
       handoffEnvironmentHint:
-        '移行先に Xinference をインストールしてください。KV キャッシュの引き継ぎには、現在の環境と同じバージョンの vLLM と PyTorch が必要です。',
+        '移行先に Xinference をインストールしてください。同じ KV キャッシュ引き継ぎプロトコルに対応していれば、Xinference のバージョンは異なっていてもかまいません。vLLM と PyTorch は現在の環境と同じバージョンが必要です。',
       weightsRetained: 'GPU の重みを保持',
       engineSettings: 'エンジン設定',
       responseSettings: '応答オプション',

@@ -902,7 +902,7 @@ const zh = {
       python: 'Python 可执行文件（可选）',
       environmentHint: '目标环境需预先安装 Xinference 和模型引擎。切换引擎版本可能需要额外显存。',
       handoffEnvironmentHint:
-        '目标环境需预先安装 Xinference。KV 缓存交接要求 vLLM 和 PyTorch 版本与当前环境一致。',
+        '目标环境需预装 Xinference，版本可以不同，但必须支持相同的 KV 缓存交接协议。vLLM 和 PyTorch 版本须与当前环境一致。',
       weightsRetained: 'GPU 权重已保留',
       engineSettings: '引擎参数',
       responseSettings: '响应选项',

@@ -2382,8 +2382,21 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         request_id: str,
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
         stream_uid: Optional[str] = None,
+        pending_stream_id: Optional[str] = None,
     ) -> str:
         from ..model.scheduler.core import AbortRequestMessage
+
+        if pending_stream_id is not None:
+            # The SSE iterator does not exist yet. Disconnecting a queued
+            # retry must neither abort nor block another caller with this ID.
+            waiters = self.__dict__.get("_kv_waiters", {})
+            waiter = waiters.get(request_id)
+            if waiter is not None or self.__dict__.get("_kv_gate") is not None:
+                if waiter is None or waiter.stream_id != pending_stream_id:
+                    return AbortRequestMessage.NO_OP.name
+                del waiters[request_id]
+                waiter.set()
+                return AbortRequestMessage.DONE.name
 
         if stream_uid is not None:
             stream = self.__dict__.get("_request_streams", {}).get(request_id)
@@ -2397,6 +2410,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self.__dict__.get("_kv_gate") is not None
             or request_id in self.__dict__.get("_kv_waiters", {})
             or request_id in self.__dict__.get("_kv_blocked", {})
+            or (
+                block_duration > 0
+                and getattr(self.__dict__.get("_model"), "_kv_handoff", False)
+            )
         ):
             # A queued retry can share its ID with an admitted request. Abort
             # the serving generation too before acknowledging cancellation.
