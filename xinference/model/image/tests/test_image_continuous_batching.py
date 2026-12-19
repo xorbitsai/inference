@@ -1755,3 +1755,201 @@ def test_scheduler_releases_slot_when_running_request_cancels():
     assert scheduler.stats["completed"] == 1
     assert isinstance(results[0], asyncio.CancelledError)
     assert results[1] == {"data": ["image-second"]}
+
+
+# ---------------------------------------------------------------------------
+# Control-loop failure: a scheduler whose loop died must stop admitting work
+# ---------------------------------------------------------------------------
+class _HeldBackend(_FakeBackend):
+    """Backend whose ``run`` blocks until the test releases it."""
+
+    def __init__(self):
+        super().__init__(delay=0.0)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def run(self, request):
+        self.entered.set()
+        assert self.release.wait(10)
+        return super().run(request)
+
+
+@pytest.mark.timeout(30)
+def test_loop_failure_settles_pending_refuses_later_and_shuts_down():
+    model = _diffusion_model(enable_image_batching=True)
+    backend = _FakeBackend(fail_ids={"bad"})
+    scheduler = _make_scheduler(backend, execution_gate=model._execution_gate)
+    model._batching_scheduler = scheduler
+    model._call_model_locked = Mock(return_value={"data": ["serial"]})
+    resolve = scheduler._resolve
+    availability = []
+
+    def record(request, **kwargs):
+        availability.append(scheduler.started)
+        resolve(request, **kwargs)
+
+    async def main():
+        scheduler.start()
+        try:
+            with pytest.raises(RuntimeError, match="boom"):
+                await asyncio.wait_for(_submit_request(scheduler, "bad"), 5)
+            batched = await asyncio.wait_for(model.text_to_image("cat"), 5)
+            assert batched["data"][0].startswith("image-")
+            scheduler._resolve = record
+            scheduler._next_admission_index_locked = Mock(side_effect=RuntimeError())
+            with pytest.raises(RuntimeError, match="control loop failed"):
+                await asyncio.wait_for(_submit_request(scheduler, "pending"), 5)
+            with pytest.raises(BatchingUnavailableError):
+                await asyncio.wait_for(_submit_request(scheduler, "pending"), 2)
+            assert availability == [False]
+            control = scheduler._control_thread
+            scheduler.start()
+            assert scheduler._control_thread is control
+            assert not scheduler.started
+            assert await asyncio.wait_for(model.text_to_image("cat"), 2) == {
+                "data": ["serial"]
+            }
+            model._call_model_locked.assert_called_once()
+        finally:
+            await asyncio.wait_for(asyncio.to_thread(scheduler.shutdown, 2), 5)
+
+    asyncio.run(main())
+    backend.prepare = Mock(side_effect=AssertionError("restarted after shutdown"))
+    scheduler.start()
+    assert not scheduler._control_thread.is_alive()
+    assert all(not thread.is_alive() for thread in scheduler._worker_threads)
+    assert backend.closed
+
+
+@pytest.mark.timeout(30)
+def test_loop_failure_during_submit_rechecks_admission(monkeypatch):
+    from ..batching import scheduler as batching
+
+    scheduler = _make_scheduler(_FakeBackend())
+
+    def parse(size):
+        # Fail after submit's fast check but before it takes the queue lock.
+        with scheduler._cv:
+            scheduler._finalize_locked = Mock(side_effect=RuntimeError())
+            scheduler._cv.notify_all()
+        scheduler._control_thread.join(5)
+        return 64, 64
+
+    monkeypatch.setattr(batching, "parse_image_size", parse)
+
+    async def main():
+        scheduler.start()
+        try:
+            with pytest.raises(BatchingUnavailableError):
+                await asyncio.wait_for(_submit_request(scheduler, "late"), 2)
+        finally:
+            scheduler.shutdown()
+
+    asyncio.run(main())
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize("step", ["finalize", "dispatch"])
+def test_loop_failure_preserves_finished_result(step):
+    backend = _HeldBackend()
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=1, delay_ms=0.0))
+
+    async def main():
+        scheduler.start()
+        try:
+            first = _submit_request(scheduler, "first")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            if step == "finalize":
+                finalize = scheduler._finalize_locked
+
+                def fail_on_result():
+                    if scheduler._finished:
+                        raise RuntimeError()
+                    return finalize()
+
+                scheduler._finalize_locked = fail_on_result
+            else:
+                # The second request is popped just after the first is finalized.
+                scheduler._dispatch_locked = Mock(side_effect=RuntimeError())
+            second = _submit_request(scheduler, "second")
+            await asyncio.sleep(0)
+            backend.release.set()
+            result, error = await asyncio.wait_for(
+                asyncio.gather(first, second, return_exceptions=True), 5
+            )
+            assert result == {"data": ["image-first"]}
+            assert isinstance(error, RuntimeError)
+            assert "control loop failed" in str(error)
+        finally:
+            backend.release.set()
+            scheduler.shutdown()
+
+    asyncio.run(main())
+
+
+@pytest.mark.timeout(30)
+def test_loop_failure_preserves_running_cancellation():
+    backend = _HeldBackend()
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=2, delay_ms=0.0))
+
+    async def main():
+        scheduler.start()
+        try:
+            running = _submit_request(scheduler, "running")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            backend.entered.clear()
+            other = _submit_request(scheduler, "other")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            with scheduler._cv:
+                assert scheduler.cancel("running") == "DONE"
+                scheduler._finalize_locked = Mock(side_effect=RuntimeError())
+            cancelled, error = await asyncio.wait_for(
+                asyncio.gather(running, other, return_exceptions=True), 5
+            )
+            assert isinstance(error, RuntimeError)
+            assert str(error) == "image batching control loop failed"
+            assert isinstance(cancelled, asyncio.CancelledError)
+        finally:
+            backend.release.set()
+            scheduler.shutdown()
+
+    asyncio.run(main())
+
+
+@pytest.mark.timeout(30)
+def test_loop_failure_preserves_cancellation_and_drains_before_gate_release():
+    backend = _HeldBackend()
+    gate = threading.RLock()
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=1), execution_gate=gate)
+
+    async def main():
+        scheduler.start()
+        try:
+            running = _submit_request(scheduler, "running")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            with scheduler._cv:
+                waiting = _submit_request(scheduler, "retry")
+                await asyncio.sleep(0)
+                assert scheduler.cancel("retry") == "DONE"
+                retry = _submit_request(scheduler, "retry")
+                await asyncio.sleep(0)
+                scheduler._finalize_locked = Mock(side_effect=RuntimeError())
+            cancelled, *errors = await asyncio.wait_for(
+                asyncio.gather(waiting, running, retry, return_exceptions=True), 5
+            )
+            assert isinstance(cancelled, asyncio.CancelledError)
+            for error in errors:
+                assert isinstance(error, RuntimeError)
+                assert "control loop failed" in str(error)
+            # The worker still uses the pipeline shared with serial fallback.
+            assert not gate.acquire(timeout=0.1)
+            backend.release.set()
+            assert gate.acquire(timeout=5)
+            gate.release()
+        finally:
+            backend.release.set()
+            scheduler.shutdown()
+
+    asyncio.run(main())
+    assert all(not thread.is_alive() for thread in scheduler._worker_threads)
+    assert backend.closed
