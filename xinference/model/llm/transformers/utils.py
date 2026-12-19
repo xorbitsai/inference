@@ -181,69 +181,33 @@ def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
     return min(matches)[1] if matches else None
 
 
-def _stop_prefix_start(text: str, stops: List[str]) -> int:
-    """Return where the end of ``text`` that may still become a stop begins.
-
-    Spaces are ignored on both sides. Tokenization space cleanup only ever
-    removes spaces, and the next token can change which spaces among the
-    last three characters it removes, so the other characters are the only
-    part that is certain. Two kinds of match are held: a stop whose start
-    runs to the end of the text, which later tokens may complete, and a
-    whole stop that ends among the last three characters, which may appear
-    once the next token lets cleanup remove a space in it (" 'v" becomes
-    "'ve" only when the "e" arrives).
-    """
-    stops = [stop.replace(" ", "") for stop in stops]
-    stops = [stop for stop in stops if stop]
-    # Up to two characters can follow a stop that ends in the last three.
-    need = max(map(len, stops), default=0) + 2
-    # Positions of the last ``need`` characters that are not spaces.
-    positions: List[int] = []
-    index = len(text) - 1
-    while index >= 0 and len(positions) < need:
-        if text[index] != " ":
-            positions.append(index)
-        index -= 1
-    positions.reverse()
-    tail = "".join(text[index] for index in positions)
-    start = len(text)
-    for stop in stops:
-        match = tail.find(stop)
-        while match >= 0:
-            if positions[match + len(stop) - 1] >= len(text) - 3:
-                start = min(start, positions[match])
-                break
-            match = tail.find(stop, match + 1)
-        for size in range(min(len(stop), len(tail)), 0, -1):
-            if tail.endswith(stop[:size]):
-                start = min(start, positions[-size])
-                break
-    return start
-
-
 def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
     """Drop the end of streamed text that could still grow into a stop string.
 
     The held characters are sent with a later chunk once the next tokens show
     they are not a stop string, or dropped with the stop string itself.
 
-    Space cleanup removes the space that starts one of its patterns (" .",
-    " ' ", " n't" and so on, at most four characters), so the next token can
-    only remove a space among the last three characters. The one removal it
-    can undo is " ' " becoming "'": " !" and the other punctuation patterns
-    run first and take its second space, which brings the first one back
-    before the apostrophe. Text from such a space or apostrophe on is held,
-    and stop prefixes are matched without spaces so they are found however
-    cleanup ends up spacing them.
+    Tokenization space cleanup can still rewrite the end of the text when the
+    next token arrives. It can remove a space among the last four characters
+    (" n '" becomes "n't" with a " t") or bring back the one before a final
+    apostrophe (" ' " is cleaned to "'", but " ' !" to " '!"). The text before
+    the first space or apostrophe among those characters no longer changes,
+    so a stop string can only start in it if the rest of it is a prefix of
+    that stop string.
     """
     stops = [stop_strings] if isinstance(stop_strings, str) else stop_strings
-    keep = _stop_prefix_start(text, stops)
-    for start in range(max(0, len(text) - 3), len(text)):
-        if text[start] in " '":
-            keep = min(keep, start)
+    stable = len(text)
+    for index in range(max(0, len(text) - 4), len(text)):
+        if text[index] in " '":
+            stable = index
             break
-    # Spaces before the held text can be the start of the stop string.
-    return text[:keep].rstrip(" ")
+    keep = stable
+    for stop in stops:
+        for size in range(min(len(stop), stable), 0, -1):
+            if text.endswith(stop[:size], 0, stable):
+                keep = min(keep, stable - size)
+                break
+    return text[:keep]
 
 
 class _IncrementalDecoder:

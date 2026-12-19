@@ -1631,6 +1631,16 @@ async def test_stream_sends_role_once_while_stop_prefix_is_held(
         (["Hello", " world", " '", "v", "e", " Bye"], "world'", ("Hello ", "stop")),
         # The same with the stop further from the end.
         (["Hello", " world", " '", "v", "e", " Bye"], "rld'", ("Hello wo", "stop")),
+        # Cleanup leaves two spaces before the apostrophe until the "!" brings
+        # back the third, which completes a stop that ends in spaces.
+        (
+            ["Hello", " world", "   ' ", "!", " Bye", "."],
+            "world   ",
+            ("Hello ", "stop"),
+        ),
+        # "Hello n '" becomes "Hellon't": " ' " collapses and leaves " n't", so
+        # the space four characters from the end goes too.
+        (["Hello", " n", " '", " t", " Bye", "."], "xyz", ("Hellon't Bye.", "length")),
     ],
 )
 async def test_stream_holds_stop_prefix_through_space_cleanup(
