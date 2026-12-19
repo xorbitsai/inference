@@ -397,7 +397,8 @@ class ToolParser:
     def _schema_accepts(schema: Any, value: Any) -> bool:
         """
         Return whether a value passes the schema's ``type``, ``enum`` and
-        ``const`` checks, following ``anyOf``, ``oneOf`` and ``allOf``.
+        ``const`` checks, following ``anyOf``, ``oneOf`` and ``allOf``. A
+        ``oneOf`` passes only when exactly one of its branches does.
         """
         if not isinstance(schema, dict):
             return True
@@ -413,11 +414,15 @@ class ToolParser:
             for item in values
         ):
             return False
-        for key in ("anyOf", "oneOf"):
-            options = schema.get(key)
-            if isinstance(options, list) and options:
-                if not any(ToolParser._schema_accepts(o, value) for o in options):
-                    return False
+        options = schema.get("anyOf")
+        if isinstance(options, list) and options:
+            if not any(ToolParser._schema_accepts(o, value) for o in options):
+                return False
+        options = schema.get("oneOf")
+        if isinstance(options, list) and options:
+            # oneOf needs exactly one matching branch.
+            if sum(ToolParser._schema_accepts(o, value) for o in options) != 1:
+                return False
         options = schema.get("allOf")
         if isinstance(options, list):
             if not all(ToolParser._schema_accepts(o, value) for o in options):

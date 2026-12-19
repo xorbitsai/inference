@@ -420,6 +420,16 @@ def test_string_or_array_parameters_still_decode_arrays(parser_name):
         ({"anyOf": [{"type": "string"}, {"type": "number"}]}, "1.5", 1.5),
         ({"anyOf": [{"type": "string"}, {"type": "number"}]}, "3", 3),
         ({"anyOf": [{"type": "string"}, {"type": "integer"}]}, "1.5", "1.5"),
+        (
+            {"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "integer"}]},
+            "404",
+            "404",
+        ),
+        (
+            {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "integer"}]},
+            "404",
+            404,
+        ),
         ({"anyOf": [{"enum": ["a", "b"]}, {"type": "null"}]}, "404", "404"),
         ({"anyOf": [{"type": "string"}, {}]}, "404", 404),
         ({"allOf": [{"type": "string"}]}, "404", "404"),
