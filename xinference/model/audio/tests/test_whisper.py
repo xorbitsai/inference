@@ -67,6 +67,28 @@ def test_whisper_generation_kwargs(
             assert result["words" if timestamps == "word" else "segments"]
 
 
+@pytest.mark.parametrize("method", ["transcriptions", "translations"])
+@pytest.mark.parametrize(
+    "response_format, granularities",
+    [("srt", None), ("verbose_json", ["word", "segment"])],
+)
+def test_invalid_whisper_options_do_not_reach_mlx(
+    method, response_format, granularities
+):
+    from ....core.exceptions import InvalidModelRequestError
+    from ..whisper_mlx import WhisperMLXModel
+
+    model = WhisperMLXModel("whisper", "/unused", SimpleNamespace(multilingual=True))
+    model._run_on_mlx_thread = Mock()
+    with pytest.raises(InvalidModelRequestError, match="Unsupported"):
+        getattr(model, method)(
+            b"audio",
+            response_format=response_format,
+            timestamp_granularities=granularities,
+        )
+    model._run_on_mlx_thread.assert_not_called()
+
+
 @pytest.mark.parametrize("batched", [False, True], ids=["sync", "batched"])
 @pytest.mark.parametrize(
     "multilingual, language, expected",
