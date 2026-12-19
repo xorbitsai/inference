@@ -13,6 +13,9 @@ const zh = {
     saved: '设置已保存',
   },
   generations: {
+    modelMismatch: '该实例已更换模型，无法复用原模型的参数。',
+    cannotStop: '模型无法停止，正在等待生成结束。',
+    duration: '耗时',
     apiHint:
       'API Key 调用请使用下方接口。网页通过 /v1/generation-tasks 恢复进度，直接调用 API 不会写入“最近生成”。',
     recent: '最近生成',

@@ -30,6 +30,13 @@ export function StopGeneration({ task }: { task: GenerationTask }) {
   const { t } = useI18n();
   const context = useGenerationTasks();
   const [pending, setPending] = useState(false);
+  if (task.status === 'cancelling' && task.error === 'abort_unsupported') {
+    return (
+      <span role="status" className="text-xs text-muted-foreground">
+        {t('generations.cannotStop')}
+      </span>
+    );
+  }
   return (
     <Button
       type="button"
@@ -69,9 +76,10 @@ function ArtifactView({
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     let objectUrl: string | undefined;
     generationApi
-      .url({ id, mime_type, url: source })
+      .url({ id, mime_type, url: source }, controller.signal)
       .then((blob) => {
         if (!active) return;
         objectUrl = URL.createObjectURL(blob);
@@ -82,6 +90,7 @@ function ArtifactView({
       });
     return () => {
       active = false;
+      controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [id, mime_type, source, attempt]);
@@ -161,6 +170,7 @@ export function GenerationDrawer({ id, close, select, remove }: Props) {
       if (getAuthSnapshot().session !== session) return;
       const destination = stageGeneration({
         model_uid: task.model_uid,
+        model_name: task.model_name,
         type: task.type,
         parameters,
       });
@@ -174,6 +184,30 @@ export function GenerationDrawer({ id, close, select, remove }: Props) {
   const { t } = useI18n();
   const { isAdmin } = useMenuAuth();
   const context = useGenerationTasks()!;
+  const current = context.tasks?.find((task) => task.task_id === id);
+  const pollId = current && isActive(current) ? current.task_id : undefined;
+  const update = context.update;
+  useEffect(() => {
+    if (!pollId) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const detail = await generationApi.detail(pollId, true);
+        if (!live) return;
+        update(detail);
+        if (!isActive(detail)) return;
+      } catch {
+        /* The next poll retries transient failures. */
+      }
+      if (live) timer = setTimeout(poll, 5000);
+    };
+    void poll();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [pollId, update]);
   return (
     <Sheet
       open

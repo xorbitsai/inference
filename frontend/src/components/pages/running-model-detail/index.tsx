@@ -1,9 +1,11 @@
 'use client';
 
+import { toast } from 'sonner';
 import { useGenerationTasks } from '@/components/layout/generation-context';
 import {
   generationReuseEvent,
   takeGeneration,
+  matchesGenerationModel,
   isActive,
   type GenerationInput,
 } from '@/lib/generation-tasks';
@@ -206,6 +208,10 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
     const receive = () => {
       const input = takeGeneration(modelUid);
       if (!input) return;
+      if (!matchesGenerationModel(input, modelUid, model.model_name || modelUid)) {
+        toast.error(t('generations.modelMismatch'));
+        return;
+      }
       const ability =
         input.type === 'text_to_image' ? ModelAbility.Text2image : ModelAbility.Text2video;
       if (!model.model_ability.includes(ability)) return;
@@ -216,7 +222,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
     receive();
     window.addEventListener(generationReuseEvent, receive);
     return () => window.removeEventListener(generationReuseEvent, receive);
-  }, [model, modelUid, loading]);
+  }, [model, modelUid, loading, t]);
   const [tryApiOpen, setTryApiOpen] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   const capabilityTaskPanelRef = useRef<CapabilityTaskPanelMethod>(null);

@@ -147,3 +147,9 @@ all account, role and permission mutations. Built-in permission and deletion
 policies are unchanged by supplying a custom authorization renderer.
 
 Run the authorization regression suite with `npm run test:user-management`.
+
+Each API host stores prompts and media locally under `$XINFERENCE_HOME/generations`.
+Results expire 24 hours after completion. Route users to the same API host.
+Restarting the API process interrupts active tasks. When replacing or restoring
+the authentication database, preserve account ID mappings or clear the generation
+history first to prevent reassigned IDs from inheriting another user's history.

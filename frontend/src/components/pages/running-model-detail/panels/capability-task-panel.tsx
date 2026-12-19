@@ -491,6 +491,11 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
       <header className="flex shrink-0 items-center justify-between gap-2 border-b bg-card/80 p-4">
         <div className="flex min-w-0 items-center gap-3">
           <h3 className="text-base font-semibold">{t('runningModels.detail.results')}</h3>
+          {job?.status === 'succeeded' && job.elapsed_seconds != null && (
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('generations.duration')} {formatLatency(job.elapsed_seconds * 1000)}
+            </span>
+          )}
           {latencyMs !== undefined && !loading && (
             <span className="text-xs font-medium text-muted-foreground">
               {t('runningModels.detail.latency')} {formatLatency(latencyMs)}

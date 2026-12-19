@@ -1564,6 +1564,14 @@ for (const [ability, type, mime] of [
       assert.equal(document.querySelector('button[type=submit]').disabled, false);
       assert.ok(document.querySelector('a[download]'));
       assert.equal(file.mock.callCount(), 1);
+      assert.match(document.body.textContent, /Duration|耗时/);
+      const completed = task;
+      task = { ...task, status: 'running', artifacts: [] };
+      detail.mock.mockImplementation(async () => completed);
+      await render('stale');
+      assert.equal(form.getFieldValue('prompt') || '', '');
+      assert.equal(document.querySelector('a[download]'), null);
+      assert.equal(file.mock.callCount(), 1);
       const reads = detail.mock.callCount();
       for (const status of ['succeeded', 'failed', 'cancelled']) {
         task = { ...task, status };
@@ -1590,7 +1598,7 @@ for (const watching of [true, false]) {
     const { TaskOutput } = require('@/components/layout/generation-drawer');
     const { generationApi } = require('@/lib/generation-tasks');
     const { toast } = require('sonner');
-    const notify = t.mock.method(toast, 'error', () => {});
+    const notify = t.mock.method(toast, 'custom', () => {});
     let task = { task_id: 'task', model_name: 'demo', status: 'running' };
     const list = t.mock.method(generationApi, 'list', async () => ({ items: [task] }));
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1641,3 +1649,117 @@ for (const watching of [true, false]) {
     assert.equal(notify.mock.callCount(), 0);
   });
 }
+
+test('reuse checks the name as well as the instance UID', () => {
+  const { matchesGenerationModel } = require('@/lib/generation-tasks');
+  const input = { type: 'text_to_image', model_uid: 'shared', model_name: 'before' };
+  assert.equal(matchesGenerationModel(input, 'shared', 'before'), true);
+  assert.equal(matchesGenerationModel(input, 'shared', 'after'), false);
+});
+
+test('permission changes preserve drafts and dismiss only session notices', async (t) => {
+  const { root } = mountTestDom(t);
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { GenerationProvider } = require('@/components/layout/generation-tasks');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const { toast } = require('sonner');
+  const notify = t.mock.method(toast, 'custom', () => {});
+  const dismiss = t.mock.method(toast, 'dismiss', () => {});
+  let task = {
+    task_id: 'new-completion',
+    model_name: 'demo',
+    status: 'running',
+    type: 'text_to_image',
+  };
+  const list = t.mock.method(generationApi, 'list', async () => ({ items: [task] }));
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  const render = (enabled) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            GenerationProvider,
+            { enabled },
+            React.createElement('input', { id: 'draft' })
+          )
+        )
+      )
+    );
+  await render(false);
+  const draft = document.querySelector('#draft');
+  draft.value = 'keep';
+  assert.equal(list.mock.callCount(), 0);
+  await render(true);
+  assert.equal(document.querySelector('#draft'), draft);
+  task = { ...task, status: 'succeeded' };
+  await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+  assert.equal(notify.mock.callCount(), 1);
+  await render(false);
+  assert.equal(document.querySelector('#draft').value, 'keep');
+  assert.deepEqual(
+    dismiss.mock.calls.map((c) => c.arguments[0]),
+    ['generation-new-completion']
+  );
+});
+
+test('a pending deletion cannot reopen the drawer or replace a newer selection', async (t) => {
+  const { root } = mountTestDom(t);
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const { useGenerationTasks } = require('@/components/layout/generation-context');
+  const provider = require.resolve('@/components/layout/generation-tasks');
+  const drawer = require.resolve('@/components/layout/generation-drawer');
+  const original = require.cache[provider];
+  const originalDrawer = require.cache[drawer];
+  let visible;
+  function Drawer(props) {
+    React.useEffect(() => {
+      visible = props;
+      return () => {
+        visible = null;
+      };
+    }, [props]);
+    return null;
+  }
+  delete require.cache[provider];
+  require.cache[drawer] = { ...originalDrawer, exports: { GenerationDrawer: Drawer } };
+  const { GenerationProvider } = require(provider);
+  require.cache[drawer] = originalDrawer;
+  require.cache[provider] = original;
+  let context;
+  function View() {
+    context = useGenerationTasks();
+    return null;
+  }
+  t.mock.method(generationApi, 'list', async () => ({ items: [] }));
+  let finish;
+  t.mock.method(
+    generationApi,
+    'remove',
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  await act(async () =>
+    root.render(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(GenerationProvider, null, React.createElement(View))
+      )
+    )
+  );
+  for (const next of [null, 'another']) {
+    await act(async () => context.open('old'));
+    const pending = visible.remove('old');
+    await act(async () => (next ? visible.select(next) : visible.close()));
+    await act(async () => {
+      finish();
+      await pending;
+    });
+    assert.equal(visible?.id ?? null, next);
+  }
+});

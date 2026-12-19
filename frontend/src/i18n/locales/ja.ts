@@ -13,6 +13,9 @@ const ja = {
     saved: '設定を保存しました。',
   },
   generations: {
+    modelMismatch: 'モデルが変更されたため、以前の設定は再利用できません。',
+    cannotStop: '停止できません。生成の完了を待っています。',
+    duration: '所要時間',
     apiHint:
       'API キーでは以下のエンドポイントを使用してください。Web UI は /v1/generation-tasks で進捗を復元します。API から直接実行した結果は生成履歴に表示されません。',
     recent: '最近の生成履歴',

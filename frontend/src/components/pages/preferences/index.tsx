@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useTheme } from 'next-themes';
 import {
@@ -39,6 +39,7 @@ export default function Preferences() {
   );
 }
 
+/** Account page overlays can supply an additional tab alongside local preferences. */
 export function PreferenceTabs({
   children,
   extension,
@@ -105,6 +106,7 @@ export function PreferenceTabs({
   );
 }
 
+/** Account page overlays pass server preferences and control the async save lifecycle. */
 export function PreferenceForm({
   initial,
   onSave,
@@ -120,18 +122,31 @@ export function PreferenceForm({
   const { theme, setTheme } = useTheme();
   const text = (key: string) => t('preferences.' + key);
   const [form] = useForm();
+  // Header controls can change while a draft is open. Sync only untouched fields.
+  const liveLocale = initial?.locale || locale;
+  const liveTheme = initial?.theme || theme || 'system';
+  const previous = useRef({ locale: liveLocale, theme: liveTheme });
+  useEffect(() => {
+    const next = { locale: liveLocale, theme: liveTheme };
+    for (const field of ['locale', 'theme'] as const) {
+      const old = previous.current[field];
+      if (next[field] !== old && form.getFieldValue(field) === old)
+        form.setFieldValue(field, next[field]);
+    }
+    previous.current = next;
+  }, [form, liveLocale, liveTheme]);
   const submit = (values: Record<string, unknown>) => {
     if (onSave) return onSave(values);
-    setLocale(values.locale as Locale);
-    setTheme(String(values.theme));
+    if (values.locale !== locale) setLocale(values.locale as Locale);
+    if (values.theme !== theme) setTheme(String(values.theme));
     toast.success(text('saved'));
   };
   return (
     <Form
       form={form}
       initialValues={{
-        locale: initial?.locale || locale,
-        theme: initial?.theme || theme || 'system',
+        locale: liveLocale,
+        theme: liveTheme,
       }}
       onFinish={submit}
       className="w-full"
@@ -145,11 +160,7 @@ export function PreferenceForm({
           </div>
         </div>
         <FormField name="locale" disabled={disabled} rules={[{ required: true }]}>
-          <Select
-            aria-label={text('language')}
-            allowClear={false}
-            options={LANGUAGES.map((language) => ({ ...language }))}
-          />
+          <Select aria-label={text('language')} allowClear={false} options={[...LANGUAGES]} />
         </FormField>
       </div>
       <div className="grid gap-5 border-t py-7 sm:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_minmax(360px,40%)] sm:gap-10">

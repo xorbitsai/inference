@@ -40,16 +40,21 @@ export function useModelGeneration(
   const candidate = active ?? relevant?.find((item) => item.task_id === shownId);
   const id = candidate?.task_id;
   const matching = detail?.task_id === id ? detail : undefined;
-  const task = matching && candidate && matching.status === candidate.status ? matching : candidate;
+  // List rows are hints. Only show a task started here or confirmed active by detail.
+  const task =
+    shownId === id
+      ? matching && candidate && matching.status === candidate.status
+        ? matching
+        : candidate
+      : undefined;
   const filling = Boolean(
     type && ctx && !ctx.unavailable && (!tasks || (id && restored.current !== id && !loadError))
   );
   const busy = submitting || !!active || filling;
   useEffect(() => {
     if (!id) return;
-    setShownId(id);
-    return watch?.(id);
-  }, [id, watch]);
+    if (shownId === id) return watch?.(id);
+  }, [id, shownId, watch]);
   // A list response is intentionally lightweight. Read the full form once per
   // selected task. Progress refreshes must not discard subsequent user edits.
   useEffect(() => {
@@ -61,6 +66,11 @@ export function useModelGeneration(
         const next = await generationApi.detail(id, true);
         if (!live) return;
         if (restored.current !== id) {
+          if (!isActive(next)) {
+            update?.(next);
+            return;
+          }
+          setShownId(id);
           form.resetFields();
           form.setFieldsValue(restoreGenerationValues(type, next.parameters));
           restored.current = id;

@@ -18,7 +18,8 @@ function showGenerationNotice(
   task: GenerationNotice,
   t: ReturnType<typeof useI18n>['t'],
   onView: () => void,
-  id: string
+  id: string,
+  forget: () => void
 ) {
   const success = task.status === 'succeeded';
   const Icon = success ? CircleCheck : CircleAlert;
@@ -69,7 +70,14 @@ function showGenerationNotice(
         </Button>
       </div>
     ),
-    { id, position: 'bottom-right', duration: 7000, className: '!rounded-xl !shadow-none' }
+    {
+      id,
+      onDismiss: forget,
+      onAutoClose: forget,
+      position: 'bottom-right',
+      duration: 7000,
+      className: '!rounded-xl !shadow-none',
+    }
   );
 }
 
@@ -85,7 +93,8 @@ function markNotified(id: string) {
   return true;
 }
 
-export function GenerationProvider({ children }: { children: ReactNode }) {
+type ProviderProps = { children: ReactNode; enabled?: boolean };
+export function GenerationProvider({ children, enabled = true }: ProviderProps) {
   const [identity, setIdentity] = useState(() => accountIdentity(getAccessToken()));
   useEffect(() => {
     const reset = () => setIdentity(accountIdentity(getAccessToken()));
@@ -99,9 +108,13 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('storage', onStorage);
     };
   }, []);
-  return <SessionGenerations key={identity}>{children}</SessionGenerations>;
+  return (
+    <SessionGenerations key={identity} enabled={enabled}>
+      {children}
+    </SessionGenerations>
+  );
 }
-function SessionGenerations({ children }: { children: ReactNode }) {
+function SessionGenerations({ children, enabled }: ProviderProps) {
   const { t } = useI18n();
 
   const [tasks, setTasks] = useState<GenerationTask[] | null>(null);
@@ -115,6 +128,22 @@ function SessionGenerations({ children }: { children: ReactNode }) {
     ++revision.current;
   }, []);
   const [unread, setUnread] = useState(false);
+  const notices = useRef(new Set<string>());
+  useEffect(() => {
+    const ids = notices.current;
+    if (!enabled) {
+      previous.current = null;
+      deferred.current.clear();
+      setTasks(null);
+      setDrawer(null);
+      setUnread(false);
+      setUnavailable(false);
+    }
+    return () => {
+      for (const id of ids) toast.dismiss(id);
+      ids.clear();
+    };
+  }, [enabled]);
   const watch = useCallback((id: string) => {
     watched.current = id;
     return () => {
@@ -154,6 +183,7 @@ function SessionGenerations({ children }: { children: ReactNode }) {
   const initialLoad = tasks === null;
   const listInterval = count ? 5_000 : 30_000;
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const run = async () => {
@@ -175,9 +205,10 @@ function SessionGenerations({ children }: { children: ReactNode }) {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     };
-  }, [refresh, listInterval, initialLoad, invalidate]);
+  }, [enabled, refresh, listInterval, initialLoad, invalidate]);
 
   useEffect(() => {
+    if (!enabled) return;
     const prev = previous.current;
     previous.current = tasks;
     if (!prev || !tasks) return;
@@ -199,17 +230,25 @@ function SessionGenerations({ children }: { children: ReactNode }) {
       setUnread(true);
       if (task.status === 'failed') continue;
       if (markNotified(task.task_id)) {
-        showGenerationNotice(task, t, () => open(task.task_id), 'generation-' + task.task_id);
+        const id = 'generation-' + task.task_id;
+        notices.current.add(id);
+        showGenerationNotice(
+          task,
+          t,
+          () => open(task.task_id),
+          id,
+          () => notices.current.delete(id)
+        );
       }
     }
-  }, [tasks, t, open, drawer]);
+  }, [enabled, tasks, t, open, drawer]);
 
   const remove = async (id: string) => {
     try {
       await generationApi.remove(id);
       ++revision.current;
       setTasks((old) => old?.filter((item) => item.task_id !== id) ?? null);
-      setDrawer('');
+      setDrawer((current) => (current === id ? '' : current));
     } catch {
       void refresh();
     }
@@ -236,10 +275,10 @@ function SessionGenerations({ children }: { children: ReactNode }) {
   );
   return (
     <GenerationContext.Provider
-      value={{ tasks, unavailable, open, refresh, update, watch, launcher }}
+      value={enabled ? { tasks, unavailable, open, refresh, update, watch, launcher } : null}
     >
       {children}
-      {drawer !== null && (
+      {enabled && drawer !== null && (
         <GenerationDrawer
           id={drawer}
           close={() => setDrawer(null)}

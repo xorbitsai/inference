@@ -52,11 +52,9 @@ export function LayoutContent({ children }: LayoutContentProps) {
           </main>
         ) : (
           <div className="flex min-w-0 flex-1 flex-col">
-            {allowed && auth.hasModelsRead ? (
-              <GenerationProvider>{content}</GenerationProvider>
-            ) : (
-              content
-            )}
+            <GenerationProvider enabled={allowed && Boolean(auth.hasModelsRead)}>
+              {content}
+            </GenerationProvider>
           </div>
         )}
       </AssistantWidget>

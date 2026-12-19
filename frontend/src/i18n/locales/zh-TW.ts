@@ -25,6 +25,9 @@ const zhTW = {
     saved: '設定已儲存',
   },
   generations: {
+    modelMismatch: '該執行個體已更換模型，無法重用原模型的參數。',
+    cannotStop: '模型無法停止，正在等待生成結束。',
+    duration: '耗時',
     apiHint:
       '使用 API Key 時請呼叫下方介面。網頁透過 /v1/generation-tasks 恢復進度，直接呼叫 API 不會寫入「最近生成」。',
     recent: '最近生成',

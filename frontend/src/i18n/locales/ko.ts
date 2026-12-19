@@ -13,6 +13,9 @@ const ko = {
     saved: '설정이 저장되었습니다.',
   },
   generations: {
+    modelMismatch: '모델이 변경되어 이전 설정을 재사용할 수 없습니다.',
+    cannotStop: '중지할 수 없습니다. 생성이 끝날 때까지 기다리는 중입니다.',
+    duration: '소요 시간',
     apiHint:
       'API 키로 호출할 때는 아래 엔드포인트를 사용하세요. 웹 UI는 /v1/generation-tasks로 진행 상황을 복원합니다. 직접 API 호출은 최근 생성 기록에 표시되지 않습니다.',
     recent: '최근 생성 기록',

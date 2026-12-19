@@ -77,7 +77,7 @@ function normalizeNumberInput(value: unknown) {
   return value === '' ? '' : Number(value);
 }
 
-function PromptFields() {
+function PromptFields({ negative = true }: { negative?: boolean } = {}) {
   const { t } = useI18n();
   return (
     <>
@@ -88,12 +88,14 @@ function PromptFields() {
       >
         <Textarea className="min-h-24" placeholder={t('runningModels.detail.promptPlaceholder')} />
       </FormField>
-      <FormField name="negative_prompt" label={t('runningModels.detail.negativePrompt')}>
-        <Textarea
-          className="min-h-20"
-          placeholder={t('runningModels.detail.negativePromptPlaceholder')}
-        />
-      </FormField>
+      {negative && (
+        <FormField name="negative_prompt" label={t('runningModels.detail.negativePrompt')}>
+          <Textarea
+            className="min-h-20"
+            placeholder={t('runningModels.detail.negativePromptPlaceholder')}
+          />
+        </FormField>
+      )}
     </>
   );
 }
@@ -638,7 +640,9 @@ export function OcrPanel() {
 export function TextToImagePanel({ form, model }: CapabilityFormProps) {
   return (
     <>
-      <PromptFields />
+      <PromptFields
+        negative={!/^(ming-image|iris-3b-turbo$|minimax-h3-image$)/i.test(model.model_name || '')}
+      />
       <ImageGenerationFields form={form} model={model} />
     </>
   );

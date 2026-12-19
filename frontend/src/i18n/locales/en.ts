@@ -13,6 +13,9 @@ const en = {
     saved: 'Preferences saved.',
   },
   generations: {
+    modelMismatch: 'This model instance has changed. Its previous settings cannot be reused.',
+    cannotStop: 'Unable to stop. Waiting for the model to finish.',
+    duration: 'Duration',
     apiHint:
       'Use the endpoint below with your API key. The web UI uses /v1/generation-tasks to resume progress. Direct API calls do not appear in Recent generations.',
     recent: 'Recent generations',

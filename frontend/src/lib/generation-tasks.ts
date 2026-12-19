@@ -74,9 +74,10 @@ export const generationApi = {
       headers: generationApi.headers(),
       suppressGlobalError: quiet,
     }),
-  url: (artifact: GenerationArtifact) =>
+  url: (artifact: GenerationArtifact, signal?: AbortSignal) =>
     request.get<Blob>(artifact.url, {
       noTimeout: true,
+      signal,
       headers: generationApi.headers(),
       responseType: 'blob',
     }),
@@ -86,7 +87,14 @@ export const generationApi = {
 };
 
 export const generationReuseEvent = 'xinference:reuse-generation';
-export type GenerationInput = Pick<GenerationTask, 'model_uid' | 'type' | 'parameters'>;
+export type GenerationInput = Pick<GenerationTask, 'model_uid' | 'type' | 'parameters'> & {
+  model_name?: string;
+};
+
+export function matchesGenerationModel(input: GenerationInput, uid: string, name: string) {
+  // Direct inference traces can predate the model name snapshot.
+  return input.model_uid === uid && (input.model_name === undefined || input.model_name === name);
+}
 // Only hold the selected form in memory until the destination mounts.
 let pending: { input: GenerationInput; session?: string; expires: number } | undefined;
 export function stageGeneration(input: GenerationInput): string {
