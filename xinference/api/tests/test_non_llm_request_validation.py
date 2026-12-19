@@ -3527,3 +3527,69 @@ async def test_translations_unsupported_by_model_returns_400(api_client, make_mo
     assert response.status_code == 400, response.text
     assert response.json() == {"detail": message}
     api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speed", [True, False, 0, -1, "nan", "inf", "bad", 10**400])
+async def test_invalid_speech_speed_before_lookup(api_client, speed):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech", json={"model": "test", "input": "hello", "speed": speed}
+        )
+    _assert_client_error(response, api_client)
+    assert "speed" in response.json()["detail"]
+    api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"speed": None}])
+async def test_speech_defaults_omitted_or_null_speed(api_client, options):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech", json={"model": "test", "input": "hello", **options}
+        )
+    assert response.status_code == 200, response.text
+    api_client.model.speech.assert_awaited_once()
+    assert api_client.model.speech.await_args.kwargs["speed"] == 1.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speed", ["0", "-1", "nan", "1e999", "true", "1.25"])
+async def test_multipart_speech_speed(api_client, speed):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech",
+            data={"model": "test", "input": "hello", "speed": speed},
+            files={"prompt_speech": ("reference.wav", b"audio")},
+        )
+    if speed == "1.25":
+        assert response.status_code == 200
+        assert api_client.model.speech.await_args.kwargs["speed"] == 1.25
+    else:
+        _assert_client_error(response, api_client)
+        assert "speed" in response.json()["detail"]
+        api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,files",
+    [
+        ("/v1/images/variations", ("image",)),
+        ("/v1/images/inpainting", ("image", "mask_image")),
+        ("/v1/images/edits", ("image",)),
+        ("/v1/video/generations/image", ("image",)),
+        ("/v1/video/generations/flf", ("first_frame", "last_frame")),
+    ],
+)
+@pytest.mark.parametrize("n", ["0", "-1"])
+async def test_invalid_multipart_media_count_before_lookup(api_client, path, files, n):
+    async with api_client.client as client:
+        response = await client.post(
+            path,
+            data={"model": "test", "prompt": "hello", "n": n},
+            files=_uploads(files),
+        )
+    _assert_client_error(response, api_client)
+    assert "n must" in response.json()["detail"]
+    api_client.require_model.assert_not_awaited()

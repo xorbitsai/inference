@@ -236,3 +236,6 @@ msgstr ""
 "秒後までに限られます。予測値を変更するにはリビジョンを上げてください。vLLM "
 "はリクエストの受け入れ時に優先度を更新するため、この期間を逃すことがあります。タイマーによるプリフェッチは、プリフェッチしたページを保持する単一プールの"
 " LMCache ストレージでのみ可能です。ビジー状態の場合はスキップし、再試行しません。"
+#: user_guide/client_api.rst:37
+msgid "For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400."
+msgstr "画像・動画の生成では、``n`` に正の整数を指定します（既定値は ``1``）。音声合成では、``speed`` に正の有限数を指定します（既定値は ``1.0``）。ゼロまたは負の値を指定すると HTTP 400 が返されます。"

@@ -566,3 +566,7 @@ msgstr "Anexos PDF embutidos"
 
 msgid "For vision-capable models, Chat Completions accepts Base64 PDF data in a user message's ``file.file_data``. Xinference renders up to 20 PDF pages per request as images, subject to the model's image limits. Install ``xinference[image]`` to enable PDF rendering."
 msgstr "Em modelos com capacidade de visão, Chat Completions aceita dados PDF em Base64 no campo ``file.file_data`` de uma mensagem do usuário. O Xinference renderiza até 20 páginas de PDF por solicitação como imagens, respeitando os limites de imagens do modelo. Instale ``xinference[image]`` para habilitar a renderização de PDF."
+
+#: user_guide/client_api.rst:37
+msgid "For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400."
+msgstr "Para gerar imagens e vídeos, use um inteiro positivo para ``n`` (padrão ``1``). Para a síntese de voz, use um número positivo finito para ``speed`` (padrão ``1.0``). Zero e valores negativos retornam HTTP 400."
