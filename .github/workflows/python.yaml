@@ -690,6 +690,7 @@ jobs:
             xinference/api/tests/test_model_favorites.py
             xinference/api/tests/test_launch_history.py
             xinference/api/tests/test_frontend_static.py
+            xinference/api/tests/test_media_count_validation.py
             xinference/api/tests/test_runtime_logs.py
             xinference/api/tests/test_realtime_api.py
             xinference/client/tests

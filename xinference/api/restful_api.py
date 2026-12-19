@@ -5531,6 +5531,8 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        if body.n < 1:
+            raise HTTPException(status_code=400, detail="n must be a positive integer")
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -6399,6 +6401,8 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        if body.n < 1:
+            raise HTTPException(status_code=400, detail="n must be at least 1")
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
