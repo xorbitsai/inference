@@ -18,6 +18,7 @@ import importlib
 import inspect
 import json
 import logging
+import math
 import operator
 import os
 import tempfile
@@ -893,6 +894,7 @@ class DiffusersVideoModel:
         generate_kwargs = self._base_generate_kwargs(kwargs)
         generate_kwargs["num_videos_per_prompt"] = n
         fps = generate_kwargs.pop("fps", 10)
+        self._check_fps(fps)
         if num_inference_steps is None:
             num_inference_steps = 50
         logger.debug(
@@ -944,6 +946,7 @@ class DiffusersVideoModel:
                 raise InvalidModelRequestError("`video` is required for Wan-Animate-2")
 
             fps = generate_kwargs.get("fps", 24)
+            self._check_fps(fps)
             temp_video_path = None
             output: Any
             try:
@@ -975,6 +978,7 @@ class DiffusersVideoModel:
 
         generate_kwargs["num_videos_per_prompt"] = n
         fps = generate_kwargs.pop("fps", 10)
+        self._check_fps(fps)
 
         # process image
         max_area = self._pop_max_area(generate_kwargs)
@@ -1016,6 +1020,7 @@ class DiffusersVideoModel:
         if num_inference_steps:
             generate_kwargs["num_inference_steps"] = num_inference_steps
         fps = generate_kwargs.pop("fps", 10)
+        self._check_fps(fps)
 
         # process first and last frame
         max_area = self._pop_max_area(generate_kwargs)
@@ -1326,6 +1331,23 @@ class DiffusersVideoModel:
         """Reject a non-positive or non-integer ``n`` as a client error."""
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             raise InvalidModelRequestError("n must be at least 1")
+
+    @staticmethod
+    def _check_fps(fps: Any) -> None:
+        """Reject an fps the video writer cannot use as a client error.
+
+        It is only read after generation, where 0 is silently replaced and a
+        negative, non-finite or non-numeric value fails the export with a 500.
+        """
+        if (
+            isinstance(fps, bool)
+            or not isinstance(fps, (int, float))
+            or not math.isfinite(fps)
+            or fps <= 0
+        ):
+            raise InvalidModelRequestError(
+                f"fps must be a positive number, got {fps!r}"
+            )
 
     @staticmethod
     def _check_response_format(response_format: str) -> None:
