@@ -823,10 +823,8 @@ class QwenToolParser(ToolParser):
         # and do not coerce a schema-declared string such as "404".
         value = value.removeprefix("\n").removesuffix("\n")
         if not ToolParser._is_string_parameter(function, key):
-            try:
-                return json.loads(value)
-            except Exception:
-                pass
+            schema = ToolParser._parameter_schema(function, key)
+            return ToolParser._decode_value(value, schema)
         return value
 
     @staticmethod
