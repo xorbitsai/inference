@@ -1,4 +1,4 @@
-# ![Xinference](../assets/xinference-banner-platform-strata.webp)
+# ![Xinference](../assets/xinference-banner-platform-types.webp)
 
 **Xinference(Xorbits Inference)는 오픈 소스 분산 추론 플랫폼입니다.**
 

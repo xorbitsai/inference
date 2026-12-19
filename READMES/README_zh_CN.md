@@ -1,4 +1,4 @@
-# ![Xinference](../assets/xinference-banner-platform-strata.webp)
+# ![Xinference](../assets/xinference-banner-platform-types.webp)
 
 **Xinference（Xorbits Inference）是一个开源分布式推理平台。**
 
@@ -71,7 +71,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 类别 | Xinference 支持的能力 |
 | --- | --- |
 | 模型目录 | 内置 400 多个模型，覆盖语言、视觉、文本嵌入、重排、图像、音频、视频、决策模型（Decision，实验性）、3D 生成（实验性）和世界模型（实验性）。也可以注册自己的模型，包括用于传统机器学习的 Flexible 模型。 [内置模型](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) |
-| 推理引擎与硬件 | 大语言模型可按支持情况选择 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp、MLX 或 [Strata](https://inference.readthedocs.io/en/latest/user_guide/backends.html#strata)。不同引擎支持的硬件各有范围，覆盖 CPU、GPU、Apple Silicon 和部分寒武纪 MLU 配置。 Strata 可将 Qwen4-35B-A3B 的部分专家权重放到系统内存中，降低显存需求。 [推理后端](https://inference.readthedocs.io/zh-cn/latest/user_guide/backends.html) · [MLU 支持](https://github.com/xorbitsai/inference/pull/3693) |
+| 推理引擎与硬件 | 大语言模型可按支持情况选择 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp、MLX 或 [Strata](https://inference.readthedocs.io/zh-cn/latest/user_guide/backends.html#strata)。不同引擎支持的硬件各有范围，覆盖 CPU、GPU、Apple Silicon 和部分寒武纪 MLU 配置。 Strata 可将 Qwen4-35B-A3B 的部分专家权重放到系统内存中，降低显存需求。 [推理后端](https://inference.readthedocs.io/zh-cn/latest/user_guide/backends.html) · [MLU 支持](https://github.com/xorbitsai/inference/pull/3693) |
 | 分布式推理 | 支持单机运行、增加 Worker 和模型副本，也可以让支持的大模型跨 Worker 运行。符合条件的部署可进行异构 Prefill/Decode 分离。 [分布式推理](https://inference.readthedocs.io/zh-cn/latest/user_guide/distributed_inference.html) · [P/D 分离](https://inference.readthedocs.io/zh-cn/latest/user_guide/pd_separation.html) |
 | 接口与工具 | 提供兼容 OpenAI 和 Anthropic 的接口，支持的模型可使用流式输出和工具调用。可以通过 Web UI、CLI 或 Python SDK 部署和管理模型。 [客户端指南](https://inference.readthedocs.io/zh-cn/latest/user_guide/client_api.html) · [工具调用](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/tools.html) |
 | 性能与运维 | 可以在 Web UI 中对运行中的聊天模型做压测。符合条件的部署支持 Xavier 前缀缓存共享、运行时参数调整和逐副本重载。 [性能测试](https://inference.readthedocs.io/zh-cn/latest/user_guide/benchmarks.html) · [运行时配置](https://inference.readthedocs.io/zh-cn/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |

@@ -1,4 +1,4 @@
-# ![Xinference](../assets/xinference-banner-platform-strata.webp)
+# ![Xinference](../assets/xinference-banner-platform-types.webp)
 
 **Xinference (Xorbits Inference) è una piattaforma open source per l’inferenza distribuita.**
 
