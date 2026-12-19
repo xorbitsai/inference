@@ -2299,7 +2299,7 @@ class VLLMModel(WeightCachedModel, LLM):
             return 0
 
     def _prefill_pressure(self) -> "EnginePressure":
-        from .prefill import EnginePressure
+        from .prefill import RECOVERY_SECONDS, EnginePressure
 
         engines = self.scheduler_metrics()
         fresh = [stat for stat in engines if stat["fresh"]]
@@ -2325,11 +2325,30 @@ class VLLMModel(WeightCachedModel, LLM):
         sequences = normalize_runtime_positive_int(
             getattr(scheduler, "max_num_seqs", None)
         )
+        # The 30s metrics retention window is too long for increasing
+        # admission. Require a queue-free report from every core this tick.
+        parallel = getattr(config, "parallel_config", None)
+        expected = normalize_runtime_positive_int(
+            getattr(parallel, "data_parallel_size", None)
+        )
+        cutoff = time.monotonic() - RECOVERY_SECONDS
+        loads = self.__dict__.get("_scheduler_stats", {})
+        clear = len(fresh) == cores == (expected or cores) and all(
+            stat["waiting"] == 0
+            and type(stat["running"]) is int
+            and stat["running"] >= 0
+            and stat["kv_cache_usage"] is not None
+            and 0 <= stat["kv_cache_usage"] <= 1
+            and getattr(loads.get(stat["engine_index"]), "updated_at", 0) >= cutoff
+            for stat in fresh
+        )
         return EnginePressure(
             waiting=waiting,
             kv_usage=usage,
             kv_tokens=blocks * block_size * cores if blocks and block_size else None,
             max_sequences=sequences * cores if sequences else None,
+            peak_kv_usage=max(s["kv_cache_usage"] for s in fresh) if clear else None,
+            running=sum(s["running"] for s in fresh) if clear else 0,
         )
 
     def limit_prefill_capacity(self, request_limit: int) -> None:

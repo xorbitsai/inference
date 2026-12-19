@@ -156,6 +156,190 @@ def test_continuous_short_traffic_recovers_after_engine_backlog():
     assert gate._window(26) == int(gate._rate * 0.5)
 
 
+@pytest.mark.asyncio
+async def test_recovery_uses_fair_heads_uncached_cost_without_burst(monkeypatch):
+    from ..llm.vllm import prefill
+
+    now = 100.0
+    monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: now))
+    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    gate = PrefillAdmission(PrefillPolicy(), lambda: pressure)
+
+    async def hold():
+        yield output(())
+        yield output(cached=640)
+
+    # Warm the throughput estimate at 80k tokens/s, then force a backlog.
+    seed = gate.submit("seed", 40640, [], hold)
+    await anext(seed)
+    now += 0.5
+    await anext(seed)
+    await seed.aclose()
+    assert gate._rate == 80000
+    first = gate.submit("first", 40055, [], hold, resident=640, scope=b"busy")
+    await anext(first)
+    pressure = EnginePressure(waiting=1)
+    same = gate.submit("same", 70000, [], hold, scope=b"busy")
+    other = gate.submit("other", 40055, [], hold, resident=640, scope=b"other")
+    tasks = [asyncio.create_task(anext(item)) for item in (same, other)]
+    await asyncio.sleep(0)
+    assert gate._window(now) == 0
+    assert gate.snapshot()["prefill_budget_backlog_cuts"] == 1
+
+    # A fresh probe can cover exactly the 39,415-token fair head. The larger
+    # first arrival must neither set the budget nor jump ahead of that head.
+    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1, running=1)
+    now += 0.5
+    gate._wake()
+    assert not any(task.done() for task in tasks)
+    now += 0.5
+    gate._wake()
+    await asyncio.wait_for(tasks[1], 1)
+    assert gate.active_tokens == 2 * 39415
+    snapshot = gate.snapshot()
+    assert snapshot["prefill_budget_tokens"] == gate.active_tokens
+    assert snapshot["prefill_budget_recoveries"] == 1
+    assert snapshot["prefill_budget_fast_recoveries"] == 1
+    assert snapshot["long_prefill_admissions"] == 3
+    assert snapshot["long_prefill_admission_wait_seconds"] == 1
+    gate._wake()
+    assert not tasks[0].done()
+    await first.aclose()
+    await other.aclose()
+    await asyncio.wait_for(tasks[0], 1)
+    await same.aclose()
+    assert not (gate.active or gate.pending or gate._timer or gate.waiting)
+
+
+def test_recovery_respects_measured_rate_and_existing_credit():
+    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    gate = PrefillAdmission(PrefillPolicy(), lambda: pressure)
+    gate._claim(b"first", 30000, 10)
+    gate._record_long(30000, 11)
+    gate._budget = 0
+    assert gate._window(12, head_cost=55000) == 60000
+    assert gate._window(12, head_cost=55000) == 60000
+    assert gate._window(13, head_cost=55000) == 85000
+    # Do not borrow against a stale training sample.
+    assert gate._window(42, head_cost=100000) == 85000 + 16384
+    assert gate.snapshot()["prefill_budget_fast_recoveries"] == 2
+
+
+@pytest.mark.parametrize(
+    "pressure",
+    [
+        EnginePressure(kv_tokens=400000),
+        EnginePressure(peak_kv_usage=0.1),
+        EnginePressure(kv_tokens=400000, peak_kv_usage=0.9),
+        EnginePressure(kv_tokens=400000, peak_kv_usage=0.1, running=2),
+        EnginePressure(kv_tokens=70000, peak_kv_usage=0.1),
+        EnginePressure(kv_tokens=400000, peak_kv_usage=0.1, max_sequences=1),
+    ],
+)
+def test_recovery_falls_back_if_spare_capacity_is_uncertain(pressure):
+    gate = PrefillAdmission(PrefillPolicy(), lambda: pressure)
+    gate._claim(b"a", 40000, 10)
+    gate._record_long(40000, 11)
+    gate._budget = 0
+    assert gate._window(12, head_cost=40000) == 40000 + 16384
+    assert gate.snapshot()["prefill_budget_fast_recoveries"] == 0
+
+
+@pytest.mark.asyncio
+async def test_recovery_defers_to_a_waiter_that_just_became_short(monkeypatch):
+    from ..llm.vllm import prefill
+
+    now = 10.0
+    monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: now))
+    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    gate = PrefillAdmission(PrefillPolicy(), lambda: pressure)
+
+    async def hold():
+        yield output(())
+
+    first = gate.submit("first", 40000, [], hold)
+    await anext(first)
+    now += 1
+    gate._record_long(40000, now)
+    pressure = EnginePressure(waiting=1)
+    warm = gate.submit("warm", 40000, [], hold)
+    cold = gate.submit("cold", 40000, [], hold)
+    tasks = [asyncio.create_task(anext(item)) for item in (warm, cold)]
+    await asyncio.sleep(0)
+    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    now += 1
+    gate._reprice(gate.waiting["warm"], 1000)
+    gate._wake()
+    await asyncio.wait_for(tasks[0], 1)
+    assert gate.short_pending == 1
+    assert gate.active == 1
+    assert gate.snapshot()["prefill_budget_fast_recoveries"] == 0
+    await warm.aclose()
+    await first.aclose()
+    await asyncio.wait_for(tasks[1], 1)
+    await cold.aclose()
+    assert not gate.pending and not gate.active
+
+
+def test_recovery_preserves_short_and_kv_guards():
+    pressure = EnginePressure(kv_tokens=400000, peak_kv_usage=0.1)
+    gate = PrefillAdmission(PrefillPolicy(short_ttft_target_ms=250), lambda: pressure)
+    gate._claim(b"a", 40000, 10)
+    gate._record_long(40000, 11)
+    gate.short_pending = 1
+    assert gate._window(12, head_cost=40000) == 10000
+    assert gate._window(13, progress=True, head_cost=40000) == 10000
+    assert gate.snapshot()["prefill_budget_short_cuts"] == 1
+    gate.short_pending = 0
+    gate._record_short(0.4, 13)
+    assert gate._window(13.1, progress=True, head_cost=40000) == 10000
+    pressure = EnginePressure(kv_usage=0.95, kv_tokens=400000)
+    assert gate._window(14, head_cost=40000) == 0
+    assert gate._window(15, head_cost=40000) == 0
+    assert gate.snapshot()["prefill_budget_kv_cuts"] == 1
+    assert gate.snapshot()["prefill_budget_recoveries"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timing", ["early", "final", "missing", "malformed"])
+async def test_engine_queue_samples_are_optional_and_counted_once(timing):
+    gate = PrefillAdmission(PrefillPolicy())
+
+    async def engine():
+        first = output()
+        last = output((1, 2))
+        last.finished = True
+        if timing == "early":
+            first.metrics = last.metrics = SimpleNamespace(
+                queued_ts=10, scheduled_ts=10.25
+            )
+        elif timing == "final":
+            last.metrics = SimpleNamespace(time_in_queue=0.25)
+        elif timing == "malformed":
+            last.metrics = SimpleNamespace(queued_ts=1, scheduled_ts=0)
+        yield first
+        yield last
+
+    for idx, cached in enumerate((0, 36000)):
+        assert (
+            len(
+                [
+                    out
+                    async for out in gate.submit(
+                        str(idx), 40000, [], engine, resident=cached
+                    )
+                ]
+            )
+            == 2
+        )
+    stats = gate.snapshot()
+    assert stats["long_prefill_admissions"] == 1
+    samples = int(timing in ("early", "final"))
+    assert stats["long_prefill_engine_queue_samples"] == samples
+    assert stats["long_prefill_engine_queue_seconds"] == samples * 0.25
+    assert not gate.pending and not gate.active
+
+
 def test_kv_room_depends_on_prompt_size_and_fresh_telemetry():
     import time
 

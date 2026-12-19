@@ -12,6 +12,10 @@ from dataclasses import dataclass, fields
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from ....core.exceptions import RequestQueueFullError
+from ....inference_diagnostics import engine_timings
+
+RECOVERY_SECONDS = 1.0
+_RATE_MAX_AGE = 30.0
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,9 @@ class EnginePressure:
     kv_usage: float = 0.0
     kv_tokens: Optional[int] = None
     max_sequences: Optional[int] = None
+    # Only populated for a complete, queue-free sample from this probe interval.
+    peak_kv_usage: Optional[float] = None
+    running: int = 0
 
 
 @dataclass
@@ -109,6 +116,19 @@ class PrefillAdmission:
         self._budget: Optional[int] = None
         self._effective_budget: Optional[int] = None
         self._rate = 0.0
+        self._rate_updated = 0.0
+        # Cumulative per replica. Export through the existing scheduler gauges.
+        self._stats: dict[str, float] = {
+            "prefill_budget_backlog_cuts": 0,
+            "prefill_budget_kv_cuts": 0,
+            "prefill_budget_short_cuts": 0,
+            "prefill_budget_recoveries": 0,
+            "prefill_budget_fast_recoveries": 0,
+            "long_prefill_admissions": 0,
+            "long_prefill_admission_wait_seconds": 0,
+            "long_prefill_engine_queue_samples": 0,
+            "long_prefill_engine_queue_seconds": 0,
+        }
         self._sample_seconds = self._sample_tokens = 0.0
         self._busy_since: Optional[float] = None
         self._busy_tokens = 0
@@ -152,12 +172,47 @@ class PrefillAdmission:
             self._sample_tokens = 0.8 * self._sample_tokens + self._busy_tokens
             self._sample_seconds = 0.8 * self._sample_seconds + duration
             self._rate = self._sample_tokens / self._sample_seconds
+            self._rate_updated = now
             self._busy_since = now
             self._busy_tokens = 0
         self._last_progress = now
 
-    def _window(self, now: float, *, progress: bool = False) -> Optional[int]:
+    def _recovery_step(
+        self,
+        now: float,
+        load: EnginePressure,
+        base: int,
+        head_cost: int,
+        capacity: Optional[int],
+    ) -> int:
+        # Retain the original cautious probe when the signal is missing or a
+        # running request may be decoding. Never refund work still in flight.
+        step = self.policy.long_tokens
+        if (
+            not head_cost
+            or not self.active  # An idle replica already admits one head.
+            or self.short_pending
+            or capacity is None
+            or self.active_tokens + head_cost > capacity
+            or not self._fits(head_cost, capacity)
+            or load.peak_kv_usage is None
+            or load.peak_kv_usage >= self.policy.kv_high_percent / 100
+            or load.running > self.active
+            or now - self._rate_updated > _RATE_MAX_AGE
+            # A newly cached waiter may be awake but not yet in short_pending.
+            or any(item.cost < step for item in self.waiting.values())
+        ):
+            return step
+        # Grow by at most one probe interval of measured work. Extra credit
+        # can only close the gap for the next fair head, never a whole burst.
+        gap = self.active_tokens + head_cost - base
+        return max(step, min(gap, int(self._rate * RECOVERY_SECONDS)))
+
+    def _window(
+        self, now: float, *, progress: bool = False, head_cost: int = 0
+    ) -> Optional[int]:
         load = self.pressure()
+        previous = self._budget
         self._max_sequences = load.max_sequences
         high = self.policy.kv_high_percent / 100
         # Reserve headroom for decode even before the first scheduler update.
@@ -186,18 +241,25 @@ class PrefillAdmission:
             elif self._budget is not None:
                 if not self.active and not self.waiting and not self.short_pending:
                     self._budget = None
-                elif progress or now - self._last_progress >= 1:
-                    # Probe one more threshold per completion or second.
-                    # Even under continuous short traffic, a previous stall
-                    # must not permanently reduce this window to zero.
-                    self._budget = (
-                        max(self.active_tokens, self._budget) + self.policy.long_tokens
-                    )
+                elif progress or now - self._last_progress >= RECOVERY_SECONDS:
+                    base = max(self.active_tokens, self._budget)
+                    step = self._recovery_step(now, load, base, head_cost, capacity)
+                    self._budget = base + step
                     self._last_progress = now
                     if self.short_pending:
                         self._budget = min(self._budget, target)
                     elif capacity is not None and self._budget >= capacity:
                         self._budget = None
+                    self._stats["prefill_budget_recoveries"] += 1
+                    if step > self.policy.long_tokens:
+                        self._stats["prefill_budget_fast_recoveries"] += 1
+        if self._budget is not None and (previous is None or self._budget < previous):
+            if load.waiting:
+                self._stats["prefill_budget_backlog_cuts"] += 1
+            elif load.kv_usage >= high:
+                self._stats["prefill_budget_kv_cuts"] += 1
+            else:
+                self._stats["prefill_budget_short_cuts"] += 1
         self._effective_budget = self._budget
         if capacity is not None:
             self._effective_budget = (
@@ -279,29 +341,31 @@ class PrefillAdmission:
             return False
         return not self.active or window is None or self.active_tokens + cost <= window
 
+    def _head(self, now: float) -> Optional[_Waiter]:
+        # Choose the least-served scope. Stable iteration preserves FIFO
+        # within a scope. Old waiters take precedence to avoid starvation.
+        head = None
+        for item in self.waiting.values():
+            if item.ready.done():
+                continue
+            if now - item.since >= self.policy.timeout_ms / 2000:
+                return item
+            if head is None or self._service.get(item.scope, 0) < self._service.get(
+                head.scope, 0
+            ):
+                head = item
+        return head
+
     def _wake(self, *, progress: bool = False) -> None:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
         now = time.monotonic()
-        window = self._window(now, progress=progress)
-        # Choose the least-served scope. Stable iteration preserves FIFO
-        # within a scope. Old waiters take precedence to avoid starvation.
-        while self.waiting:
-            candidates = (
-                item for item in self.waiting.values() if not item.ready.done()
-            )
-            head = min(
-                candidates,
-                key=lambda item: (
-                    -1
-                    if now - item.since >= self.policy.timeout_ms / 2000
-                    else self._service.get(item.scope, 0)
-                ),
-                default=None,
-            )
-            if head is None:
-                break
+        head = self._head(now)
+        window = self._window(
+            now, progress=progress, head_cost=head.cost if head else 0
+        )
+        while head is not None:
             if not self._fits(head.cost, window):
                 # Telemetry may recover without a new arrival or completion.
                 if self.max_long is None or self.active < self.max_long:
@@ -309,6 +373,7 @@ class PrefillAdmission:
                 break
             self._claim(head.scope, head.cost, now)
             head.ready.set_result(None)
+            head = self._head(now)
 
     async def _acquire(
         self,
@@ -325,7 +390,7 @@ class PrefillAdmission:
         queued = sum(not w.ready.done() for w in self.waiting.values())
         if self._actor_limit is not None and self.active + queued >= self._actor_limit:
             raise RequestQueueFullError("Long prefill queue full")
-        if not queued and self._fits(cost, self._window(now)):
+        if not queued and self._fits(cost, self._window(now, head_cost=cost)):
             self._claim(scope, cost, now)
             return cost
         if queued >= self.policy.queue_capacity:
@@ -385,12 +450,28 @@ class PrefillAdmission:
         queued.ready.cancel()
         return True
 
+    def _record_engine_queue(self, output: Any) -> bool:
+        # Use vLLM's own timestamps. Missing timings are not zero-duration samples.
+        try:
+            metrics = getattr(output, "metrics", None)
+            if metrics is None:
+                return False
+            queue_ms = engine_timings(metrics).get("queue_ms")
+        except Exception:
+            return False
+        if queue_ms is None:
+            return False
+        self._stats["long_prefill_engine_queue_samples"] += 1
+        self._stats["long_prefill_engine_queue_seconds"] += queue_ms / 1000
+        return True
+
     def snapshot(self) -> dict[str, float]:
         now = time.monotonic()
         while self.completed and self.completed[0][0] <= now - 30:
             self.completed.popleft()
         waiting = [w for w in self.waiting.values() if not w.ready.done()]
         return {
+            **self._stats,
             "pending_prefill_tokens": self.pending,
             "active_long_prefill_tokens": self.active_tokens,
             "prefill_budget_tokens": (
@@ -451,8 +532,19 @@ class PrefillAdmission:
                 if not heavy:
                     self.short_pending += 1
             submitted = time.monotonic()
+            if held:
+                self._stats["long_prefill_admissions"] += 1
+                self._stats["long_prefill_admission_wait_seconds"] += (
+                    submitted - started
+                )
+            need_queue_sample = held
             iterator = generate()
             async for output in iterator:
+                # Some engines only attach queue timings to the final output.
+                if need_queue_sample and (
+                    not released or getattr(output, "finished", False)
+                ):
+                    need_queue_sample = not self._record_engine_queue(output)
                 if not released and (
                     getattr(output, "finished", False)
                     or any(
