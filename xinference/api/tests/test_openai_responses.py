@@ -772,6 +772,130 @@ async def test_stream_parallel_calls_sharing_index_zero():
     ]
 
 
+def _call_fragment(cid, arguments, name=None, index=0):
+    function = {"arguments": arguments}
+    if name is not None:
+        function["name"] = name
+    fragment = {"index": index, "function": function}
+    if cid is not None:
+        fragment["id"] = cid
+    return fragment
+
+
+def _tool_chunk(*fragments):
+    return {"choices": [{"delta": {"tool_calls": list(fragments)}}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_index", [True, False])
+async def test_interleaved_calls_keep_their_output_items(shared_index):
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    second = 0 if shared_index else 1
+    chunks = [
+        {"choices": [{"delta": {"content": "Checking"}}]},
+        _tool_chunk(
+            _call_fragment("a", '{"q":', "lookup"),
+            _call_fragment("b", '{"q":', "lookup", second),
+        ),
+        _tool_chunk(_call_fragment("a", '{"city":"東京"')),
+        _tool_chunk(_call_fragment("", "}}")),
+        _tool_chunk(_call_fragment("b", '"Rome"', index=second)),
+        _tool_chunk(_call_fragment(None, "}", index=second)),
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+    events = await _collect(chunks, req)
+    added = [
+        e
+        for e in events
+        if e["type"] == "response.output_item.added"
+        and e["item"]["type"] == "function_call"
+    ]
+    assert [(e["output_index"], e["item"]["call_id"]) for e in added] == [
+        (1, "a"),
+        (2, "b"),
+    ]
+    first_id, second_id = [e["item"]["id"] for e in added]
+    deltas = [
+        (e["output_index"], e["item_id"], e["delta"])
+        for e in events
+        if e["type"] == "response.function_call_arguments.delta"
+    ]
+    assert deltas == [
+        (1, first_id, '{"q":'),
+        (2, second_id, '{"q":'),
+        (1, first_id, '{"city":"東京"'),
+        (1, first_id, "}}"),
+        (2, second_id, '"Rome"'),
+        (2, second_id, "}"),
+    ]
+    done = [
+        (e["output_index"], e["item_id"], e["arguments"])
+        for e in events
+        if e["type"] == "response.function_call_arguments.done"
+    ]
+    assert done == [
+        (1, first_id, '{"q":{"city":"東京"}}'),
+        (2, second_id, '{"q":"Rome"}'),
+    ]
+    output = events[-1]["response"]["output"]
+    assert [
+        e["item"] for e in events if e["type"] == "response.output_item.done"
+    ] == output
+    assert [(i["call_id"], i["id"], i["arguments"]) for i in output[1:]] == [
+        ("a", first_id, '{"q":{"city":"東京"}}'),
+        ("b", second_id, '{"q":"Rome"}'),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_interleaved_custom_call_keeps_its_type_and_input():
+    req = parse_responses_request(
+        {"model": "m", "input": "x", "stream": True, "tools": CODEX_TOOLS}
+    )
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment("a", '{"input":"one', "apply_patch")),
+            _tool_chunk(_call_fragment("b", '{"command":[', "shell")),
+            _tool_chunk(_call_fragment("a", r'\ntwo"}')),
+            _tool_chunk(_call_fragment("b", '"ls"]}')),
+        ],
+        req,
+    )
+    custom, function = events[-1]["response"]["output"]
+    assert custom["type"] == "custom_tool_call"
+    assert custom["call_id"] == "a"
+    assert custom["input"] == "one\ntwo"
+    assert function["call_id"] == "b"
+    assert function["arguments"] == '{"command":["ls"]}'
+    assert [
+        e["delta"]
+        for e in events
+        if e["type"] == "response.function_call_arguments.delta"
+    ] == ['{"command":[', '"ls"]}']
+
+
+@pytest.mark.asyncio
+async def test_interleaved_calls_with_late_first_id():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment(None, '{"x":', "f")),
+            _tool_chunk(_call_fragment("a", "1")),
+            _tool_chunk(_call_fragment("b", "{}", "g")),
+            _tool_chunk(_call_fragment("a", "}")),
+        ],
+        req,
+    )
+    # The client already received a generated ID before the upstream ID arrived.
+    first = next(e["item"] for e in events if e["type"] == "response.output_item.added")
+    a, b = events[-1]["response"]["output"]
+    assert a["call_id"] == first["call_id"]
+    assert a["id"] == first["id"]
+    assert a["arguments"] == '{"x":1}'
+    assert b["call_id"] == "b"
+    assert b["arguments"] == "{}"
+
+
 @pytest.mark.asyncio
 async def test_stream_closes_upstream_on_error():
     req = parse_responses_request({"model": "m", "input": "x", "stream": True})
