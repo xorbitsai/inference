@@ -95,6 +95,7 @@ RUN (python -c 'from selfcheck import serve_mirror; serve_mirror()' \
          --platform "${PLATFORM}" \
          --python-version "${PYTHON_VERSION}" \
          --runtime-constraints /build/requirements-runtime.txt \
+    && rm -rf /root/.cache \
     && touch /selfcheck.ok
 
 # ============================================================================

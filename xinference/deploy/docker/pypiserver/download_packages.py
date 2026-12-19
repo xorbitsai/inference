@@ -201,7 +201,9 @@ def pip_download(
     for url in extra_index_urls:
         cmd += ["--extra-index-url", url]
     if no_deps:
-        cmd.append("--no-deps")
+        # Locked artifacts are already reusable from --dest. Avoid keeping
+        # another copy of multi-GB CUDA wheels in pip's HTTP cache.
+        cmd += ["--no-deps", "--no-cache-dir"]
     if constraints is not None:
         cmd += ["-c", str(constraints)]
     for attempt in range(3):

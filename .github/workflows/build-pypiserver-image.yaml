@@ -70,13 +70,21 @@ jobs:
 
       - name: Free disk space
         shell: bash
-        # The mirror holds ~10 GiB of wheels and the build keeps two
-        # copies across stages; the default runner disk is not enough.
+        # The downloader and runtime each hold over 30 GiB of wheels. The
+        # image exporter also needs room for a compressed copy of the layer.
+        # All compilation runs inside Docker on these disposable hosted VMs.
         run: |
+          df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android \
-            /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+            /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/local/share/boost \
+            /usr/share/swift /usr/lib/jvm /usr/lib/llvm-* /usr/share/miniconda \
+            /opt/az /usr/local/aws-cli /usr/lib/google-cloud-sdk \
+            "$HOME/.rustup" "$HOME/.cargo"
           sudo docker system prune -af
           df -h /
+          (while sleep 15; do df -BM --output=avail / | tail -1; done) \
+            </dev/null >"$RUNNER_TEMP/mirror-space.log" 2>&1 &
+          echo "SPACE_MONITOR_PID=$!" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -118,10 +126,19 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           build-args: |
             PLATFORM=${{ matrix.arch }}
-          push: ${{ github.repository == 'xorbitsai/inference' && (startsWith(github.ref, 'refs/tags/') || inputs.push_to_dockerhub) }}
+          # Exercise layer compression and disk usage even in no-push builds.
+          outputs: type=image,push=${{ github.repository == 'xorbitsai/inference' && (startsWith(github.ref, 'refs/tags/') || inputs.push_to_dockerhub) }}
           provenance: false
           tags: |
             ${{ env.PYPISERVER_IMAGE }}:${{ env.IMAGE_TAG }}-${{ matrix.arch }}
+
+      - name: Report disk usage
+        if: always() && env.SPACE_MONITOR_PID != ''
+        shell: bash
+        run: |
+          kill "$SPACE_MONITOR_PID" || true
+          df -h /
+          echo "Minimum free space sampled during build: $(sort -n "$RUNNER_TEMP/mirror-space.log" | head -1)"
 
   # ------------------------------------------------------------------
   # Merge architecture-specific images into multi-arch manifest lists.
