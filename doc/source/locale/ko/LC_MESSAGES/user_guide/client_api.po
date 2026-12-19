@@ -527,3 +527,7 @@ msgstr "인라인 PDF 첨부"
 
 msgid "For vision-capable models, Chat Completions accepts Base64 PDF data in a user message's ``file.file_data``. Xinference renders up to 20 PDF pages per request as images, subject to the model's image limits. Install ``xinference[image]`` to enable PDF rendering."
 msgstr "이미지 입력을 지원하는 모델에서는 Chat Completions의 사용자 메시지에 있는 ``file.file_data`` 필드로 Base64 PDF 데이터를 보낼 수 있습니다. Xinference는 모델의 이미지 제한 내에서 요청당 최대 20개 PDF 페이지를 이미지로 렌더링합니다. PDF 렌더링을 활성화하려면 ``xinference[image]``를 설치하세요."
+
+#: user_guide/client_api.rst:37
+msgid "For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400."
+msgstr "이미지와 동영상을 생성할 때는 ``n`` 에 양의 정수를 지정하세요(기본값 ``1``). 음성 합성 시에는 ``speed`` 에 유한한 양수를 지정하세요(기본값 ``1.0``). 0이나 음수를 지정하면 HTTP 400이 반환됩니다."

@@ -34,6 +34,8 @@ Based on the log above, the endpoint is `http://127.0.0.1:9997`. Users can conne
 
 Models are categorized into LLM, embedding, image, etc. We plan to introduce more model types in the future.
 
+For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400.
+
 LLM
 ~~~
 

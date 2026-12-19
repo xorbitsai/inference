@@ -226,6 +226,12 @@ _MULTIMODAL_PREFLIGHT_DIAGNOSTIC_CODES = frozenset(
 _ENGINE_ERROR_TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
 
 
+def _check_media_count(n: Optional[int], *, video: bool = False) -> None:
+    if n is None or n < 1:
+        detail = "n must be at least 1" if video else "n must be a positive integer"
+        raise HTTPException(status_code=400, detail=detail)
+
+
 def _check_image_response_format(response_format: Optional[str]) -> None:
     """Reject an image response_format before the model is asked to generate.
 
@@ -5531,8 +5537,7 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
-        if body.n < 1:
-            raise HTTPException(status_code=400, detail="n must be a positive integer")
+        _check_media_count(body.n)
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -5733,6 +5738,7 @@ class RESTfulAPI(CancelMixin):
         size: Optional[str] = Form(None),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -5797,6 +5803,7 @@ class RESTfulAPI(CancelMixin):
         size: Optional[str] = Form(None),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -6072,6 +6079,8 @@ class RESTfulAPI(CancelMixin):
         """
         import io
 
+        _check_media_count(n)
+
         # If FastAPI didn't bind any files (e.g. client used "image[]" key),
         # fall back to manual form parsing.
         image_files: List[UploadFile] = images or []
@@ -6196,7 +6205,7 @@ class RESTfulAPI(CancelMixin):
                 "negative_prompt": " ",
                 **extra_options,
                 "prompt": prompt,
-                "n": n or 1,
+                "n": n,
                 "size": model_size,
                 "response_format": response_format,
             }
@@ -6401,8 +6410,7 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
-        if body.n < 1:
-            raise HTTPException(status_code=400, detail="n must be at least 1")
+        _check_media_count(body.n, video=True)
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
@@ -6452,6 +6460,7 @@ class RESTfulAPI(CancelMixin):
         n: Optional[int] = Form(1),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n, video=True)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
@@ -6505,6 +6514,7 @@ class RESTfulAPI(CancelMixin):
         n: Optional[int] = Form(1),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n, video=True)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
