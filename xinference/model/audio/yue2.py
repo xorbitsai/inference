@@ -17,6 +17,7 @@ import os
 import sys
 from typing import TYPE_CHECKING, Any, Optional
 
+from ...core.exceptions import InvalidModelRequestError
 from ...device_utils import get_available_device
 
 if TYPE_CHECKING:
@@ -161,30 +162,36 @@ class YuE2Model:
         kwargs: dict[str, Any],
     ) -> str:
         if not isinstance(input, str) or not input.strip():
-            raise ValueError("YuE2 requires non-empty lyrics in `input`.")
+            raise InvalidModelRequestError("YuE2 requires non-empty lyrics in `input`.")
         if not isinstance(instruct, str) or not instruct.strip():
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "YuE2 requires a non-empty music description in `instruct`."
             )
         if voice not in (None, "", "default"):
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "YuE2 only accepts `voice` as null, an empty string, or 'default'."
             )
         if response_format is not None and not isinstance(response_format, str):
-            raise ValueError("YuE2 `response_format` must be a string.")
+            raise InvalidModelRequestError("YuE2 `response_format` must be a string.")
         audio_format = (response_format or "flac").lower()
         if audio_format not in cls._response_formats:
             formats = ", ".join(sorted(cls._response_formats))
-            raise ValueError(f"YuE2 supports these response formats: {formats}.")
+            raise InvalidModelRequestError(
+                f"YuE2 supports these response formats: {formats}."
+            )
         if speed != 1.0:
-            raise ValueError("YuE2 only supports `speed=1.0`.")
+            raise InvalidModelRequestError("YuE2 only supports `speed=1.0`.")
         if stream is not False:
-            raise ValueError("YuE2 only supports non-streaming generation.")
+            raise InvalidModelRequestError(
+                "YuE2 only supports non-streaming generation."
+            )
         if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**63:
-            raise ValueError("YuE2 `seed` must be an integer in [0, 2**63).")
+            raise InvalidModelRequestError(
+                "YuE2 `seed` must be an integer in [0, 2**63)."
+            )
         unknown = sorted(set(kwargs) - cls._generation_options)
         if unknown:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "YuE2 does not support speech parameter(s): " + ", ".join(unknown)
             )
         return audio_format
