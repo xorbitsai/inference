@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import platform
 import sys
 from pathlib import Path
@@ -19,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ....core.exceptions import InvalidModelRequestError
 from .. import _install
 from .. import irodori_tts as irodori_tts_module
 from .. import load_model_family_from_json
@@ -313,14 +316,21 @@ def test_irodori_rejects_streaming_and_conflicting_references(tmp_path):
     model._runtime = _FakeRuntime()
     model._sampling_request_cls = _FakeSamplingRequest
 
-    with pytest.raises(ValueError, match="does not support streaming"):
+    with pytest.raises(InvalidModelRequestError, match="does not support streaming"):
         model.speech(input="こんにちは。", voice=None, stream=True)
-    with pytest.raises(ValueError, match="cannot be combined"):
+    with pytest.raises(InvalidModelRequestError, match="cannot be combined"):
         model.speech(
             input="こんにちは。",
             voice=None,
             prompt_speech=b"reference-audio",
             ref_embed="speaker.safetensors",
+        )
+    with pytest.raises(InvalidModelRequestError, match="cannot be combined"):
+        model.speech(
+            input="こんにちは。",
+            voice=None,
+            prompt_speech=b"reference-audio",
+            prompt_latent=b"latent",
         )
 
 
