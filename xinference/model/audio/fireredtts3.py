@@ -14,6 +14,7 @@
 
 import io
 import logging
+import math
 import os
 import sys
 from typing import TYPE_CHECKING, List, Optional, Tuple
@@ -206,7 +207,7 @@ class FireRedTTS3Model:
         if do_clean:
             text = clean_text(text)
         if not text or not text.strip():
-            raise ValueError("input must be a non-empty string")
+            raise InvalidModelRequestError("input must be a non-empty string")
 
         language = _normalize_language(language or detect_language(text))
         if do_split:
@@ -239,7 +240,7 @@ class FireRedTTS3Model:
             ]
         sentences = [sentence for sentence in sentences if sentence.strip()]
         if not sentences:
-            raise ValueError("input is empty after text normalization")
+            raise InvalidModelRequestError("input is empty after text normalization")
         return language, sentences
 
     @staticmethod
@@ -350,10 +351,15 @@ class FireRedTTS3Model:
         seed = kwargs.pop("seed", 2 if voice_design else 1234)
         if seed is not None:
             seed = int(seed)
-        cross_fade_ms = float(kwargs.pop("cross_fade_ms", 50.0))
-        if cross_fade_ms < 0:
+        raw_cross_fade_ms = kwargs.pop("cross_fade_ms", 50.0)
+        try:
+            cross_fade_ms = float(raw_cross_fade_ms)
+        except (TypeError, ValueError, OverflowError):
+            cross_fade_ms = math.nan
+        if not math.isfinite(cross_fade_ms) or cross_fade_ms < 0:
             raise InvalidModelRequestError(
-                "cross_fade_ms must be greater than or equal to 0"
+                "cross_fade_ms must be a finite number greater than or equal "
+                f"to 0, got {raw_cross_fade_ms!r}"
             )
         if kwargs:
             logger.warning("Ignoring unsupported FireRedTTS3 speech kwargs: %s", kwargs)

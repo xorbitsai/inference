@@ -15,7 +15,8 @@
 
 # CI: linux
 
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -70,10 +71,42 @@ def test_speech_rejects_invalid_requests(model_name, options, error, message):
         _model(model_name).speech("hello", voice="", **options)
 
 
-def test_speech_rejects_negative_cross_fade(monkeypatch):
+@pytest.mark.parametrize(
+    "cross_fade_ms",
+    [-1, "bad", None, float("nan"), float("inf"), pytest.param(10**400, id="huge")],
+)
+def test_speech_rejects_invalid_cross_fade(monkeypatch, cross_fade_ms):
     model = _model("FireRedTTS3-Instruct")
     monkeypatch.setattr(
         model, "_prepare_sentences", lambda *args, **kwargs: ("en", ["hello"])
     )
     with pytest.raises(InvalidModelRequestError, match="cross_fade_ms"):
-        model.speech("hello", voice="", instruct="calm", cross_fade_ms=-1)
+        model.speech("hello", voice="", instruct="calm", cross_fade_ms=cross_fade_ms)
+
+
+def _fake_text_normalize(monkeypatch, normalizer):
+    module = ModuleType("fireredtts3.utils.text_normalize")
+    module.clean_text = lambda text: text  # type: ignore[attr-defined]
+    module.clean_tn_spaces = lambda text: text  # type: ignore[attr-defined]
+    module.detect_language = lambda text: "English"  # type: ignore[attr-defined]
+    module.split_paragraph = lambda text, **kwargs: [text]  # type: ignore[attr-defined]
+    for name in ("fireredtts3", "fireredtts3.utils"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setitem(sys.modules, "fireredtts3.utils.text_normalize", module)
+    model = _model("FireRedTTS3-Instruct")
+    model._normalizer = normalizer
+    return model
+
+
+def test_prepare_sentences_rejects_blank_input(monkeypatch):
+    model = _fake_text_normalize(monkeypatch, None)
+    with pytest.raises(InvalidModelRequestError, match="non-empty string"):
+        model._prepare_sentences("   ", "English", {"do_split": False})
+
+
+def test_prepare_sentences_rejects_input_emptied_by_normalization(monkeypatch):
+    model = _fake_text_normalize(monkeypatch, lambda text: " ")
+    with pytest.raises(
+        InvalidModelRequestError, match="empty after text normalization"
+    ):
+        model._prepare_sentences("hello", "English", {"do_split": False})
