@@ -47,8 +47,10 @@ def _speed_prompt(speed) -> str:
         raise InvalidModelRequestError(
             f"speed must be a positive number, got {speed!r}"
         )
-    level = min(int(_DEFAULT_SPEED_LEVEL * speed), _MAX_SPEED_LEVEL)
-    return f"[speed_{level}]"
+    # Cap before multiplying: a huge finite speed overflows to inf in int().
+    if speed >= _MAX_SPEED_LEVEL / _DEFAULT_SPEED_LEVEL:
+        return f"[speed_{_MAX_SPEED_LEVEL}]"
+    return f"[speed_{int(_DEFAULT_SPEED_LEVEL * speed)}]"
 
 
 def _voice_seed(voice: str) -> int:

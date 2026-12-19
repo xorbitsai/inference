@@ -74,6 +74,7 @@ def test_chattts_rejects_invalid_speed_before_synthesis(chattts, speed):
         (1.8, "[speed_9]"),
         (2.0, "[speed_9]"),
         (4.0, "[speed_9]"),
+        (1e308, "[speed_9]"),
     ],
 )
 def test_chattts_speed_maps_to_an_existing_pace_token(chattts, speed, prompt):
