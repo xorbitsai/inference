@@ -881,6 +881,7 @@ class DiffusersVideoModel:
         assert self._model is not None
         assert callable(self._model)
         self._check_response_format(response_format)
+        self._check_n(n)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -918,6 +919,7 @@ class DiffusersVideoModel:
         assert self._model is not None
         assert callable(self._model)
         self._check_response_format(response_format)
+        self._check_n(n)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -998,6 +1000,7 @@ class DiffusersVideoModel:
         assert self._model is not None
         assert callable(self._model)
         self._check_response_format(response_format)
+        self._check_n(n)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -1042,8 +1045,7 @@ class DiffusersVideoModel:
         last_image: Optional[PIL.Image.Image] = None,
         **kwargs,
     ) -> VideoList:
-        if n < 1:
-            raise InvalidModelRequestError("n must be at least 1")
+        self._check_n(n)
 
         use_lightning = resolve_request_lightning(
             kwargs.pop("use_lightning", None),
@@ -1318,6 +1320,12 @@ class DiffusersVideoModel:
             p = export(f, path, fps=fps)
             urls.append(p)
         return self._video_urls_to_response(urls, response_format)
+
+    @staticmethod
+    def _check_n(n: int) -> None:
+        """Reject a non-positive or non-integer ``n`` as a client error."""
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be at least 1")
 
     @staticmethod
     def _check_response_format(response_format: str) -> None:
