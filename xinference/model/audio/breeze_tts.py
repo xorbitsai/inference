@@ -79,7 +79,7 @@ def _load_breeze_runtime_components():
 def _validate_cfg_scale(value: Any) -> float:
     try:
         cfg_scale = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise InvalidModelRequestError(
             f"cfg_scale must be greater than 0, got {value!r}"
         ) from None

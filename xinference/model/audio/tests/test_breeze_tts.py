@@ -94,7 +94,17 @@ def test_validate_cfg_scale(value):
     assert _validate_cfg_scale(value) == pytest.approx(float(value))
 
 
-@pytest.mark.parametrize("value", [0, -1, float("inf"), float("nan"), "bad"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        0,
+        -1,
+        float("inf"),
+        float("nan"),
+        "bad",
+        pytest.param(10**400, id="huge-int"),
+    ],
+)
 def test_validate_cfg_scale_rejects_invalid_values(value):
     with pytest.raises(
         InvalidModelRequestError, match="cfg_scale must be greater than 0"
