@@ -520,8 +520,8 @@ def main() -> None:
 
     for i, entry in enumerate(pins, 1):
         spec = entry["spec"]
-        indexes = list(
-            dict.fromkeys((entry.get("extra_index_urls") or []) + [args.pytorch_index])
+        indexes = model_wheels.model_indexes(
+            entry.get("extra_index_urls") or [], args.pytorch_index
         )
         if i == 1 or i % 25 == 0:
             print(f"Resolving model pin {i}/{len(pins)}: {spec}", flush=True)

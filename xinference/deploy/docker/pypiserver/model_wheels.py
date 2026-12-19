@@ -28,6 +28,7 @@ from packaging.version import Version
 
 # These public CUDA indexes publish small, enumerable project directories.
 # Never crawl PyPI or an arbitrary model-provided index.
+_PYTORCH_INDEX = re.compile(r"https://download\.pytorch\.org/whl/cu\d+")
 _CUDA_INDEX = re.compile(
     r"https://(?:download\.pytorch\.org/whl/cu\d+|"
     r"wheels\.vllm\.ai/\d+\.\d+\.\d+/cu\d+|flashinfer\.ai/whl)"
@@ -115,6 +116,24 @@ def cache_indexes(indexes: Set[str], work: Path) -> Dict[str, str]:
             except (OSError, HTTPException, ValueError) as exc:
                 print(f"WARN: using live index {index}: {exc}", flush=True)
     return cached
+
+
+def model_indexes(extra: List[str], pytorch_index: str) -> List[str]:
+    """Prefer the image's CUDA build when PyTorch indexes tie on version."""
+    urls = list(dict.fromkeys([*extra, pytorch_index]))
+    # Some ARM64 torchvision/torchaudio releases omit the CUDA suffix.
+    # Their cu129 and cu130 builds have identical filenames but different
+    # hashes. uv uses index order to break version ties. Keep the other
+    # channels available for exact local pins and releases missing on cu130.
+    if _PYTORCH_INDEX.fullmatch(pytorch_index):
+        for i, url in enumerate(urls):
+            if url == pytorch_index:
+                break
+            if _PYTORCH_INDEX.fullmatch(url):
+                urls.remove(pytorch_index)
+                urls.insert(i, pytorch_index)
+                break
+    return urls
 
 
 class Wheel(NamedTuple):

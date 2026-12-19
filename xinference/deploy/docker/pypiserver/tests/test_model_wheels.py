@@ -59,6 +59,17 @@ def test_incomplete_snapshot_uses_live_index(mirror, tmp_path, monkeypatch):
     assert mirror.cache_indexes({INDEX}, tmp_path) == {}
 
 
+def test_cuda_indexes_prefer_runtime_channel_and_retain_other_sources(mirror):
+    cu129 = "https://download.pytorch.org/whl/cu129"
+    other = "https://wheels.vllm.ai/0.19.0/cu130"
+    assert mirror.model_indexes([other, cu129, cu129], INDEX) == [other, INDEX, cu129]
+    assert mirror.model_indexes([INDEX, other, cu129], INDEX) == [INDEX, other, cu129]
+    assert mirror.model_indexes([cu129], "https://custom.example") == [
+        cu129,
+        "https://custom.example",
+    ]
+
+
 def test_resolve_retries_conflicts_with_same_indexes(mirror, tmp_path, monkeypatch):
     calls = []
 

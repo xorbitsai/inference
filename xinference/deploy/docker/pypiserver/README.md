@@ -53,7 +53,10 @@ needs a GitHub source ZIP. Both recipes require online virtualenv installation.
    wheel-only resolution against the shared constraints. Conflicts retry
    without those constraints. The resolver reuses build-local copies of the
    small CUDA index directories and falls back to live indexes if copying
-   fails. Downloads use the original indexes. Up to four workers fetch
+   fails. When multiple PyTorch CUDA indexes offer the same version, the
+   image's CUDA channel takes priority. This keeps ARM64 wheels with identical
+   filenames aligned with the engine downloads. Downloads use the original
+   indexes. Up to four workers fetch
    batches of unique wheels, keeping distinct versions and sources separate.
    Pins without a complete wheel plan go through the original pip resolver
    with their own extras and indexes. Direct wheel URLs are downloaded with
