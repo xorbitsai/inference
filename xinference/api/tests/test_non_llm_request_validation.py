@@ -22,7 +22,7 @@ import io
 import json
 import sys
 from types import ModuleType, SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
@@ -1567,6 +1567,100 @@ async def _post_embedding_requests(api_client, engine, requests):
 async def _post_concurrently(api_client, engine, inputs, **options):
     requests = [{"input": value, **options} for value in inputs]
     return await _post_embedding_requests(api_client, engine, requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options", [{}, {"truncate_prompt_tokens": 0}], ids=["default", "zero-budget"]
+)
+@pytest.mark.parametrize(
+    "media_url_key,video",
+    [
+        pytest.param(None, [], id="legacy"),
+        pytest.param("image_url", [], id="image-url"),
+        pytest.param("video_url", [], id="video-url"),
+        pytest.param("image_url", None, id="null-video"),
+    ],
+)
+async def test_qwen3_vl_empty_video_only_fails_its_own_request(
+    api_client, monkeypatch, options, media_url_key, video
+):
+    import numpy as np
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.adapters.qwen3_vl import (
+        _qwen3_vl_version_error,
+    )
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    if error := _qwen3_vl_version_error():
+        pytest.skip(error)
+
+    name = "Qwen3-VL-Embedding-2B"
+    family = match_embedding(name, "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=4, batch_interval=1
+    )
+    engine._model = MagicMock()
+    processor = engine._model[0].processor.video_processor
+    processor.temporal_patch_size = 2
+    processor.frame_size.return_value = (64, 64)
+    engine._model.encode.side_effect = lambda inputs, **_: np.ones((len(inputs), 1))
+
+    frame = io.BytesIO()
+    Image.new("RGB", (64, 64)).save(frame, format="PNG")
+    monkeypatch.setenv("XINFERENCE_MEDIA_BLOCK_PRIVATE_ADDRESS", "false")
+    monkeypatch.setattr(
+        "xinference.model.llm.media.fetch_media", Mock(return_value=frame.getvalue())
+    )
+
+    good_input: dict[str, object] = {"video": ["https://example.com/frame.png"]}
+    flat_input: dict[str, object] = {"video": []}
+    if media_url_key is not None:
+        media_urls = {
+            "image_url": "data:image/png;base64,"
+            + base64.b64encode(frame.getvalue()).decode(),
+            "video_url": "data:video/mp4;base64,YQ==",
+        }
+        mixed_input = {
+            "text": "caption",
+            media_url_key: media_urls[media_url_key],
+            "video": video,
+        }
+        if video is None:
+            good_input = mixed_input
+        else:
+            flat_input = mixed_input
+
+    # Materialize the valid frame before the empty list triggers a batch retry.
+    inputs = [
+        good_input,
+        flat_input,
+        {"type": "video", "video": [], "text": "caption"},
+        {"content": [{"type": "video", "video": []}]},
+    ]
+    with patch.object(
+        engine,
+        "_create_embedding_with_truncation",
+        wraps=engine._create_embedding_with_truncation,
+    ) as create:
+        good, flat, tagged, typed = await _post_concurrently(
+            api_client, engine, inputs, **options
+        )
+
+    for bad in (flat, tagged, typed):
+        assert bad.status_code == 400, bad.text
+        assert bad.json()["detail"] == (
+            f"{name} could not process the input: "
+            "Qwen3-VL video frame lists must contain at least one frame."
+        )
+    assert good.status_code == 200, good.text
+    assert good.json()["data"][0]["embedding"] == [1.0]
+    assert create.call_args_list[0].args[0] == inputs
+    engine._model.encode.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
 
 
 @pytest.mark.asyncio

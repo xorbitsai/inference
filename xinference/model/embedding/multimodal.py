@@ -89,7 +89,8 @@ def _normalize_content_item(
         if value is None:
             raise ValueError(f"{model_name} video input cannot be empty.")
         item["type"] = "video"
-        item["video"] = value
+        # Materialization replaces frame URLs in place. Keep the originals for retries.
+        item["video"] = value.copy() if isinstance(value, list) else value
         return item
     if content_type == "text" or "text" in item:
         text = item.get("text", "")
