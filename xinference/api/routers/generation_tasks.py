@@ -7,6 +7,8 @@ import hashlib
 import json
 import logging
 import re
+import sqlite3
+import time
 import uuid
 from contextlib import nullcontext
 from pathlib import Path
@@ -17,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from ...constants import XINFERENCE_HOME
+from .. import model_request_logging as request_log
 from ..generation_store import ACTIVE, GenerationStore
 from ..schemas.requests import TextToImageRequest, TextToVideoRequest
 
@@ -75,7 +78,15 @@ def _parameters(body: Submission) -> dict:
         if negative is not None:
             if not isinstance(negative, str):
                 raise ValueError()
-            data["negative_prompt"] = kwargs["negative_prompt"] = negative
+            name = body.model_name.casefold()
+            if image and (
+                name.startswith("ming-image")
+                or name in {"iris-3b-turbo", "minimax-h3-image"}
+            ):
+                data.pop("negative_prompt", None)
+                kwargs.pop("negative_prompt", None)
+            else:
+                data["negative_prompt"] = kwargs["negative_prompt"] = negative
         data.pop("user", None)
         if image:
             data["response_format"] = "b64_json"
@@ -106,6 +117,7 @@ class GenerationTasks:
         self.root = Path(XINFERENCE_HOME) / "generations"
         self.store: GenerationStore
         self.start_lock = asyncio.Lock()
+        self.ownership = asyncio.Lock()
         self.invocations: Dict[str, asyncio.Task] = {}
         self.closing = False
         self.running: Dict[str, asyncio.Task] = {}
@@ -122,7 +134,7 @@ class GenerationTasks:
                 return
             self.closing = False
             self.store = await asyncio.to_thread(GenerationStore, self.root)
-            await asyncio.to_thread(self.store.cleanup, self.ttl)
+            await self.reconcile()
             self.cleaner = asyncio.create_task(
                 self.maintain(), name="generation-cleanup"
             )
@@ -131,7 +143,7 @@ class GenerationTasks:
         while True:
             await asyncio.sleep(60)
             try:
-                await asyncio.to_thread(self.store.cleanup, self.ttl)
+                await self.reconcile()
             except Exception:
                 logger.exception("Could not clean up expired generation tasks")
 
@@ -150,7 +162,16 @@ class GenerationTasks:
         await asyncio.gather(*pending, return_exceptions=True)
         self.cleaner = None
 
+    async def reconcile(self):
+        # Do not inspect local ownership between INSERT and executor registration.
+        async with self.ownership:
+            await asyncio.to_thread(self.store.cleanup, self.ttl, set(self.running))
+
     async def submit(self, request, owner, body, params):
+        async with self.ownership:
+            return await self._admit(request, owner, body, params)
+
+    async def _admit(self, request, owner, body, params):
         item, created = await asyncio.to_thread(
             self.store.create,
             owner,
@@ -168,11 +189,41 @@ class GenerationTasks:
             future.add_done_callback(lambda _: self.running.pop(task_id, None))
         return item
 
+    async def _record_outcome(self, request, item, status, started):
+        code = {"succeeded": 200, "failed": 500, "cancelled": 499, "interrupted": 503}[
+            status
+        ]
+        model_type = "image" if item["type"] == "text_to_image" else "video"
+        if getattr(self.api, "_advanced_auth_service", None):
+            request.state.audit_model_id = item["model_uid"]
+            request.state.audit_model_type = model_type
+            request.state.audit_model_name = item["model_name"]
+            self.api._record_admin_audit(
+                request,
+                "success" if code == 200 else status,
+                time.perf_counter() - started,
+                status_code=code,
+                category="inference",
+            )
+        await request_log.ModelRequestLoggingRoute._log_response(
+            request,
+            item["request_id"],
+            request.url.path,
+            item["model_uid"],
+            model_type,
+            code,
+            started,
+            stream=False,
+            error=None if code == 200 else {"type": "Generation", "message": status},
+        )
+
     async def execute(self, request, item, owner):
         task_id = item["task_id"]
         status = "failed"
         files = None
         error = None
+        started = time.perf_counter()
+        model_request = None
         try:
             observer = getattr(self.api._app.state, "generation_task_observer", None)
             observation = None
@@ -195,14 +246,32 @@ class GenerationTasks:
                     if item["type"] == "text_to_image"
                     else self.api.create_videos
                 )
+                # CancelMixin tracks the current asyncio task. Isolate inference
+                # from the lifetime of the job, especially while saving a file.
+                model_request = _model_request(request, params, item["request_id"])
+                path = (
+                    "/v1/images/generations"
+                    if item["type"] == "text_to_image"
+                    else "/v1/video/generations"
+                )
+                model_request.scope.pop("route", None)
+                model_request.scope.update(
+                    path=path, raw_path=path.encode(), query_string=b""
+                )
+                model_request.state.audit_identity = getattr(
+                    request.state, "audit_identity", {}
+                )
+                if request_log.XINFERENCE_MODEL_REQUEST_LOG_ENABLED:
+                    try:
+                        await request_log.ModelRequestLoggingRoute._log_started(
+                            model_request, item["request_id"]
+                        )
+                    except Exception:
+                        logger.exception("Failed to log generation start")
                 current = await asyncio.to_thread(self.store.get, owner, task_id)
                 if self.closing or current["status"] == "cancelling":
                     raise asyncio.CancelledError()
-                # CancelMixin tracks the current asyncio task. Isolate inference
-                # from the lifetime of the job, especially while saving a file.
-                self.invocations[task_id] = asyncio.create_task(
-                    invoke(_model_request(request, params, item["request_id"]))
-                )
+                self.invocations[task_id] = asyncio.create_task(invoke(model_request))
                 try:
                     response = await self.invocations[task_id]
                 except HTTPException as exc:
@@ -232,9 +301,26 @@ class GenerationTasks:
             logger.warning("Generation %s failed (%s)", task_id, type(exc).__name__)
             error = _failure_reason(exc)
         finally:
-            await asyncio.to_thread(
-                self.store.finish, task_id, status, self.ttl, files, error
-            )
+            if model_request is not None:
+                try:
+                    await self._record_outcome(model_request, item, status, started)
+                except Exception:
+                    logger.exception("Failed to log generation outcome")
+            # Keep the executor and artifacts until the terminal write commits.
+            delay = 0.1
+            while True:
+                try:
+                    await asyncio.to_thread(
+                        self.store.finish, task_id, status, self.ttl, files, error
+                    )
+                    break
+                except sqlite3.Error:
+                    logger.exception("Could not finalize generation %s", task_id)
+                    if self.closing:
+                        # Restart reconciliation handles persistent storage failures.
+                        break
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 5.0)
 
     async def progress(self, item):
         if item["status"] in ACTIVE:
@@ -335,14 +421,22 @@ def register_routes(api) -> None:
             jobs.store.cancelling, identity, task_id
         ):
             try:
-                await api.abort_request(
-                    _model_request(request, {}, item["request_id"]),
+                abort = _model_request(request, {}, item["request_id"])
+                abort.state.generation_abort = True
+                response = await api.abort_request(
+                    abort,
                     item["model_uid"],
                     item["request_id"],
                 )
             except Exception:
                 await asyncio.to_thread(jobs.store.retry_cancel, task_id)
                 raise
+            if str(json.loads(response.body).get("msg", "")).upper() != "DONE":
+                # The engine is still working. Let its actual result settle the row.
+                await asyncio.to_thread(jobs.store.abort_unsupported, task_id)
+                return JSONResponse(
+                    await asyncio.to_thread(jobs.store.get, identity, task_id)
+                )
             future = jobs.invocations.get(task_id)
             if (
                 future is not None

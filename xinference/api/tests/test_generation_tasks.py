@@ -384,3 +384,103 @@ async def test_progress_interruption_and_invalid_inputs(tmp_path, monkeypatch):
         await jobs.close()
         assert (await client.get(url)).json()["status"] == "interrupted"
         assert len(calls) == 1
+
+
+async def test_noop_abort_keeps_slot_until_engine_finishes(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, calls):
+        from xinference.api import restful_api
+
+        monkeypatch.setattr(
+            restful_api, "actor_call", AsyncMock(return_value={"msg": "NO_OP"})
+        )
+        api._cancel_running_task = Mock()
+        api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
+        task = (await client.post(BASE, json=_payload("text_to_video"))).json()
+        url = f"{BASE}/{task['task_id']}"
+        await asyncio.wait_for(started.wait(), timeout=5)
+        result = (await client.post(url + "/cancel")).json()
+        api._cancel_running_task.assert_not_called()
+        assert result["status"] == "cancelling"
+        assert result["error"] == "abort_unsupported"
+        assert (
+            await client.post(BASE, json=_payload("text_to_video"))
+        ).status_code == 409
+        release.set()
+        done = await _wait_for_status(client, url, "succeeded")
+        assert done["artifacts"] and not done["error"]
+        assert len(calls) == 1
+
+
+async def test_retry_terminal_write_and_reconcile(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, calls):
+        task = (await client.post(BASE, json=_payload())).json()
+        jobs = api._app.state.generation_tasks
+        store = jobs.store
+        finish = store.finish
+        attempts = []
+
+        def flaky(*args):
+            attempts.append(args)
+            if len(attempts) == 1:
+                raise routes.sqlite3.OperationalError("busy")
+            return finish(*args)
+
+        monkeypatch.setattr(store, "finish", flaky)
+        release.set()
+        done = await _wait_for_status(client, f"{BASE}/{task['task_id']}", "succeeded")
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        assert (await client.get(done["artifacts"][0]["url"])).content == PNG
+        orphan, _ = store.create(
+            "owner", "lost", "text_to_image", "model", {"model": "uid"}
+        )
+        await jobs.reconcile()
+        assert store.get("owner", orphan["task_id"])["status"] == "interrupted"
+
+
+@pytest.mark.parametrize(
+    "name", ["Ming-Image-0.2-Design", "iris-3b-turbo", "MiniMax-H3-Image", "Qwen-Image"]
+)
+async def test_negative_prompt_support(name):
+    body = _payload()
+    body["model_name"] = name
+    body["parameters"]["negative_prompt"] = "blur"
+    params = routes._parameters(routes.Submission(**body))
+    assert json.loads(params["kwargs"]).get("negative_prompt") == (
+        "blur" if name == "Qwen-Image" else None
+    )
+
+
+@pytest.mark.parametrize("prompt,status", [("sunset", "success"), ("fail", "failed")])
+async def test_background_request_events(tmp_path, monkeypatch, prompt, status):
+    events = AsyncMock()
+    monkeypatch.setattr(
+        routes.request_log, "XINFERENCE_MODEL_REQUEST_LOG_ENABLED", True
+    )
+    monkeypatch.setattr(routes.request_log, "_write_event_async", events)
+    async with _client(tmp_path, monkeypatch, authenticated=True) as (
+        client,
+        api,
+        started,
+        release,
+        calls,
+    ):
+        api._advanced_auth_service = True
+        api._record_admin_audit = Mock()
+        body = _payload()
+        body["parameters"]["prompt"] = prompt
+        task = (await client.post(BASE, json=body)).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert events.await_count == 1
+        release.set()
+        await _wait_for_status(
+            client,
+            f"{BASE}/{task['task_id']}",
+            "succeeded" if status == "success" else status,
+        )
+        assert events.await_count == 2
+        for call in events.await_args_list:
+            assert task["request_id"] in call.args[0].values()
+            assert "/v1/images/generations" in call.args[0].values()
+        audit = api._record_admin_audit.call_args
+        assert audit.args[0].state.audit_identity["user"] == "alice"
+        assert audit.args[1] == status

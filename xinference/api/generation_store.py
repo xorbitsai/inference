@@ -181,7 +181,7 @@ class GenerationStore:
         with self.connect() as db:
             db.execute("DELETE FROM tasks WHERE task_id=?", (task_id,))
 
-    def cleanup(self, ttl: int):
+    def cleanup(self, ttl: int, owned: Optional[set[str]] = None):
         with self.connect() as db:
             rows = db.execute(
                 "SELECT task_id,pid,created_at,expires_at FROM tasks WHERE expires_at IS NULL OR expires_at<=?",
@@ -190,6 +190,9 @@ class GenerationStore:
         for row in rows:
             if row["expires_at"] is not None:
                 self._remove(row["task_id"])
+            elif owned is not None and row["pid"] == os.getpid():
+                if row["task_id"] not in owned:
+                    self.finish(row["task_id"], "interrupted", ttl)
             else:
                 # A restarted container often reuses PID 1. Check the process
                 # lifetime too, without interrupting live sibling workers.
@@ -235,6 +238,13 @@ class GenerationStore:
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             raise
+
+    def abort_unsupported(self, task_id: str):
+        with self.connect() as db:
+            db.execute(
+                "UPDATE tasks SET error='abort_unsupported' WHERE task_id=? AND status='cancelling'",
+                (task_id,),
+            )
 
     def retry_cancel(self, task_id: str):
         with self.connect() as db:

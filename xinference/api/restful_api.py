@@ -7691,7 +7691,13 @@ class RESTfulAPI(CancelMixin):
                 _rpc_correlation_id=get_model_request_id(request),
                 _rpc_operation_request_id=request_id,
             )
-            self._cancel_running_task(request_id, block_duration)
+            # Detached generations own their local invocation until the engine
+            # confirms cancellation. Other callers keep the existing API behavior.
+            if (
+                not getattr(request.state, "generation_abort", False)
+                or res.get("msg") == "DONE"
+            ):
+                self._cancel_running_task(request_id, block_duration)
             return JSONResponse(content=res)
         except Exception as e:
             logger.error(e, exc_info=True)
