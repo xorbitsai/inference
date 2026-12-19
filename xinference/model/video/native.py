@@ -21,6 +21,7 @@ from typing import Any, List, Optional, Tuple
 from PIL import Image
 
 from ...constants import XINFERENCE_VIDEO_DIR
+from ...core.exceptions import InvalidModelRequestError
 from ...types import VideoList
 from ..image.sglang.core import SGLangDiffusionModel
 from ..image.vllm.core import VLLMDiffusionModel
@@ -102,8 +103,8 @@ class _NativeVideoModel:
         **kwargs: Any,
     ) -> VideoList:
         DiffusersVideoModel._check_response_format(response_format)
-        if n < 1:
-            raise ValueError("n must be at least 1")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be at least 1")
         config = (self._model_spec.default_generate_config or {}).copy()
         config.update({k: v for k, v in kwargs.items() if v is not None})
         config.pop("progressor", None)

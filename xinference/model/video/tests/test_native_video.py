@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# CI: linux
 
 import asyncio
 import dataclasses
@@ -197,6 +198,21 @@ async def test_missing_outputs_and_invalid_arguments(native_registry, monkeypatc
         await model.text_to_video("prompt", response_format="invalid")
     with pytest.raises(ValueError, match="n must"):
         await model.text_to_video("prompt", n=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+async def test_invalid_n_is_a_client_error(native_registry, monkeypatch, n):
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = make_model(SGLangVideoModel)
+
+    async def unexpected_generation(*args):
+        raise AssertionError("generation must not start")
+
+    monkeypatch.setattr(model, "_generate_videos", unexpected_generation)
+    with pytest.raises(InvalidModelRequestError, match="n must"):
+        await model.text_to_video("prompt", n=n)
 
 
 @pytest.mark.parametrize("cls", [SGLangVideoModel, VLLMVideoModel])

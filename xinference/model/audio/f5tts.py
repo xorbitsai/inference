@@ -18,6 +18,8 @@ import re
 from io import BytesIO
 from typing import TYPE_CHECKING, Optional, Union
 
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
+
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
 
@@ -186,7 +188,7 @@ class F5TTSModel:
         from .utils import apply_audio_seed
 
         if stream:
-            raise Exception("F5-TTS does not support stream generation.")
+            raise InvalidModelRequestError("F5-TTS does not support stream generation.")
 
         apply_audio_seed(kwargs)
 
@@ -204,7 +206,7 @@ class F5TTSModel:
         else:
             ref_audio = io.BytesIO(prompt_speech)
             if prompt_text is None:
-                raise ValueError("`prompt_text` cannot be empty")
+                raise InvalidAudioInputError("`prompt_text` cannot be empty")
 
         assert self._model is not None
         vocoder_name = self._kwargs.get("vocoder_name", "vocos")

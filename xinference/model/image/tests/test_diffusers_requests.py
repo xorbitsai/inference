@@ -419,3 +419,34 @@ async def test_image_engines_reject_invalid_sizes(size):
     with pytest.raises(InvalidModelRequestError, match=detail):
         fibo.image_to_image(Image.new("RGB", (8, 8)), "a fox", size=size)
     fibo._call_model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "prompt,n,detail",
+    [
+        ("a fox", 0, "n must be a positive integer"),
+        ("a fox", None, "n must be a positive integer"),
+        (["a fox", "a cat"], 1, "one prompt per request"),
+    ],
+)
+def test_hidream_rejects_invalid_requests_as_client_errors(
+    monkeypatch, prompt, n, detail
+):
+    from .. import BUILTIN_IMAGE_MODELS, _install
+    from ..hidream_o1 import HiDreamO1Model
+
+    _install()
+    pipeline = SimpleNamespace(generate_image=Mock())
+    monkeypatch.setitem(
+        sys.modules, "xinference.thirdparty.hidream_o1.pipeline", pipeline
+    )
+    hidream = HiDreamO1Model(
+        "uid", model_spec=BUILTIN_IMAGE_MODELS["HiDream-O1-Image"][0]
+    )
+    hidream._model = object()
+    hidream._processor = object()
+    # The image routes answer 400 only for InvalidModelRequestError; a plain
+    # ValueError becomes a 500.
+    with pytest.raises(InvalidModelRequestError, match=detail):
+        hidream.text_to_image(prompt, n=n, size="64x64")
+    pipeline.generate_image.assert_not_called()

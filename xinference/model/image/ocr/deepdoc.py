@@ -23,6 +23,7 @@ import PIL.Image
 if TYPE_CHECKING:
     from ..core import ImageModelFamilyV2
 
+from ....core.exceptions import InvalidModelRequestError
 from .ocr_family import OCRModel
 
 logger = logging.getLogger(__name__)
@@ -65,8 +66,10 @@ def _parse_threshold(kwargs: Dict[str, Any], default: float = 0.2) -> float:
         return default
     try:
         return float(value)
-    except (TypeError, ValueError) as e:
-        raise ValueError(f"Invalid threshold: {value!r}, expected a number") from e
+    except (TypeError, ValueError, OverflowError) as e:
+        raise InvalidModelRequestError(
+            f"Invalid threshold: {value!r}, expected a number"
+        ) from e
 
 
 def parse_zoomin(value: Any, default: int = DEFAULT_PARSE_ZOOMIN) -> int:
@@ -442,7 +445,7 @@ class DeepDocModel(OCRModel):
             structures = recognizer([img], thr=threshold)
             return {"task": task, "structures": structures[0] if structures else []}
         else:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"Unsupported task for DeepDoc: {task}. "
                 "Supported tasks: 'ocr', 'layout', 'table', 'parse'."
             )

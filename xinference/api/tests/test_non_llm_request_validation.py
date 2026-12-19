@@ -223,6 +223,36 @@ async def test_unexpected_pdf_open_failure_on_ocr_remains_500(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options, detail",
+    [
+        ({"task": "nope"}, "Unsupported task for DeepDoc: nope"),
+        ({"task": "table", "threshold": "high"}, "Invalid threshold: 'high'"),
+    ],
+)
+async def test_deepdoc_image_request_validation(api_client, options, detail):
+    from ...model.image.ocr.deepdoc import DeepDocModel
+
+    model = DeepDocModel.__new__(DeepDocModel)
+    model._ocr = object()
+    model._layout_recognizer = None
+    model._table_recognizer = Mock()
+    model._pdf_parser = None
+    api_client.model.ocr.side_effect = model.ocr
+
+    async with api_client.client:
+        response = await api_client.client.post(
+            "/v1/images/ocr",
+            data={"model": "test", "kwargs": json.dumps(options)},
+            files=_uploads(("image",)),
+        )
+
+    assert response.status_code == 400, response.text
+    assert detail in response.json()["detail"]
+    model._table_recognizer.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_lightonocr3_multipart_prompt_validation(api_client):
     import torch
     from transformers import BatchFeature
