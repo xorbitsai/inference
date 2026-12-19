@@ -215,6 +215,8 @@ def test_values_are_decoded_without_a_matching_schema(parser_name, tools):
     [
         ({"type": "string"}, True),
         ({"type": "integer"}, False),
+        # Nullable strings are not raw strings: "null" must still decode. Their
+        # other values are kept as text by _decode_argument (tested below).
         ({"type": ["string", "null"]}, False),
         ({"anyOf": [{"type": "string"}, {"type": "null"}]}, False),
         ({}, False),
@@ -278,3 +280,176 @@ def test_inline_string_parameters_keep_whitespace(parser_name):
 
     chunks = model._to_tool_completion_chunks(_chunks(text), tools=tools)
     assert _streamed_arguments(chunks) == [expected]
+
+
+NULLABLE_SCHEMAS = {
+    "type_list": {"type": ["string", "null"]},
+    "any_of": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    "one_of": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+    "all_of": {"allOf": [{"anyOf": [{"type": "string"}, {"type": "null"}]}]},
+}
+
+
+@pytest.mark.parametrize("parser_name", PARSERS)
+@pytest.mark.parametrize("schema", NULLABLE_SCHEMAS.values(), ids=NULLABLE_SCHEMAS)
+def test_nullable_string_parameters_stay_text(parser_name, schema):
+    parser_cls, render = PARSERS[parser_name]
+    model = _model(parser_cls)
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "save",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "status": schema,
+                        "enabled": schema,
+                        "options": schema,
+                        "note": schema,
+                    },
+                },
+            },
+        }
+    ]
+    args = [
+        ("status", "404"),
+        ("enabled", "true"),
+        ("options", '{"overwrite": true}'),
+        ("note", "null"),
+    ]
+
+    expected = {
+        "status": "404",
+        "enabled": "true",
+        "options": '{"overwrite": true}',
+        "note": None,
+    }
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(render(args)), tools
+    )
+
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in tool_calls] == [
+        expected
+    ]
+
+    chunks = model._to_tool_completion_chunks(_chunks(render(args)), tools=tools)
+    assert _streamed_arguments(chunks) == [expected]
+
+
+@pytest.mark.parametrize("parser_name", PARSERS)
+def test_nullable_enum_parameters_follow_allowed_values(parser_name):
+    parser_cls, render = PARSERS[parser_name]
+    model = _model(parser_cls)
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "save",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"enum": ["foo", None]},
+                        "flag": {"enum": ["true", False]},
+                    },
+                },
+            },
+        }
+    ]
+    args = [("mode", '"foo"'), ("flag", "true")]
+
+    expected = {"mode": "foo", "flag": "true"}
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(render(args)), tools
+    )
+
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in tool_calls] == [
+        expected
+    ]
+
+    chunks = model._to_tool_completion_chunks(_chunks(render(args)), tools=tools)
+    assert _streamed_arguments(chunks) == [expected]
+
+
+@pytest.mark.parametrize("parser_name", PARSERS)
+def test_string_or_array_parameters_still_decode_arrays(parser_name):
+    parser_cls, render = PARSERS[parser_name]
+    model = _model(parser_cls)
+    schema = {"anyOf": [{"type": "string"}, {"type": "array"}]}
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "save",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"files": schema, "status": schema},
+                },
+            },
+        }
+    ]
+    args = [("files", '["a.py", "b.py"]'), ("status", "404")]
+
+    expected = {"files": ["a.py", "b.py"], "status": "404"}
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(render(args)), tools
+    )
+
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in tool_calls] == [
+        expected
+    ]
+
+    chunks = model._to_tool_completion_chunks(_chunks(render(args)), tools=tools)
+    assert _streamed_arguments(chunks) == [expected]
+
+
+@pytest.mark.parametrize(
+    "schema, text, expected",
+    [
+        ({"type": ["string", "null"]}, "404", "404"),
+        ({"type": ["string", "null"]}, "null", None),
+        ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "true", "true"),
+        ({"anyOf": [{"type": "string"}, {"type": "null"}]}, '"a"', '"a"'),
+        ({"anyOf": [{"type": "string"}, {"type": "array"}]}, '["a.py"]', ["a.py"]),
+        ({"anyOf": [{"type": "string"}, {"type": "number"}]}, "1.5", 1.5),
+        ({"anyOf": [{"type": "string"}, {"type": "number"}]}, "3", 3),
+        ({"anyOf": [{"type": "string"}, {"type": "integer"}]}, "1.5", "1.5"),
+        ({"anyOf": [{"enum": ["a", "b"]}, {"type": "null"}]}, "404", "404"),
+        ({"anyOf": [{"type": "string"}, {}]}, "404", 404),
+        ({"allOf": [{"type": "string"}]}, "404", "404"),
+        ({"allOf": [{"type": "string"}, {"minLength": 1}]}, "true", "true"),
+        ({"allOf": [{"type": ["string", "null"]}]}, "null", None),
+        ({"allOf": [{"type": ["string", "null"]}, {"type": "string"}]}, "null", "null"),
+        ({"type": ["string", "integer"], "allOf": [{"type": "number"}]}, "3", 3),
+        ({"type": "integer"}, "404", 404),
+        ({}, "404", 404),
+        ({"type": ["string", "null"]}, "not json", "not json"),
+        ({"enum": ["foo", None]}, '"foo"', "foo"),
+        ({"enum": ["foo", None]}, "foo", "foo"),
+        ({"anyOf": [{"const": "foo"}, {"type": "null"}]}, '"foo"', "foo"),
+        ({"enum": ["true", False]}, "true", "true"),
+        ({"enum": ["true", False]}, "false", False),
+        ({"enum": ["1", 0]}, "1", "1"),
+    ],
+)
+def test_decode_argument(schema, text, expected):
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "save",
+                "parameters": {"type": "object", "properties": {"value": schema}},
+            },
+        }
+    ]
+    token = request_tools_var.set(tools)
+    try:
+        assert ToolParser._decode_argument("save", "value", text) == expected
+    finally:
+        request_tools_var.reset(token)
