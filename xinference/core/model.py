@@ -2392,13 +2392,15 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 # a replacement with the same ID. Never cancel that replacement.
                 return AbortRequestMessage.NO_OP.name
 
+        waiter_cancelled = False
         if stream_uid is None and (
             self.__dict__.get("_kv_gate") is not None
             or request_id in self.__dict__.get("_kv_waiters", {})
             or request_id in self.__dict__.get("_kv_blocked", {})
         ):
-            if self._abort_kv_waiter(request_id, block_duration):
-                return AbortRequestMessage.DONE.name
+            # A queued retry can share its ID with an admitted request. Abort
+            # the serving generation too before acknowledging cancellation.
+            waiter_cancelled = self._abort_kv_waiter(request_id, block_duration)
 
         stream_cancelled = False
         for stream in self.__dict__.get("_realtime_file_streams", ()):
@@ -2436,7 +2438,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 and generation_result == AbortRequestMessage.NO_OP.name
             ):
                 raise active_error
-            return generation_result
+            return (
+                AbortRequestMessage.DONE.name if waiter_cancelled else generation_result
+            )
 
         stream = self.__dict__.get("_request_streams", {}).get(request_id)
         if stream is not None:
@@ -2450,10 +2454,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
         # Always cancel the running task first
         task = self._running_tasks.get(request_id)
-        cancelled = stream_cancelled or (
-            task is not None
-            and not task.done()
-            and task.get_name() != self._CANCEL_TASK_NAME
+        cancelled = (
+            waiter_cancelled
+            or stream_cancelled
+            or (
+                task is not None
+                and not task.done()
+                and task.get_name() != self._CANCEL_TASK_NAME
+            )
         )
         self._cancel_running_task(request_id, block_duration)
 

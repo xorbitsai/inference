@@ -64,6 +64,10 @@ _KV_BUSY = {
 }
 
 
+class _KVExportSetupError(RuntimeError):
+    """The source could not prepare the export and has not started shutdown."""
+
+
 def _generation_key(ref):
     return "initial" if ref is None else ref.uid
 
@@ -474,7 +478,10 @@ class ModelGenerationMixin:
     async def release_kv_generation(self):
         model = self._get_weight_cached_model()
         path = model._kv_generation
-        (path / "export").touch(exist_ok=False)
+        try:
+            (path / "export").touch(exist_ok=False)
+        except OSError as exc:
+            raise _KVExportSetupError(f"Cannot prepare KV export: {exc}") from exc
         await asyncio.to_thread(model._stop_engine)
         if not (path / "index.json").is_file() or any(
             not (path / f"{rank}.closed").is_file()
@@ -522,7 +529,7 @@ class ModelGenerationMixin:
             raise RuntimeError("Serving generation changed before KV handoff")
         self._kv_metadata = metadata
         gate = self._kv_gate = asyncio.Event()
-        released = False
+        shutdown_attempted = False
 
         async def drain():
             key = _generation_key(previous)
@@ -547,7 +554,9 @@ class ModelGenerationMixin:
                     "Timed out draining requests before KV handoff", restored=True
                 ) from None
             status["stage"] = "exporting"
-            released = True
+            # A lost RPC reply leaves shutdown uncertain. Only a definite
+            # setup failure guarantees the source is still serving.
+            shutdown_attempted = True
             await current.release_kv_generation()
             status["stage"] = "loading"
             await target.load()
@@ -561,8 +570,13 @@ class ModelGenerationMixin:
             self._reload_status.update(
                 kv_cache_reused_blocks=stats["blocks"], kv_cache_ranks=stats["ranks"]
             )
+        except _KVExportSetupError as exc:
+            raise ModelReloadError(str(exc), restored=True) from exc
         except BaseException as exc:
-            if not released or self.__dict__.get("_serving_generation") is target:
+            if (
+                not shutdown_attempted
+                or self.__dict__.get("_serving_generation") is target
+            ):
                 raise
             status["stage"] = "restoring"
             try:

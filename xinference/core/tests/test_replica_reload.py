@@ -1128,6 +1128,34 @@ async def test_parser_reload_keeps_operation_identity_on_each_replica():
     assert not status["weights_reused"]
 
 
+@pytest.mark.asyncio
+async def test_kv_counts_survive_replica_recovery_before_first_poll():
+    owner, workers, actors, uids = make_replicas()
+
+    async def commit(uid, patch, python_executable, operation_id, drain_timeout):
+        index = uids.index(uid)
+        actors[index]._reload_status = dict(
+            operation_id=operation_id,
+            status="ready",
+            kv_cache_reused_blocks=7 + index,
+            kv_cache_ranks=2,
+        )
+        return True
+
+    for worker in workers:
+        worker._replace_model_generation = commit
+    await owner.reload_model("test", {"max_num_seqs": 32})
+    await owner._model_reload_tasks["test"]
+    # Fresh replicas have no actor-local record of the completed operation.
+    for actor in actors:
+        actor._reload_status = {}
+    status = await owner.get_model_reload_status("test")
+    assert status["status"] == "ready" and status["weights_reused"]
+    assert [r["kv_cache_reused_blocks"] for r in status["replicas"]] == [7, 8]
+    assert status["kv_cache_reused_blocks"] == 15
+    assert status["kv_cache_ranks"] == 4
+
+
 def test_handoff_progress_aggregates_only_complete_sets():
     from ..model_reload import _update_progress
 

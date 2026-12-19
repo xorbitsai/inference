@@ -414,10 +414,21 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
 
             if handoff:
                 report["kv_bytes_per_rank"] = options["kv_cache_memory_bytes"]
-                tasks.append(asyncio.create_task(stream()))
-                await asyncio.wait_for(started.wait(), 60)
+
+                async def start_stream():
+                    tasks.append(asyncio.create_task(stream()))
+                    await asyncio.wait_for(started.wait(), 60)
+
                 await _verify_handoff(
-                    http, endpoint, uid, tp * pp, until, report, address, target_python
+                    http,
+                    endpoint,
+                    uid,
+                    tp * pp,
+                    until,
+                    report,
+                    address,
+                    target_python,
+                    start_stream,
                 )
                 await tasks[0]
                 report["stream_chunks"] = len(chunks)
@@ -722,7 +733,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
 
 
 async def _verify_handoff(
-    http, endpoint, uid, ranks, until, report, address, target_python
+    http, endpoint, uid, ranks, until, report, address, target_python, start_stream
 ):
     from xinference.core.supervisor import SupervisorActor
 
@@ -762,6 +773,7 @@ async def _verify_handoff(
     cold, warm = await request("tenant-a"), await request("tenant-a")
     assert cold[0] == warm[0] and cold[1] == 0 and warm[1] > 0
     report.update(cold=cold, warm=warm, upgrades=[])
+    await start_stream()
     for limit in (6, 4):
         payload = {"model_config": {"max_num_seqs": limit}}
         if limit == 6 and target_python:
@@ -769,6 +781,12 @@ async def _verify_handoff(
         response = await http.post(reload_url, json=payload)
         print("RELOAD", response.text, flush=True)
         response.raise_for_status()
+        if limit == 6:
+            # Only the original stream can hold a serving slot at this point.
+            assert response.status_code == 202
+            assert (
+                await model.generation_serve_count() > 0
+            ), "Stream ended before reload"
 
         async def exporting():
             result = (await http.get(reload_url)).json()

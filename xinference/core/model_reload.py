@@ -485,15 +485,17 @@ class ModelReloadMixin:
                             stage="loading" if replacing[index] else "draining",
                         )
                         status.update(stage=row["stage"], current_replica=uid)
-                        row["weights_reused"] = (
-                            await worker.reload_model(
-                                uid,
-                                patch,
-                                drain_timeout,
-                                python_executable=python_executable,
-                                operation_id=status["operation_id"],
-                            )
-                        ) is True
+                        result = await worker.reload_model(
+                            uid,
+                            patch,
+                            drain_timeout,
+                            python_executable=python_executable,
+                            operation_id=status["operation_id"],
+                        )
+                        if isinstance(result, dict):
+                            row.update(result)
+                        else:
+                            row["weights_reused"] = result is True
                         if row["status"] == "error":
                             break
                         row.update(

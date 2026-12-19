@@ -8616,7 +8616,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         drain_timeout: float,
         python_executable: Optional[str] = None,
         operation_id: Optional[str] = None,
-    ) -> bool:
+    ) -> Union[bool, Dict[str, Any]]:
         from ..model.llm.weight_cache import HOT_RELOAD_FIELDS, ModelReloadError
 
         model_ref = self._model_uid_to_model[model_uid]
@@ -8655,6 +8655,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 raise ModelReloadError(
                     "Model was terminated or recovered during reload"
                 )
+            result: Union[bool, Dict[str, Any]] = weights_reused
             if replacing:
                 observed = await model_ref.get_reload_status()
                 if (
@@ -8666,13 +8667,26 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         observed.get("error", "Replacement engine exited"),
                         restored=True,
                     )
+                # Recovery can replace this actor before the first status poll.
+                # Keep the boolean reply for ordinary reloads and older actors.
+                if (
+                    observed.get("operation_id") == operation_id
+                    and observed.get("status") == "ready"
+                    and "kv_cache_reused_blocks" in observed
+                    and "kv_cache_ranks" in observed
+                ):
+                    result = {
+                        "weights_reused": weights_reused,
+                        "kv_cache_reused_blocks": observed["kv_cache_reused_blocks"],
+                        "kv_cache_ranks": observed["kv_cache_ranks"],
+                    }
             self._model_uid_to_launch_args[model_uid].update(config)
             if python_executable is not None:
                 self._model_uid_to_launch_args[model_uid][
                     "model_python_executable"
                 ] = python_executable
             self._persist_launch_args()
-            return weights_reused
+            return result
         except ModelReloadError as exc:
             if (
                 not exc.restored
