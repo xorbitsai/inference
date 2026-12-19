@@ -1888,6 +1888,35 @@ def test_loop_failure_preserves_finished_result(step):
 
 
 @pytest.mark.timeout(30)
+def test_loop_failure_preserves_running_cancellation():
+    backend = _HeldBackend()
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=2, delay_ms=0.0))
+
+    async def main():
+        scheduler.start()
+        try:
+            running = _submit_request(scheduler, "running")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            backend.entered.clear()
+            other = _submit_request(scheduler, "other")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            with scheduler._cv:
+                assert scheduler.cancel("running") == "DONE"
+                scheduler._finalize_locked = Mock(side_effect=RuntimeError())
+            cancelled, error = await asyncio.wait_for(
+                asyncio.gather(running, other, return_exceptions=True), 5
+            )
+            assert isinstance(error, RuntimeError)
+            assert str(error) == "image batching control loop failed"
+            assert isinstance(cancelled, asyncio.CancelledError)
+        finally:
+            backend.release.set()
+            scheduler.shutdown()
+
+    asyncio.run(main())
+
+
+@pytest.mark.timeout(30)
 def test_loop_failure_preserves_cancellation_and_drains_before_gate_release():
     backend = _HeldBackend()
     gate = threading.RLock()

@@ -460,8 +460,9 @@ class DiffusionBatchScheduler:
                 cancelled = True
             self._resolve(request, result=images, error=exc, cancelled=cancelled)
         for request in pending.values():
+            cancelled = request.cancelled
             request.cancel_event.set()
-            self._resolve(request, error=error)
+            self._resolve(request, error=error, cancelled=cancelled)
 
     def _control_loop_inner(self) -> None:
         while True:
