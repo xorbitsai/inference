@@ -1040,3 +1040,11 @@ msgstr "Imposta ``max_long`` per limitare i prefill lunghi attivi. Per impostazi
 #: ../../source/user_guide/launch.rst:535
 msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
 msgstr "I prompt brevi saltano la coda. Impostare ``prefill_admission`` su ``false`` per disattivare il controllo di ammissione e ``XINFERENCE_PREFILL_ROUTING=0`` sul Supervisor per disattivare il routing per carico. L’esempio modifica il budget del batch."
+
+#: ../../user_guide/launch.rst:842
+msgid "Recent generations"
+msgstr "Generazioni recenti"
+
+#: ../../user_guide/launch.rst:845
+msgid "For text-to-image and text-to-video tasks in the Web UI, refreshing the page restores active tasks. Restarting the API process interrupts them. Each API host stores prompts and media locally in ``$XINFERENCE_HOME/generations`` for 24 hours after completion. Route users to the same host. When replacing or restoring the authentication database, preserve the account ID mappings or clear generation history first."
+msgstr "Quando si generano immagini o video da testo tramite il web, aggiornare la pagina ripristina le attività in corso. Il riavvio del processo API le interrompe. Ogni host API conserva i prompt e i contenuti multimediali nella cartella locale ``$XINFERENCE_HOME/generations`` per 24 ore dopo il completamento. Indirizzare ogni utente allo stesso host. Quando si sostituisce o ripristina il database di autenticazione, mantenere le associazioni degli ID degli account o cancellare prima la cronologia delle generazioni."

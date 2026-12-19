@@ -148,3 +148,11 @@ msgstr "実行中の長いプリフィルの数は ``max_long`` で制限でき�
 #: ../../source/user_guide/launch.rst:535
 msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
 msgstr "短いプロンプトはキューを通りません。受付制御を無効にするには ``prefill_admission`` を ``false`` に設定し、負荷ルーティングを無効にするには Supervisor で ``XINFERENCE_PREFILL_ROUTING=0`` を設定します。次の例ではバッチのトークン数を指定します。"
+
+#: ../../user_guide/launch.rst:842
+msgid "Recent generations"
+msgstr "最近の生成履歴"
+
+#: ../../user_guide/launch.rst:845
+msgid "For text-to-image and text-to-video tasks in the Web UI, refreshing the page restores active tasks. Restarting the API process interrupts them. Each API host stores prompts and media locally in ``$XINFERENCE_HOME/generations`` for 24 hours after completion. Route users to the same host. When replacing or restoring the authentication database, preserve the account ID mappings or clear generation history first."
+msgstr "Web UI でテキストから画像や動画を生成中にページを再読み込みすると、実行中のタスクが再表示されます。API プロセスの再起動でタスクは中断されます。各 API ホストはプロンプトとメディアをローカルの ``$XINFERENCE_HOME/generations`` に完了後 24 時間保存します。同じユーザーのリクエストは同じホストに転送してください。認証データベースの交換や復元の際はアカウント ID の対応を維持するか、先に生成履歴を削除してください。"

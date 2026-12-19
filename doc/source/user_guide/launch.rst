@@ -838,3 +838,13 @@ LLM probabilities are normalized over the allowed answer labels, and
 ``diagnostics.label_mass`` reports the total model probability assigned to the
 allowed labels before normalization. Use it with ``argmax_is_label`` to interpret
 cases where the model favored a token outside the allowed answers.
+
+Recent generations
+------------------
+
+For text-to-image and text-to-video tasks in the Web UI, refreshing the page
+restores active tasks. Restarting the API process interrupts them. Each API host
+stores prompts and media locally in ``$XINFERENCE_HOME/generations`` for 24 hours
+after completion. Route users to the same host. When replacing or restoring the
+authentication database, preserve the account ID mappings or clear generation
+history first.

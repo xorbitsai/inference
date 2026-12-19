@@ -917,3 +917,11 @@ msgstr "``max_long`` 으로 실행 중인 긴 프리필 수를 제한할 수 있
 #: ../../source/user_guide/launch.rst:535
 msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
 msgstr "짧은 프롬프트는 대기열을 건너뜁니다. 수락 제어를 끄려면 ``prefill_admission`` 을 ``false`` 로 설정하세요. 부하 라우팅을 끄려면 Supervisor에서 ``XINFERENCE_PREFILL_ROUTING=0`` 을 설정하세요. 예제는 배치 예산을 직접 지정합니다."
+
+#: ../../user_guide/launch.rst:842
+msgid "Recent generations"
+msgstr "최근 생성 기록"
+
+#: ../../user_guide/launch.rst:845
+msgid "For text-to-image and text-to-video tasks in the Web UI, refreshing the page restores active tasks. Restarting the API process interrupts them. Each API host stores prompts and media locally in ``$XINFERENCE_HOME/generations`` for 24 hours after completion. Route users to the same host. When replacing or restoring the authentication database, preserve the account ID mappings or clear generation history first."
+msgstr "웹 UI에서 텍스트로 이미지나 동영상을 생성할 때 페이지를 새로 고치면 진행 중인 작업이 복원됩니다. API 프로세스를 재시작하면 작업이 중단됩니다. 각 API 호스트는 프롬프트와 미디어를 로컬 ``$XINFERENCE_HOME/generations`` 에 작업 완료 후 24시간 동안 보관합니다. 같은 사용자의 요청은 동일한 호스트로 보내세요. 인증 데이터베이스를 교체하거나 복원할 때 계정 ID 매핑을 유지하거나 생성 기록을 먼저 삭제하세요."

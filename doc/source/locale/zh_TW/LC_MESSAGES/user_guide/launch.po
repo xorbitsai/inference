@@ -893,3 +893,11 @@ msgstr "可用 ``max_long`` 限制同時執行的長請求預填充數，預設�
 #: ../../source/user_guide/launch.rst:535
 msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
 msgstr "短請求可略過佇列。將 ``prefill_admission`` 設為 ``false`` 可停用准入控制。在 Supervisor 上設定 ``XINFERENCE_PREFILL_ROUTING=0`` 可停用負載路由。以下範例手動指定批次預算。"
+
+#: ../../user_guide/launch.rst:842
+msgid "Recent generations"
+msgstr "最近生成"
+
+#: ../../user_guide/launch.rst:845
+msgid "For text-to-image and text-to-video tasks in the Web UI, refreshing the page restores active tasks. Restarting the API process interrupts them. Each API host stores prompts and media locally in ``$XINFERENCE_HOME/generations`` for 24 hours after completion. Route users to the same host. When replacing or restoring the authentication database, preserve the account ID mappings or clear generation history first."
+msgstr "在網頁中使用文生圖或文生影片時，重新整理頁面會恢復進行中的任務。重新啟動 API 程序會中斷任務。各 API 主機將提示詞和媒體檔案儲存在本機的 ``$XINFERENCE_HOME/generations`` 目錄，任務結束後保留 24 小時。請將同一使用者的請求路由到同一主機。替換或還原驗證資料庫時，請保留帳號 ID 對應關係，或先清除生成記錄。"
