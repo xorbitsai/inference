@@ -1,4 +1,4 @@
-# ![Xinference](assets/xinference-banner-platform-types.webp)
+# ![Xinference](assets/xinference-banner-platform-strata.webp)
 
 **Xinference (Xorbits Inference) is an open-source distributed inference platform.**
 
@@ -70,7 +70,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | Area | What Xinference supports |
 | --- | --- |
 | Model catalog | 400+ built-in models across language, vision, embeddings, reranking, images, audio, video, decision models (experimental), 3D generation (experimental), and world generation (experimental). Register your own models, including Flexible models for traditional ML. [Model catalog](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
-| Engines and hardware | Choose vLLM, SGLang, TRT-LLM, Transformers, llama.cpp, or MLX for supported LLMs. Hardware support varies by engine and includes CPU, GPUs, Apple Silicon, and supported MLU configurations. [Backends](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU support](https://github.com/xorbitsai/inference/pull/3693) |
+| Engines and hardware | Choose vLLM, SGLang, TRT-LLM, Transformers, llama.cpp, MLX, or [Strata](https://inference.readthedocs.io/en/latest/user_guide/backends.html#strata) for supported LLMs. Hardware support varies by engine and includes CPU, GPUs, Apple Silicon, and supported MLU configurations. Strata can offload some Qwen4-35B-A3B expert weights to system RAM. [Backends](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU support](https://github.com/xorbitsai/inference/pull/3693) |
 | Distributed serving | Run on one machine, add workers and replicas, or run a large model across workers with a supported engine. Compatible deployments support heterogeneous prefill/decode separation. [Distributed inference](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D separation](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | APIs and tools | OpenAI- and Anthropic-compatible endpoints, with streaming and tool calling where supported. Deploy and manage models through the Web UI, CLI, or Python SDK. [Client guide](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [Tool calling](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
 | Performance and operations | Benchmark running chat models in the Web UI. Supported deployments can share prefix caches with Xavier, change selected runtime settings, and reload replicas one at a time. [Performance tests](https://inference.readthedocs.io/en/latest/user_guide/benchmarks.html) · [Runtime configuration](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |

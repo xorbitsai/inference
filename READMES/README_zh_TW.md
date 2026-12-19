@@ -1,4 +1,4 @@
-# ![Xinference](../assets/xinference-banner-platform-types.webp)
+# ![Xinference](../assets/xinference-banner-platform-strata.webp)
 
 **Xinference（Xorbits Inference）是開放原始碼的分散式推論平台。**
 
@@ -70,7 +70,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 類別 | Xinference 支援的功能 |
 | --- | --- |
 | 模型目錄 | 內建 400 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片、決策模型（Decision，實驗性）、3D 生成（實驗性）與世界生成（實驗性）。支援註冊自訂模型，包括透過 Flexible 類型執行的傳統機器學習模型。 [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
-| 引擎與硬體 | 大型語言模型可依支援情況使用 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp 或 MLX。CPU、GPU、Apple Silicon 與部分 MLU 組態的支援範圍依引擎而異。 [推論後端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 支援](https://github.com/xorbitsai/inference/pull/3693) |
+| 引擎與硬體 | 大型語言模型可依支援情況使用 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp、MLX 或 [Strata](https://inference.readthedocs.io/en/latest/user_guide/backends.html#strata)。CPU、GPU、Apple Silicon 與部分 MLU 組態的支援範圍依引擎而異。 Strata 可將 Qwen4-35B-A3B 的部分專家權重放到系統記憶體中，降低顯示記憶體需求。 [推論後端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 支援](https://github.com/xorbitsai/inference/pull/3693) |
 | 分散式推論 | 可從單機開始，加入 Worker 和模型副本，或讓大型模型透過支援的引擎跨 Worker 執行。相容的部署可在異質硬體上分離 Prefill 和 Decode。 [分散式推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 分離](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API 與工具 | 提供相容 OpenAI 和 Anthropic 的端點，依模型支援串流和工具呼叫。透過 Web UI、CLI 或 Python SDK 部署和管理模型。 [用戶端指南](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [工具呼叫](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
 | 效能與維運 | 在 Web UI 測試執行中聊天模型的效能。相容的部署可透過 Xavier 共用前綴快取、調整部分執行階段設定，並逐一重新載入副本。 [效能測試](https://inference.readthedocs.io/en/latest/user_guide/benchmarks.html) · [執行階段設定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |
