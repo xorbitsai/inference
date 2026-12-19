@@ -170,7 +170,7 @@ class MingTTSModel:
         except ValueError as e:
             raise InvalidModelRequestError(str(e)) from e
         if task == "podcast":
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "Podcast generation is not supported through the speech API"
             )
         if language is None and task in {"seed", "paralinguistic"}:

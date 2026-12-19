@@ -277,7 +277,7 @@ def test_speech_http_podcast_unsupported(speech_client):
             ("prompt_speech", ("second.wav", b"second", "audio/wav")),
         ],
     )
-    assert response.status_code == 500
+    assert response.status_code == 400
     assert response.json()["detail"] == (
         "Podcast generation is not supported through the speech API"
     )
@@ -369,7 +369,9 @@ def test_podcast_unsupported(loaded_model):
         "prompt_speech": [b"first", b"second"],
         "prompt_text": ["第一位", "第二位"],
     }
-    with pytest.raises(ValueError, match="Podcast generation is not supported"):
+    with pytest.raises(
+        InvalidModelRequestError, match="Podcast generation is not supported"
+    ):
         model.speech("speaker_1: 你好\nspeaker_2: 世界", **options)
     assert "generate" not in calls
 
@@ -409,6 +411,7 @@ def test_invalid_requests(loaded_model, options, match):
         ("Hello", {"controls": {"unknown": 1}}, "controls"),
         ("Hello", {"task": "invalid"}, "task"),
         ("Hello", {"language": "Klingon"}, "unsupported target language"),
+        ("Hello", {"task": "podcast"}, "Podcast generation is not supported"),
     ],
 )
 def test_invalid_request_options_are_client_errors(loaded_model, text, options, match):
