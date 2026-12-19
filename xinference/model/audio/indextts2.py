@@ -18,6 +18,7 @@ import os
 import sys
 from typing import TYPE_CHECKING, Optional
 
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from ..utils import set_all_random_seed
 
 if TYPE_CHECKING:
@@ -32,8 +33,8 @@ _SPEED_FACTOR_MAX = 2.0
 def _validate_speed_factor(name: str, value: float) -> float:
     try:
         normalized_value = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(
+    except (TypeError, ValueError, OverflowError):
+        raise InvalidModelRequestError(
             f"{name} must be between {_SPEED_FACTOR_MIN} and "
             f"{_SPEED_FACTOR_MAX}, got {value!r}"
         ) from None
@@ -42,7 +43,7 @@ def _validate_speed_factor(name: str, value: float) -> float:
         math.isfinite(normalized_value)
         and _SPEED_FACTOR_MIN <= normalized_value <= _SPEED_FACTOR_MAX
     ):
-        raise ValueError(
+        raise InvalidModelRequestError(
             f"{name} must be between {_SPEED_FACTOR_MIN} and "
             f"{_SPEED_FACTOR_MAX}, got {value!r}"
         )
@@ -185,7 +186,7 @@ class Indextts2:
         if prompt_speech is None:
             # IndexTTS2 requires reference audio for voice cloning
             # We'll provide a helpful error message with usage examples
-            raise ValueError(
+            raise InvalidAudioInputError(
                 "IndexTTS2 requires a reference audio for voice cloning.\n"
                 "Please provide a short audio sample (3-10 seconds) as 'prompt_speech' parameter.\n"
                 "Example usage:\n"
