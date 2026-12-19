@@ -13,6 +13,7 @@
 # limitations under the License.
 import io
 import logging
+import math
 import os
 import re
 from io import BytesIO
@@ -181,6 +182,17 @@ class F5TTSModel:
         stream: bool = False,
         **kwargs,
     ):
+        # F5-TTS sizes the generated audio as reference length * text ratio
+        # / speed, so zero divides by zero and a negative speed gives a
+        # negative duration.
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or speed <= 0
+        ):
+            raise InvalidModelRequestError("speed must be a positive number")
+
         import f5_tts
         import soundfile
         import tomli
