@@ -13,6 +13,7 @@ const zh = {
     saved: '设置已保存',
   },
   generations: {
+    loadMore: '加载更多',
     modelMismatch: '该实例已更换模型，无法复用原模型的参数。',
     cannotStop: '模型无法停止，正在等待生成结束。',
     duration: '耗时',

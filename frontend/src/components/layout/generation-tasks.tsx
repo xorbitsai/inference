@@ -118,6 +118,7 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
   const { t } = useI18n();
 
   const [tasks, setTasks] = useState<GenerationTask[] | null>(null);
+  const [firstCursor, setFirstCursor] = useState<string>();
   const [unavailable, setUnavailable] = useState(false);
   const [drawer, setDrawer] = useState<string | null>(null);
   const watched = useRef('');
@@ -135,6 +136,7 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
       previous.current = null;
       deferred.current.clear();
       setTasks(null);
+      setFirstCursor(undefined);
       setDrawer(null);
       setUnread(false);
       setUnavailable(false);
@@ -153,8 +155,9 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
   const refresh = useCallback(async () => {
     const current = ++revision.current;
     try {
-      const { items } = await generationApi.list();
+      const { items, next_cursor } = await generationApi.list();
       if (current === revision.current) {
+        setFirstCursor(next_cursor);
         setTasks([...items].sort((a, b) => b.created_at - a.created_at));
         setUnavailable(false);
       }
@@ -249,8 +252,10 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
       ++revision.current;
       setTasks((old) => old?.filter((item) => item.task_id !== id) ?? null);
       setDrawer((current) => (current === id ? '' : current));
+      return true;
     } catch {
       void refresh();
+      return false;
     }
   };
   const launcher = (
@@ -281,6 +286,7 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
       {enabled && drawer !== null && (
         <GenerationDrawer
           id={drawer}
+          firstCursor={firstCursor}
           close={() => setDrawer(null)}
           select={setDrawer}
           remove={remove}

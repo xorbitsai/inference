@@ -58,11 +58,14 @@ export const generationApi = {
     }
     return { 'X-Generation-Session': session };
   },
-  list: () =>
-    request.get<{ items: GenerationTask[] }>(base, {
-      headers: generationApi.headers(),
-      suppressGlobalError: true,
-    }),
+  list: (cursor?: string) =>
+    request.get<{ items: GenerationTask[]; next_cursor?: string }>(
+      cursor ? base + '?cursor=' + encodeURIComponent(cursor) : base,
+      {
+        headers: generationApi.headers(),
+        suppressGlobalError: true,
+      }
+    ),
   create: (input: {
     type: GenerationType;
     model_name: string;

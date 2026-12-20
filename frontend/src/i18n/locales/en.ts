@@ -13,6 +13,7 @@ const en = {
     saved: 'Preferences saved.',
   },
   generations: {
+    loadMore: 'Load more',
     modelMismatch: 'This model instance has changed. Its previous settings cannot be reused.',
     cannotStop: 'Unable to stop. Waiting for the model to finish.',
     duration: 'Duration',

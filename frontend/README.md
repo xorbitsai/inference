@@ -10,7 +10,8 @@ Use `/v1/images/generations` and `/v1/video/generations` for API clients.
 The web UI uses `/v1/generation-tasks` to keep text-to-image and text-to-video
 jobs running across navigation and refreshes. Returning to a model restores
 an active job. Finished jobs are available from **Recent generations** in
-the top bar. Direct API calls do not create entries in that history.
+the top bar. Use **Load more** for earlier results. Only the first page is
+polled. A job started in another tab won’t overwrite your current draft. Direct API calls do not create entries in that history.
 
 ## Local Development
 

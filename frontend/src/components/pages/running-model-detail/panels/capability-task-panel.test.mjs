@@ -1566,7 +1566,17 @@ for (const [ability, type, mime] of [
       assert.equal(file.mock.callCount(), 1);
       assert.match(document.body.textContent, /Duration|耗时/);
       const completed = task;
-      task = { ...task, status: 'running', artifacts: [] };
+      task = {
+        ...task,
+        task_id: 'other-tab',
+        status: 'running',
+        artifacts: [],
+        parameters: { prompt: 'remote prompt' },
+      };
+      await render('after');
+      assert.equal(form.getFieldValue('prompt'), 'next prompt');
+      assert.equal(document.querySelector('button[type=submit]').disabled, true);
+      task = { ...completed, status: 'running', artifacts: [] };
       detail.mock.mockImplementation(async () => completed);
       await render('stale');
       assert.equal(form.getFieldValue('prompt') || '', '');
@@ -1762,4 +1772,127 @@ test('a pending deletion cannot reopen the drawer or replace a newer selection',
     });
     assert.equal(visible?.id ?? null, next);
   }
+});
+
+function mountGenerationDrawer(t) {
+  const { root } = mountTestDom(t);
+  const { GenerationContext } = require('@/components/layout/generation-context');
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const push = t.mock.fn();
+  const close = t.mock.fn();
+  const update = t.mock.fn();
+  const path = require.resolve('@/components/layout/generation-drawer');
+  const original = require.cache[path];
+  const wrapper = ({ children }) => children;
+  const mocks = {
+    'next/navigation': { useRouter: () => ({ push }) },
+    '@/hooks/use-menu-auth': { useMenuAuth: () => ({ isAdmin: false }) },
+    '@/components/ui/sheet': {
+      Sheet: wrapper,
+      SheetContent: wrapper,
+      SheetHeader: wrapper,
+      SheetTitle: wrapper,
+      SheetDescription: wrapper,
+    },
+  };
+  const Module = require('node:module');
+  const previous = Module.prototype.require;
+  let Drawer;
+  try {
+    Module.prototype.require = function (id) {
+      return this.filename === path && Object.hasOwn(mocks, id)
+        ? mocks[id]
+        : previous.call(this, id);
+    };
+    delete require.cache[path];
+    Drawer = require(path).GenerationDrawer;
+  } finally {
+    Module.prototype.require = previous;
+    if (original) require.cache[path] = original;
+    else delete require.cache[path];
+  }
+  const row = {
+    task_id: 'item',
+    model_uid: 'uid',
+    model_name: 'demo',
+    type: 'text_to_image',
+    created_at: 100,
+    status: 'failed',
+    artifacts: [],
+  };
+  const render = (id, task = row) =>
+    act(async () =>
+      root.render(
+        id === null
+          ? null
+          : React.createElement(
+              I18nProvider,
+              null,
+              React.createElement(
+                GenerationContext.Provider,
+                { value: { tasks: [task], update } },
+                React.createElement(Drawer, {
+                  id,
+                  close,
+                  firstCursor: 'older',
+                  select: () => {},
+                  remove: async () => true,
+                })
+              )
+            )
+      )
+    );
+  return { row, render, update, push, close };
+}
+
+test('late reuse cannot stage settings or navigate after selection change or dismissal', async (t) => {
+  const { render, push, close } = mountGenerationDrawer(t);
+  const { generationApi, takeGeneration } = require('@/lib/generation-tasks');
+  let finish;
+  const detail = t.mock.method(
+    generationApi,
+    'detail',
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  for (const next of ['another', null]) {
+    await render('item');
+    await act(async () => document.querySelector('section button:not([aria-expanded])').click());
+    assert.equal(typeof finish, 'function');
+    await render(next);
+    await act(async () => finish({ parameters: { prompt: 'old' } }));
+    assert.equal(takeGeneration('uid'), undefined);
+  }
+  assert.equal(detail.mock.callCount(), 2);
+  assert.equal(push.mock.callCount(), 0);
+  assert.equal(close.mock.callCount(), 0);
+});
+
+test('a slow progress read cannot override a newer Stop response', async (t) => {
+  const { row, render, update } = mountGenerationDrawer(t);
+  const { generationApi } = require('@/lib/generation-tasks');
+  const pending = [];
+  t.mock.method(generationApi, 'detail', () => new Promise((resolve) => pending.push(resolve)));
+  const active = { ...row, status: 'running' };
+  await render('item', active);
+  await render('item', { ...row, status: 'cancelling', error: 'abort_unsupported' });
+  await act(async () => pending[0](active));
+  assert.equal(update.mock.callCount(), 0);
+  assert.ok(document.querySelector('[role=status]'));
+});
+
+test('older generations stay accessible across first page refreshes', async (t) => {
+  const { row, render } = mountGenerationDrawer(t);
+  const { generationApi } = require('@/lib/generation-tasks');
+  const list = t.mock.method(generationApi, 'list', async () => ({
+    items: [{ ...row, task_id: 'old' }],
+  }));
+  await render('');
+  await act(async () => document.querySelector('button:not([aria-expanded])').click());
+  assert.deepEqual(list.mock.calls[0].arguments, ['older']);
+  assert.equal(document.querySelectorAll('section').length, 2);
+  await render('', { ...row, task_id: 'new' });
+  assert.equal(document.querySelectorAll('section').length, 3);
 });

@@ -13,6 +13,7 @@ const ja = {
     saved: '設定を保存しました。',
   },
   generations: {
+    loadMore: 'さらに読み込む',
     modelMismatch: 'モデルが変更されたため、以前の設定は再利用できません。',
     cannotStop: '停止できません。生成の完了を待っています。',
     duration: '所要時間',

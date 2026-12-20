@@ -13,6 +13,7 @@ const ko = {
     saved: '설정이 저장되었습니다.',
   },
   generations: {
+    loadMore: '더 불러오기',
     modelMismatch: '모델이 변경되어 이전 설정을 재사용할 수 없습니다.',
     cannotStop: '중지할 수 없습니다. 생성이 끝날 때까지 기다리는 중입니다.',
     duration: '소요 시간',

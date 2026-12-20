@@ -3,7 +3,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { getAuthSnapshot } from '@/lib/auth-storage';
 import { stageGeneration } from '@/lib/generation-tasks';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronDown, Download, Loader2, Trash2, ExternalLink, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -158,16 +158,30 @@ type Props = {
   close: () => void;
   select: (id: string) => void;
 
-  remove: (id: string) => void;
+  firstCursor?: string;
+  remove: (id: string) => Promise<boolean>;
 };
 
-export function GenerationDrawer({ id, close, select, remove }: Props) {
+export function GenerationDrawer({ id, close, select, remove, firstCursor }: Props) {
   const router = useRouter();
+  const reuseToken = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      ++reuseToken.current;
+    },
+    [id]
+  );
   const reuse = async (task: GenerationTask) => {
+    const token = ++reuseToken.current;
+    const location = window.location.href;
+    const session = getAuthSnapshot().session;
+    const isCurrent = () =>
+      token === reuseToken.current &&
+      location === window.location.href &&
+      getAuthSnapshot().session === session;
     try {
-      const session = getAuthSnapshot().session;
-      const { parameters } = await generationApi.detail(task.task_id);
-      if (getAuthSnapshot().session !== session) return;
+      const { parameters } = await generationApi.detail(task.task_id, true);
+      if (!isCurrent()) return;
       const destination = stageGeneration({
         model_uid: task.model_uid,
         model_name: task.model_name,
@@ -177,13 +191,46 @@ export function GenerationDrawer({ id, close, select, remove }: Props) {
       close();
       router.push(destination);
     } catch {
-      toast.error(t('generations.error'));
+      if (isCurrent()) toast.error(t('generations.error'));
     }
   };
 
   const { t } = useI18n();
   const { isAdmin } = useMenuAuth();
   const context = useGenerationTasks()!;
+  // Only the first page is polled. Keep the older snapshot for this drawer
+  // visit, merging by id so arrivals cannot displace the pagination boundary.
+  const [history, setHistory] = useState<{ items: GenerationTask[]; next_cursor?: string }>();
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [pageError, setPageError] = useState(false);
+  const cursor = history ? history.next_cursor : firstCursor;
+  const removed = useRef(new Set<string>());
+  const rows = new Map(context.tasks?.map((task) => [task.task_id, task]));
+  for (const task of history?.items ?? []) {
+    if (!rows.has(task.task_id) && (!task.expires_at || task.expires_at * 1000 > Date.now()))
+      rows.set(task.task_id, task);
+  }
+  const loadMore = async () => {
+    if (!cursor || loadingMore) return;
+    setLoadingMore(true);
+    setPageError(false);
+    try {
+      const page = await generationApi.list(cursor);
+      const items = [...rows.values(), ...page.items].filter(
+        (task) => !isActive(task) && !removed.current.has(task.task_id)
+      );
+      setHistory({ items, next_cursor: page.next_cursor });
+    } catch {
+      setPageError(true);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+  const deleteTask = async (key: string) => {
+    if (!(await remove(key))) return;
+    removed.current.add(key);
+    setHistory((old) => old && { ...old, items: old.items.filter((task) => task.task_id !== key) });
+  };
   const current = context.tasks?.find((task) => task.task_id === id);
   const pollId = current && isActive(current) ? current.task_id : undefined;
   const update = context.update;
@@ -207,7 +254,7 @@ export function GenerationDrawer({ id, close, select, remove }: Props) {
       live = false;
       clearTimeout(timer);
     };
-  }, [pollId, update]);
+  }, [pollId, current?.status, current?.error, update]);
   return (
     <Sheet
       open
@@ -227,12 +274,12 @@ export function GenerationDrawer({ id, close, select, remove }: Props) {
             </Button>
           ) : !context.tasks ? (
             <Loader2 className="size-5 animate-spin" />
-          ) : context.tasks.length === 0 ? (
+          ) : rows.size === 0 ? (
             <p className="py-10 text-center text-sm text-muted-foreground">
               {t('generations.empty')}
             </p>
           ) : null}
-          {context.tasks?.map((task) => {
+          {[...rows.values()].map((task) => {
             const active = isActive(task);
             const expanded = task.task_id === id;
             const title =
@@ -299,7 +346,7 @@ export function GenerationDrawer({ id, close, select, remove }: Props) {
                             className="border border-transparent hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive"
                             onClick={() => {
                               if (window.confirm(t('generations.removeConfirm')))
-                                remove(task.task_id);
+                                void deleteTask(task.task_id);
                             }}
                           >
                             <Trash2 />
@@ -325,6 +372,18 @@ export function GenerationDrawer({ id, close, select, remove }: Props) {
               </section>
             );
           })}
+          {cursor && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={loadingMore}
+              onClick={loadMore}
+            >
+              {loadingMore && <Loader2 className="size-4 animate-spin" />}
+              {t(pageError ? 'generations.retry' : 'generations.loadMore')}
+            </Button>
+          )}
         </div>
       </SheetContent>
     </Sheet>

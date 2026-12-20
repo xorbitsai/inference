@@ -25,6 +25,7 @@ const zhTW = {
     saved: '設定已儲存',
   },
   generations: {
+    loadMore: '載入更多',
     modelMismatch: '該執行個體已更換模型，無法重用原模型的參數。',
     cannotStop: '模型無法停止，正在等待生成結束。',
     duration: '耗時',

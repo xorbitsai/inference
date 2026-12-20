@@ -31,11 +31,19 @@ export function useModelGeneration(
   const [loadError, setLoadError] = useState(false);
   const update = ctx?.update;
   const restored = useRef('');
+  const initialTask = useRef<string | null | undefined>(undefined);
   const retry = useRef<{ payload: string; id: string } | null>(null);
   const relevant = type
     ? tasks?.filter((t) => t.model_uid === uid && t.model_name === name && t.type === type)
     : undefined;
   const active = relevant?.find(isActive);
+  // Once this visit has an editable form, tasks discovered on focus or in
+  // another tab can take over the progress display but never the draft.
+  useEffect(() => {
+    if (initialTask.current === undefined && (tasks || ctx?.unavailable)) {
+      initialTask.current = active?.task_id ?? null;
+    }
+  }, [tasks, active?.task_id, ctx?.unavailable]);
   // Keep the result of a task followed on this visit. History requires explicit reuse.
   const candidate = active ?? relevant?.find((item) => item.task_id === shownId);
   const id = candidate?.task_id;
@@ -43,7 +51,10 @@ export function useModelGeneration(
   // List rows are hints. Only show a task started here or confirmed active by detail.
   const task =
     shownId === id
-      ? matching && candidate && matching.status === candidate.status
+      ? matching &&
+        candidate &&
+        matching.status === candidate.status &&
+        matching.error === candidate.error
         ? matching
         : candidate
       : undefined;
@@ -71,8 +82,10 @@ export function useModelGeneration(
             return;
           }
           setShownId(id);
-          form.resetFields();
-          form.setFieldsValue(restoreGenerationValues(type, next.parameters));
+          if (initialTask.current === id) {
+            form.resetFields();
+            form.setFieldsValue(restoreGenerationValues(type, next.parameters));
+          }
           restored.current = id;
         }
         setDetail(next);
@@ -91,7 +104,7 @@ export function useModelGeneration(
       live = false;
       clearTimeout(timer);
     };
-  }, [id, type, form, candidate?.status, update, attempt]);
+  }, [id, type, form, candidate?.status, candidate?.error, update, attempt]);
   const reset = useCallback(() => {
     restored.current = '';
     retry.current = null;
