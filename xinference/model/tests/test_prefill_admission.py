@@ -350,8 +350,9 @@ def _native_samples(model, *, local=True):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("invalid_rank", [2, 3])
 async def test_fast_recovery_requires_ordered_samples_on_every_rank(
-    recovery_clock, local
+    recovery_clock, local, invalid_rank
 ):
     model = _recovery_model((2, 3))
     model._engine.vllm_config.cache_config.num_gpu_blocks_override = 6250
@@ -362,11 +363,11 @@ async def test_fast_recovery_requires_ordered_samples_on_every_rank(
     assert model._prefill_pressure().rank_kv_tokens == (100000 if local else None)
     # A logger call must not inherit another sample's timestamp, even with
     # identical counters. The normal load gauges remain available.
-    await deliver(9.9, 0, 3, copy_stats=True)
+    await deliver(9.9, 0, invalid_rank, copy_stats=True)
     assert model._prefill_pressure().rank_kv_tokens is None
     assert model._prefill_pressure().peak_kv_usage == 0.1
     for invalid in (None, 8.0, 10.1, float("nan")):
-        await deliver(invalid, 0, 3)
+        await deliver(invalid, 0, invalid_rank)
         assert model._prefill_pressure().rank_kv_tokens is None
 
 
