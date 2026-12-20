@@ -1,5 +1,6 @@
 import functools
 import hashlib
+import json
 import re
 import threading
 from collections import OrderedDict, deque
@@ -15,6 +16,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
 )
 
@@ -310,6 +312,12 @@ class ToolParser:
         ``404`` from the number ``404``. Their parsers keep such values as text
         and decode the others as JSON.
         """
+        schema = ToolParser._parameter_schema(function_name, parameter_name)
+        return isinstance(schema, dict) and schema.get("type") == "string"
+
+    @staticmethod
+    def _parameter_schema(function_name: Optional[str], parameter_name: str) -> Any:
+        """Return the request's schema for the parameter, or None."""
         for tool in request_tools_var.get() or ():
             function = tool.get("function", tool) if isinstance(tool, dict) else None
             if not isinstance(function, dict) or function.get("name") != function_name:
@@ -318,11 +326,129 @@ class ToolParser:
             properties = (
                 parameters.get("properties") if isinstance(parameters, dict) else None
             )
-            schema = (
+            return (
                 properties.get(parameter_name) if isinstance(properties, dict) else None
             )
-            return isinstance(schema, dict) and schema.get("type") == "string"
-        return False
+        return None
+
+    @staticmethod
+    def _json_types(value: Any) -> Tuple[str, ...]:
+        """Return the JSON Schema types that describe a decoded JSON value."""
+        if value is None:
+            return ("null",)
+        if isinstance(value, bool):
+            return ("boolean",)
+        if isinstance(value, int):
+            return ("integer", "number")
+        if isinstance(value, float):
+            # JSON Schema counts a number with no fractional part as an integer.
+            return ("integer", "number") if value.is_integer() else ("number",)
+        if isinstance(value, str):
+            return ("string",)
+        if isinstance(value, list):
+            return ("array",)
+        return ("object",)
+
+    @staticmethod
+    def _schema_types(schema: Any) -> Optional[Set[str]]:
+        """
+        Return the JSON types a schema accepts, or None when it does not limit
+        them.
+
+        Type lists, ``const`` and ``enum`` give types directly. ``anyOf`` and
+        ``oneOf`` accept the types of any of their branches, and ``allOf`` and
+        keywords used together accept only the types they share.
+        """
+        if not isinstance(schema, dict):
+            return None
+        parts: List[Set[str]] = []
+        kind = schema.get("type")
+        if isinstance(kind, str):
+            parts.append({kind})
+        elif isinstance(kind, list):
+            parts.append({item for item in kind if isinstance(item, str)})
+        for key in ("anyOf", "oneOf"):
+            options = schema.get(key)
+            if isinstance(options, list) and options:
+                union: Optional[Set[str]] = set()
+                for option in options:
+                    branch = ToolParser._schema_types(option)
+                    # A branch without a type limit accepts any value.
+                    union = None if union is None or branch is None else union | branch
+                if union is not None:
+                    parts.append(union)
+        options = schema.get("allOf")
+        for option in options if isinstance(options, list) else ():
+            branch = ToolParser._schema_types(option)
+            if branch is not None:
+                parts.append(branch)
+        values = [schema["const"]] if "const" in schema else schema.get("enum")
+        if isinstance(values, list) and values:
+            parts.append(
+                {kind for value in values for kind in ToolParser._json_types(value)}
+            )
+        if not parts:
+            return None
+        # An integer is also a number, so "number" accepts what "integer" does.
+        return set.intersection(
+            *(part | {"integer"} if "number" in part else part for part in parts)
+        )
+
+    @staticmethod
+    def _schema_accepts(schema: Any, value: Any) -> bool:
+        """
+        Return whether a value is valid against the schema. A schema that
+        cannot be checked, such as one with an unresolvable ``$ref``, accepts
+        any value.
+        """
+        if not isinstance(schema, dict):
+            return True
+        from jsonschema import Draft202012Validator
+        from jsonschema.validators import validator_for
+        from referencing import Registry
+
+        try:
+            validator_cls = validator_for(schema, default=Draft202012Validator)
+            # Resolve local references without retrieving external schemas.
+            return validator_cls(schema, registry=Registry()).is_valid(value)
+        except Exception:
+            return True
+
+    @staticmethod
+    def _decode_argument(
+        function_name: Optional[str], parameter_name: str, value: str
+    ) -> Any:
+        """
+        Decode a raw-text argument as JSON, unless the request's schema says
+        the text is a string.
+
+        When the schema accepts strings as well as other types, such as
+        ``Optional[str]`` or ``str | list[str]``, the decoded value is kept only
+        if it matches one of the other types. ``404`` then stays text for
+        ``Optional[str]`` while ``null`` becomes None. When the schema allows
+        only one of the text and the decoded value, such as through ``enum`` or
+        ``pattern``, that one is kept, so ``"foo"`` decodes for
+        ``{"enum": ["foo", null]}``.
+
+        Callers pass the text as they decode it. Parsers that strip the
+        whitespace around a value before decoding keep the stripped text, so
+        only ``"type": "string"`` parameters, which skip decoding, keep it.
+        """
+        try:
+            decoded = json.loads(value)
+        except Exception:
+            return value
+        schema = ToolParser._parameter_schema(function_name, parameter_name)
+        types = ToolParser._schema_types(schema)
+        if types is None or "string" not in types:
+            return decoded
+        text_allowed = ToolParser._schema_accepts(schema, value)
+        if text_allowed != ToolParser._schema_accepts(schema, decoded):
+            return value if text_allowed else decoded
+        others = types - {"string"}
+        if any(kind in others for kind in ToolParser._json_types(decoded)):
+            return decoded
+        return value
 
     @staticmethod
     def _partial_marker_length(text: str, markers: Iterable[str]) -> int:
