@@ -325,7 +325,7 @@ class BenchmarkRunner:
 
             # Calculate statistics
             total_output = sum(actual_output_lens)
-            request_throughput = len(self.outputs) / total_time if total_time > 0 else 0
+            request_throughput = completed / total_time if total_time > 0 else 0
             input_throughput = total_input / total_time if total_time > 0 else 0
             output_throughput = total_output / total_time if total_time > 0 else 0
 
@@ -375,7 +375,7 @@ class BenchmarkRunner:
             print("=" * 50)
 
             print(f"Total time: {total_time:.2f} s")
-            print(f"Throughput: {len(self.outputs) / total_time:.2f} requests/s")
+            print(f"Throughput: {request_throughput:.2f} requests/s")
 
         if completed < len(self.input_requests):
             if self.print_error:
