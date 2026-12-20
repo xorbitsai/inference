@@ -2138,14 +2138,9 @@ class VLLMModel(WeightCachedModel, LLM):
     def wait_for_load(self):
         if self._loading_thread:
             if getattr(self, "_kv_pool", None) is not None:
-                size = self._kv_pool.provision(
+                self._kv_handoff = self._kv_pool.provision(
                     self._kv_generation, self._loading_thread
                 )
-                if size is None:
-                    self._kv_handoff = False
-                else:
-                    self._model_config["kv_cache_memory_bytes"] = size
-                    self._reload_config["kv_cache_memory_bytes"] = size
             self._loading_thread.join()
             if self._loading_error:
                 _, err, tb = self._loading_error

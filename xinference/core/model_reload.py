@@ -352,23 +352,33 @@ class ModelReloadMixin:
             if check_replica_drain is not None:
                 check_replica_drain(model_uid)
             targets = self._get_reload_targets(model_uid)
+            from ..model.llm.weight_cache import HOT_RELOAD_FIELDS
+            from .model_generation import ModelGenerationMixin
+
             patches = []
             for uid, worker in targets:
-                if python_executable is not None:
+                if (
+                    python_executable is not None
+                    or not set(config) <= HOT_RELOAD_FIELDS.keys()
+                ):
                     metadata = await worker.get_model_reload_config(uid)
-                    if not metadata["enabled"]:
-                        if metadata.get("engine") == "vllm":
-                            raise ValueError(
-                                f"Replica {uid} has no retained GPU weights or shared GPU KV pool"
-                            )
+                    if metadata.get("engine") == "vllm" and (
+                        not metadata["enabled"]
+                        or not metadata.get("kv_cache_handoff")
+                        or metadata.get("kv_handoff_protocol")
+                        != ModelGenerationMixin.kv_handoff_protocol
+                    ):
+                        raise ValueError(
+                            f"Replica {uid} has no retained GPU weights or compatible shared GPU KV pool. "
+                            "Relaunch the model before replacing its engine."
+                        )
+                    if python_executable is not None and not metadata["enabled"]:
                         raise ValueError(f"Replica {uid} has no retained GPU weights")
                 # All members are validated before any engine is changed.
                 normalized = (
                     await worker.validate_model_reload(uid, config) if config else {}
                 )
                 patches.append(config if normalized is None else normalized)
-            from ..model.llm.weight_cache import HOT_RELOAD_FIELDS
-
             replacing = [
                 python_executable is not None
                 or not set(patch) <= HOT_RELOAD_FIELDS.keys()

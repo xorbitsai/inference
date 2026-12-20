@@ -336,9 +336,10 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
             address = (await http.get(endpoint + "/v1/address")).json()
             options = dict(
                 gpu_memory_utilization=0.3,
-                kv_cache_memory_bytes=(4096 if graph or target_python else 1536)
-                * 1024**2,
-                max_model_len=32768 if graph or target_python else 8192,
+                # At TP=1 Qwen3-0.6B uses 112 KiB per token. Leave room
+                # for both context windows, the long stream and watermark.
+                kv_cache_memory_bytes=12 * 1024**3,
+                max_model_len=32768,
                 max_num_batched_tokens=2048,
                 max_num_seqs=4,
                 enforce_eager=not graph,
@@ -402,9 +403,9 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
 
             async def stream():
                 done = finished = False
+                long_context = engine == "vllm" or graph or target_python
                 payload = body(
-                    3072 if handoff else (30000 if graph or target_python else 4096),
-                    True,
+                    3072 if handoff else (30000 if long_context else 4096), True
                 )
                 if handoff:
                     # Keep the warm prefix in active use across cutover.
@@ -572,7 +573,10 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                 json={"model_config": {capacity_field: 0.99}},
             )
             if engine == "vllm":
-                assert denied.status_code == 400 and "KV handoff" in denied.text
+                assert (
+                    denied.status_code == 400
+                    and "Unsupported reload parameters" in denied.text
+                )
                 report["capacity_denied"] = denied.json()
             else:
                 denied.raise_for_status()
@@ -776,11 +780,16 @@ async def _verify_handoff(
     root = Path(before["cache"]["directory"]) / "kv"
     handles = [p.read_bytes() for p in sorted(root.glob("*.ipc"))]
     assert len(handles) == ranks
-    size = before["config"]["kv_cache_memory_bytes"]
-    assert size > 0 and all(int.from_bytes(h[:8], "little") == size for h in handles)
+    sizes = [int.from_bytes(h[:8], "little") for h in handles]
+    assert min(sizes) > 0
     if report["requested_kv_bytes"] is not None:
-        assert size == report["requested_kv_bytes"]
-    report["kv_bytes_per_rank"] = size
+        assert sizes == [report["requested_kv_bytes"]] * ranks
+    else:
+        assert "kv_cache_memory_bytes" not in before["config"]
+        for rank, size in enumerate(sizes):
+            plan = root / before["kv_source"] / f"{rank}.ready"
+            assert size == json.loads(plan.read_text())["bytes"]
+    report["kv_bytes_per_rank"] = sizes
     reload_url = endpoint + f"/v1/models/{uid}/reload"
 
     async def request(salt):

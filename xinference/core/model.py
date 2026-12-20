@@ -296,7 +296,7 @@ async def _admit_request(self, kwargs, keep_chat_reservation):
     )
 
 
-async def _forward_kv_request(anchor, target, method, args, kwargs, keep):
+async def _forward_kv_request(anchor, target, method, args, kwargs, keep, request):
     """Charge a forwarded call once, from dispatch through stream release."""
     preflight = await _admit_request(anchor, kwargs, keep)
     slots = anchor.__dict__.setdefault("_kv_forwarded", {})
@@ -304,7 +304,7 @@ async def _forward_kv_request(anchor, target, method, args, kwargs, keep):
     pending = uuid.uuid4().hex
     leases[pending] = None
     try:
-        result = await getattr(target, method)(*args, **kwargs)
+        result = await anchor._call_generation(target, method, args, kwargs, request)
         if isinstance(result, IteratorWrapper):
             # Atomically replace the dispatch charge with the unique Xoscar
             # iterator ID already known to the actor that owns the stream.
@@ -872,6 +872,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 await asyncio.to_thread(generator.close)
 
         await _await_owned_task(asyncio.create_task(close()))
+        await self._complete_kv_stream(generator_uid)
 
     @rpc_context
     async def decrease_serve_count(self, kv_lease: Optional[str] = None):
@@ -1336,7 +1337,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         import sys
         from importlib.metadata import PackageNotFoundError, version
 
-        config = self._get_weight_cached_model().get_reload_config()
+        model = self._get_weight_cached_model()
+        config = model.get_reload_config()
+        if config.get("kv_cache_handoff") and getattr(model, "_kv_generation", None):
+            config["kv_handoff_protocol"] = self.kv_handoff_protocol
         config["python_executable"] = sys.executable
         config["supports_reload_operation_id"] = True
         try:
@@ -2446,6 +2450,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             # cancel a newer attempt or start an abort window for its ID.
             if request is None or request.pending_stream_id != pending_stream_id:
                 return AbortRequestMessage.NO_OP.name
+            request.cancelled = True
         if stream_uid is not None:
             stream = self.__dict__.get("_request_streams", {}).get(request_id)
             if stream is None or self._get_request_stream(stream_uid) is not stream:
@@ -2519,6 +2524,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._cancel_running_task(request_id, block_duration)
             await stream.abort(self._model, request_id)
             self._finish_kv_request(request)
+            if pending_stream_id is not None and request is not None and request.lease:
+                # The caller disconnected before binding the iterator, so
+                # it may never receive the lease to release it through REST.
+                await self.decrease_serve_count(kv_lease=request.lease)
             return AbortRequestMessage.DONE.name
 
         # Always cancel the running task first

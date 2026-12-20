@@ -878,6 +878,8 @@ const zh = {
     reload: {
       title: '重新配置 / 升级模型',
       description: '准备新配置期间模型继续服务，多个副本逐个更新。',
+      vllmDisabled:
+        '原地替换 vLLM 引擎需要保留 GPU 权重，并使用兼容的共享 KV 缓存池。升级 Worker 无法为运行中的模型补建缓存池。请在支持的配置下重新启动一次模型以创建缓存池。',
       handoffDescription:
         '如果更改需要替换引擎，当前引擎会在新引擎启动期间继续服务。新引擎就绪后接收新请求，已有请求在旧引擎上完成。两套引擎同时运行需要额外显存。',
       replicaProgress: '副本更新进度：{{completed}} / {{total}}',

@@ -122,6 +122,7 @@ def test_only_fixed_eager_engine_supported(monkeypatch):
     config = {}
     configure(config, "0.34.0")
     assert "kv_cache_memory_bytes" not in config
+    assert "enable_extensible_kv_cache" not in config
     assert config["enforce_eager"] and config["enable_prefix_caching"]
     assert config["distributed_executor_backend"] == "mp"
     assert not config["async_scheduling"]
@@ -144,23 +145,24 @@ def test_only_fixed_eager_engine_supported(monkeypatch):
         configure(config, "0.35.0")
 
 
-def test_profiled_pool_uses_smallest_rank_and_waits_for_all(tmp_path):
+def test_profiled_pool_preserves_asymmetric_stage_sizes_and_waits_for_all(tmp_path):
     pool = object.__new__(KVPool)
     pool._provision_lock = threading.Lock()
     pool._ranks = 4
     pool._allocations = []
+    sizes = [8192, 8192, 20480, 20480]
     for rank in range(3):
-        write_record(tmp_path / f"{rank}.budget", 8192)
+        write_record(tmp_path / f"{rank}.bytes", sizes[rank])
 
     def last_rank(timeout):
-        assert not pool._allocations and not (tmp_path / "pool_bytes").exists()
-        write_record(tmp_path / "3.budget", 5119)
+        assert not pool._allocations and not (tmp_path / "pool_ready").exists()
+        write_record(tmp_path / "3.bytes", sizes[3])
 
     pool._allocate = pool._allocations.append
     thread = SimpleNamespace(is_alive=lambda: True, join=last_rank)
-    assert pool.provision(tmp_path, thread) == 4096
-    assert pool.provision(tmp_path, thread) == 4096
-    assert pool._allocations == [4096]
+    assert pool.provision(tmp_path, thread)
+    assert pool.provision(tmp_path, thread)
+    assert pool._allocations == [sizes]
 
 
 def test_profiled_pool_never_publishes_partial_allocation(tmp_path):
@@ -168,12 +170,12 @@ def test_profiled_pool_never_publishes_partial_allocation(tmp_path):
     pool._provision_lock = threading.Lock()
     pool._ranks = 1
     pool._allocations = []
-    write_record(tmp_path / "0.budget", 0)
+    write_record(tmp_path / "0.bytes", 0)
     thread = SimpleNamespace(is_alive=lambda: True)
     with pytest.raises(ValueError, match="No GPU memory"):
         pool.provision(tmp_path, thread)
     assert (tmp_path / "allocation_failed").exists()
-    assert not (tmp_path / "pool_bytes").exists()
+    assert not (tmp_path / "pool_ready").exists()
 
 
 @pytest.fixture
@@ -202,7 +204,7 @@ def test_unsupported_attention_never_joins_a_live_pool(
     assert worker.get_kv_cache_spec() is specs
     assert (tmp_path / "unsupported").is_file()
     assert worker.determine_available_memory() == 8192
-    assert not list(tmp_path.glob("*.budget"))
+    assert not list(tmp_path.glob("*.bytes"))
     (tmp_path / "unsupported").unlink()
     (tmp_path / "source").touch()
     with pytest.raises(ValueError, match="cannot share"):
@@ -210,7 +212,7 @@ def test_unsupported_attention_never_joins_a_live_pool(
     assert not (tmp_path / "unsupported").exists()
 
 
-@pytest.mark.parametrize("free,kv,weights", [(9, 12, 1), (18, 2, 2)])
+@pytest.mark.parametrize("free,kv,weights", [(9, 12, 1), (18, 12, 1), (18, 2, 2)])
 def test_fixed_pool_preserves_vllm_memory_check(
     handoff_engine, monkeypatch, tmp_path, free, kv, weights
 ):
@@ -243,12 +245,28 @@ def test_fixed_pool_preserves_vllm_memory_check(
 
     monkeypatch.setattr(gpu_worker.Worker, "init_device", init_device)
     worker = object.__new__(handoff_engine.HandoffWorker)
+    path = tmp_path / "generation"
+    path.mkdir()
+    worker.rank = 0
     worker.vllm_config = SimpleNamespace(
-        additional_config={"xinference_kv_generation": str(tmp_path)}
+        additional_config={"xinference_kv_generation": str(path)}
     )
     with pytest.raises(ValueError, match="Free memory"):
         worker.init_device()
-    (tmp_path / "source").touch()
+    # A native launch with an extensible cache can still serve. Every
+    # rank observes this marker before vLLM decides whether to disable it.
+    config.kv_cache_memory_bytes = None
+    config.enable_extensible_kv_cache = True
+    monkeypatch.setattr(
+        gpu_worker.Worker, "extensible_kv_cache_unsupported_reason", lambda self: None
+    )
+    assert worker.extensible_kv_cache_unsupported_reason()
+    assert worker.init_device() > snapshot.free_memory
+    assert worker.extensible_kv_cache_unsupported_reason() is None
+    (path / "unsupported").unlink()
+    config.enable_extensible_kv_cache = False
+    (path / "source").touch()
+    (tmp_path / "0.ipc").write_bytes((kv * gib).to_bytes(8, "little"))
     for fraction in (0.3, 0.9):
         config.resolved_gpu_memory_utilization = fraction
         assert worker.init_device() == math.ceil(24 * gib * fraction) - weights * gib

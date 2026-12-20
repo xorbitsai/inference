@@ -65,6 +65,8 @@ class _KVRequest:
     request_id: str
     pending_stream_id: Optional[str]
     target: Any
+    cancelled: bool = False
+    lease: Optional[str] = None
 
 
 def _check_generation_capacity(model, caches, config, reused):
@@ -138,19 +140,23 @@ def _check_generation_capacity(model, caches, config, reused):
             # Only the original actor's PID tree owns the fixed KV allocation.
             # Estimate one more runtime from the serving ranks. vLLM still
             # enforces its own memory fraction at device initialization.
-            kv_bytes = int(config["kv_cache_memory_bytes"])
             fraction = float(config.get(fraction_field) or default_fraction)
             # vLLM checks the fraction separately, after initializing CUDA
-            # and NCCL. Use the serving rank's measured startup requirements
-            # when available. The daemon's total footprint is an upper bound
+            # and NCCL. Use the serving rank's measured startup requirements.
+            # The daemon's total footprint is an upper bound
             # on the IPC weights credited by vLLM.
             startup = math.ceil(total * fraction) - weights
-            directory = getattr(model, "_kv_generation", None)
-            if directory is not None:
-                for pid in engine_pids.intersection(processes):
-                    record = directory / f"{pid}.startup"
-                    if record.exists():
-                        startup = max(startup, int(record.read_text()))
+            records = [
+                model._kv_generation / f"{pid}.startup"
+                for pid in engine_pids.intersection(processes)
+            ]
+            measurements = [
+                json.loads(record.read_text()) for record in records if record.exists()
+            ]
+            if len(measurements) != 1:
+                raise ValueError(f"Cannot identify the serving KV rank on GPU {index}")
+            measured, kv_bytes = measurements[0]
+            startup = max(startup, measured)
             if free + kv_bytes < startup:
                 raise ValueError(
                     f"Insufficient GPU memory on GPU {index} for vLLM startup "
@@ -229,7 +235,7 @@ class ModelGenerationMixin:
                 except Exception:
                     pass
 
-    kv_handoff_protocol = 3
+    kv_handoff_protocol = 4
 
     def model_generation_protocol(self) -> int:
         return 1
@@ -310,14 +316,36 @@ class ModelGenerationMixin:
                         gate = self.__dict__.get("_kv_reload_gate")
                         if gate is not None:
                             await gate.wait()
+                            if request is not None and request.cancelled:
+                                raise RequestIdConflictError(
+                                    f"The request has been aborted: {request_id}"
+                                )
                         result = await _forward_kv_request(
-                            self, target, method, args, kwargs or {}, keep
+                            self, target, method, args, kwargs or {}, keep, request
                         )
                         return result
                 if target is None:
-                    result = await super().__on_receive__(message)
+                    reply = await super().__on_receive__(message)
+                    if request is not None and request.cancelled:
+                        # A matching abort can also arrive while the local
+                        # actor is still registering the stream.
+                        if isinstance(reply, IteratorWrapper):
+                            from .model import _await_owned_task
+
+                            self.__dict__.setdefault("_kv_stream_leases", {})[
+                                reply._uid
+                            ] = None
+                            await _await_owned_task(
+                                asyncio.create_task(self._discard_kv_iterator(reply))
+                            )
+                        raise RequestIdConflictError(
+                            f"The request has been aborted: {request_id}"
+                        )
+                    result = reply
                 else:
-                    result = await getattr(target, method)(*args, **kwargs)
+                    result = await self._call_generation(
+                        target, method, args, kwargs, request
+                    )
                 # A disconnected stream no longer holds the HTTP drain open.
                 # Do not report idle until its generation has also reclaimed KV.
                 if (
@@ -341,6 +369,7 @@ class ModelGenerationMixin:
                             slots = self.__dict__.setdefault("_kv_forwarded", {})
                             leases = slots.setdefault(key, {})
                         leases[result._uid] = request
+                        request.lease = result._uid
                         result._xinference_kv_lease = result._uid
                     else:
                         self._finish_kv_request(request)
@@ -348,6 +377,47 @@ class ModelGenerationMixin:
                 if not pending_calls[key]:
                     pending_calls.pop(key)
         return await super().__on_receive__(message)
+
+    async def _discard_kv_iterator(self, iterator, target=None):
+        iterator._gc_destroy = False
+        owner = self if target is None else target
+        try:
+            if target is None:
+                await self.__xoscar_destroy_generator__(iterator._uid)
+            else:
+                await iterator.destroy()
+        finally:
+            await owner.decrease_serve_count(kv_lease=iterator._uid)
+
+    async def _call_generation(self, target, method, args, kwargs, request):
+        call = getattr(target, method)(*args, **kwargs)
+        if request is None or request.pending_stream_id is None:
+            return await call
+        # Cancelling a remote call can drop a reply that already owns an
+        # iterator. Keep the dispatch slot until we can settle that exact UID.
+        from .model import _await_owned_task
+
+        task = asyncio.ensure_future(call)
+
+        async def discard():
+            try:
+                iterator = await task
+            except (Exception, asyncio.CancelledError):
+                return
+            if isinstance(iterator, IteratorWrapper):
+                await self._discard_kv_iterator(iterator, target)
+
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await _await_owned_task(asyncio.create_task(discard()))
+            raise
+        if request.cancelled:
+            await _await_owned_task(asyncio.create_task(discard()))
+            raise RequestIdConflictError(
+                f"The request has been aborted: {request.request_id}"
+            )
+        return result
 
     def _limited_kv_handoff(self) -> bool:
         return getattr(
@@ -360,9 +430,32 @@ class ModelGenerationMixin:
         if request is not None and requests.get(request.request_id) is request:
             del requests[request.request_id]
 
-    def release_generation_slot(self, key: bytes, *leases: str) -> None:
+    async def __xoscar_destroy_generator__(self, generator_uid: str):
+        await super().__xoscar_destroy_generator__(generator_uid)  # type: ignore[misc]
+        await self._complete_kv_stream(generator_uid)
+
+    async def _complete_kv_stream(self, uid: str) -> None:
+        # Xoscar destroys the generator before returning EOF. At this point
+        # REST still owns its capacity lease, but the ID can be reused.
+        leases = self.__dict__.get("_kv_stream_leases", {})
+        request = leases.get(uid)
+        if request is None:
+            return
+        leases[uid] = None
+        self._finish_kv_request(request)
+        if self.__dict__.get("_kv_slot_owner") is not None:
+            from .model import _await_owned_task
+
+            self.__dict__.setdefault("_kv_completed", set()).add(uid)
+            await _await_owned_task(asyncio.create_task(self._release_kv_slot()))
+
+    def release_generation_slot(
+        self, key: bytes, *leases: str, completed: tuple[str, ...] = ()
+    ) -> None:
         slots = self.__dict__.get("_kv_forwarded", {})
         if key in slots:
+            for uid in completed:
+                self._finish_kv_request(slots[key].get(uid))
             for lease in leases:
                 self._finish_kv_request(slots[key].pop(lease, None))
             if not slots[key]:
@@ -374,9 +467,14 @@ class ModelGenerationMixin:
 
     async def _confirm_kv_releases(self, *leases: str) -> bool:
         owner = self.__dict__["_kv_slot_owner"]
+        pending = self.__dict__.get("_kv_completed", set())
+        completed = tuple(pending)
         try:
             await xo.wait_for(
-                owner.release_generation_slot(self.uid, *leases), timeout=1
+                owner.release_generation_slot(
+                    self.uid, *leases, **({"completed": completed} if completed else {})
+                ),
+                timeout=1,
             )
         except (
             OSError,
@@ -386,16 +484,17 @@ class ModelGenerationMixin:
             xo.SendMessageFailed,
         ):
             return False
-        self.__dict__["_kv_releasing"].difference_update(leases)
+        pending.difference_update(completed)
+        self.__dict__.get("_kv_releasing", set()).difference_update(leases)
         return True
 
-    async def _release_kv_slot(self, lease: str) -> None:
+    async def _release_kv_slot(self, *leases: str) -> None:
         # A lost reply and a lost request are indistinguishable. Replay the
         # same lease, never a decrement against the whole generation.
-        if await self._confirm_kv_releases(lease):
+        if await self._confirm_kv_releases(*leases):
             return
         await asyncio.sleep(0.05)
-        if await self._confirm_kv_releases(lease):
+        if await self._confirm_kv_releases(*leases):
             return
         # Bound the wait for REST cleanup. One task per generation reconciles
         # outstanding releases on reconnect, including after cutover.
@@ -404,11 +503,12 @@ class ModelGenerationMixin:
             self._kv_release_task = asyncio.create_task(self._reconcile_kv_releases())
 
     async def _reconcile_kv_releases(self) -> None:
-        pending = self.__dict__["_kv_releasing"]
+        pending = self.__dict__.setdefault("_kv_releasing", set())
+        completed = self.__dict__.setdefault("_kv_completed", set())
         delay = 0.25
-        while pending:
+        while pending or completed:
             await asyncio.sleep(delay)
-            if pending and not await self._confirm_kv_releases(*pending):
+            if (pending or completed) and not await self._confirm_kv_releases(*pending):
                 delay = min(delay * 2, 5)
 
     async def begin_generation_reload(

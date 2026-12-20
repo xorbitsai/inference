@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-PROTOCOL = 3
+PROTOCOL = 4
 MODULE = "xinference.model.llm.vllm.kv_handoff_engine"
 
 
@@ -30,7 +30,6 @@ def configure(config: Dict[str, Any], version: str) -> None:
         )
     for key, required in dict(
         enable_prefix_caching=True,
-        enable_extensible_kv_cache=False,
         enforce_eager=True,
         async_scheduling=False,
         prefix_caching_hash_algo="sha256",
@@ -39,6 +38,7 @@ def configure(config: Dict[str, Any], version: str) -> None:
         if config.setdefault(key, required) != required:
             raise ValueError(f"KV handoff requires {key}={required}")
     for key in (
+        "enable_extensible_kv_cache",
         "worker_cls",
         "scheduler_cls",
         "worker_extension_cls",
@@ -90,42 +90,41 @@ class KVPool:
         for rank in range(ranks):
             torch.cuda.mem_get_info(rank)
 
-    def provision(self, path: Path, loading_thread) -> Optional[int]:
-        """Use one fixed budget across all ranks and subsequent generations."""
+    def provision(self, path: Path, loading_thread) -> bool:
+        """Allocate the per-rank byte sizes of vLLM's common block plan."""
         with self._provision_lock:
             return self._provision(path, loading_thread)
 
-    def _provision(self, path: Path, loading_thread) -> Optional[int]:
+    def _provision(self, path: Path, loading_thread) -> bool:
         if self._allocations:
-            return int((path / "pool_bytes").read_text())
-        budgets = [path / f"{rank}.budget" for rank in range(self._ranks)]
+            return True
+        plans = [path / f"{rank}.bytes" for rank in range(self._ranks)]
         while loading_thread.is_alive():
             if (path / "unsupported").exists():
-                return None
-            if all(record.exists() for record in budgets):
-                size = min(int(record.read_text()) for record in budgets)
-                size -= size % 1024
+                return False
+            if all(record.exists() for record in plans):
                 try:
-                    if size <= 0:
+                    sizes = [int(record.read_text()) for record in plans]
+                    if min(sizes) <= 0:
                         raise ValueError(
                             "No GPU memory available for the shared KV pool"
                         )
-                    self._allocate(size)
+                    self._allocate(sizes)
+                    # Publish only after every IPC handle is complete.
+                    (path / "pool_ready").touch()
                 except BaseException:
                     (path / "allocation_failed").touch()
                     raise
-                # Publish only after every IPC handle is complete.
-                write_record(path / "pool_bytes", size)
-                return size
+                return True
             loading_thread.join(0.05)
-        return None  # The caller propagates the original engine startup error.
+        return False  # The caller propagates the original engine startup error.
 
-    def _allocate(self, size: int) -> None:
+    def _allocate(self, sizes: list[int]) -> None:
         import torch
         from cuda.bindings import runtime
 
         try:
-            for rank in range(self._ranks):
+            for rank, size in enumerate(sizes):
                 with torch.cuda.device(rank):
                     # A dedicated driver allocation never exposes a neighbouring
                     # tensor in the Torch allocator's segment through CUDA IPC.
@@ -170,6 +169,9 @@ def generation(
     path = root / (uuid.UUID(hex=name).hex if name else uuid.uuid4().hex)
     path.mkdir(mode=0o700)
     if previous:
+        # The candidate uses the recorded size on each rank. Only the first
+        # launch can fall back to native extensible storage.
+        config["enable_extensible_kv_cache"] = False
         source = root / uuid.UUID(hex=previous).hex
         # Never search for a "latest" index after a crash or a failed candidate.
         (path / "source").write_text(source.name)

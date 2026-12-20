@@ -71,10 +71,12 @@ let initial: TestReloadStatus = { status: 'idle', stage: 'queued' };
 let final: TestReloadStatus = { status: 'ready' };
 let mixedParameters: string[];
 let sequenceLimit = 16;
+let engine: string | undefined;
 const originalGet = request.get,
   originalPost = request.post;
 beforeEach(() => {
   enabled = true;
+  engine = undefined;
   canUpgradeEnvironment = true;
   kvHandoff = false;
   polls = 0;
@@ -92,6 +94,7 @@ beforeEach(() => {
     if (url.split('?')[0].endsWith('/config'))
       return {
         enabled,
+        engine,
         can_upgrade_environment: canUpgradeEnvironment,
         ...(kvHandoff ? { kv_cache_handoff: true } : {}),
         mixed_parameters: mixedParameters,
@@ -248,6 +251,13 @@ it('disables reload when no parameters can be updated', async () => {
   assert.equal(document.querySelectorAll('input').length, 0);
   assert.equal(document.querySelector('[role="switch"]'), null);
   assert.doesNotMatch(document.body.textContent || '', /runningModels.reload.reasoningHint/);
+});
+it('explains the vLLM pool requirement while keeping parser updates available', async () => {
+  enabled = false;
+  engine = 'vLLM';
+  await render();
+  assert.match(document.body.textContent || '', /runningModels.reload.vllmDisabled/);
+  assert.ok(document.querySelector('button[aria-label="reasoning_content"]'));
 });
 it('can update reasoning parsing without launch-time weight caching', async () => {
   enabled = false;

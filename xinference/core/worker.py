@@ -8555,7 +8555,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 )
 
     async def get_model_reload_config(self, model_uid: str) -> Dict[str, Any]:
-        return await self._model_uid_to_model[model_uid].get_reload_config()
+        from .model_generation import ModelGenerationMixin
+
+        config = await self._model_uid_to_model[model_uid].get_reload_config()
+        # A Worker upgrade can retain actors that only support weight reuse
+        # or an older KV protocol. Don't advertise their old replacement path.
+        if config.get("engine") == "vllm" and (
+            not config.get("kv_cache_handoff")
+            or config.get("kv_handoff_protocol")
+            != ModelGenerationMixin.kv_handoff_protocol
+        ):
+            config["enabled"] = False
+            config.pop("kv_cache_handoff", None)
+        return config
 
     async def _restore_model_generation_config(self, model_uid, ref):
         snapshot = await ref.export_model_generation({})

@@ -375,7 +375,11 @@ export function ReloadDialog({
           )}
           {config?.enabled === false && (
             <p className="rounded-xl border bg-muted/40 px-4 py-3 text-sm leading-6 text-muted-foreground">
-              {t('runningModels.reload.disabled')}
+              {t(
+                config.engine?.toLowerCase() === 'vllm'
+                  ? 'runningModels.reload.vllmDisabled'
+                  : 'runningModels.reload.disabled'
+              )}
             </p>
           )}
           {engineParameters.length > 0 && (

@@ -629,6 +629,40 @@ async def test_mixed_engines_accept_shared_parser_changes_through_rest():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("python_only", [False, True])
+@pytest.mark.parametrize("legacy", ["weights", "old_protocol", "no_protocol"])
+async def test_retained_actor_blocks_rollout_before_any_replica_changes(
+    python_only, legacy
+):
+    from ...model.llm.reasoning_parser import ReasoningParser
+
+    owner, workers, actors, uids = make_replicas()
+    second = workers[1]._model_uid_to_model[uids[1]]
+    config = await second.get_reload_config()
+    if legacy == "weights":
+        config.pop("kv_cache_handoff")
+    elif legacy == "old_protocol":
+        config["kv_handoff_protocol"] -= 1
+    else:
+        config.pop("kv_handoff_protocol")
+    second.get_reload_config = AsyncMock(side_effect=config.copy)
+    assert not (await owner.get_model_reload_config("test"))["enabled"]
+    with pytest.raises(ValueError, match="test-rep1.*compatible shared GPU KV pool"):
+        await owner.reload_model(
+            "test",
+            {} if python_only else {"max_num_seqs": 32},
+            python_executable="/new/python" if python_only else None,
+        )
+    assert not owner._model_reload_tasks
+    assert all(actor._model.stops == 0 for actor in actors)
+    for actor in actors:
+        actor._model.reasoning_parser = ReasoningParser(False, "<think>", "</think>")
+    await owner.reload_model("test", {"reasoning_content": True})
+    await owner._model_reload_tasks["test"]
+    assert all(actor._model.reasoning_parser.reasoning_content for actor in actors)
+
+
+@pytest.mark.asyncio
 async def test_environment_upgrade_preflights_retention_on_every_replica():
     owner, _, actors, _ = make_replicas()
     actors[1]._model._enable_weight_cache = False

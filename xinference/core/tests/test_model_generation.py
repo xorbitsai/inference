@@ -1655,6 +1655,8 @@ async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
         psutil, "Process", lambda pid: SimpleNamespace(children=lambda recursive: [])
     )
     devices = {}
+    record = tmp_path / f"{os.getpid()}.startup"
+    record.write_text(f"[0, {kv*gib}]")
     monkeypatch.setattr(weight_cache, "_gpu_memory_snapshot", lambda: devices)
     for serving in (None, target):
         anchor._serving_generation = serving
@@ -1681,11 +1683,10 @@ async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
             devices[3] = devices[0]
             # Native IPC credit and the rank's startup baseline can make
             # the true requirement higher than the daemon-PID estimate.
-            record = tmp_path / f"{os.getpid()}.startup"
-            record.write_text(str(21 * gib))
+            record.write_text(f"[{21*gib}, {kv*gib}]")
             with pytest.raises(ValueError, match="gpu_memory_utilization=0.9"):
                 await anchor.__on_receive__(message)
-            record.unlink()
+            record.write_text(f"[0, {kv*gib}]")
         devices[3] = (24 * gib, execution * gib, devices[3][2])
         with pytest.raises(ValueError, match="Insufficient GPU memory"):
             await anchor.__on_receive__(message)
@@ -1872,7 +1873,46 @@ async def test_pending_disconnect_cannot_abort_reused_kv_request_id(forwarded):
         assert await anchor.chat(request_id="same") == "last"
 
 
-class ParserGeneration(KVGeneration):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [False, True])
+@pytest.mark.parametrize("limit", [2, float("inf")])
+async def test_kv_stream_eof_allows_id_reuse_before_rest_cleanup(forwarded, limit):
+    from ..exceptions import RequestIdConflictError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, target = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=limit,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("old", "new")
+        ]
+        if forwarded:
+            await anchor.commit_model_generation(target, "first", True, "cache")
+        owner = target if forwarded else anchor
+        first = await anchor.chat(stream=True, request_id="same")
+        first._gc_destroy = False
+        assert len([chunk async for chunk in first]) == 3
+        assert await owner.generation_serve_count() == 1
+        second = await anchor.chat(stream=True, request_id="same")
+        second._gc_destroy = False
+        try:
+            await _release_model_stream(anchor, first)
+            await _release_model_stream(anchor, first)
+            assert await owner.generation_serve_count() == 1
+            with pytest.raises(RequestIdConflictError, match="Duplicate"):
+                await anchor.chat(request_id="same")
+            assert (await anext(second)).endswith(":0")
+        finally:
+            await second.destroy()
+            await _release_model_stream(anchor, second)
+        assert await owner.generation_serve_count() == 0
+
+
+class ParserGeneration(TrackedKVGeneration):
     reload = ModelActor.reload
 
     async def validate_reload(self, config):
@@ -1882,7 +1922,10 @@ class ParserGeneration(KVGeneration):
 
 
 @pytest.mark.asyncio
-async def test_forwarded_chat_waits_for_parser_reload_before_charging_slot():
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_forwarded_chat_waits_for_parser_reload_before_charging_slot(disconnect):
+    from ..exceptions import RequestIdConflictError
+
     async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
         anchor, target = [
             await xo.create_actor(
@@ -1903,15 +1946,35 @@ async def test_forwarded_chat_waits_for_parser_reload_before_charging_slot():
                 await asyncio.sleep(0.01)
             else:
                 pytest.fail("Parser reload did not start draining")
-            queued = asyncio.create_task(anchor.chat())
+            queued = asyncio.create_task(
+                anchor.chat(
+                    stream=disconnect,
+                    request_id="queued",
+                    raw_params={"_pending_stream_id": "attempt"},
+                )
+            )
             await asyncio.sleep(0.05)
             assert not queued.done()
+            assert (
+                await anchor.abort_request("queued", pending_stream_id="stale")
+                == "NO_OP"
+            )
+            if disconnect:
+                await anchor.abort_request(
+                    "queued", pending_stream_id="attempt", block_duration=0
+                )
         finally:
             stream._gc_destroy = False
             await stream.destroy()
             await _release_model_stream(anchor, stream)
         assert not await reload_task
-        assert await asyncio.wait_for(queued, 2) == "new"
+        if disconnect:
+            with pytest.raises(RequestIdConflictError, match="aborted"):
+                await asyncio.wait_for(queued, 2)
+            assert await target.generation_serve_count() == 0
+            assert await anchor.chat(request_id="queued") == "new"
+        else:
+            assert await asyncio.wait_for(queued, 2) == "new"
 
 
 @pytest.mark.asyncio
@@ -1941,11 +2004,11 @@ class LossySlotGeneration(KVGeneration):
         self.attempts = 0
         self.connected = self.name != "disconnected"
 
-        async def release(key, *leases):
+        async def release(key, *leases, **kwargs):
             self.attempts += 1
             if not self.connected or (self.name == "before" and self.attempts == 1):
                 raise xo.ServerClosed("Request lost")
-            await slot_owner.release_generation_slot(key, *leases)
+            await slot_owner.release_generation_slot(key, *leases, **kwargs)
             if self.name == "after" and self.attempts == 1:
                 raise ConnectionResetError("Reply lost")
 
@@ -2063,7 +2126,7 @@ async def test_kv_reservation_uses_published_capacity_and_forwarded_slots():
             await anchor.release_chat_reservation(key)
 
 
-class DelayedStreamReply(KVGeneration):
+class DelayedStreamReply(TrackedKVGeneration):
     async def __on_receive__(self, message):
         result = await super().__on_receive__(message)
         if message[0] == "chat":
@@ -2071,7 +2134,13 @@ class DelayedStreamReply(KVGeneration):
             await self.resume.wait()
         return result
 
-    def hold_reply(self):
+    async def record_metrics(self, name, *args):
+        if name == "model_request_total" and self.hold_registration:
+            self.ready.set()
+            await self.resume.wait()
+
+    def hold_reply(self, registration=False):
+        self.hold_registration = registration
         self.ready, self.resume = asyncio.Event(), asyncio.Event()
 
     async def wait_for_reply(self):
@@ -2079,6 +2148,50 @@ class DelayedStreamReply(KVGeneration):
 
     def release_reply(self):
         self.resume.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["registration", "reply", "cancel_call"])
+async def test_pending_disconnect_during_kv_iterator_reply(phase):
+    from ..exceptions import RequestIdConflictError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, target = [
+            await xo.create_actor(
+                cls, name, limit=1, uid=name, address=pool.external_address
+            )
+            for cls, name in (
+                (TrackedKVGeneration, "anchor"),
+                (DelayedStreamReply, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(target, "first", True, "cache")
+        await target.hold_reply(registration=phase == "registration")
+        pending = asyncio.create_task(
+            anchor.chat(
+                stream=True,
+                request_id="same",
+                raw_params={"_pending_stream_id": "token"},
+            )
+        )
+        try:
+            await asyncio.wait_for(target.wait_for_reply(), 2)
+            assert await target.generation_serve_count() == 1
+            assert (
+                await anchor.abort_request(
+                    "same", pending_stream_id="token", block_duration=0
+                )
+                == "DONE"
+            )
+            if phase == "cancel_call":
+                pending.cancel()
+                await asyncio.sleep(0.02)
+        finally:
+            await target.release_reply()
+        with pytest.raises((asyncio.CancelledError, RequestIdConflictError)):
+            await asyncio.wait_for(pending, 2)
+        assert await target.generation_serve_count() == 0
+        assert await anchor.chat(request_id="same") == "new"
 
 
 @pytest.mark.asyncio

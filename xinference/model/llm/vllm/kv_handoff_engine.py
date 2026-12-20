@@ -61,10 +61,22 @@ class HandoffWorker(gpu_worker.Worker):
                 self._startup_baseline = 0
             # Reconstruct free memory before the parent allocated the fixed
             # pool. Only IPC weights count against vLLM's fractional budget.
-            before_pool = copy.copy(snapshot)
-            if (_directory(self.vllm_config) / "source").exists():
-                before_pool.free_memory += config.kv_cache_memory_bytes
-            return original(before_pool, config, external_weight_memory)
+            path = _directory(self.vllm_config)
+            if (path / "source").exists():
+                with (path.parent / f"{self.rank}.ipc").open("rb") as ipc:
+                    size = int.from_bytes(ipc.read(8), "little")
+                if not size or config.kv_cache_memory_bytes not in (None, size):
+                    raise ValueError("KV allocation size does not match the owner")
+                config.kv_cache_memory_bytes = size
+                before_pool = copy.copy(snapshot)
+                before_pool.free_memory += size
+                return original(before_pool, config, external_weight_memory)
+            requested = original(snapshot, config, external_weight_memory)
+            if config.enable_extensible_kv_cache and requested > snapshot.free_memory:
+                # Native extensible storage treats the fraction as a cap. A
+                # fixed allocation would fail admission on this rank.
+                (path / "unsupported").touch()
+            return requested
 
         gpu_worker.request_memory = request_memory
         try:
@@ -83,24 +95,31 @@ class HandoffWorker(gpu_worker.Worker):
             (path / "unsupported").touch()
         return specs
 
-    def determine_available_memory(self) -> int:
-        budget = super().determine_available_memory()
-        path = _directory(self.vllm_config)
-        if (path / "source").exists() or (path / "unsupported").exists():
-            return budget
-        write_record(path / f"{self.rank}.budget", budget)
+    def extensible_kv_cache_unsupported_reason(self):
+        # EngineCore queries this after collecting every worker's specs.
+        # Let it switch all ranks to fixed storage together, or retain the
+        # native decision if any stage cannot participate.
+        if (_directory(self.vllm_config) / "unsupported").exists():
+            return super().extensible_kv_cache_unsupported_reason()
+        return "Xinference shared KV storage requires fixed blocks"
+
+    def _provision_kv(self, kv_cache_config):
+        # vLLM has already validated each stage against its local budget and
+        # harmonized block counts. Its tensor views share one backing buffer.
+        sizes = {tensor.size for tensor in kv_cache_config.kv_cache_tensors}
+        if len(sizes) != 1:
+            raise ValueError("Expected one KV backing allocation per rank")
+        size = self.cache_config.kv_cache_memory_bytes or sizes.pop()
+        path = self._path
+        write_record(path / f"{self.rank}.bytes", size)
         deadline = time.monotonic() + envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
-        while not (path / "pool_bytes").exists():
+        while not (path / "pool_ready").exists():
             if (path / "allocation_failed").exists():
                 raise RuntimeError("Shared KV pool allocation failed")
             if time.monotonic() >= deadline:
                 raise TimeoutError("Timed out waiting for the shared KV pool")
             time.sleep(0.05)
-        size = int((path / "pool_bytes").read_text())
-        if not 0 < size <= budget:
-            raise ValueError("Shared KV pool exceeds this rank's memory budget")
         self.cache_config.kv_cache_memory_bytes = size
-        return size
 
     def initialize_from_config(self, kv_cache_config):
         self._path = _directory(self.vllm_config)
@@ -117,10 +136,15 @@ class HandoffWorker(gpu_worker.Worker):
             raise ValueError(
                 "KV handoff requires one full-attention group with fixed GPU placement"
             )
-        # The startup check already deducted the exact IPC weight bytes.
+        if not (self._path / "source").exists():
+            self._provision_kv(kv_cache_config)
+        # Match by worker PID, not CUDA ordinal (visible devices can be remapped).
         write_record(
             self._path / f"{os.getpid()}.startup",
-            self.requested_memory + self._startup_baseline,
+            [
+                self.requested_memory + self._startup_baseline,
+                self.cache_config.kv_cache_memory_bytes,
+            ],
         )
         root = self._path.parent
         # The owner takes the exclusive pool lease before freeing storage.
