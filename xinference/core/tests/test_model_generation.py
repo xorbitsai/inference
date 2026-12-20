@@ -1377,6 +1377,7 @@ class KVGeneration(ServingGeneration, CancelMixin):
     decision = ModelActor.decision
     abort_request = ModelActor.abort_request
     _can_accept_chat_request = ModelActor._can_accept_chat_request
+    get_chat_routing_load = ModelActor.get_chat_routing_load
     reserve_chat_request = ModelActor.reserve_chat_request
     release_chat_reservation = ModelActor.release_chat_reservation
     get_assistant_runtime_context_length = (
@@ -1585,6 +1586,8 @@ async def test_overlap_switches_before_old_stream_retires(reject):
             else:
                 await asyncio.wait_for(switch, 2)
                 assert await source.chat() == "new"
+                assert await target.get_chat_routing_load() == 0
+                assert await source.get_chat_routing_load() != 0
                 assert (await target.get_reload_status())["reclaims"] == 0
                 status = await source.get_reload_status()
                 assert status["kv_cache_reused_blocks"] == 2
@@ -1778,15 +1781,122 @@ async def test_forwarded_chat_waits_for_parser_reload_before_charging_slot():
 @pytest.mark.asyncio
 async def test_local_stream_slot_is_free_before_anchor_release_returns():
     target = KVGeneration("new", limit=1)
-    target._serve_count = 1
 
-    async def release(key):
+    async def release(key, lease):
+        assert lease == stream._uid
         # A second connection can deliver the next request before the reply.
         assert await target.chat() == "new"
 
     target._kv_slot_owner = SimpleNamespace(release_generation_slot=release)
+    stream = await target.chat(stream=True)
+    stream._gc_destroy = False
+    await target.__xoscar_destroy_generator__(stream._uid)
+    # A retained REST process uses the original no-argument RPC.
     await target.decrease_serve_count()
     assert target.generation_serve_count() == 0
+
+
+class LossySlotGeneration(KVGeneration):
+    async def generation_ready(self, slot_owner=None):
+        capacity = await super().generation_ready(slot_owner)
+        if slot_owner is None:
+            return capacity
+        self._model.abort_request = AsyncMock(return_value="DONE")
+        self.attempts = 0
+        self.connected = self.name != "disconnected"
+
+        async def release(key, *leases):
+            self.attempts += 1
+            if not self.connected or (self.name == "before" and self.attempts == 1):
+                raise xo.ServerClosed("Request lost")
+            await slot_owner.release_generation_slot(key, *leases)
+            if self.name == "after" and self.attempts == 1:
+                raise ConnectionResetError("Reply lost")
+
+        self._kv_slot_owner = SimpleNamespace(release_generation_slot=release)
+        return capacity
+
+    def reconnect(self):
+        self.connected = True
+
+    def get_reload_status(self):
+        return {**super().get_reload_status(), "attempts": self.attempts}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,limit", [("before", 1), ("after", 2)])
+async def test_kv_slot_retry_only_releases_the_finished_stream(failure, limit):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor = await xo.create_actor(
+            KVGeneration,
+            "anchor",
+            limit=limit,
+            uid="anchor",
+            address=pool.external_address,
+        )
+        target = await xo.create_actor(
+            LossySlotGeneration,
+            failure,
+            limit=limit,
+            uid="target",
+            address=pool.external_address,
+        )
+        await anchor.commit_model_generation(target, "first", True, "cache")
+        streams = [await anchor.chat(stream=True) for _ in range(limit)]
+        try:
+            closed = streams.pop()
+            closed._gc_destroy = False
+            await closed.destroy()
+            await _release_model_stream(anchor, closed)
+            assert (await target.get_reload_status())["attempts"] == 2
+            # Replaying the REST cleanup must also leave the other stream intact.
+            await _release_model_stream(anchor, closed)
+            assert await target.generation_serve_count() == limit - 1
+            assert await anchor.chat() == failure
+            assert await anchor.reserve_chat_request("available")
+            assert not await anchor.reserve_chat_request("extra")
+            await anchor.release_chat_reservation("available")
+            if streams:
+                assert await anext(streams[0]) == "after:0"
+        finally:
+            for stream in streams:
+                stream._gc_destroy = False
+                await stream.destroy()
+                await _release_model_stream(anchor, stream)
+        assert await target.generation_serve_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_kv_drain_waits_for_aborted_stream_and_unconfirmed_release():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, old, new = [
+            await xo.create_actor(cls, name, uid=name, address=pool.external_address)
+            for cls, name in (
+                (KVGeneration, "anchor"),
+                (LossySlotGeneration, "disconnected"),
+                (KVGeneration, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        stream = await anchor.chat(stream=True, request_id="aborted")
+        stream._gc_destroy = False
+        try:
+            await anext(stream)
+            await anchor.commit_model_generation(new, "second", True, "cache")
+            assert await anchor.abort_request("aborted", block_duration=0) == "DONE"
+            await stream.destroy()
+            assert await new.get_chat_routing_load() == 0
+            assert await anchor.get_chat_routing_load() != 0
+            await _release_model_stream(anchor, stream)
+            assert await old.generation_serve_count() == 1
+            assert await anchor.get_chat_routing_load() != 0
+            assert await anchor.chat() == "new"
+        finally:
+            await old.reconnect()
+        await _wait_for_retirement(anchor)
+        assert (await new.get_reload_status())["reclaims"] == 1
+        assert await anchor.get_chat_routing_load() == 0
 
 
 @pytest.mark.asyncio

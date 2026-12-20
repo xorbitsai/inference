@@ -875,6 +875,10 @@ async def _release_model_stream(model, iterator) -> None:
             model = await xo.actor_ref(
                 address=iterator._actor_addr, uid=iterator._actor_uid
             )
+        lease = getattr(iterator, "_xinference_kv_lease", None)
+        if lease is not None:
+            await model.decrease_serve_count(kv_lease=lease)
+            return
     await model.decrease_serve_count()
 
 

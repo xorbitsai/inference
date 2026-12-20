@@ -255,7 +255,7 @@ def _count_replica_work(
         else 0
     )
     reserved = _pending_chat_reservations(model, reservation_id)
-    forwarded = sum(model.__dict__.get("_kv_forwarded", {}).values())
+    forwarded = sum(map(len, model.__dict__.get("_kv_forwarded", {}).values()))
     return model._serve_count + realtime_count + reserved + forwarded
 
 
@@ -300,16 +300,21 @@ async def _forward_kv_request(anchor, target, method, args, kwargs, keep):
     """Charge a forwarded call once, from dispatch through stream release."""
     preflight = await _admit_request(anchor, kwargs, keep)
     slots = anchor.__dict__.setdefault("_kv_forwarded", {})
-    slots[target.uid] = slots.get(target.uid, 0) + 1
-    result = None
+    leases = slots.setdefault(target.uid, set())
+    pending = uuid.uuid4().hex
+    leases.add(pending)
     try:
         result = await getattr(target, method)(*args, **kwargs)
+        if isinstance(result, IteratorWrapper):
+            # Atomically replace the dispatch charge with the unique Xoscar
+            # iterator ID already known to the actor that owns the stream.
+            leases.add(result._uid)
+            result._xinference_kv_lease = result._uid
         return result
     finally:
         if preflight is not None:
             anchor._chat_preflight_reservations.discard(preflight)
-        if not isinstance(result, IteratorWrapper):
-            anchor.release_generation_slot(target.uid)
+        anchor.release_generation_slot(target.uid, pending)
 
 
 def request_limit(fn=None, *, keep_chat_reservation=False):
@@ -432,6 +437,11 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                         {"labels": self._metrics_labels, "value": 1},
                     )
             stream_transferred = _is_stream
+            if (
+                isinstance(ret, IteratorWrapper)
+                and self.__dict__.get("_kv_slot_owner") is not None
+            ):
+                self.__dict__.setdefault("_kv_stream_leases", set()).add(ret._uid)
             return ret
         finally:
             if not released and not stream_transferred:
@@ -864,26 +874,32 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         await _await_owned_task(asyncio.create_task(close()))
 
     @rpc_context
-    async def decrease_serve_count(self):
+    async def decrease_serve_count(self, kv_lease: Optional[str] = None):
         # API stream cleanup can arrive while a cancelled next() is still
         # executing. Do not release its request-limit slot before native drain.
         # This legacy RPC has no request ID, so conservatively join live leases.
         streams = list(self.__dict__.get("_realtime_file_streams", ()))
         if streams:
             await _await_owned_task(asyncio.gather(*(s.done for s in streams)))
-        owner = self.__dict__.get("_kv_slot_owner")
-        release = owner is not None and self._serve_count > 0
+        if self.__dict__.get("_kv_slot_owner") is not None:
+            leases = self.__dict__.get("_kv_stream_leases", set())
+            if kv_lease is None:
+                # An older REST process destroys the iterator before calling
+                # the original no-argument release RPC.
+                kv_lease = next(
+                    (uid for uid in leases if uid not in self._generators), None
+                )
+            if kv_lease not in leases:
+                return
+            leases.remove(kv_lease)
         self._serve_count = max(0, self._serve_count - 1)
-        if release:
+        if kv_lease is not None and self.__dict__.get("_kv_slot_owner") is not None:
             # Free local capacity before another connection can reuse the
             # shared slot. Keep retirement and parser drain waiting for the RPC.
-            self._kv_releasing = self.__dict__.get("_kv_releasing", 0) + 1
-            try:
-                await _await_owned_task(
-                    asyncio.ensure_future(owner.release_generation_slot(self.uid))
-                )
-            finally:
-                self._kv_releasing -= 1
+            self.__dict__.setdefault("_kv_releasing", set()).add(kv_lease)
+            await _await_owned_task(
+                asyncio.create_task(self._release_kv_slot(kv_lease))
+            )
         if "_replica_idle_since" in self.__dict__:
             self._replica_idle_since = time.monotonic()
         await self.record_metrics(

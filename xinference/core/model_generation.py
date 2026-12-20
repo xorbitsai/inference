@@ -203,6 +203,9 @@ class ModelGenerationMixin:
 
     async def close_model_generations(self):
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
+        reconcile = self.__dict__.pop("_kv_release_task", None)
+        if reconcile is not None:
+            tasks += (reconcile,)
         for task in tasks:
             task.cancel()
         if tasks:
@@ -261,9 +264,7 @@ class ModelGenerationMixin:
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
             try:
-                if target is None:
-                    return await super().__on_receive__(message)
-                if self._limited_kv_handoff():
+                if target is not None and self._limited_kv_handoff():
                     if method == "reload":
                         # Parser-only reloads drain the serving generation.
                         # Gate dispatch at the same public entry point that
@@ -292,7 +293,24 @@ class ModelGenerationMixin:
                         return await _forward_kv_request(
                             self, target, method, args, kwargs or {}, keep
                         )
-                return await getattr(target, method)(*args, **kwargs)
+                if target is None:
+                    result = await super().__on_receive__(message)
+                else:
+                    result = await getattr(target, method)(*args, **kwargs)
+                # A disconnected stream no longer holds the HTTP drain open.
+                # Do not report idle until its generation has also reclaimed KV.
+                if (
+                    method == "get_chat_routing_load"
+                    and result == 0
+                    and getattr(self._model, "_kv_handoff", False)
+                    and (
+                        self.__dict__.get("_retiring_generations")
+                        or self.__dict__.get("_kv_forwarded")
+                        or self.__dict__.get("_kv_releasing")
+                    )
+                ):
+                    return 1
+                return result
             finally:
                 pending_calls[key] -= 1
                 if not pending_calls[key]:
@@ -304,12 +322,51 @@ class ModelGenerationMixin:
             self.__dict__.get("_model"), "_kv_handoff", False
         ) and self._request_limits != float("inf")
 
-    def release_generation_slot(self, key: bytes) -> None:
+    def release_generation_slot(self, key: bytes, *leases: str) -> None:
         slots = self.__dict__.get("_kv_forwarded", {})
-        if slots.get(key, 0) > 1:
-            slots[key] -= 1
-        else:
-            slots.pop(key, None)
+        if key in slots:
+            slots[key].difference_update(leases)
+            if not slots[key]:
+                slots.pop(key)
+
+    async def _confirm_kv_releases(self, *leases: str) -> bool:
+        owner = self.__dict__["_kv_slot_owner"]
+        try:
+            await xo.wait_for(
+                owner.release_generation_slot(self.uid, *leases), timeout=1
+            )
+        except (
+            OSError,
+            EOFError,
+            asyncio.TimeoutError,
+            xo.ServerClosed,
+            xo.SendMessageFailed,
+        ):
+            return False
+        self.__dict__["_kv_releasing"].difference_update(leases)
+        return True
+
+    async def _release_kv_slot(self, lease: str) -> None:
+        # A lost reply and a lost request are indistinguishable. Replay the
+        # same lease, never a decrement against the whole generation.
+        if await self._confirm_kv_releases(lease):
+            return
+        await asyncio.sleep(0.05)
+        if await self._confirm_kv_releases(lease):
+            return
+        # Bound the wait for REST cleanup. One task per generation reconciles
+        # outstanding releases on reconnect, including after cutover.
+        task = self.__dict__.get("_kv_release_task")
+        if task is None or task.done():
+            self._kv_release_task = asyncio.create_task(self._reconcile_kv_releases())
+
+    async def _reconcile_kv_releases(self) -> None:
+        pending = self.__dict__["_kv_releasing"]
+        delay = 0.25
+        while pending:
+            await asyncio.sleep(delay)
+            if pending and not await self._confirm_kv_releases(*pending):
+                delay = min(delay * 2, 5)
 
     async def begin_generation_reload(
         self, operation_id: str, drain_timeout: float = 300
@@ -364,7 +421,7 @@ class ModelGenerationMixin:
             status.update(status="error", stage="error", error=error, restored=restored)
 
     def generation_serve_count(self) -> int:
-        return self._serve_count + self.__dict__.get("_kv_releasing", 0)
+        return self._serve_count + len(self.__dict__.get("_kv_releasing", ()))
 
     async def export_model_generation(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         from importlib.metadata import version
