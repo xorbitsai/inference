@@ -1,5 +1,6 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
+import math
 from collections import OrderedDict
 from collections.abc import MutableMapping
 from typing import Dict, Iterator, List, Optional, Set, Tuple
@@ -294,6 +295,51 @@ class KVSnapshotStore:
         for lease in list(self.leases):
             if lease.startswith(f"{rank}:"):
                 self.release(lease)
+
+    def packed_rows(
+        self,
+        keys: List[int],
+        layout: Tuple[Tuple[str, Tuple[int, ...], torch.dtype], ...],
+    ) -> Optional[List[torch.Tensor]]:
+        """Borrow complete, unmodified CPU rows in the receiver's exact layout.
+
+        Validate on the store loop. The returned views keep their storage alive
+        while the copy runs off-loop, even if the store evicts the slab.
+        """
+        schema = {}
+        width = 0
+        for name, shape, dtype in layout:
+            size = math.prod(shape) * dtype.itemsize
+            schema[name] = (shape, dtype, width, size)
+            width += size
+        if not width or len(schema) != len(layout):
+            return None
+        dtypes = {name: dtype for name, _, dtype in layout}
+        rows = []
+        previous = None
+        for key in keys:
+            block = self.blocks.get(key)
+            if (
+                key not in self.ready
+                or self.logical_dtypes.get(key) != dtypes
+                or not isinstance(block, _PackedKVBlock)
+                or block._overrides
+                or block._removed
+            ):
+                return None
+            if block._schema is not previous:
+                if block._schema != schema:
+                    return None
+                previous = block._schema
+            row = block._packed if block._row is None else block._packed[block._row]
+            if (
+                row.device.type != "cpu"
+                or row.numel() != width
+                or not row.is_contiguous()
+            ):
+                return None
+            rows.append(row)
+        return rows
 
     def contiguous_layer_rows(
         self, layer: str, keys: List[int], shape: Tuple[int, ...], dtype: torch.dtype

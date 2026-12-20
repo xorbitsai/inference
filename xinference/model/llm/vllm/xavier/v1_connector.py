@@ -609,6 +609,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._directory_retry_at = 0.0
         self._directory_disabled = False
         self._local_read: Optional["LocalReadBuffer"] = None
+        self._packed_reads = False
+        self._prefetch_buffer: Optional["LocalReadBuffer"] = None
+        self._prefetch_buffer_checked = False
         self._local_read_checked = False
         self._session_cache = SnapshotCacheLifecycle()
         self._session_refresh_at = 0.0
@@ -1205,10 +1208,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     )
         finally:
             try:
-                local_read = getattr(self, "_local_read", None)
-                if local_read is not None:
-                    local_read.close()
-                    self._local_read = None
+                for name in ("_local_read", "_prefetch_buffer"):
+                    local_read = getattr(self, name, None)
+                    if local_read is not None:
+                        local_read.close()
+                        setattr(self, name, None)
             finally:
                 if self._loop is not None:
                     try:
@@ -3105,6 +3109,156 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     await transfer.release_local_read_v1(lease)
         return await transfer.read_request_blocks_v1(rank, reads)
 
+    async def _attach_prefetch_buffer(self, transfer):
+        from ...xavier.backends.torch.local_read import LocalReadBuffer
+
+        slot = self._prefetch_buffer
+        if slot is not None and not slot.valid():
+            slot.close()
+            self._prefetch_buffer = None
+            self._prefetch_buffer_checked = False
+        if not self._prefetch_buffer_checked:
+            self._prefetch_buffer = LocalReadBuffer.attach(
+                await transfer.get_packed_read_metadata_v1(prefetch=True)
+            )
+            self._prefetch_buffer_checked = True
+        return self._prefetch_buffer
+
+    async def _load_packed_rows(self, transfer, request, rank, caches, mapping) -> int:
+        """Restore a prefix of this rank's mapping, falling back at the first miss."""
+        from ...xavier.backends.torch.gpu_transfer import finish_before_cancel
+        from ...xavier.backends.torch.request_transfer import PackedRead
+
+        first = await self._attach_local_read(transfer, packed=True)
+        if first is None or not self._packed_reads:
+            return 0
+        layout = tuple(
+            (name, tuple(t.shape[1:]), t.dtype) for name, t in caches.items()
+        )
+        row_bytes = PackedRead([], layout).row_bytes
+        if not row_bytes or row_bytes > first.capacity:
+            return 0
+        device = next(iter(caches.values())).device
+        keys, destinations = list(mapping), list(mapping.values())
+        limit = first.capacity // row_bytes
+
+        async def fetch(slot, start):
+            read = PackedRead(keys[start : start + limit], layout, uuid.uuid4().bytes)
+            try:
+                return await transfer.read_request_blocks_local_v1(
+                    rank, [read], slot.token
+                )
+            except PEER_TRANSIENT_ERRORS:
+                # The actor may have completed the read without delivering
+                # its lease. Only abandon this exact request.
+                try:
+                    await release(read.read_id)
+                except Exception:
+                    logger.warning(
+                        "Failed to abandon Xavier packed read", exc_info=True
+                    )
+                raise
+
+        async def release(lease):
+            # This RPC is idempotent. A lost reply must not leave a slot busy.
+            try:
+                await transfer.release_local_read_v1(lease)
+            except PEER_TRANSIENT_ERRORS:
+                await transfer.release_local_read_v1(lease)
+
+        async def discard(task):
+            lease = await task
+            if lease is not None:
+                await release(lease)
+
+        slot, second = first, None
+        pending = None
+        try:
+            for offset in range(0, len(keys), limit):
+                end = min(offset + limit, len(keys))
+                count = end - offset
+                with profile_stage(
+                    "load_rpc",
+                    request_id=request.request_id,
+                    rank=self._rank,
+                    nbytes=count * row_bytes,
+                    blocks=count,
+                ):
+                    if pending is None:
+                        pending = asyncio.create_task(fetch(slot, offset))
+                    try:
+                        lease = await asyncio.shield(pending)
+                    except Exception:
+                        pending = None  # The read itself failed.
+                        raise
+                    pending = None
+                    if lease is None:
+                        return offset
+                    copied = False
+                    try:
+                        if end < len(keys):
+                            # Allocate only after the peer confirmed row support.
+                            if not offset:
+                                second = await self._attach_prefetch_buffer(transfer)
+                                if second is not None and (
+                                    second.capacity < first.capacity
+                                    or second.token == first.token
+                                ):
+                                    second = None
+                            if second is not None:
+                                other = second if slot is first else first
+                                pending = asyncio.create_task(fetch(other, end))
+                                await asyncio.sleep(0)
+                        host = slot.copy(
+                            lease, count * row_bytes, pin_memory=device.type == "cuda"
+                        )
+                        copied = True
+                    finally:
+                        try:
+                            await finish_before_cancel(
+                                asyncio.create_task(release(lease))
+                            )
+                        except Exception:
+                            if copied:
+                                raise
+                            logger.warning(
+                                "Failed to release Xavier receive slot", exc_info=True
+                            )
+
+                with profile_stage(
+                    "load_h2d",
+                    device=device,
+                    request_id=request.request_id,
+                    rank=self._rank,
+                    nbytes=host.numel(),
+                    blocks=count,
+                ):
+                    rows = host.to(device, non_blocking=True).view(count, row_bytes)
+                    ids = torch.tensor(
+                        destinations[offset:end],
+                        dtype=torch.long,
+                        pin_memory=device.type == "cuda",
+                    ).to(device, non_blocking=True)
+                    pos = 0
+                    for name, shape, dtype in layout:
+                        width = math.prod(shape) * dtype.itemsize
+                        blocks = (
+                            rows[:, pos : pos + width].view(dtype).view(count, *shape)
+                        )
+                        caches[name][ids] = blocks
+                        pos += width
+                if second is not None:
+                    slot = second if slot is first else first
+            return len(keys)
+        except BaseException:
+            # Keep the source lease until the peer finishes its last write.
+            if pending is not None and not pending.cancelled():
+                try:
+                    await finish_before_cancel(asyncio.create_task(discard(pending)))
+                except Exception:
+                    logger.warning("Failed to drain Xavier packed read", exc_info=True)
+            raise
+
     def _load_request_blocks(self, request):
         from ...xavier.backends.torch.request_transfer import (
             LayerRead,
@@ -3137,12 +3291,59 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         }
 
         async def load():
+            from ...xavier.backends.torch.gpu_transfer import finish_before_cancel
+
             transfer = await self._get_transfer_ref()
+            packed = (
+                sys.platform == "linux"
+                and self._shared_snapshots
+                and self._snapshot_shards == 1
+                and self._gpu_budget is None
+                and len(caches) > 1
+                and len({self._get_layer_group_id(name) for name in caches}) == 1
+                and len({(t.device, t.dtype) for t in caches.values()}) == 1
+            )
+            # A later rank or the layer fallback may fail after a packed
+            # scatter has already returned. Fence the whole request on error.
+            device = next(iter(caches.values())).device if packed else None
+            stream = (
+                torch.cuda.current_stream(device)
+                if device is not None and device.type == "cuda"
+                else None
+            )
+            try:
+                await load_ranks(transfer, packed)
+            except BaseException:
+                if stream is not None:
+                    await finish_before_cancel(
+                        asyncio.create_task(self._drain_shard_stream(stream))
+                    )
+                raise
+
+        async def load_ranks(transfer, packed):
             indices_by_destination = {}
             for rank in request.transfers:
+                remaining = None
+                if packed:
+                    remaining = self._get_local_transfer_map(
+                        request, next(iter(caches)), rank
+                    )
+                    if not remaining:
+                        continue
+                    loaded = await self._load_packed_rows(
+                        transfer, request, rank, caches, remaining
+                    )
+                    if loaded == len(remaining):
+                        continue
+                    if loaded:
+                        remaining = dict(list(remaining.items())[loaded:])
                 reads = []
                 for layer, tensor in caches.items():
-                    mapping = self._get_local_transfer_map(request, layer, rank)
+                    mapping = (
+                        remaining
+                        if remaining is not None
+                        else self._get_local_transfer_map(request, layer, rank)
+                    )
                     if mapping:
                         dtype = (
                             XAVIER_BF16_TRANSPORT_DTYPE
@@ -3607,7 +3808,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return set()
         return set(loaded)
 
-    async def _attach_local_read(self, transfer):
+    async def _attach_local_read(self, transfer, *, packed: bool = False):
         local = self._local_read
         if local is not None and not local.valid():
             local.close()
@@ -3616,9 +3817,19 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if sys.platform == "linux" and not self._local_read_checked:
             from ...xavier.backends.torch.local_read import LocalReadBuffer
 
-            self._local_read = LocalReadBuffer.attach(
-                await transfer.get_local_read_metadata_v1(*self._shard_args()[:1])
-            )
+            metadata = None
+            if packed:
+                try:
+                    metadata = await transfer.get_packed_read_metadata_v1()
+                except AttributeError as exc:
+                    if "has no attribute 'get_packed_read_metadata_v1'" not in str(exc):
+                        raise
+            self._packed_reads = metadata is not None
+            if metadata is None:
+                metadata = await transfer.get_local_read_metadata_v1(
+                    *self._shard_args()[:1]
+                )
+            self._local_read = LocalReadBuffer.attach(metadata)
             self._local_read_checked = True
         return self._local_read
 
