@@ -109,7 +109,7 @@ from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
     muse_anthropic_config,
     muse_python_error,
-    muse_stop_boundary,
+    muse_vllm_stop_boundary,
     validate_muse_tools,
 )
 from ..utils import (
@@ -3795,9 +3795,7 @@ class VLLMModel(WeightCachedModel, LLM):
 
                 if tools and is_muse_family(getattr(self, "model_family", None)):
                     for sample, item in zip(_request_output.outputs, chunk["choices"]):
-                        item["text"] += muse_stop_boundary(
-                            sample.finish_reason, getattr(sample, "stop_reason", None)
-                        )
+                        item["text"] += muse_vllm_stop_boundary(sample)
                 for choice in chunk["choices"]:
                     # Index by sample: vLLM V1 can return the n samples in
                     # separate outputs, in any order.
@@ -3968,9 +3966,7 @@ class VLLMModel(WeightCachedModel, LLM):
             )
             if tools and is_muse_family(getattr(self, "model_family", None)):
                 for sample, item in zip(final_output.outputs, completion["choices"]):
-                    item["text"] += muse_stop_boundary(
-                        sample.finish_reason, getattr(sample, "stop_reason", None)
-                    )
+                    item["text"] += muse_vllm_stop_boundary(sample)
             if diagnostics is not None:
                 diagnostics.vllm_output(final_output, completion["usage"])
             from .xavier.transport import uses_direct_handoff
@@ -5113,7 +5109,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         anthropic = generate_config.pop("_anthropic_request", False)
         muse = is_muse_family(getattr(self, "model_family", None))
         if muse:
-            validate_muse_tools(generate_config)
+            validate_muse_tools(generate_config, anthropic=anthropic)
             if anthropic:
                 generate_config = muse_anthropic_config(generate_config)
         if (anthropic and is_forced_tool_choice(generate_config)) or (

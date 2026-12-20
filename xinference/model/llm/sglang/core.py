@@ -1571,7 +1571,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         anthropic = config.get("_anthropic_request", False)
         muse = is_muse_family(getattr(self, "model_family", None))
         if muse:
-            validate_muse_tools(config)
+            validate_muse_tools(config, anthropic=anthropic)
             if anthropic:
                 config = muse_anthropic_config(config)
         self._apply_thinking_budget(config)

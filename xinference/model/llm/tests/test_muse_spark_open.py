@@ -1086,6 +1086,8 @@ def test_muse_anthropic_tool_choice(engine, choice, stream, monkeypatch, omitted
                 }
             ],
         }
+        if isinstance(choice, dict):
+            config["tools"].append({"type": "function", "function": {"name": "user"}})
         if omitted and choice != "none":
             config.pop("chat_template_kwargs")
         result = await model.async_chat([], config)
@@ -1699,3 +1701,354 @@ def test_muse_nested_completion_without_outer_boundary(recipient, reason, comple
     assert [
         choice["finish_reason"] for choice in choices if choice["finish_reason"]
     ] == [full["finish_reason"]]
+
+
+@pytest.mark.parametrize("visible", [False, True])
+@pytest.mark.parametrize("tools_enabled", [False, True])
+def test_muse_visible_logprobs(visible, tools_enabled):
+    from ..utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.model_uid = "muse"
+    model.model_family = match_llm("Muse-Spark-Open", "pytorch", 816, "none")
+    tools = [{"type": "function", "function": {"name": "a"}}] if tools_enabled else None
+    parser = MuseReasoningParser(visible).for_request(tools)
+    model.reasoning_parser = parser
+    model.tool_parser = MuseToolParser()
+    tokens = [
+        " to=self<|message|>",
+        "answer",
+        " private",
+        _SEP + " to=user<|message|>",
+        "answer",
+    ]
+
+    def chunk(parts, reason, offset=0):
+        c = _chunk((0, "".join(parts), reason))
+        c["choices"][0]["logprobs"] = {
+            "tokens": parts,
+            "token_logprobs": [-float(offset + i + 1) for i in range(len(parts))],
+            "top_logprobs": [{}] * len(parts),
+        }
+        c["usage"] = {}
+        return c
+
+    def full(parts):
+        c = chunk(parts, "stop")
+        result = (
+            model._post_process_completion(model.model_family, "muse", c, tools=tools)
+            if tools
+            else model._to_chat_completion(c, parser)
+        )
+        return result["choices"][0]["logprobs"]
+
+    assert full(["".join(tokens)]) is None
+    expected = full(tokens)
+    assert [(e["token"], e["logprob"]) for e in expected["content"]] == [
+        ("answer", -5.0)
+    ]
+    chunks = [chunk([part], None, i) for i, part in enumerate(tokens)] + [
+        _chunk((0, "", "stop"))
+    ]
+    stream = (
+        model._to_tool_completion_chunks(iter(chunks), tools=tools)
+        if tools
+        else model._to_chat_completion_chunks(iter(chunks), parser)
+    )
+    probs = [
+        c["logprobs"] for item in stream for c in item["choices"] if c.get("logprobs")
+    ]
+    assert probs == [expected]
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": ["string", "null"]},
+        {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        {"allOf": [{"$ref": "#/$defs/id"}]},
+        {"$ref": "#/$defs/nullable"},
+    ],
+)
+def test_muse_nullable_string(schema):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    root = {
+        "properties": {"x": schema},
+        "$defs": {
+            "id": {"type": "string"},
+            "nullable": {
+                "anyOf": [{"$ref": "#/$defs/nullable"}, {"$ref": "#/$defs/id"}]
+            },
+        },
+    }
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": root}}])
+    try:
+        text = "<|start|>assistant" + _CALL.replace(
+            "</atem:invoke>",
+            '<atem:parameter name="x">90210</atem:parameter></atem:invoke>',
+        )
+        p = MuseToolParser()
+        assert p.extract_tool_calls(text) == [(None, "a", {"x": "90210"})]
+        assert p.extract_tool_calls_streaming([], text, text) == (
+            None,
+            "a",
+            {"x": "90210"},
+            0,
+        )
+    finally:
+        request_tools_var.reset(token)
+
+
+def test_muse_invalid_unicode():
+    text = "<|start|>assistant" + _CALL.replace(
+        "</atem:invoke>",
+        r'<atem:parameter name="x">{"id":"\ud800"}</atem:parameter></atem:invoke>',
+    )
+    p = MuseToolParser()
+    assert p.extract_tool_calls(text) == [("", None, None)]
+    assert not p.extract_tool_calls_streaming([], text, text)
+
+
+@pytest.mark.parametrize(
+    "reason,matched,ids,expected",
+    [
+        ("stop", None, [1, 200001], True),
+        ("stop", "custom", [200001], False),
+        ("length", None, [200001], False),
+        ("stop", None, [], False),
+        ("stop", None, [3], False),
+    ],
+)
+def test_muse_vllm_eos_recovery(reason, matched, ids, expected):
+    from types import SimpleNamespace
+
+    from ..tool_parsers.muse_tool_parser import muse_vllm_stop_boundary
+
+    sample = SimpleNamespace(finish_reason=reason, stop_reason=matched, token_ids=ids)
+    boundary = muse_vllm_stop_boundary(sample)
+    text = (
+        "<|start|>assistant to=tool<|message|><atem:function_calls>"
+        '<atem:invoke name="a"><atem:parameter name="x">bad</atem:invoke>'
+        '<atem:invoke name="a"></atem:invoke></atem:function_calls>'
+    )
+    p = MuseToolParser()
+    assert p.extract_tool_calls(text + boundary) == (
+        [(None, "a", {})] if expected else [("", None, None)]
+    )
+    assert p.extract_tool_calls_streaming([text], text + boundary, boundary) == (
+        (None, "a", {}, 0) if expected else None
+    )
+
+
+def test_muse_native_chat_logprobs():
+    from ..utils import ChatModelMixin
+
+    parser = MuseReasoningParser().for_request(None)
+    tokens = [" to=self<|message|>", "private", _SEP + " to=user<|message|>", "public"]
+    raw = "".join(tokens)
+
+    def probs():
+        return {"content": [{"token": token, "logprob": -1.0} for token in tokens]}
+
+    choice = {
+        "message": {"content": raw},
+        "logprobs": probs(),
+        "finish_reason": "stop",
+        "index": 0,
+    }
+    result = ChatModelMixin._to_chat_completion(
+        {"object": "chat.completion", "choices": [choice]}, parser
+    )
+    chunk = {
+        "object": "chat.completion.chunk",
+        "choices": [
+            {
+                "delta": {"content": raw},
+                "logprobs": probs(),
+                "index": 0,
+                "finish_reason": None,
+            }
+        ],
+    }
+    streamed = ChatModelMixin._to_chat_completion_chunk(chunk, parser, [""])
+    for response in (result, streamed):
+        assert response["choices"][0]["logprobs"] == {
+            "content": [{"token": "public", "logprob": -1.0}]
+        }
+
+
+def test_muse_named_reserved_choice():
+    from ....core.exceptions import InvalidModelRequestError
+    from ..tool_parsers.muse_tool_parser import validate_muse_tools
+
+    config = {
+        "tools": [{"function": {"name": n}} for n in ("weather", "user")],
+        "tool_choice": {"type": "function", "function": {"name": "user"}},
+    }
+    with pytest.raises(InvalidModelRequestError, match="reserves tool name"):
+        validate_muse_tools(config, anthropic=True)
+
+
+@pytest.mark.parametrize("fragmented", [True, False])
+@pytest.mark.parametrize("asynchronous", [True, False])
+@pytest.mark.parametrize("visible", [True, False])
+@pytest.mark.parametrize("crossing", [None, "first", "last"])
+def test_muse_mixed_tool_logprobs(fragmented, asynchronous, visible, crossing):
+    import asyncio
+
+    from ..utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.model_uid = "muse"
+    model.model_family = match_llm("Muse-Spark-Open", "pytorch", 816, "none")
+    model.reasoning_parser = MuseReasoningParser(visible)
+    model.tool_parser = MuseToolParser()
+    tools = [{"type": "function", "function": {"name": "a"}}]
+    tokens = [
+        " to=self<|message|>",
+        "answer",
+        _SEP + " to=commentary<|message|>",
+        "answer",
+        _SEP + _CALL,
+        _SEP + " to=user<|message|>",
+        "done",
+    ]
+
+    if crossing:
+        tokens[-1] = "answer"
+        pos = 2 if crossing == "first" else 5
+        tokens[pos : pos + 2] = [tokens[pos] + tokens[pos + 1]]
+
+    def chunks():
+        for i in range(len(tokens) if fragmented else 1):
+            parts = tokens[i : i + 1] if fragmented else tokens
+            c = _chunk((0, "".join(parts), None))
+            c["choices"][0]["logprobs"] = {
+                "tokens": parts,
+                "token_logprobs": [-float(i + j + 1) for j in range(len(parts))],
+            }
+            yield c
+        yield _chunk((0, "", "stop"))
+
+    async def feed():
+        for c in chunks():
+            yield c
+
+    async def collect():
+        return [
+            c async for c in model._async_to_tool_completion_chunks(feed(), tools=tools)
+        ]
+
+    result = (
+        asyncio.run(collect())
+        if asynchronous
+        else list(model._to_tool_completion_chunks(chunks(), tools=tools))
+    )
+    entries = []
+    segments = []
+    for chunk in result:
+        for choice in chunk["choices"]:
+            text = choice["delta"].get("content")
+            if not text:
+                assert not choice.get("logprobs")
+                continue
+            segments.append(choice.get("logprobs"))
+            if not choice.get("logprobs"):
+                continue
+            probs = choice["logprobs"]["content"]
+            assert "".join(item["token"] for item in probs) == text
+            entries.extend((item["token"], item["logprob"]) for item in probs)
+    if crossing:
+        assert [bool(p) for p in segments] == [crossing == "last", crossing == "first"]
+        assert entries == [("answer", -6.0 if crossing == "first" else -4.0)]
+        return
+    assert entries == [("answer", -4.0), ("done", -7.0)]
+
+
+@pytest.mark.parametrize("keys", ["x", "y", "xy"])
+def test_muse_root_allof(keys):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    root = {
+        "allOf": [
+            {"$ref": "#/$defs/base"},
+            {"allOf": [{"properties": {"y": {"type": "integer"}}, "required": ["y"]}]},
+        ],
+        "$defs": {
+            "base": {
+                "properties": {"x": {"type": ["string", "null"]}},
+                "required": ["x"],
+            }
+        },
+        "anyOf": [{"required": ["z"]}, {"required": ["x"]}],
+        "oneOf": [{"required": ["other"]}, {"required": ["y"]}],
+    }
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": root}}])
+    try:
+        params = "".join(
+            f'<atem:parameter name="{key}">90210</atem:parameter>' for key in keys
+        )
+        text = "<|start|>assistant" + _CALL.replace(
+            "</atem:invoke>", params + "</atem:invoke>"
+        )
+        parser = MuseToolParser()
+        expected = (None, "a", {"x": "90210", "y": 90210})
+        assert parser.extract_tool_calls(text) == (
+            [expected] if keys == "xy" else [("", None, None)]
+        )
+        assert parser.extract_tool_calls_streaming([], text, text) == (
+            (*expected, 0) if keys == "xy" else None
+        )
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize(
+    "prefix,complete_marker",
+    [("<", False), ("<|eo", False), ("<|end_of_", False), ("<", True), ("<|eo", True)],
+)
+def test_muse_pending_marker_logprobs(prefix, complete_marker):
+    from ..utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.model_uid = "muse"
+    model.model_family = match_llm("Muse-Spark-Open", "pytorch", 816, "none")
+    model.reasoning_parser = MuseReasoningParser()
+    model.tool_parser = MuseToolParser()
+    tools = [{"type": "function", "function": {"name": "a"}}]
+    marker = "<|eom|>"
+
+    first = [" to=commentary<|message|>", "x", prefix]
+    if complete_marker:
+        # A real EOM spans the two chunks and contributes no visible text.
+        second = [marker[len(prefix) :], _SEP[len(marker) :] + _CALL]
+    else:
+        second = ["y", _SEP + _CALL]
+    second.extend([_SEP + " to=user<|message|>", "answer"])
+
+    def feed():
+        for parts in (first, second):
+            c = _chunk((0, "".join(parts), None))
+            c["choices"][0]["logprobs"] = {
+                "tokens": parts,
+                "token_logprobs": [-float(i + 1) for i in range(len(parts))],
+            }
+            yield c
+        yield _chunk((0, "", "stop"))
+
+    result = model._to_tool_completion_chunks(feed(), tools=tools)
+    rows = [
+        (
+            c["delta"].get("content"),
+            [p["logprob"] for p in (c.get("logprobs") or {}).get("content", [])],
+        )
+        for chunk in result
+        for c in chunk["choices"]
+        if c["delta"].get("content")
+    ]
+    expected = [("x", [-2.0])]
+    if not complete_marker:
+        expected.append((prefix + "y", []))
+    assert rows == expected + [("answer", [-4.0])]

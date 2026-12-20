@@ -58,12 +58,17 @@ def muse_anthropic_config(config: Dict[str, Any]) -> Dict[str, Any]:
     return {**config, "chat_template_kwargs": {**kwargs, "enable_thinking": False}}
 
 
-def validate_muse_tools(config: Dict[str, Any]) -> None:
+def validate_muse_tools(config: Dict[str, Any], *, anthropic: bool = False) -> None:
     """Keep one-shot iterables available for prompt rendering after validation."""
     if config.get("tool_choice") == "none" or "tools" not in config:
         return
     tools = list(config["tools"] or [])
     config["tools"] = tools
+    choice = config.get("tool_choice")
+    if isinstance(choice, dict) and anthropic:
+        from ..tool_controls import _select_forced_tools
+
+        tools = _select_forced_tools(tools, choice)
     for tool in tools:
         function = tool.get("function", tool)
         if isinstance(function, dict) and function.get("name") in (
@@ -104,6 +109,16 @@ def _pending_tool_header(body: str) -> int:
             ):
                 return len(body) - start
     return ToolParser._partial_marker_length(body, (" to=", "to="))
+
+
+def muse_vllm_stop_boundary(sample: Any) -> str:
+    matched = getattr(sample, "stop_reason", None)
+    # vLLM may consume the primary EOS before assigning a stop_reason.
+    if sample.finish_reason == "stop" and matched is None:
+        ids = getattr(sample, "token_ids", None)
+        if ids is not None and len(ids):
+            matched = int(ids[-1])
+    return muse_stop_boundary(sample.finish_reason, matched)
 
 
 def muse_stop_boundary(reason: Any, matched: Any = None) -> str:
@@ -190,6 +205,49 @@ def _schema_layers(root: Dict[str, Any], schema: Any):
             schema = schema[key]
     # Unresolved types must not coerce a string identifier to a number.
     yield None
+
+
+def _object_constraints(root: Dict[str, Any]):
+    """Only allOf and local references impose every branch's requirements."""
+    pending = [root]
+    seen = set()
+    while pending:
+        for layer in _schema_layers(root, pending.pop()):
+            if layer is None:
+                yield None
+                continue
+            if id(layer) in seen:
+                continue
+            seen.add(id(layer))
+            yield layer
+            branches = layer.get("allOf")
+            if isinstance(branches, list):
+                pending.extend(
+                    branch for branch in branches if isinstance(branch, dict)
+                )
+
+
+def _schema_includes_string(root: Dict[str, Any], schema: Any) -> bool:
+    # Combinators may refer back to themselves through local definitions.
+    pending = [schema]
+    seen = set()
+    while pending:
+        for layer in _schema_layers(root, pending.pop()):
+            if layer is None:
+                return True
+            if id(layer) in seen:
+                continue
+            seen.add(id(layer))
+            kind = layer.get("type")
+            if kind == "string" or (isinstance(kind, list) and "string" in kind):
+                return True
+            for key in ("anyOf", "oneOf", "allOf"):
+                options = layer.get(key)
+                if isinstance(options, list):
+                    pending.extend(
+                        option for option in options if isinstance(option, dict)
+                    )
+    return False
 
 
 # A quoted invocation can start directly in prose, without a preceding
@@ -306,15 +364,14 @@ class MuseToolParser(ToolParser):
             root = function.get("parameters")
             if not isinstance(root, dict):
                 return False
-            for layer in _schema_layers(root, root):
+            for layer in _object_constraints(root):
                 if layer is None:
                     return True
                 properties = layer.get("properties")
                 if not isinstance(properties, dict) or parameter_name not in properties:
                     continue
-                for prop in _schema_layers(root, properties[parameter_name]):
-                    if prop is None or prop.get("type") == "string":
-                        return True
+                if _schema_includes_string(root, properties[parameter_name]):
+                    return True
             return False
         return False
 
@@ -358,7 +415,7 @@ class MuseToolParser(ToolParser):
             return None
         # json.loads accepts NaN and can overflow a finite exponent to infinity.
         try:
-            json.dumps(args, allow_nan=False)
+            json.dumps(args, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except ValueError:
             return None
         tools = request_tools_var.get()
@@ -368,7 +425,7 @@ class MuseToolParser(ToolParser):
                 continue
             schema = function.get("parameters")
             if isinstance(schema, dict):
-                for layer in _schema_layers(schema, schema):
+                for layer in _object_constraints(schema):
                     if layer is None:
                         continue
                     required = layer.get("required")
