@@ -759,8 +759,24 @@ async def test_sentence_transformers_rerank_rejects_max_chunks_per_doc(
 
 
 @pytest.mark.asyncio
-async def test_sentence_transformers_rerank_max_chunks_per_doc_fails_only_its_caller(
-    api_client,
+@pytest.mark.parametrize(
+    ("invalid", "detail"),
+    [
+        (
+            {"max_chunks_per_doc": 1},
+            "rerank hasn't support `max_chunks_per_doc` parameter.",
+        ),
+        *[
+            (
+                {"kwargs": json.dumps({"batch_size": size})},
+                "batch_size must be a positive integer",
+            )
+            for size in (0, -1, 1.0, True, "2", None)
+        ],
+    ],
+)
+async def test_sentence_transformers_rerank_invalid_option_fails_only_its_caller(
+    api_client, invalid, detail
 ):
     import torch
 
@@ -786,15 +802,15 @@ async def test_sentence_transformers_rerank_max_chunks_per_doc_fails_only_its_ca
     api_client.model.rerank.side_effect = actor.rerank
 
     request = {"model": "test", "query": "q", "documents": ["text"]}
+    # An explicit 1 would otherwise group with True or 1.0 before validation.
+    valid = {**request, "kwargs": json.dumps({"batch_size": 1})}
     async with api_client.client as client:
         bad, good = await asyncio.gather(
-            client.post("/v1/rerank", json={**request, "max_chunks_per_doc": 1}),
-            client.post("/v1/rerank", json=request),
+            client.post("/v1/rerank", json={**request, **invalid}),
+            client.post("/v1/rerank", json=valid),
         )
     assert bad.status_code == 400, bad.text
-    assert bad.json() == {
-        "detail": "rerank hasn't support `max_chunks_per_doc` parameter."
-    }
+    assert bad.json() == {"detail": detail}
     assert good.status_code == 200, good.text
     assert [item["index"] for item in good.json()["results"]] == [0]
     model._model.predict.assert_called_once()

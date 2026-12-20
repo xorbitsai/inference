@@ -230,11 +230,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 trust_remote_code=True,
                 **model_kwargs,
             ).eval()
-        elif (
-            self.model_family.type == "normal"
-            and not is_qwen3_reranker(self.model_family.model_name)
-            and "jina-reranker-v3" not in self.model_family.model_name.lower()
-        ):
+        elif self._uses_cross_encoder():
             # sentence-transformers >= 5.4 imports torchcodec at import time and
             # only tolerates ImportError/OSError; a broken (version-mismatched)
             # torchcodec raises RuntimeError and would abort loading of a
@@ -479,6 +475,27 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             return getattr(self._token_tracking_data, "input_ids", [])
         return []
 
+    def _uses_cross_encoder(self) -> bool:
+        name = self.model_family.model_name
+        return (
+            self.model_family.type == "normal"
+            and name.lower() != "jina-reranker-m0"
+            and not is_qwen3_reranker(name)
+            and "jina-reranker-v3" not in name.lower()
+        )
+
+    def _validate_rerank_options(
+        self, max_chunks_per_doc: Optional[int], kwargs: Dict[str, Any]
+    ) -> None:
+        if max_chunks_per_doc is not None:
+            raise InvalidModelRequestError(
+                "rerank hasn't support `max_chunks_per_doc` parameter."
+            )
+        if "batch_size" in kwargs and self._uses_cross_encoder():
+            size = kwargs["batch_size"]
+            if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+                raise InvalidModelRequestError("batch_size must be a positive integer")
+
     def _predict_sentence_pairs(self, pairs: List[List[Any]], **kwargs) -> torch.Tensor:
         """Keep native prediction semantics while isolating long text outliers."""
         assert self._model is not None
@@ -540,10 +557,8 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             validate_instinct_request(query, documents, instruction, max_chunks_per_doc)
             return self._rerank_instinct(documents, query, instruction, return_len)
         assert self._model is not None
-        if max_chunks_per_doc is not None:
-            raise InvalidModelRequestError(
-                "rerank hasn't support `max_chunks_per_doc` parameter."
-            )
+        self._validate_rerank_options(max_chunks_per_doc, kwargs)
+
         logger.info("Rerank with kwargs: %s, model: %s", kwargs, self._model)
         # ``instruction`` is applied to the query text below; it is not an
         # argument of CrossEncoder.predict() or of the model forward.
@@ -586,11 +601,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                     and isinstance(similarity_scores[0], Sequence)
                 ):
                     similarity_scores = similarity_scores[0]
-        elif (
-            self.model_family.type == "normal"
-            and not is_qwen3_reranker(self.model_family.model_name)
-            and "jina-reranker-v3" not in self.model_family.model_name.lower()
-        ):
+        elif self._uses_cross_encoder():
             logger.debug("Passing processed sentences: %s", sentence_combinations)
 
             if return_len:
@@ -886,23 +897,15 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 except ValueError as error:
                     results_with_index.append((i, BatchRequestError(error)))
                     continue
-            elif (
-                self._vl_reranker is None
-                and extra_kwargs.get("max_chunks_per_doc") is not None
-            ):
-                # Reject it here so that only this caller fails, not every
-                # request that shares the batch round.
-                results_with_index.append(
-                    (
-                        i,
-                        BatchRequestError(
-                            InvalidModelRequestError(
-                                "rerank hasn't support `max_chunks_per_doc` parameter."
-                            )
-                        ),
+            elif self._vl_reranker is None:
+                # Check before grouping: 1, 1.0 and True share a hash key.
+                try:
+                    self._validate_rerank_options(
+                        extra_kwargs.get("max_chunks_per_doc"), extra_kwargs
                     )
-                )
-                continue
+                except InvalidModelRequestError as error:
+                    results_with_index.append((i, BatchRequestError(error)))
+                    continue
 
             key = make_hashable(extra_kwargs)
             group = grouped[key]
