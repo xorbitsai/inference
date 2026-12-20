@@ -269,6 +269,10 @@ Ordinary deployments support one or more replicas of the same engine and retain 
 
 A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard.
 
+For an autoscaled deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. This mode requires the replica policy extension, vLLM >= ``0.34.0``, and one worker per replica with the native vLLM executor. Each replica uses its own GPU KV cache and writes completed prefix blocks through vLLM offload to a shared storage actor. Install ``xinference[xavier-lmcache]`` on the model-service or supervisor host that runs the storage actor. Keep the model and KV layout compatible across replicas.
+
+Scale-in gives in-flight cache writes a bounded grace period. Prefix blocks already published to LMCache can be loaded by surviving replicas and by subsequent scale-outs until eviction or deployment termination. Cache misses and failed loads fall back to prefill.
+
 Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix.
 
 .. _xavier-pd-lmcache:

@@ -4876,6 +4876,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not heterogeneous_pd
             and not heterogeneous_cache
         )
+        autoscaling_lmcache = (
+            policy is not None
+            and enable_xavier
+            and not pd_enabled
+            and n_worker == 1
+            and cache_backend == "lmcache"
+        )
+        if policy is not None and enable_xavier and not autoscaling_lmcache:
+            raise ValueError(
+                "Xavier with replica autoscaling requires ordinary single-worker "
+                "vLLM replicas and the LMCache backend"
+            )
+        if autoscaling_lmcache and "enable_kv_cache_handoff" in kwargs:
+            raise ValueError("Autoscaled LMCache cannot be combined with KV handoff")
         cache_bytes = kwargs.pop("xavier_cache_bytes", None)
         xavier_tp = kwargs.get("tensor_parallel_size")
         if xavier_tp is None:
@@ -4891,6 +4905,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             shared_cache_backend is not None
             and enable_xavier
             and not pd_enabled
+            and not autoscaling_lmcache
             and kwargs.get("xavier_gpu_cache_bytes") is None
             and (
                 int(xavier_tp) > 1
@@ -4904,10 +4919,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and enable_xavier
             and not pd_enabled
             and not vllm_sharded_lmcache
-            and (replica == 1 or kwargs.get("xavier_gpu_cache_bytes") == 0)
+            and (
+                autoscaling_lmcache
+                or replica == 1
+                or kwargs.get("xavier_gpu_cache_bytes") == 0
+            )
         ):
             cache_bytes = cache_backend_config["cpu_bytes"]
-            kwargs.setdefault("xavier_gpu_cache_bytes", 0)
+            if not autoscaling_lmcache:
+                kwargs.setdefault("xavier_gpu_cache_bytes", 0)
         vllm_cpu_prefix = enable_xavier and not pd_enabled and cache_bytes is not None
         mlx_prefill = host_handoff and pd_mlx_prefill
         if cache_bytes is not None and (
@@ -5023,11 +5043,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and replica <= 1
             and gpu_cache_bytes != 0
             and not vllm_sharded_lmcache
+            and not autoscaling_lmcache
         ):
             logger.warning("Disabling single-replica Xavier without GPU prefix mode.")
             enable_xavier = False
-        use_xavier_collective = enable_xavier and (
-            not vllm_cpu_prefix or gpu_cache_bytes == 0
+        use_xavier_collective = (
+            enable_xavier
+            and not autoscaling_lmcache
+            and (not vllm_cpu_prefix or gpu_cache_bytes == 0)
         )
         if use_xavier_collective:
             world_size = replica + 1
@@ -5113,8 +5136,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "uid": cache_ref.uid,
                     "capacity_bytes": cache_bytes,
                 }
+                if autoscaling_lmcache:
+                    xavier_config["autoscaling_lmcache"] = True
 
-            if xavier_config is not None and cache_backend != "native":
+            if (
+                xavier_config is not None
+                and cache_backend != "native"
+                and not autoscaling_lmcache
+            ):
                 xavier_config["cache_backend"] = {
                     "name": cache_backend,
                     "config": cache_backend_config,
@@ -7509,10 +7538,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         # ---- 5. Check scale-up eligibility ---------------------------------------
-        if launch_args.get("xavier_config"):
-            raise ValueError(
-                "Adding replicas to Xavier-distributed models is not supported."
-            )
+        xavier_config = launch_args.get("xavier_config")
+        if xavier_config:
+            if not xavier_config.get("autoscaling_lmcache"):
+                raise ValueError(
+                    "Adding replicas to Xavier-distributed models is not supported."
+                )
+            if (
+                model_engine or launch_args.get("model_engine") or ""
+            ).lower() != "vllm":
+                raise ValueError("Autoscaled LMCache requires the same vLLM engine")
+            cache_ref = self._xavier_cache_mapping.get(model_uid)
+            if cache_ref is None:
+                raise RuntimeError(f"LMCache storage is unavailable for {model_uid}")
+            xavier_config = {
+                "autoscaling_lmcache": True,
+                "cpu_prefix_cache": {
+                    **xavier_config["cpu_prefix_cache"],
+                    "address": cache_ref.address,
+                    "uid": cache_ref.uid,
+                },
+            }
         if launch_args.get("n_worker", 1) > 1:
             raise ValueError(
                 "Adding replicas to sharded models (n_worker > 1) is not supported."
@@ -7597,6 +7643,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # ---- 7. Prepare launch args for the new replica -------------------------
         modified_args: Dict[str, Any] = dict(launch_args)
+        if xavier_config:
+            modified_args["xavier_config"] = xavier_config
         modified_args["model_uid"] = new_replica_uid
         modified_args["n_gpu"] = target_n_gpu
         if model_engine is not None:

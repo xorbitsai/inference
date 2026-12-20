@@ -1663,6 +1663,40 @@ async def test_weight_cached_model_supports_scale_up(enabled):
 
 
 @pytest.mark.asyncio
+async def test_scale_up_reuses_the_deployments_lmcache_actor():
+    cache_config = {"address": "old:9876", "uid": b"cache", "capacity_bytes": 1024}
+    original = {
+        "autoscaling_lmcache": True,
+        "rank_address": "source-pool:1234",
+        "cpu_prefix_cache": cache_config,
+    }
+    launch_args = {
+        "n_worker": 1,
+        "n_gpu": None,
+        "model_engine": "vLLM",
+        "xavier_config": original,
+    }
+    worker = _FakeScaleWorker("worker-0:9978", launch_args)
+    supervisor = _make_supervisor([worker], launch_args)
+    supervisor._xavier_cache_mapping["demo"] = SimpleNamespace(
+        address="storage:9876", uid=b"cache"
+    )
+
+    with pytest.raises(ValueError, match="requires the same vLLM engine"):
+        await supervisor._add_model_replica("demo", model_engine="SGLang")
+    assert not worker.launches
+
+    await supervisor._add_model_replica("demo")
+
+    assert worker.launches[0]["xavier_config"] == {
+        "autoscaling_lmcache": True,
+        "cpu_prefix_cache": {**cache_config, "address": "storage:9876"},
+    }
+    assert original["rank_address"] == "source-pool:1234"
+    assert original["cpu_prefix_cache"]["address"] == "old:9876"
+
+
+@pytest.mark.asyncio
 async def test_scale_up_multiple_replicas_rolls_back_partial_failure():
     launch_args = {"n_gpu": None, "gpu_idx": None, "n_worker": 1}
     worker = _FakeScaleWorker("worker-0:9978", launch_args)

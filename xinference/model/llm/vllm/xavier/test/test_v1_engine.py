@@ -570,6 +570,56 @@ def hybrid_prefix_config():
     }
 
 
+@pytest.mark.parametrize("tp, pp", [(1, 1), (2, 1), (1, 2)])
+def test_autoscaled_lmcache_uses_only_shared_offload(
+    engine, hybrid_prefix_config, tp, pp
+):
+    module, factory = engine
+    module.VLLM_VERSION = "0.34.0"
+    args = SimpleNamespace(
+        tensor_parallel_size=tp,
+        pipeline_parallel_size=pp,
+        create_model_config=lambda: SimpleNamespace(
+            is_hybrid=False, compute_hash=lambda: "model-hash"
+        ),
+    )
+    config = {**hybrid_prefix_config, "autoscaling_lmcache": True}
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+
+    assert args.enable_prefix_caching is True
+    assert args.shutdown_timeout > 0
+    transfer = args.kv_transfer_config
+    assert transfer.kv_connector == "OffloadingConnector"
+    assert transfer.kv_load_failure_policy == "recompute"
+    (tier,) = transfer.kv_connector_extra_config["secondary_tiers"]
+    assert tier["uid"] == b"shared-cache"
+    assert tier["model_hash"] == "model-hash"
+    factory.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "vllm_version, overrides, error",
+    [
+        ("0.31.0", {}, "requires vLLM >= 0.34.0"),
+        ("0.33.0", {}, "requires vLLM >= 0.34.0"),
+        ("0.34.0", {"enable_prefix_caching": False}, "requires prefix caching"),
+        ("0.34.0", {"data_parallel_size": 2}, "DP=PCP=DCP=1"),
+        ("0.34.0", {"kv_transfer_config": {}}, "separate KV offloading or transfer"),
+    ],
+)
+def test_autoscaled_lmcache_rejects_incompatible_engine(
+    engine, hybrid_prefix_config, vllm_version, overrides, error
+):
+    module, factory = engine
+    module.VLLM_VERSION = vllm_version
+    with pytest.raises(ValueError, match=error):
+        module.XavierEngine.from_engine_args(
+            SimpleNamespace(**overrides),
+            xavier_config={**hybrid_prefix_config, "autoscaling_lmcache": True},
+        )
+    factory.assert_not_called()
+
+
 def test_hybrid_prefix_uses_vllm_offloading(engine, hybrid_prefix_config):
     module, factory = engine
     module.VLLM_VERSION = "0.32.0"

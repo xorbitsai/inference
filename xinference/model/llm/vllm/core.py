@@ -655,6 +655,10 @@ class VLLMModel(WeightCachedModel, LLM):
     support_split_gguf = False
     supports_tool_controls = True
 
+    if TYPE_CHECKING:
+        _enable_weight_cache: bool
+        _weight_cache_option: Optional[bool]
+
     def _model_family_name(self) -> Optional[str]:
         family = getattr(self, "model_family", None)
         return getattr(family, "model_family", None) or getattr(
@@ -1424,7 +1428,10 @@ class VLLMModel(WeightCachedModel, LLM):
             self._weight_cache_option = False
 
     def enable_engine_load_reporting(self) -> None:
-        if self._xavier_config is not None or self._nixl_config is not None:
+        if self._nixl_config is not None or (
+            self._xavier_config is not None
+            and not self._xavier_config.get("autoscaling_lmcache")
+        ):
             raise ValueError("vLLM replica autoscaling requires ordinary replicas")
         self._autoscaling_abort_at = 0.0
         self._autoscaling_abort_confirmed_at = 0.0
@@ -1602,7 +1609,10 @@ class VLLMModel(WeightCachedModel, LLM):
 
     def _native_mp_route(self) -> Tuple[bool, str]:
         backend = self._get_xinference_executor_backend()
+        autoscaling_lmcache = (self._xavier_config or {}).get("autoscaling_lmcache")
         if backend == "xoscar":
+            if autoscaling_lmcache:
+                raise ValueError("Autoscaled LMCache requires the native vLLM executor")
             if self._enable_weight_cache:
                 raise ValueError("Weight caching requires the native vLLM executor")
             return False, "explicit xoscar backend"
@@ -1615,7 +1625,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             return False, "n_worker is not 1"
 
-        if self._xavier_config is not None:
+        if self._xavier_config is not None and not autoscaling_lmcache:
             if backend == "native_mp":
                 raise ValueError("native_mp is not supported with Xavier")
             return False, "Xavier is enabled"
@@ -1648,6 +1658,9 @@ class VLLMModel(WeightCachedModel, LLM):
         if backend == "native_mp":
             self._get_native_mp_parallelism()
             return True, "explicit native_mp backend"
+        if autoscaling_lmcache:
+            self._get_native_mp_parallelism()
+            return True, "deployment-scoped LMCache"
         if self._enable_weight_cache:
             self._get_native_mp_parallelism()
             return True, "persistent GPU weight cache"
@@ -1888,7 +1901,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             configure_nixl_engine(self._model_config, VLLM_VERSION, enable_lora)
         use_native_mp, native_mp_reason = self._native_mp_route()
-        if self._xavier_config is not None:
+        if self._xavier_config is not None and not use_native_mp:
             from .xavier.engine import XavierEngine
 
             xavier_transfer_block_num = self._model_config.pop(
@@ -1957,9 +1970,19 @@ class VLLMModel(WeightCachedModel, LLM):
                     os.environ.get("CUDA_VISIBLE_DEVICES"),
                 )
                 try:
-                    self._engine = AsyncLLMEngine.from_engine_args(
-                        engine_args, **self._scheduler_stat_logger_options(engine_args)
-                    )
+                    stat_loggers = self._scheduler_stat_logger_options(engine_args)
+                    if self._xavier_config is None:
+                        self._engine = AsyncLLMEngine.from_engine_args(
+                            engine_args, **stat_loggers
+                        )
+                    else:
+                        from .xavier.engine import XavierEngine
+
+                        self._engine = XavierEngine.from_engine_args(
+                            engine_args,
+                            xavier_config=self._xavier_config,
+                            **stat_loggers,
+                        )
                 except Exception:
                     logger.exception("Creating vllm native mp engine failed")
                     self._loading_error = sys.exc_info()

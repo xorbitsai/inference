@@ -46,6 +46,75 @@ class XavierEngine:
     _xavier_config: Optional[Dict] = None
 
     @staticmethod
+    def _offload_connector_config(
+        engine_args: AsyncEngineArgs,
+        model_config: "ModelConfig",
+        cache_config: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        return dict(
+            kv_connector="OffloadingConnector",
+            kv_connector_module_path=None,
+            kv_role="kv_both",
+            kv_connector_extra_config={
+                "spec_name": "TieringOffloadingSpec",
+                "cpu_bytes_to_use": cache_config["capacity_bytes"],
+                "secondary_tiers": [
+                    {
+                        "type": "XavierOffloadTier",
+                        "module_path": "xinference.model.llm.vllm.xavier.offload_tier",
+                        "address": cache_config["address"],
+                        "uid": cache_config["uid"],
+                        "model_hash": get_vllm_config_hash(model_config),
+                        "state_dtypes": [
+                            getattr(engine_args, name, "auto")
+                            for name in ("mamba_cache_dtype", "mamba_ssm_cache_dtype")
+                        ],
+                    }
+                ],
+            },
+        )
+
+    @classmethod
+    def _patch_autoscaling_lmcache_args(
+        cls, engine_args: AsyncEngineArgs, xavier_config: Dict[str, Any]
+    ) -> None:
+        from vllm.config import KVTransferConfig
+
+        if (
+            getattr(engine_args, "enable_prefix_caching", None) is False
+            or getattr(engine_args, "speculative_config", None) is not None
+            or getattr(engine_args, "kv_offloading_size", None) is not None
+            or getattr(engine_args, "kv_transfer_config", None) is not None
+            or any(
+                getattr(engine_args, name, 1) != 1
+                for name in (
+                    "data_parallel_size",
+                    "prefill_context_parallel_size",
+                    "decode_context_parallel_size",
+                )
+            )
+        ):
+            raise ValueError(
+                "Autoscaled LMCache requires prefix caching and DP=PCP=DCP=1, "
+                "without speculation or separate KV offloading or transfer"
+            )
+        # Let EngineCore complete queued offloads before releasing the CPU tier.
+        engine_args.shutdown_timeout = max(
+            5, getattr(engine_args, "shutdown_timeout", 0)
+        )
+        model_config = engine_args.create_model_config()
+        if model_config.is_hybrid:
+            cls._patch_hybrid_prefix_args(engine_args, model_config, xavier_config)
+            return
+        engine_args.enable_prefix_caching = True
+        engine_args.kv_transfer_config = KVTransferConfig(
+            **cls._offload_connector_config(
+                engine_args, model_config, xavier_config["cpu_prefix_cache"]
+            ),
+            kv_load_failure_policy="recompute",
+        )
+
+    @staticmethod
     def _patch_hybrid_prefix_args(
         engine_args: AsyncEngineArgs,
         model_config: "ModelConfig",
@@ -153,30 +222,8 @@ class XavierEngine:
             )
         if cache_config is not None:
             connectors.append(
-                dict(
-                    kv_connector="OffloadingConnector",
-                    kv_connector_module_path=None,
-                    kv_role="kv_both",
-                    kv_connector_extra_config={
-                        "spec_name": "TieringOffloadingSpec",
-                        "cpu_bytes_to_use": cache_config["capacity_bytes"],
-                        "secondary_tiers": [
-                            {
-                                "type": "XavierOffloadTier",
-                                "module_path": "xinference.model.llm.vllm.xavier.offload_tier",
-                                "address": cache_config["address"],
-                                "uid": cache_config["uid"],
-                                "model_hash": get_vllm_config_hash(model_config),
-                                "state_dtypes": [
-                                    getattr(engine_args, name, "auto")
-                                    for name in (
-                                        "mamba_cache_dtype",
-                                        "mamba_ssm_cache_dtype",
-                                    )
-                                ],
-                            }
-                        ],
-                    },
+                XavierEngine._offload_connector_config(
+                    engine_args, model_config, cache_config
                 )
             )
         config = (
@@ -204,6 +251,9 @@ class XavierEngine:
 
         if xavier_config is None:
             xavier_config = {}
+        if xavier_config.get("autoscaling_lmcache"):
+            cls._patch_autoscaling_lmcache_args(engine_args, xavier_config)
+            return
         xavier_config = dict(xavier_config)
         set_xavier_transport_backend(xavier_config, XAVIER_TRANSPORT_XAVIER)
 
@@ -417,6 +467,10 @@ class XavierEngine:
             and version.parse(VLLM_VERSION) < version.parse("0.21.0")
         ):
             raise RuntimeError("Xavier GPU transfer requires vLLM >= 0.21.0")
+        if (xavier_config or {}).get("autoscaling_lmcache") and version.parse(
+            VLLM_VERSION
+        ) < version.parse("0.34.0"):
+            raise ValueError("Autoscaled LMCache requires vLLM >= 0.34.0")
         if (
             xavier_config
             and xavier_config.get("cache_backend", {}).get("name") == "lmcache"
