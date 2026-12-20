@@ -410,3 +410,20 @@ async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
     assert values[0] == ("replica", 1)
     assert values[-1] == ("replica", 0)
     assert all(index == "replica" for index, _ in values)
+
+
+@pytest.mark.asyncio
+async def test_older_replacement_clears_missing_prefill_counters():
+    actor, recorder = _actor([])
+    actor._model.prefill_metrics = lambda: {"long_prefill_admissions": 5}
+    await actor._export_scheduler_metrics()
+    assert ("vllm_long_prefill_admissions", "set", "replica", 5) in recorder.calls
+
+    async def older_snapshot():
+        return 1, [{"engine_index": -1, "fresh": True, "pending_prefill_tokens": 123}]
+
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=older_snapshot)
+    recorder.calls.clear()
+    await actor._export_scheduler_metrics()
+    assert ("vllm_long_prefill_admissions", "set", "replica", 0) in recorder.calls
+    assert ("vllm_pending_prefill_tokens", "set", "replica", 123) in recorder.calls

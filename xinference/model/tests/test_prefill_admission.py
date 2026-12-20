@@ -230,11 +230,15 @@ def _recovery_model(ranks=(0,), *, watermark=0.0, **scheduler_options):
     from ..vllm_load import VLLMSchedulerLoad
 
     model = VLLMModel.__new__(VLLMModel)
+    model._active_request_ids = set()
     model._engine = SimpleNamespace(
         engine_core=SimpleNamespace(engine_ranks_managed=list(ranks)),
         vllm_config=SimpleNamespace(
             cache_config=SimpleNamespace(
-                num_gpu_blocks=6250 * len(ranks), block_size=16
+                num_gpu_blocks=6250 * len(ranks),
+                block_size=16,
+                kv_cache_size_tokens=100000,
+                effective_attention_block_size=16,
             ),
             parallel_config=SimpleNamespace(data_parallel_size=len(ranks)),
             scheduler_config=SimpleNamespace(
@@ -251,10 +255,140 @@ def _recovery_model(ranks=(0,), *, watermark=0.0, **scheduler_options):
     return model
 
 
+@pytest.mark.parametrize(
+    "native_tokens", [None, int(11000 / (8192 + 6 * 321) * 131072), 176000]
+)
+def test_fast_recovery_checks_group_aware_kv_capacity(recovery_clock, native_tokens):
+    model = _recovery_model()
+    cache = model._engine.vllm_config.cache_config
+    cache.num_gpu_blocks = 11000
+    # One full-attention group and six sliding groups share the pool.
+    cache.kv_cache_size_tokens = native_tokens
+    model._scheduler_stats[0].kv_cache_usage = 8301 / 11000
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 120000, 8)
+    gate._record_long(18000, 9)
+    gate._budget = 0
+    assert model._prefill_pressure().kv_tokens == 176000
+    window = gate._window(10, head_cost=18000)
+    assert gate._fits(18000, window) is (native_tokens == 176000)
+
+
+async def _hold_prefill():
+    yield output(())
+    yield output()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first,remaining_fixed", [("a", 16384), ("b", 100000)])
+async def test_recovery_releases_only_the_departing_fixed_share(
+    recovery_clock, first, remaining_fixed
+):
+    model = _recovery_model()
+    cache = model._engine.vllm_config.cache_config
+    cache.num_gpu_blocks, cache.kv_cache_size_tokens = 25000, 400000
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    recovery_clock.now = 8
+    a = gate.submit("a", 100000, [], _hold_prefill)
+    b = gate.submit("b", 39415, [], _hold_prefill)
+    try:
+        await anext(a)
+        gate._record_long(39415, 9)
+        gate._budget = 0
+        recovery_clock.now = 10
+        await asyncio.wait_for(anext(b), 1)
+        assert gate._budget == 116384 and gate.active == 2
+        load = model._scheduler_stats[0]
+        load.update(1, 2)
+        assert gate._window(10) == 0
+        load.update(0, 2)
+        await anext(a if first == "a" else b)
+        assert gate._budget == remaining_fixed + 16384
+        if first == "a":
+            assert not gate._fits(16384, gate._budget)
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["stale", "fresh", "abort_before_submit"])
+async def test_cancellation_cannot_reuse_pre_grant_sample(recovery_clock, case):
+    model = _recovery_model()
+    cache = model._engine.vllm_config.cache_config
+    cache.num_gpu_blocks, cache.kv_cache_size_tokens = 25000, 400000
+    gate = model._prefill = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    load = model._scheduler_stats[0]
+    recovery_clock.now = 8
+    streams = [
+        gate.submit(name, n, [], _hold_prefill)
+        for name, n in (("a", 16384), ("c", 40000), ("b", 30000), ("d", 16384))
+    ]
+    a, c, b, d = streams
+    tasks = []
+    try:
+        await anext(a)
+        await anext(c)
+        gate._record_long(30000, 9)
+        load.update(1, 2)
+        tasks = [asyncio.create_task(anext(s)) for s in (b, d)]
+        await asyncio.sleep(0)
+        recovery_clock.now = 10
+        model._active_request_ids = {"a", "c"}
+        load.update(0, 2)
+        gate._wake()
+        assert gate.active == 3 and gate._budget == 72768
+        if case == "abort_before_submit":
+            assert gate.abort("b")
+            with pytest.raises(asyncio.CancelledError):
+                await tasks[0]
+            assert gate._fixed_active_tokens == 16384 + 40000 + 16384
+            return
+        await asyncio.wait_for(tasks[0], 1)
+        # A+C and B+C have identical counts. Only the latter saw B enter.
+        model._active_request_ids = {"b", "c"}
+        recovery_clock.now += 0.1
+        refresh = case == "fresh"
+        if refresh:
+            load.update(0, 2)
+        await a.aclose()
+        assert gate.active == (3 if refresh else 2)
+        assert gate.waiting["d"].ready.done() is refresh
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for stream in streams:
+            await stream.aclose()
+        assert not gate.active and not gate.pending
+        assert gate._fixed_active_tokens == 0 and not gate._submitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [{"a"}, {"decision"}, {"a", "decision"}])
+async def test_fast_recovery_requires_gate_owned_native_ids(recovery_clock, active):
+    model = _recovery_model(max_num_active_seqs=2)
+    gate = model._prefill = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    recovery_clock.now = 8
+    a = gate.submit("a", 40000, [], _hold_prefill)
+    try:
+        await anext(a)
+        gate._record_long(39415, 9)
+        gate._budget = 0
+        recovery_clock.now = 10
+        model._active_request_ids = active
+        model._scheduler_stats[0].update(0, 1)
+        window = gate._window(10, head_cost=39415)
+        assert gate._fits(39415, window) is (active == {"a"})
+    finally:
+        await a.aclose()
+
+
 @pytest.mark.parametrize("cap", [None, 3])
 def test_timed_probe_cannot_rebase_on_fast_grant(recovery_clock, cap):
     model = _recovery_model(max_num_queued_reqs=cap)
     model._engine.vllm_config.cache_config.num_gpu_blocks = 25000
+    model._engine.vllm_config.cache_config.kv_cache_size_tokens = 400000
     gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
     gate._claim(b"a", 100000, 8)
     gate._record_long(39415, 9)

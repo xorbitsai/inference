@@ -84,7 +84,7 @@ class _Waiter:
     since: float
     cost: int
     scope: bytes
-    ready: asyncio.Future[None]
+    ready: asyncio.Future[int]
     tokens: int
     keys: list[bytes]
     allow_fast: bool
@@ -112,6 +112,8 @@ class PrefillAdmission:
         self.active = 0
         self.active_tokens = 0
         self._fixed_active_tokens = 0
+        self._submitted: set[str] = set()
+        self._last_submission = 0.0
         self.pending = 0
         self.short_pending = 0
         self._decoding = 0
@@ -186,6 +188,15 @@ class PrefillAdmission:
             self._busy_since = now
             self._busy_tokens = 0
         self._last_progress = now
+
+    def matches_scheduler(self, active_ids: set[str], sampled_at: float) -> bool:
+        # A cancellation can leave the same running count with different
+        # requests. Also exclude native calls that bypass this gate.
+        return (
+            sampled_at > self._last_submission
+            and len(self._submitted) == self.active
+            and self._submitted == active_ids
+        )
 
     def _can_accelerate(
         self,
@@ -342,7 +353,7 @@ class PrefillAdmission:
         if cost < self.policy.long_tokens:
             # No capacity was claimed. The resumed caller takes the
             # same path as a small input arriving with a warm prefix.
-            item.ready.set_result(None)
+            item.ready.set_result(0)
 
     async def _refresh_resident(
         self, item: _Waiter, probe: Callable[[], Awaitable[int]]
@@ -373,7 +384,7 @@ class PrefillAdmission:
 
     def _claim(
         self, scope: bytes, cost: int, now: float, *, allow_fast: bool = True
-    ) -> None:
+    ) -> int:
         if not allow_fast:
             self._unverified += 1
         if not self.active:
@@ -381,19 +392,22 @@ class PrefillAdmission:
             self._busy_tokens = 0
         self.active += 1
         self.active_tokens += cost
-        # Only the part covered by the ordinary window can raise its next
-        # probe base. The first idle grant has always been allowed in full.
-        self._fixed_active_tokens = self.active_tokens
+        # Keep this claim's extra charge until its own release. Prefills can
+        # finish out of order, including after a later cut to the budget.
+        extra = 0
         if self.active > 1 and self._budget is not None:
-            self._fixed_active_tokens = min(self.active_tokens, self._budget)
+            extra = min(cost, max(0, self.active_tokens - self._budget))
+        self._fixed_active_tokens += cost - extra
         self._running[scope] = self._running.get(scope, 0) + 1
         self._service[scope] = self._service.get(scope, 0) + cost
+        return extra
 
     def _release(
         self,
         scope: bytes,
         cost: int,
         *,
+        extra: int = 0,
         progress: bool = False,
         allow_fast: bool = True,
     ) -> None:
@@ -401,7 +415,7 @@ class PrefillAdmission:
             self._unverified -= 1
         self.active -= 1
         self.active_tokens -= cost
-        self._fixed_active_tokens = min(self.active_tokens, self._fixed_active_tokens)
+        self._fixed_active_tokens -= cost - extra
         self._running[scope] -= 1
         if not self._running[scope]:
             del self._running[scope]
@@ -448,8 +462,8 @@ class PrefillAdmission:
                 if self.max_long is None or self.active < self.max_long:
                     self._timer = asyncio.get_running_loop().call_later(0.1, self._wake)
                 break
-            self._claim(head.scope, head.cost, now, allow_fast=head.allow_fast)
-            head.ready.set_result(None)
+            extra = self._claim(head.scope, head.cost, now, allow_fast=head.allow_fast)
+            head.ready.set_result(extra)
             head = self._head(now)
 
     async def _acquire(
@@ -462,7 +476,7 @@ class PrefillAdmission:
         keys: list[bytes],
         resident_probe: Optional[Callable[[], Awaitable[int]]],
         allow_fast: bool,
-    ) -> int:
+    ) -> tuple[int, int]:
         if request_id in self.waiting:
             raise ValueError("Duplicate queued request ID")
         queued = sum(not w.ready.done() for w in self.waiting.values())
@@ -472,8 +486,7 @@ class PrefillAdmission:
             cost,
             self._window(now, head_cost=cost if allow_fast else 0, head_tokens=tokens),
         ):
-            self._claim(scope, cost, now, allow_fast=allow_fast)
-            return cost
+            return cost, self._claim(scope, cost, now, allow_fast=allow_fast)
         if queued >= self.policy.queue_capacity:
             raise RequestQueueFullError("Long prefill queue full")
         future = asyncio.get_running_loop().create_future()
@@ -494,7 +507,7 @@ class PrefillAdmission:
             )
             if not done:
                 raise asyncio.TimeoutError
-            future.result()
+            extra = future.result()
             if self.waiting.get(request_id) is not waiter:
                 raise asyncio.CancelledError
         except BaseException as exc:
@@ -507,7 +520,9 @@ class PrefillAdmission:
                 and not future.cancelled()
                 and waiter.cost >= self.policy.long_tokens
             ):
-                self._release(scope, waiter.cost, allow_fast=allow_fast)
+                self._release(
+                    scope, waiter.cost, extra=future.result(), allow_fast=allow_fast
+                )
             else:
                 future.cancel()
                 self._forget(scope)
@@ -519,7 +534,7 @@ class PrefillAdmission:
             del self.waiting[request_id]
             if waiter.cost < self.policy.long_tokens:
                 self._forget(scope)
-            return waiter.cost
+            return waiter.cost, extra
         finally:
             if refresh is not None:
                 refresh.cancel()
@@ -589,6 +604,7 @@ class PrefillAdmission:
         if not heavy:
             self.short_pending += 1
         held = False
+        extra = 0
         released = False
         decoding = False
         iterator: Optional[AsyncIterator[Any]] = None
@@ -600,7 +616,10 @@ class PrefillAdmission:
             released = True
             self.pending -= cost
             if held:
-                self._release(scope, cost, progress=progress, allow_fast=allow_fast)
+                self._submitted.discard(request_id)
+                self._release(
+                    scope, cost, extra=extra, progress=progress, allow_fast=allow_fast
+                )
             elif not heavy:
                 self.short_pending -= 1
                 if self.waiting:
@@ -608,7 +627,7 @@ class PrefillAdmission:
 
         try:
             if heavy:
-                cost = await self._acquire(
+                cost, extra = await self._acquire(
                     request_id,
                     started,
                     cost,
@@ -623,6 +642,8 @@ class PrefillAdmission:
                     self.short_pending += 1
             submitted = time.monotonic()
             if held:
+                self._submitted.add(request_id)
+                self._last_submission = submitted
                 self._stats["long_prefill_admissions"] += 1
                 self._stats["long_prefill_admission_wait_seconds"] += (
                     submitted - started

@@ -232,11 +232,15 @@ are starting points to check against the actual model and traffic.
   If a check fails, the regular fixed-step budget still applies.
   Larger steps require a throughput sample within 30 seconds, no live
   decoder, and queue-free samples within the last second from every core
-  managed by this client. Running counts must match outstanding long
-  prefills. Each destination needs a spare running slot (`max_num_active_seqs`
-  when set, otherwise `max_num_seqs`) and KV room for the full input after
-  reserving the engine's `watermark`. Only uncached tokens count toward
-  the work budget. Ordinary admission still uses `max_num_seqs`.
+  managed by this client. Each sample must follow the latest long submission.
+  Native request IDs must match the outstanding long prefills, and the
+  running count must agree. Each destination needs a spare running slot
+  (`max_num_active_seqs` when set, otherwise `max_num_seqs`) and KV room
+  for the full input after reserving the engine's `watermark`.
+  Recovery uses the fixed step unless the engine's per-rank capacity
+  across KV groups agrees with a single full-attention allocation.
+  Only uncached tokens count toward the work budget. Ordinary admission
+  still uses `max_num_seqs`.
   Recovery uses the fixed step if either `max_num_queued_reqs` or
   `max_num_queued_tokens` is configured. A scheduler sample cannot predict
   how many slots the next short request needs or see every frontend arrival.
