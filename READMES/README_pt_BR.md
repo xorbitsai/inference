@@ -21,7 +21,7 @@ Implante e execute modelos em hardware heterogêneo, de uma máquina local a um 
 [![Comunidade no Telegram](https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white&style=flat-square)](https://t.me/+nCNpwmySwk9iYmI1)
 [![Siga o Xinference no X](https://img.shields.io/badge/X-follow-171717?logo=x&logoColor=white&style=flat-square)](https://x.com/Xinference_ai)
 
-**Idiomas** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · **Português** · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)
+**Idiomas** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · **Português** · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md) · [العربية](./README_ar.md)
 
 ## Início rápido
 
@@ -74,7 +74,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | Inferência distribuída | Execute em uma máquina, adicione workers e réplicas ou execute um modelo grande em vários workers com um motor compatível. Implantações compatíveis permitem separar prefill e decodificação em hardware heterogêneo. [Inferência distribuída](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [Separação P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | APIs e ferramentas | Endpoints compatíveis com OpenAI e Anthropic, com streaming e chamadas de ferramentas quando disponíveis. Implante e gerencie modelos pela interface web, CLI ou SDK Python. [Guia do cliente](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [Chamadas de ferramentas](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
 | Desempenho e operação | Teste modelos de chat em execução pela interface web. Implantações compatíveis podem compartilhar cache de prefixos com o Xavier, ajustar parâmetros em tempo de execução e recarregar réplicas uma por vez. [Testes de desempenho](https://inference.readthedocs.io/en/latest/user_guide/benchmarks.html) · [Configuração em tempo de execução](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |
-| Idiomas | A interface web está disponível em inglês, chinês simplificado, chinês tradicional, japonês e coreano. O README está disponível em dez idiomas. |
+| Idiomas | A interface web está disponível em inglês, chinês simplificado, chinês tradicional, japonês e coreano. O README está disponível em onze idiomas. |
 
 ## Comparação de plataformas
 

@@ -21,7 +21,7 @@
 [![Telegram 커뮤니티](https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white&style=flat-square)](https://t.me/+nCNpwmySwk9iYmI1)
 [![X에서 Xinference 팔로우](https://img.shields.io/badge/X-follow-171717?logo=x&logoColor=white&style=flat-square)](https://x.com/Xinference_ai)
 
-**언어** · [English](../README.md) · [日本語](./README_ja_JP.md) · **한국어** · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)
+**언어** · [English](../README.md) · [日本語](./README_ja_JP.md) · **한국어** · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md) · [العربية](./README_ar.md)
 
 ## 빠른 시작
 
@@ -74,7 +74,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 분산 추론 | 한 대에서 실행하거나 워커와 레플리카를 추가할 수 있습니다. 지원 엔진을 사용하면 대형 모델을 여러 워커에서 실행할 수 있고, 호환 구성에서는 이기종 하드웨어에 프리필과 디코드를 나눌 수 있습니다. [분산 추론](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 분리](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API와 도구 | OpenAI 및 Anthropic 호환 엔드포인트를 제공하며, 지원 모델에서 스트리밍과 도구 호출을 사용할 수 있습니다. Web UI, CLI 또는 Python SDK로 모델을 배포하고 관리합니다. [클라이언트 가이드](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [도구 호출](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
 | 성능과 운영 | Web UI에서 실행 중인 채팅 모델의 성능을 측정합니다. 지원되는 구성은 Xavier를 통한 접두사 캐시 공유, 일부 런타임 설정 변경, 레플리카별 순차 재로딩을 지원합니다. [성능 테스트](https://inference.readthedocs.io/en/latest/user_guide/benchmarks.html) · [런타임 설정](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |
-| 다국어 지원 | Web UI는 영어, 중국어 간체와 번체, 일본어, 한국어를 지원합니다. README는 10개 언어로 제공됩니다. |
+| 다국어 지원 | Web UI는 영어, 중국어 간체와 번체, 일본어, 한국어를 지원합니다. README는 11개 언어로 제공됩니다. |
 
 ## 플랫폼 비교
 

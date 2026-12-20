@@ -21,7 +21,7 @@
 [![Telegram 社群](https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white&style=flat-square)](https://t.me/+nCNpwmySwk9iYmI1)
 [![在 X 追蹤 Xinference](https://img.shields.io/badge/X-follow-171717?logo=x&logoColor=white&style=flat-square)](https://x.com/Xinference_ai)
 
-**閱讀語言** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · **繁體中文** · [简体中文](./README_zh_CN.md)
+**閱讀語言** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · **繁體中文** · [简体中文](./README_zh_CN.md) · [العربية](./README_ar.md)
 
 ## 快速入門
 
@@ -74,7 +74,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 分散式推論 | 可從單機開始，加入 Worker 和模型副本，或讓大型模型透過支援的引擎跨 Worker 執行。相容的部署可在異質硬體上分離 Prefill 和 Decode。 [分散式推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 分離](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API 與工具 | 提供相容 OpenAI 和 Anthropic 的端點，依模型支援串流和工具呼叫。透過 Web UI、CLI 或 Python SDK 部署和管理模型。 [用戶端指南](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [工具呼叫](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
 | 效能與維運 | 在 Web UI 測試執行中聊天模型的效能。相容的部署可透過 Xavier 共用前綴快取、調整部分執行階段設定，並逐一重新載入副本。 [效能測試](https://inference.readthedocs.io/en/latest/user_guide/benchmarks.html) · [執行階段設定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |
-| 多語言 | Web UI 支援英語、簡體中文、繁體中文、日語和韓語。README 提供十種語言版本。 |
+| 多語言 | Web UI 支援英語、簡體中文、繁體中文、日語和韓語。README 提供十一種語言版本。 |
 
 ## 平台比較
 
