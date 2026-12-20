@@ -49,11 +49,19 @@ needs a GitHub source ZIP. Both recipes require online virtualenv installation.
    `xinference/deploy/docker/requirements-runtime.txt`, then locks each engine
    set with `uv pip compile`, and fetches the fully-pinned locks with
    `pip download --no-deps` — one coherent resolution per engine, so unpinned
-   specs cannot fan out into many versions. Model pins are fetched constrained
-   to the shared locks (with a recorded unconstrained fallback on conflicts),
-   direct wheel URLs are downloaded with their dependencies, and sdist-only
-   downloads are built into wheels. Unsupported direct references are recorded
-   and skipped by the downloader.
+   specs cannot fan out into many versions. Each model pin gets a separate
+   wheel-only resolution against the shared constraints. Conflicts retry
+   without those constraints. The resolver reuses build-local copies of the
+   small CUDA index directories and falls back to live indexes if copying
+   fails. When multiple PyTorch CUDA indexes offer the same version, the
+   image's CUDA channel takes priority. This keeps ARM64 wheels with identical
+   filenames aligned with the engine downloads. Downloads use the original
+   indexes. Up to four workers fetch
+   batches of unique wheels, keeping distinct versions and sources separate.
+   Pins without a complete wheel plan go through the original pip resolver
+   with their own extras and indexes. Direct wheel URLs are downloaded with
+   their dependencies, and source archives are built into wheels. Unsupported
+   direct references are recorded and skipped by the downloader.
    Hash mismatches are retried with pip's cache disabled, up to three attempts
    in total. Persistent hash mismatches fail the build. Source archive fallbacks
    preserve requested extras when fetching the built wheel's dependencies,
@@ -68,7 +76,8 @@ needs a GitHub source ZIP. Both recipes require online virtualenv installation.
 
 The generation manifest and download report are baked into the image under
 `/data/manifest/` for debugging (`report.json` lists total size, packages with
-multiple versions, and any sdists that could not be built into wheels).
+multiple versions, model pins that needed pip resolution, and any sdists
+that could not be built into wheels).
 
 ## Building locally
 
@@ -89,7 +98,7 @@ image build and offline selfcheck remain required for releases.
 Run the same quick check from the repository root:
 
 ```bash
-python -m pip install pydantic packaging orjson pytest \
+python -m pip install pydantic packaging orjson pytest uv \
   'pypiserver[cache]==2.3.2' watchdog==7.1.1
 python -m pytest -q --confcutdir=xinference/deploy/docker/pypiserver/tests \
   xinference/deploy/docker/pypiserver/tests
