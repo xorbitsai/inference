@@ -251,6 +251,9 @@ export function ReloadDialog({
   const liveParameters = parameters.filter(([key]) => config?.hot_parameters?.includes(key));
   const engineParameters = parameters.filter(([key]) => !config?.hot_parameters?.includes(key));
   const changeCount = Object.keys(patch).length + Number(Boolean(python.trim()));
+  const replacesEngine =
+    Boolean(python.trim()) ||
+    Object.keys(patch).some((key) => !config?.hot_parameters?.includes(key));
 
   const renderParameter = ([key, kind]: [string, string]) => {
     const label =
@@ -339,7 +342,7 @@ export function ReloadDialog({
           </div>
           <DialogDescription className="text-sm leading-6">
             {t(
-              config?.kv_cache_handoff
+              config?.kv_cache_handoff && (changeCount === 0 || replacesEngine)
                 ? 'runningModels.reload.handoffDescription'
                 : 'runningModels.reload.description'
             )}
@@ -389,13 +392,11 @@ export function ReloadDialog({
                 {t('runningModels.reload.responseSettings')}
               </h3>
               {liveParameters.map(renderParameter)}
-              {config?.hot_parameters?.includes('reasoning_content') &&
-                !python.trim() &&
-                Object.keys(patch).every((key) => config.hot_parameters?.includes(key)) && (
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    {t('runningModels.reload.reasoningHint')}
-                  </p>
-                )}
+              {config?.hot_parameters?.includes('reasoning_content') && !replacesEngine && (
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {t('runningModels.reload.reasoningHint')}
+                </p>
+              )}
             </section>
           )}
           {config?.enabled && config.can_upgrade_environment !== false && (

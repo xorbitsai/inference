@@ -1736,6 +1736,122 @@ async def test_kv_request_limit_spans_first_and_forwarded_cutovers(limit):
             await _wait_for_retirement(anchor)
 
 
+class TrackedKVGeneration(KVGeneration):
+    _track_stream = ModelActor._track_stream
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._request_streams = {}
+        self._model.abort_request = AsyncMock(return_value="DONE")
+
+    @request_limit
+    @xo.generator
+    async def chat(self, stream=False, request_id=None, raw_params=None):
+        if not stream:
+            return self.name
+
+        async def chunks():
+            for index in range(3):
+                yield f"{self.name}:{index}"
+
+        return await self._track_stream(chunks(), request_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [3, float("inf")])
+async def test_kv_request_id_follows_the_stream_across_cutovers(limit):
+    from ..exceptions import RequestIdConflictError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, second, third = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=limit,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("old", "new", "last")
+        ]
+
+        async def close(stream):
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+
+        for target in (second, third):
+            async with AsyncExitStack() as stack:
+                stream = await anchor.chat(stream=True, request_id="same")
+                stack.push_async_callback(close, stream)
+                await anext(stream)
+                await anchor.commit_model_generation(target, "upgrade", True, "cache")
+                for streaming in (False, True):
+                    with pytest.raises(
+                        RequestIdConflictError, match="Duplicate request id: same"
+                    ):
+                        duplicate = await anchor.generate(
+                            stream=streaming, request_id="same"
+                        )
+                        if streaming:
+                            stack.push_async_callback(close, duplicate)
+                assert (await anext(stream)).endswith(":1")
+            await _wait_for_retirement(anchor)
+            assert await anchor.chat(request_id="same") == target.uid.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_pending_disconnect_cannot_abort_reused_kv_request_id(forwarded):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, second, third = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=3,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("old", "new", "last")
+        ]
+        if forwarded:
+            await anchor.commit_model_generation(second, "first", True, "cache")
+            await _wait_for_retirement(anchor)
+
+        async def start(token):
+            stream = await anchor.chat(
+                stream=True, request_id="same", raw_params={"_pending_stream_id": token}
+            )
+            stream._gc_destroy = False
+            return stream
+
+        async def close(stream):
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+
+        first = await start("A")
+        try:
+            await anchor.commit_model_generation(third, "next", True, "cache")
+            assert await anchor.abort_request("same", block_duration=0) == "DONE"
+            second_stream = await start("B")
+        finally:
+            await close(first)
+        try:
+            assert await anchor.abort_request("same", pending_stream_id="A") == "NO_OP"
+            assert await anext(second_stream) == "last:0"
+            assert (
+                await anchor.abort_request(
+                    "same", block_duration=0, pending_stream_id="B"
+                )
+                == "DONE"
+            )
+            with pytest.raises(StopAsyncIteration):
+                await anext(second_stream)
+        finally:
+            await close(second_stream)
+        await _wait_for_retirement(anchor)
+        assert await anchor.chat(request_id="same") == "last"
+
+
 class ParserGeneration(KVGeneration):
     reload = ModelActor.reload
 

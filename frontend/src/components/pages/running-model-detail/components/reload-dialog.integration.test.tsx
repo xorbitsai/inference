@@ -178,7 +178,7 @@ it('submits typed changed fields and follows the asynchronous reload', async () 
   assert.equal(refreshed, 1);
   assert.equal(closed, 1);
 });
-it('shows KV handoff constraints and keeps the parser-only hint', async () => {
+it('hides the KV handoff warning for a parser-only patch', async () => {
   kvHandoff = true;
   await render();
   assert.match(document.body.textContent || '', /runningModels.reload.handoffDescription/);
@@ -188,6 +188,13 @@ it('shows KV handoff constraints and keeps the parser-only hint', async () => {
     document.querySelector<HTMLButtonElement>('button[aria-label="reasoning_content"]')!.click();
   });
   assert.match(document.body.textContent || '', /runningModels.reload.reasoningHint/);
+  assert.doesNotMatch(document.body.textContent || '', /runningModels.reload.handoffDescription/);
+  assert.match(document.body.textContent || '', /runningModels.reload.description/);
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="enforce_eager"]')!.click();
+  });
+  assert.match(document.body.textContent || '', /runningModels.reload.handoffDescription/);
+  assert.doesNotMatch(document.body.textContent || '', /runningModels.reload.reasoningHint/);
 });
 
 it('can upgrade the model environment without changing engine parameters', async () => {

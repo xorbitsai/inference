@@ -17,9 +17,11 @@ import os
 import sys
 import time
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import xoscar as xo
+from xoscar.api import IteratorWrapper
 
 from .exceptions import RequestIdConflictError
 
@@ -56,6 +58,13 @@ LOCAL_METHODS = {
 
 def _generation_key(ref):
     return "initial" if ref is None else ref.uid
+
+
+@dataclass(eq=False)
+class _KVRequest:
+    request_id: str
+    pending_stream_id: Optional[str]
+    target: Any
 
 
 def _check_generation_capacity(model, caches, config, reused):
@@ -252,15 +261,26 @@ class ModelGenerationMixin:
                     f"The request has been aborted: {request_id}"
                 )
             target = self.__dict__.get("_serving_generation")
-            if target is None and not getattr(
-                self.__dict__.get("_model"), "_kv_handoff", False
-            ):
+            handoff = getattr(self.__dict__.get("_model"), "_kv_handoff", False)
+            if target is None and not handoff:
                 return await super().__on_receive__(message)
             if target is not None and call_method != 0:
                 raise ValueError(
                     "Batched actor calls are unsupported during model replacement"
                 )
             key = _generation_key(target)
+            request = None
+            result = None
+            if handoff and request_id is not None:
+                # Reserve before the first await, even with unlimited slots. The
+                # stable actor sees both generations, the admitting actor owns
+                # the native stream and verifies disconnects again on delivery.
+                requests = self.__dict__.setdefault("_kv_requests", {})
+                if request_id in requests:
+                    raise RequestIdConflictError(f"Duplicate request id: {request_id}")
+                raw = kwargs.get("raw_params")
+                token = raw.get("_pending_stream_id") if isinstance(raw, dict) else None
+                request = requests[request_id] = _KVRequest(request_id, token, target)
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
             try:
@@ -290,9 +310,10 @@ class ModelGenerationMixin:
                         gate = self.__dict__.get("_kv_reload_gate")
                         if gate is not None:
                             await gate.wait()
-                        return await _forward_kv_request(
+                        result = await _forward_kv_request(
                             self, target, method, args, kwargs or {}, keep
                         )
+                        return result
                 if target is None:
                     result = await super().__on_receive__(message)
                 else:
@@ -302,7 +323,7 @@ class ModelGenerationMixin:
                 if (
                     method == "get_chat_routing_load"
                     and result == 0
-                    and getattr(self._model, "_kv_handoff", False)
+                    and handoff
                     and (
                         self.__dict__.get("_retiring_generations")
                         or self.__dict__.get("_kv_forwarded")
@@ -312,6 +333,17 @@ class ModelGenerationMixin:
                     return 1
                 return result
             finally:
+                if request is not None:
+                    if isinstance(result, IteratorWrapper):
+                        if target is None:
+                            leases = self.__dict__.setdefault("_kv_stream_leases", {})
+                        else:
+                            slots = self.__dict__.setdefault("_kv_forwarded", {})
+                            leases = slots.setdefault(key, {})
+                        leases[result._uid] = request
+                        result._xinference_kv_lease = result._uid
+                    else:
+                        self._finish_kv_request(request)
                 pending_calls[key] -= 1
                 if not pending_calls[key]:
                     pending_calls.pop(key)
@@ -322,12 +354,23 @@ class ModelGenerationMixin:
             self.__dict__.get("_model"), "_kv_handoff", False
         ) and self._request_limits != float("inf")
 
+    def _finish_kv_request(self, request: Optional[_KVRequest]) -> None:
+        # An acknowledged abort permits ID reuse before the old REST cleanup.
+        requests = self.__dict__.get("_kv_requests", {})
+        if request is not None and requests.get(request.request_id) is request:
+            del requests[request.request_id]
+
     def release_generation_slot(self, key: bytes, *leases: str) -> None:
         slots = self.__dict__.get("_kv_forwarded", {})
         if key in slots:
-            slots[key].difference_update(leases)
+            for lease in leases:
+                self._finish_kv_request(slots[key].pop(lease, None))
             if not slots[key]:
                 slots.pop(key)
+
+    def _drop_generation_slots(self, key) -> None:
+        for request in self.__dict__.get("_kv_forwarded", {}).pop(key, {}).values():
+            self._finish_kv_request(request)
 
     async def _confirm_kv_releases(self, *leases: str) -> bool:
         owner = self.__dict__["_kv_slot_owner"]
@@ -641,7 +684,7 @@ class ModelGenerationMixin:
         ):
             return True
         limited = self._limited_kv_handoff()
-        if limited:
+        if getattr(self._model, "_kv_handoff", False):
             capacity = await target.generation_ready(self.ref())
         else:
             await target.generation_ready()
@@ -731,7 +774,7 @@ class ModelGenerationMixin:
         tasks = self.__dict__.get("_generation_retire_tasks", {})
         started = self.__dict__.setdefault("_generation_retirement_started", set())
         if current is not None and current.address == address:
-            self.__dict__.get("_kv_forwarded", {}).pop(_generation_key(current), None)
+            self._drop_generation_slots(_generation_key(current))
             failed.add(_generation_key(current))
             for previous in reversed(retiring):
                 key = _generation_key(previous)
@@ -803,7 +846,7 @@ class ModelGenerationMixin:
         for previous in retiring:
             if previous is not None and previous.address == address:
                 key = _generation_key(previous)
-                self.__dict__.get("_kv_forwarded", {}).pop(key, None)
+                self._drop_generation_slots(key)
                 failed.add(key)
                 if key in tasks:
                     tasks[key].cancel()
@@ -872,7 +915,7 @@ class ModelGenerationMixin:
                     except Exception:
                         self._worker_ref = None
                         await asyncio.sleep(1)
-            self.__dict__.get("_kv_forwarded", {}).pop(key, None)
+            self._drop_generation_slots(key)
             if previous in retiring:
                 retiring.remove(previous)
             self.__dict__.get("_generation_retirement_started", set()).discard(key)

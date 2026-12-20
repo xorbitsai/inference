@@ -300,15 +300,15 @@ async def _forward_kv_request(anchor, target, method, args, kwargs, keep):
     """Charge a forwarded call once, from dispatch through stream release."""
     preflight = await _admit_request(anchor, kwargs, keep)
     slots = anchor.__dict__.setdefault("_kv_forwarded", {})
-    leases = slots.setdefault(target.uid, set())
+    leases = slots.setdefault(target.uid, {})
     pending = uuid.uuid4().hex
-    leases.add(pending)
+    leases[pending] = None
     try:
         result = await getattr(target, method)(*args, **kwargs)
         if isinstance(result, IteratorWrapper):
             # Atomically replace the dispatch charge with the unique Xoscar
             # iterator ID already known to the actor that owns the stream.
-            leases.add(result._uid)
+            leases[result._uid] = None
             result._xinference_kv_lease = result._uid
         return result
     finally:
@@ -441,7 +441,7 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                 isinstance(ret, IteratorWrapper)
                 and self.__dict__.get("_kv_slot_owner") is not None
             ):
-                self.__dict__.setdefault("_kv_stream_leases", set()).add(ret._uid)
+                self.__dict__.setdefault("_kv_stream_leases", {})[ret._uid] = None
             return ret
         finally:
             if not released and not stream_transferred:
@@ -881,19 +881,21 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         streams = list(self.__dict__.get("_realtime_file_streams", ()))
         if streams:
             await _await_owned_task(asyncio.gather(*(s.done for s in streams)))
-        if self.__dict__.get("_kv_slot_owner") is not None:
-            leases = self.__dict__.get("_kv_stream_leases", set())
+        owner = self.__dict__.get("_kv_slot_owner")
+        leases = self.__dict__.get("_kv_stream_leases", {})
+        if owner is not None or kv_lease is not None or leases:
             if kv_lease is None:
                 # An older REST process destroys the iterator before calling
                 # the original no-argument release RPC.
                 kv_lease = next(
                     (uid for uid in leases if uid not in self._generators), None
                 )
-            if kv_lease not in leases:
+            if kv_lease is not None and kv_lease in leases:
+                self._finish_kv_request(leases.pop(kv_lease))
+            elif owner is not None or kv_lease is not None:
                 return
-            leases.remove(kv_lease)
         self._serve_count = max(0, self._serve_count - 1)
-        if kv_lease is not None and self.__dict__.get("_kv_slot_owner") is not None:
+        if kv_lease is not None and owner is not None:
             # Free local capacity before another connection can reuse the
             # shared slot. Keep retirement and parser drain waiting for the RPC.
             self.__dict__.setdefault("_kv_releasing", set()).add(kv_lease)
@@ -2438,7 +2440,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     ) -> str:
         from ..model.scheduler.core import AbortRequestMessage
 
-        # Keep pending_stream_id in the RPC signature for older API processes.
+        request = self.__dict__.get("_kv_requests", {}).get(request_id)
+        if pending_stream_id is not None and getattr(self._model, "_kv_handoff", False):
+            # REST has not bound an iterator yet. A late disconnect must not
+            # cancel a newer attempt or start an abort window for its ID.
+            if request is None or request.pending_stream_id != pending_stream_id:
+                return AbortRequestMessage.NO_OP.name
         if stream_uid is not None:
             stream = self.__dict__.get("_request_streams", {}).get(request_id)
             if stream is None or self._get_request_stream(stream_uid) is not stream:
@@ -2455,6 +2462,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         ):
             self._block_kv_request(request_id, block_duration)
 
+        if request is not None and request.target is not None:
+            result = await request.target.abort_request(
+                request_id, block_duration, pending_stream_id=pending_stream_id
+            )
+            if result == AbortRequestMessage.DONE.name:
+                self._finish_kv_request(request)
+            return result
+
         stream_cancelled = False
         for stream in self.__dict__.get("_realtime_file_streams", ()):
             if stream.request_id == request_id:
@@ -2468,7 +2483,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         # Only a request-ID abort should fan out to other generations.
         generations = (
             []
-            if stream_uid is not None
+            if stream_uid is not None or request is not None
             else [
                 ref
                 for ref in (active, *self.__dict__.get("_retiring_generations", ()))
@@ -2503,6 +2518,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 self._running_tasks.pop(request_id, None)
             self._cancel_running_task(request_id, block_duration)
             await stream.abort(self._model, request_id)
+            self._finish_kv_request(request)
             return AbortRequestMessage.DONE.name
 
         # Always cancel the running task first

@@ -921,7 +921,7 @@ const en = {
       description:
         'Your model keeps serving while the new configuration is prepared. Replicas update one at a time.',
       handoffDescription:
-        'The current engine keeps serving while its replacement starts. New requests switch to the new engine once it is ready. Active requests finish on the old engine. Both engines need GPU memory for execution.',
+        'If a change requires an engine replacement, the current engine keeps serving until the new one is ready. New requests then switch to the new engine, while active requests finish on the old one. Running both engines requires extra GPU memory.',
       replicaProgress: 'Replicas updated: {{completed}} / {{total}}',
       mixed: 'Values differ between replicas',
       partial:

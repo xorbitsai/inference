@@ -65,8 +65,8 @@ try:
         import asyncio
         from xinference.core.model import ModelActor
 
-        # On the first overlap switch, start decoding immediately before the
-        # source partitions its pool. The stream itself runs without a pause.
+        # Hold each source just before it partitions its pool. The first
+        # switch also starts decoding here, without pausing the stream.
         operation = ModelActor.kv_overlap_operation
 
         async def synchronize_lend(self, action, payload=None):
@@ -82,7 +82,9 @@ try:
         ModelActor.kv_overlap_operation = synchronize_lend
         get_status = ModelActor.get_reload_status
 
-        def test_handoff_state(self, probe=False, arm=False, cutover=False):
+        def test_handoff_state(self, probe=False, arm=False, cutover=False, lender=False):
+            if lender:
+                return self.__dict__.get("_serving_generation") or self.ref()
             status = get_status(self)
             if not probe:
                 return status
@@ -408,6 +410,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     payload.update(
                         prompt="The capital of France is Paris. " * 40,
                         cache_salt="tenant-a",
+                        request_id="incumbent",
                     )
                 async with http.stream(
                     "POST", endpoint + "/v1/completions", json=payload
@@ -843,8 +846,9 @@ async def _verify_handoff(
     # Fail once before two successful cutovers to prove that rollback
     # releases the reservation while keeping the original engine hot.
     await reject_bad_handoff()
-    await model.get_reload_status(probe=True, arm=True)
     for limit in (6, 4):
+        lender = await model.get_reload_status(lender=True)
+        await lender.get_reload_status(probe=True, arm=True)
         payload = {"model_config": {"max_num_seqs": limit}}
         if limit == 6 and target_python:
             payload["python_executable"] = target_python
@@ -867,17 +871,16 @@ async def _verify_handoff(
 
         async def serving():
             # Probe throughout preparation, not only just after HTTP 202.
-            done = await finished()
-            if done:
-                assert limit != 6
-                return done
-            probe = await model.get_reload_status(probe=True)
-            if limit == 6 and probe["ready_to_lend"]:
-                await start_stream()
-                await model.get_reload_status(probe=True, cutover=True)
+            assert not await finished(), "Published before the lender was released"
+            probe = await lender.get_reload_status(probe=True)
+            if probe["ready_to_lend"]:
+                if limit == 6:
+                    await start_stream()
+                await lender.get_reload_status(probe=True, cutover=True)
                 # Issue a request during the transfer itself as well.
                 assert await asyncio.wait_for(timed_request(), 8) == warm
-                report["cutover_request_seconds"] = report["wait_seconds"][-1]
+                if limit == 6:
+                    report["cutover_request_seconds"] = report["wait_seconds"][-1]
                 return await until(finished, timeout=15)
             assert await asyncio.wait_for(timed_request(), 8) == warm
             return None
@@ -888,6 +891,30 @@ async def _verify_handoff(
         assert generation["generation_uid"] != before["generation_uid"]
         assert await asyncio.wait_for(timed_request(), 8) == warm
         if limit == 6:
+            for streaming in (False, True):
+                duplicate = await http.post(
+                    endpoint + "/v1/completions",
+                    json=dict(
+                        model=uid,
+                        prompt="hello",
+                        max_tokens=2,
+                        stream=streaming,
+                        request_id="incumbent",
+                    ),
+                )
+                message = "Duplicate request id: incumbent"
+                if streaming:
+                    duplicate.raise_for_status()
+                    assert any(
+                        json.loads(line[6:]) == {"error": message}
+                        for line in duplicate.text.splitlines()
+                        if line.startswith("data: ")
+                    )
+                else:
+                    assert (
+                        duplicate.status_code == 409
+                        and duplicate.json()["detail"] == message
+                    )
             # The old stream holds one slot. A short forwarded stream must
             # release the second slot back to the public actor.
             reply = await http.post(
