@@ -1048,6 +1048,70 @@ async def test_sse_disconnect_after_kv_switch_reaches_original_stream(
 
 
 @pytest.mark.asyncio
+async def test_kv_transport_failure_without_matching_abort_is_not_eof():
+    from xoscar.api import IteratorWrapper
+
+    stream = IteratorWrapper("live", "unused", "old")
+    stream._gc_destroy = False
+    stream._actor_ref = SimpleNamespace(
+        __xoscar_next__=AsyncMock(side_effect=ConnectionRefusedError)
+    )
+    anchor = SimpleNamespace(kv_stream_aborted=AsyncMock(return_value=False))
+    stream._xinference_kv_anchor = anchor
+    with pytest.raises(ConnectionRefusedError):
+        await anext(restful_api._model_stream_source(stream))
+    anchor.kv_stream_aborted.assert_awaited_once_with("live")
+
+
+@pytest.mark.asyncio
+async def test_paused_sse_after_aborted_kv_generation_retires(monkeypatch):
+    import xoscar as xo
+
+    from ...core.tests.test_model_generation import (
+        TrackedKVGeneration,
+        _wait_for_retirement,
+    )
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        private = await pool.append_sub_pool()
+        anchor, old, new = [
+            await xo.create_actor(
+                TrackedKVGeneration, name, limit=2, uid=name, address=address
+            )
+            for name, address in (
+                ("anchor", pool.external_address),
+                ("old", private),
+                ("new", pool.external_address),
+            )
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        paused = []
+        for kind in ("chat", "completion"):
+            request_id = f"{kind}-request"
+            stream = await anchor.chat(stream=True, request_id=request_id)
+            response, _, _ = await _create_streaming_response(monkeypatch, kind, stream)
+            assert await anext(response.body_iterator) == "old:0"
+            paused.append((request_id, stream, response))
+
+        await anchor.commit_model_generation(new, "second", True, "cache")
+        for request_id, _, _ in paused:
+            assert await anchor.abort_request(request_id, block_duration=0) == "DONE"
+        await _wait_for_retirement(anchor)
+        await pool.remove_sub_pool(private, force=True)
+        assert (await new.get_reload_status())["reclaims"] == 1
+
+        for request_id, stream, response in paused:
+            # The ID can already belong to a different, live iterator.
+            replacement = await anchor.chat(stream=True, request_id=request_id)
+            assert await anext(replacement) == "new:0"
+            assert [chunk async for chunk in response.body_iterator] == ["[DONE]"]
+            assert not await anchor.kv_stream_aborted(stream._uid)
+            assert [chunk async for chunk in replacement] == ["new:1", "new:2"]
+            await restful_api._close_async_iterator(replacement)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind,method", [("chat", "chat"), ("completion", "generate")])
 async def test_generated_sse_id_settles_disconnect_before_iterator_delivery(
     monkeypatch, kind, method

@@ -338,6 +338,10 @@ msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV p
 msgstr "vLLM의 인플레이스 업그레이드는 보존된 가중치와 공유 GPU KV 풀을 재사용합니다. 새 엔진은 상태 확인을 통과한 뒤 새 요청을 받습니다. 기존 요청은 이전 엔진에서 완료됩니다. 공유 풀이 없거나 메모리가 부족하면 업그레이드가 실패하고 기존 엔진이 계속 요청을 처리합니다. 요구 사항은 :ref:`launch_weight_cache_reload` 를 참조하세요."
 
 #: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "Xinference는 저장된 시작 설정에서 ``false`` 로 지정했더라도 폐지된 ``enable_kv_cache_handoff`` 설정을 무시합니다. 지원되는 구성으로 vLLM을 시작하면 공유 KV 풀이 자동으로 사용됩니다. 시작할 때 ``enable_weight_cache=False`` 를 지정하면 가중치 유지, 공유 풀 및 엔진의 인플레이스 교체가 모두 비활성화됩니다."
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
 msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
 msgstr "인계 중에 기존 vLLM 엔진이 모든 KV 랭크를 동기화하지 못하면 캐시를 보호하기 위해 종료됩니다. 진행 중인 요청이 중단되고 재로드 상태에 ``restored=false`` 가 표시됩니다."
 

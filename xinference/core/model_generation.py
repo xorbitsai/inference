@@ -45,6 +45,7 @@ LOCAL_METHODS = {
     "discard_generation_cache",
     "generation_serve_count",
     "decrease_serve_count",
+    "kv_stream_aborted",
     "release_generation_slot",
     "get_pid",
     "get_pool_addresses",
@@ -385,6 +386,7 @@ class ModelGenerationMixin:
                         else:
                             slots = self.__dict__.setdefault("_kv_forwarded", {})
                             leases = slots.setdefault(key, {})
+                            result._xinference_kv_anchor = self.ref()
                         leases[result._uid] = request
                         request.lease = result._uid
                         result._xinference_kv_lease = result._uid
@@ -448,6 +450,9 @@ class ModelGenerationMixin:
         requests = self.__dict__.get("_kv_requests", {})
         if request is not None and requests.get(request.request_id) is request:
             del requests[request.request_id]
+
+    def kv_stream_aborted(self, uid: str) -> bool:
+        return uid in self.__dict__.get("_kv_aborted_streams", {})
 
     async def __xoscar_destroy_generator__(self, generator_uid: str):
         await super().__xoscar_destroy_generator__(generator_uid)  # type: ignore[misc]
@@ -731,18 +736,35 @@ class ModelGenerationMixin:
             raise RuntimeError("KV handoff is disabled")
         if operation == "identity":
             return model._kv_generation.name
-        call = model._engine.engine_core.call_utility_async
+        core = model._engine.engine_core
+        call = core.call_utility_async
         if operation == "lend":
             from ..model.llm.vllm.utils import VLLM_ENGINE_DEAD_ERRORS
             from ..model.llm.weight_cache import ModelReloadError
 
+            # vLLM notifies the output queue on EngineCore death, but the
+            # utility future can remain pending. A slow live fence must finish.
+            resources = getattr(core, "resources", None)
+            pending = asyncio.ensure_future(
+                call("xinference_kv_overlap", operation, payload)
+            )
             try:
-                result = await call("xinference_kv_overlap", operation, payload)
+                while not pending.done():
+                    if getattr(resources, "engine_dead", False) is True:
+                        raise ModelReloadError(
+                            "Serving EngineCore died during KV handoff"
+                        )
+                    await asyncio.wait({pending}, timeout=0.1)
+                result = pending.result()
             except VLLM_ENGINE_DEAD_ERRORS:
                 # EngineCore can exit before the utility reply arrives.
                 raise ModelReloadError(
                     "Serving EngineCore died during KV handoff"
                 ) from None
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
             if "fence_error" in result:
                 raise ModelReloadError(
                     f"KV rank synchronization failed, serving engine is terminating: {result['fence_error']}"

@@ -394,6 +394,10 @@ msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV p
 msgstr "Gli aggiornamenti sul posto di vLLM riutilizzano i pesi conservati e il pool KV condiviso sulla GPU. Dopo il controllo dello stato, il nuovo motore riceve le nuove richieste. Le richieste in corso si concludono sul motore precedente. Se il pool non è disponibile o la memoria è insufficiente, l’aggiornamento non riesce e il motore attuale continua a servire le richieste. Per i requisiti, vedere :ref:`launch_weight_cache_reload`."
 
 #: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "Xinference ignora il parametro rimosso ``enable_kv_cache_handoff``, anche se una configurazione di avvio salvata lo imposta su ``false``. Le configurazioni vLLM supportate usano automaticamente il pool KV condiviso. Impostando ``enable_weight_cache=False`` all’avvio si disabilitano la conservazione dei pesi, il pool condiviso e la sostituzione del motore sul posto."
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
 msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
 msgstr "Se durante il passaggio il motore vLLM originale non riesce a sincronizzare tutti i rank KV, si arresta per proteggere la cache. Le richieste in corso si interrompono e lo stato della ricarica indica ``restored=false``."
 

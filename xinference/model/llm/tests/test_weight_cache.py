@@ -1002,3 +1002,17 @@ def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, leg
     assert model._model_config["enforce_eager"] is False
     with pytest.raises(ValueError, match="shared GPU KV pool"):
         model.validate_reload({"max_num_seqs": 16})
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_unreadable_hf_override_preserves_native_defaults(monkeypatch, tmp_path, local):
+    override = tmp_path / "override"
+    override.mkdir()
+    (override / "params.json").write_text('{"sliding_window":4096}')
+    path = str(override) if local else "mistralai/Mistral-7B-v0.1"
+    model = _vllm_cache_model(monkeypatch, tmp_path, {"hf_config_path": path})
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+    config = model._sanitize_model_config(model._model_config)
+    assert config["hf_config_path"] == path
+    assert "enforce_eager" not in config and "async_scheduling" not in config

@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import copy_context
@@ -887,7 +888,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def decrease_serve_count(self, kv_lease: Optional[str] = None):
         # KV slots are settled at native close. A delayed REST cleanup, with
         # or without a UID, must never consume another stream's capacity.
-        if kv_lease is not None or "_kv_stream_leases" in self.__dict__:
+        if kv_lease is not None:
+            self.__dict__.get("_kv_aborted_streams", {}).pop(kv_lease, None)
+            return
+        if "_kv_stream_leases" in self.__dict__:
             return
         # API stream cleanup can arrive while a cancelled next() is still
         # executing. Do not release its request-limit slot before native drain.
@@ -2465,6 +2469,16 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 request_id, block_duration, pending_stream_id=pending_stream_id
             )
             if result == AbortRequestMessage.DONE.name:
+                if pending_stream_id is None and request.lease is not None:
+                    # A paused response can resume after its private pool exits.
+                    # Keep only its iterator UID until REST cleanup. Bound the
+                    # history in case the API process itself disappears.
+                    aborted = self.__dict__.setdefault(
+                        "_kv_aborted_streams", OrderedDict()
+                    )
+                    aborted[request.lease] = None
+                    if len(aborted) > 65536:
+                        aborted.popitem(last=False)
                 self._finish_kv_request(request)
             return result
 

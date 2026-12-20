@@ -1688,7 +1688,9 @@ class VLLMModel(WeightCachedModel, LLM):
         config = self._model_config
         path = config.get("hf_config_path") or self.model_path
         saved = _read_checkpoint_config(self.model_family, "vllm", path)
-        if not isinstance(saved, dict):
+        # A Hub ID or a non-HF directory can be valid for vLLM but unreadable
+        # here. Do not override native scheduling on an unknown layout.
+        if not isinstance(saved, dict) or (config.get("hf_config_path") and not saved):
             return True
         text = saved.get("text_config") or saved
         if not isinstance(text, dict):

@@ -629,6 +629,26 @@ async def test_mixed_engines_accept_shared_parser_changes_through_rest():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("protocol", [None, 1])
+async def test_supervisor_hides_incompatible_worker_reload(count, protocol):
+    owner, workers, _, uids = make_replicas(count)
+    config = await workers[-1].get_model_reload_config(uids[-1])
+    if protocol is None:
+        config.pop("kv_handoff_protocol")
+    else:
+        config["kv_handoff_protocol"] = protocol
+    # A retained Worker can still advertise the old replacement path.
+    workers[-1].get_model_reload_config = AsyncMock(return_value=config)
+    metadata = await owner.get_model_reload_config("test")
+    assert not metadata["enabled"]
+    assert "kv_cache_handoff" not in metadata
+    assert config["enabled"] and config["kv_cache_handoff"]
+    if count > 1:
+        assert [item["enabled"] for item in metadata["replicas"]] == [True, False]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("python_only", [False, True])
 @pytest.mark.parametrize("legacy", ["weights", "old_protocol", "no_protocol"])
 async def test_retained_actor_blocks_rollout_before_any_replica_changes(

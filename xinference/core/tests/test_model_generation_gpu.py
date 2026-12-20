@@ -778,11 +778,13 @@ async def _verify_handoff(
     model = await supervisor.get_model(uid)
     before = await model.export_model_generation({})
     root = Path(before["cache"]["directory"]) / "kv"
-    handles = [
-        p.read_bytes() for p in sorted(root.glob("*.ipc"), key=lambda p: int(p.stem))
-    ]
+
+    def read_handles():
+        return {int(p.stem): p.read_bytes() for p in root.glob("*.ipc")}
+
+    handles = read_handles()
     assert len(handles) == ranks
-    sizes = [int.from_bytes(h[:8], "little") for h in handles]
+    sizes = [int.from_bytes(handles[rank][:8], "little") for rank in range(ranks)]
     assert min(sizes) > 0
     if report["requested_kv_bytes"] is not None:
         assert before["config"]["kv_cache_memory_bytes"] == report["requested_kv_bytes"]
@@ -960,7 +962,7 @@ async def _verify_handoff(
         assert state["weights_reused"] and state["kv_cache_ranks"] == ranks
         assert state["kv_cache_reused_blocks"] > 0
         assert await request(f"tenant-{limit}") == cold
-        assert [p.read_bytes() for p in sorted(root.glob("*.ipc"))] == handles
+        assert read_handles() == handles
         after = await model.export_model_generation({})
         assert after["generation_uid"] != before["generation_uid"]
         assert {p.name for p in root.iterdir() if p.is_dir()} == {after["kv_source"]}

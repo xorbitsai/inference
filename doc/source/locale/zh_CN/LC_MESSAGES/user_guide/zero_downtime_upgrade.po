@@ -324,6 +324,10 @@ msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV p
 msgstr "vLLM 原地升级会复用保留的权重和共享的 GPU KV 缓存池。新引擎通过健康检查后接收新请求，已有请求在原引擎上执行完毕。没有共享池或显存不足时，升级失败，原引擎继续服务。具体要求见 :ref:`launch_weight_cache_reload`。"
 
 #: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "Xinference 会忽略已移除的 ``enable_kv_cache_handoff`` 参数，即使保存的启动配置将其设为 ``false``。符合条件的 vLLM 模型启动时会自动使用共享 KV 缓存池。启动时设置 ``enable_weight_cache=False`` 会同时禁用权重保留、共享缓存池和原地引擎替换。"
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
 msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
 msgstr "如果原 vLLM 引擎在交接期间无法同步所有 KV rank，它会停止运行以保护缓存。此时正在执行的请求会中断，重新加载状态会显示 ``restored=false``。"
 

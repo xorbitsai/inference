@@ -23,6 +23,19 @@ logger = logging.getLogger(__name__)
 UNKNOWN_PLACEMENT_RETIREMENT_TIMEOUT = 300
 
 
+def normalize_reload_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Retained actors and Workers can predate the current KV protocol."""
+    from .model_generation import ModelGenerationMixin
+
+    if config.get("engine") == "vllm" and (
+        not config.get("kv_cache_handoff")
+        or config.get("kv_handoff_protocol") != ModelGenerationMixin.kv_handoff_protocol
+    ):
+        config = dict(config, enabled=False)
+        config.pop("kv_cache_handoff", None)
+    return config
+
+
 async def _reload_gpu_indices(worker: Any, replica_uid: str) -> Optional[Set[int]]:
     try:
         allocation = await worker.get_gpu_allocation_status()
@@ -158,6 +171,7 @@ class ModelReloadMixin:
         configs = await asyncio.gather(
             *(worker.get_model_reload_config(uid) for uid, worker in targets)
         )
+        configs = [normalize_reload_config(config) for config in configs]
         if len(configs) == 1:
             return configs[0]
         result = _common_values(configs)
@@ -353,7 +367,6 @@ class ModelReloadMixin:
                 check_replica_drain(model_uid)
             targets = self._get_reload_targets(model_uid)
             from ..model.llm.weight_cache import HOT_RELOAD_FIELDS
-            from .model_generation import ModelGenerationMixin
 
             patches = []
             for uid, worker in targets:
@@ -361,13 +374,10 @@ class ModelReloadMixin:
                     python_executable is not None
                     or not set(config) <= HOT_RELOAD_FIELDS.keys()
                 ):
-                    metadata = await worker.get_model_reload_config(uid)
-                    if metadata.get("engine") == "vllm" and (
-                        not metadata["enabled"]
-                        or not metadata.get("kv_cache_handoff")
-                        or metadata.get("kv_handoff_protocol")
-                        != ModelGenerationMixin.kv_handoff_protocol
-                    ):
+                    metadata = normalize_reload_config(
+                        await worker.get_model_reload_config(uid)
+                    )
+                    if metadata.get("engine") == "vllm" and not metadata["enabled"]:
                         raise ValueError(
                             f"Replica {uid} has no retained GPU weights or compatible shared GPU KV pool. "
                             "Relaunch the model before replacing its engine."

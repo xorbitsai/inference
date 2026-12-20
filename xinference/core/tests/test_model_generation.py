@@ -2019,6 +2019,8 @@ async def test_kv_retirement_survives_lost_rest_cleanup(forwarded, abort):
                 side_effect=xo.ServerClosed("lost before send")
             ),
         )
+        if forwarded:
+            stream._xinference_kv_anchor = stream._actor_ref
         await _finish_model_stream_cleanup(
             abort_controller=None,
             interrupted=False,
@@ -2521,6 +2523,49 @@ async def test_failed_source_fence_is_not_reported_as_restored(forwarded):
         status = await anchor.get_reload_status()
         assert status["status"] == "error" and status["restored"] is False
         assert (await target.get_reload_status())["engine_stopped"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("died", [False, True])
+async def test_lend_waits_for_live_engine_but_detects_lost_utility_reply(died):
+    from ...model.llm.weight_cache import ModelReloadError
+
+    source = FailedFenceGeneration("source")
+    target = KVGeneration("target")
+    core = source._model._engine.engine_core
+    core.resources = SimpleNamespace(engine_dead=False)
+    reply = asyncio.get_running_loop().create_future()
+    started = asyncio.Event()
+
+    async def lend(method, operation, payload):
+        assert operation == "lend"
+        started.set()
+        return await reply
+
+    core.call_utility_async = lend
+    await source.begin_generation_reload("upgrade", 2)
+    pending = asyncio.create_task(
+        source.replace_kv_generation(target, "upgrade", "cache", source.uid)
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if died:
+            core.resources.engine_dead = True
+            with pytest.raises(ModelReloadError, match="EngineCore died"):
+                await asyncio.wait_for(pending, 2)
+            assert reply.cancelled()
+            assert source.get_reload_status()["restored"] is False
+            assert target.stopped
+        else:
+            await asyncio.sleep(0.25)
+            assert not pending.done()
+            reply.set_result({"blocks": 2, "target": "target"})
+            await pending
+            assert source.get_reload_status()["status"] == "ready"
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        await source.close_model_generations()
 
 
 class DyingInitialGeneration(KVGeneration):
