@@ -226,7 +226,7 @@ def test_sglang_ling_format_error_lists_fp4(family, monkeypatch):
     "engine,requirement",
     [
         ("Transformers", "transformers>=4.57.1,<5.0.0"),
-        ("vllm", "vllm>=0.32,<0.33"),
+        ("vllm", "vllm>=0.31,<0.33"),
         ("sglang", "sglang>=0.5.19,<0.6"),
         ("llama.cpp", "xllamacpp==2026.9.10809"),
     ],

@@ -1273,13 +1273,16 @@ class TestApplyFlashinferAotPostInstall:
             )
             run_mock.assert_not_called()
 
-    @pytest.mark.parametrize("installed", ["0.6.12", "0.7.3+cu130", "unknown"])
-    def test_preserve_newer_flashinfer(self, fake_venv_manager, installed):
+    @pytest.mark.parametrize(
+        "installed, cache",
+        [("0.6.12", None), ("0.7.3+cu130", "0.7.3+cu130"), ("unknown", None)],
+    )
+    def test_preserve_newer_flashinfer(self, fake_venv_manager, installed, cache):
         with (
             mock.patch(
                 "xinference.core.virtual_env_manager._get_virtualenv_distribution_version",
-                return_value=installed,
-            ) as version,
+                side_effect=[installed, cache],
+            ),
             mock.patch("xinference.core.virtual_env_manager.subprocess.run") as run,
         ):
             apply_flashinfer_aot_post_install(
@@ -1289,9 +1292,67 @@ class TestApplyFlashinferAotPostInstall:
                 {},
                 "13.0",
             )
-        version.assert_called_once_with(fake_venv_manager, "flashinfer-python", None)
         run.assert_not_called()
         assert "FLASHINFER_DISABLE_VERSION_CHECK" not in os.environ
+
+    def test_remove_stale_flashinfer_jit_cache_offline(self, fake_venv_manager):
+        with (
+            mock.patch(
+                "xinference.core.virtual_env_manager._get_virtualenv_distribution_version",
+                side_effect=["0.6.12", "0.6.11.post3+cu130", None],
+            ) as version,
+            mock.patch(
+                "xinference.core.virtual_env_manager._run_post_install_command",
+                return_value=mock.Mock(returncode=0),
+            ) as run,
+        ):
+            apply_flashinfer_aot_post_install(
+                "vllm",
+                ["Qwen3_5MoeForConditionalGeneration"],
+                fake_venv_manager,
+                {},
+                "13.0",
+                allow_public_install=False,
+            )
+        assert [call.args[1] for call in version.call_args_list] == [
+            "flashinfer-python",
+            "flashinfer-jit-cache",
+            "flashinfer-jit-cache",
+        ]
+        run.assert_called_once_with(
+            [
+                "/fake/uv",
+                "pip",
+                "uninstall",
+                "--python",
+                "/fake/venv",
+                "flashinfer-jit-cache",
+            ],
+            None,
+        )
+        assert "FLASHINFER_DISABLE_VERSION_CHECK" not in os.environ
+
+    @pytest.mark.parametrize("returncode", [1, 0])
+    def test_stale_cache_cannot_be_removed(self, fake_venv_manager, returncode):
+        stale = "0.6.11.post3+cu130"
+        with (
+            mock.patch(
+                "xinference.core.virtual_env_manager._get_virtualenv_distribution_version",
+                side_effect=["0.6.12", stale, stale],
+            ),
+            mock.patch(
+                "xinference.core.virtual_env_manager._run_post_install_command",
+                return_value=mock.Mock(returncode=returncode),
+            ),
+            pytest.raises(RuntimeError, match="stale flashinfer-jit-cache"),
+        ):
+            apply_flashinfer_aot_post_install(
+                "vllm",
+                ["Qwen3_5MoeForConditionalGeneration"],
+                fake_venv_manager,
+                {},
+                "13.0",
+            )
 
     @mock.patch(
         "xinference.core.virtual_env_manager._get_virtualenv_distribution_version",

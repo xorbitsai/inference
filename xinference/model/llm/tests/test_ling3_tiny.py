@@ -110,7 +110,7 @@ def test_tiny_virtualenv_engine_discovery_without_installed_libraries(
     "engine,requirement",
     [
         ("Transformers", "transformers>=4.57.1,<5.0.0"),
-        ("vllm", "vllm>=0.32,<0.33"),
+        ("vllm", "vllm>=0.31,<0.33"),
         ("sglang", "sglang>=0.5.19,<0.6"),
     ],
 )

@@ -27,9 +27,9 @@
     "source_subdir": "Matrix-Game-3",
     "virtualenv": {
       "packages": [
-        "torch>=2.10,<2.12 ; #engine# == \"pytorch\"",
-        "torchvision>=0.25,<0.27",
-        "torchaudio>=2.10,<2.12",
+        "torch==2.10.0 ; #engine# == \"pytorch\"",
+        "torchvision==0.25.0",
+        "torchaudio==2.10.0",
         "opencv-python==4.10.0.84",
         "diffusers>=0.36.0",
         "transformers==4.57.3",

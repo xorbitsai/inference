@@ -175,7 +175,7 @@
         "einops ; #engine# == \"Transformers\"",
         "#system_torch# ; #engine# == \"Transformers\"",
         "#system_numpy# ; #engine# == \"Transformers\"",
-        "vllm>=0.32,<0.33 ; #engine# == \"vllm\"",
+        "vllm>=0.31,<0.33 ; #engine# == \"vllm\"",
         "#system_numpy# ; #engine# == \"vllm\"",
         "#sglang_dependencies# ; #engine# == \"sglang\"",
         "sglang>=0.5.19,<0.6 ; #engine# == \"sglang\"",
