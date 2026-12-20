@@ -893,6 +893,10 @@ msgstr "FunASR 轉錄模型在未偵測到語音時會傳回 HTTP 200 和空的�
 msgid "MegaTTS3 voice cloning requires decodable reference audio with samples and detectable sound. Empty, undecodable, or effectively silent ``prompt_speech`` input, and empty ``prompt_latent`` input, return HTTP 400 before inference."
 msgstr "MegaTTS3 聲音複製要求參考音訊可解碼、包含取樣且能偵測到聲音。空白、無法解碼或近乎無聲的 ``prompt_speech`` 輸入，以及空白的 ``prompt_latent`` 輸入，會在推論前傳回 HTTP 400。"
 
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "Whisper on Transformers and MLX accepts ``json`` and ``verbose_json``. For ``verbose_json``, omit ``timestamp_granularities[]`` for segment timestamps or send it once with ``segment`` or ``word``. Unsupported formats and invalid ``verbose_json`` timestamp options return HTTP 400 before inference."
+msgstr "Transformers 和 MLX 後端的 Whisper 支援 ``json`` 和 ``verbose_json``。使用 ``verbose_json`` 時，省略 ``timestamp_granularities[]`` 會預設傳回分段時間戳記。也可以只傳送一次此參數，值為 ``segment`` 或 ``word``。如果回應格式不受支援，或 ``verbose_json`` 的時間戳記選項無效，API 會在推論前傳回 HTTP 400。"
+
 #: ../../source/models/model_abilities/audio.rst:1234
 msgid "dots.tts.edit V1.1"
 msgstr "dots.tts.edit V1.1"

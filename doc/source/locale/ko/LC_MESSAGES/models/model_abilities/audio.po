@@ -918,6 +918,10 @@ msgstr "FunASR 전사 모델은 음성이 감지되지 않으면 빈 전사와 �
 msgid "MegaTTS3 voice cloning requires decodable reference audio with samples and detectable sound. Empty, undecodable, or effectively silent ``prompt_speech`` input, and empty ``prompt_latent`` input, return HTTP 400 before inference."
 msgstr "MegaTTS3 음성 복제에는 샘플과 감지 가능한 소리가 포함된 디코딩 가능한 참조 오디오가 필요합니다. 비어 있거나 디코딩할 수 없거나 사실상 무음인 ``prompt_speech`` 입력과 빈 ``prompt_latent`` 입력은 추론 전에 HTTP 400을 반환합니다."
 
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "Whisper on Transformers and MLX accepts ``json`` and ``verbose_json``. For ``verbose_json``, omit ``timestamp_granularities[]`` for segment timestamps or send it once with ``segment`` or ``word``. Unsupported formats and invalid ``verbose_json`` timestamp options return HTTP 400 before inference."
+msgstr "Transformers와 MLX에서 Whisper는 ``json`` 및 ``verbose_json`` 형식을 지원합니다. ``verbose_json`` 에서 ``timestamp_granularities[]`` 를 생략하면 구간별 타임스탬프가 반환됩니다. 지정하려면 ``segment`` 또는 ``word`` 값을 한 번만 보내세요. 지원하지 않는 형식이나 잘못된 ``verbose_json`` 타임스탬프 옵션을 보내면 추론 전에 HTTP 400이 반환됩니다."
+
 #: ../../source/models/model_abilities/audio.rst:1234
 msgid "dots.tts.edit V1.1"
 msgstr "dots.tts.edit V1.1"

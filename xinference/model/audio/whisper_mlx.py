@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, List, Optional
 
 from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_guard, dependency_import_message
-from .utils import MLXModelThreadMixin
+from .utils import MLXModelThreadMixin, resolve_whisper_timestamps
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -127,17 +127,28 @@ class WhisperMLXModel(MLXModelThreadMixin):
             task="translate",
         )
 
-    def _call(self, *args, **kwargs):
-        return self._run_on_mlx_thread(self._call_impl, *args, **kwargs)
+    def _call(
+        self,
+        audio: bytes,
+        *,
+        response_format: str,
+        timestamp_granularities: Optional[List[str]],
+        **kwargs,
+    ):
+        granularity = resolve_whisper_timestamps(
+            response_format, timestamp_granularities
+        )
+        return self._run_on_mlx_thread(
+            self._call_impl, audio, granularity=granularity, **kwargs
+        )
 
     def _call_impl(
         self,
         audio: bytes,
         language: Optional[str] = None,
         prompt: Optional[str] = None,
-        response_format: str = "json",
+        granularity: Optional[str] = None,
         temperature: float = 0,
-        timestamp_granularities: Optional[List[str]] = None,
         task: str = "transcribe",
     ):
         if self._use_lighting:
@@ -153,9 +164,8 @@ class WhisperMLXModel(MLXModelThreadMixin):
             f.write(audio)
 
             kwargs = {"task": task}
-            if response_format == "verbose_json":
-                if timestamp_granularities == ["word"]:
-                    kwargs["word_timestamps"] = True  # type: ignore
+            if granularity == "word":
+                kwargs["word_timestamps"] = True  # type: ignore
 
             result = transcribe(
                 f.name,
@@ -169,39 +179,32 @@ class WhisperMLXModel(MLXModelThreadMixin):
             segments = result["segments"]
             language = result["language"]
 
-            if response_format == "json":
+            if granularity is None:
                 return {"text": text}
-            elif response_format == "verbose_json":
-                if not timestamp_granularities or timestamp_granularities == [
-                    "segment"
-                ]:
-                    return {
-                        "task": task,
-                        "language": language,
-                        "duration": segments[-1]["end"] if segments else 0,
-                        "text": text,
-                        "segments": segments,
-                    }
-                else:
-                    assert timestamp_granularities == ["word"]
+            if granularity == "segment":
+                return {
+                    "task": task,
+                    "language": language,
+                    "duration": segments[-1]["end"] if segments else 0,
+                    "text": text,
+                    "segments": segments,
+                }
 
-                    def _extract_word(word: dict) -> dict:
-                        return {
-                            "start": word["start"].item(),
-                            "end": word["end"].item(),
-                            "word": word["word"],
-                        }
+            def _extract_word(word: dict) -> dict:
+                return {
+                    "start": word["start"].item(),
+                    "end": word["end"].item(),
+                    "word": word["word"],
+                }
 
-                    words = [
-                        _extract_word(w)
-                        for w in itertools.chain(*[s["words"] for s in segments])
-                    ]
-                    return {
-                        "task": task,
-                        "language": language,
-                        "duration": words[-1]["end"] if words else 0,
-                        "text": text,
-                        "words": words,
-                    }
-            else:
-                raise ValueError(f"Unsupported response format: {response_format}")
+            words = [
+                _extract_word(w)
+                for w in itertools.chain(*[s["words"] for s in segments])
+            ]
+            return {
+                "task": task,
+                "language": language,
+                "duration": words[-1]["end"] if words else 0,
+                "text": text,
+                "words": words,
+            }
