@@ -35,6 +35,7 @@ from .....api.tests.test_chat_stream_usage import _stream_completion
 from .....core.replica_load import EngineLoad, ReplicaLoad
 from ....scheduler.batch import BatchScheduler
 from ....scheduler.chunked import ChunkedPrefillScheduler
+from ....scheduler.request import InferenceRequest
 
 # CI pins transformers 4.57 for some jobs; the chunked path falls back to step
 # batching there, so these tests only make sense on transformers >= 5.
@@ -354,6 +355,179 @@ async def test_chunked_backlog_tracks_waiting_queue(chunked_backlog_model, monke
     assert await scheduler.abort_request("last") == "DONE"
     assert not await scheduler.step()
     assert model.get_engine_load() == EngineLoad()
+
+
+@pytest.fixture
+def sampling_engine():
+    from ..chunked_prefill import ChunkedPrefillEngine
+
+    model = types.SimpleNamespace(
+        _model=None,
+        _tokenizer=_WordTokenizer(),
+        get_builtin_stop_token_ids=lambda: (),
+        handle_batch_inference_results=lambda reqs: None,
+    )
+    return ChunkedPrefillEngine(model, {})
+
+
+def _sampling_request(ids, **config):
+    req = InferenceRequest("prompt", None, True, "generate", config)
+    req.sanitized_generate_config = {"max_tokens": 10, **config}
+    req.prompt_tokens = ids
+    return req
+
+
+def test_batched_penalty_uses_only_each_rows_history(sampling_engine, mocker):
+    from .. import chunked_prefill
+
+    params = dict(temperature=0.0, repetition_penalty=2.0)
+    short = _sampling_request([1], **params)
+    long = _sampling_request([1, 1, 2, 3], **params)
+    long.append_new_token(0)
+    # Token 0 wins unless it occurred in the row. Duplicates should only
+    # penalise token 1 once, leaving it ahead of the unseen token 4.
+    logits = torch.tensor([[5.0, 8.0, 2.0, 1.0, 3.0]] * 2)
+    prepare = mocker.spy(chunked_prefill, "prepare_logits_processor")
+    assert sampling_engine._sample_tokens([short, long], logits) == [0, 1]
+    assert short.prompt_tokens == [1]
+    assert long.new_tokens == [0]
+    prepare.assert_called_once_with(0.0, 2.0, 1.0, -1)
+
+
+@pytest.mark.parametrize("top_p", [0.01, 0.85, 0.999])
+def test_batched_top_p_matches_single_row_cutoffs(top_p):
+    from transformers import TopPLogitsWarper
+
+    from ..chunked_prefill import _batched_top_p
+
+    # Low precision and many ties make rounding near the cutoff observable
+    # on CUDA. Always exercise the same mask comparison on CPU as well.
+    scores = torch.randn(4, 32768, generator=torch.Generator().manual_seed(5))
+    scores = scores.round().half()
+    scores[0, 1:] = -torch.inf
+    reference = TopPLogitsWarper(top_p)
+    for device in ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]:
+        batch = scores.to(device)
+        expected = torch.cat([reference(None, row[None]) for row in batch])
+        assert torch.equal(_batched_top_p(batch, top_p), expected)
+
+
+def test_sampling_releases_scores_between_windows(sampling_engine, monkeypatch):
+    import weakref
+
+    from .. import chunked_prefill
+
+    # Windows count random draws, even with interleaved greedy rows and
+    # multiple sampling configurations. Each full window holds three rows.
+    monkeypatch.setattr(chunked_prefill, "_MAX_SAMPLING_ELEMENTS", 3 * 32)
+    temps = [0.8, 0.0, 1.2, 0.8, 0.0, 0.8, 1.2, 1.2, 0.8]
+    reqs = [_sampling_request([1, 2], temperature=t, top_p=0.9) for t in temps]
+    logits = torch.randn(len(reqs), 32)
+    original = logits.clone()
+    process = sampling_engine._process_scores
+    windows = []
+    refs = []
+
+    def track_scores(requests, scores, rows, params):
+        result = process(requests, scores, rows, params)
+        if params[0] > 0:
+            refs.append(weakref.ref(result))
+        return result
+
+    sample = sampling_engine._sample_window
+
+    def check_window(requests, scores, window):
+        assert all(ref() is None for ref in refs)
+        windows.append([row for row, _ in window])
+        return sample(requests, scores, window)
+
+    monkeypatch.setattr(sampling_engine, "_process_scores", track_scores)
+    monkeypatch.setattr(sampling_engine, "_sample_window", check_window)
+    sampling_engine._sample_tokens(reqs, logits)
+    assert windows == [[0, 2, 3], [5, 6, 7], [8]]
+    assert refs and all(ref() is None for ref in refs)
+    assert torch.equal(logits, original)
+
+
+def test_sampling_isolates_long_penalty_histories(sampling_engine, monkeypatch):
+    from ..utils import _get_token_from_logits
+
+    # The longest row sits between two short rows with identical settings.
+    reqs = [
+        _sampling_request([i] * n, temperature=0.8, repetition_penalty=1.1)
+        for i, n in enumerate([6, 32768, 8])
+    ]
+    shapes = []
+    history = sampling_engine._penalty_history
+
+    def track_history(*args):
+        ids = history(*args)
+        shapes.append(tuple(ids.shape))
+        return ids
+
+    monkeypatch.setattr(sampling_engine, "_penalty_history", track_history)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(12)
+        logits = torch.randn(len(reqs), 1, 32)
+        state = torch.get_rng_state()
+        expected = [
+            _get_token_from_logits(req, i, logits, *req.get_generate_configs(2)[5:])
+            for i, req in enumerate(reqs)
+        ]
+        after = torch.get_rng_state()
+        torch.set_rng_state(state)
+        assert sampling_engine._sample_tokens(reqs, logits) == expected
+        assert torch.equal(torch.get_rng_state(), after)
+    assert sorted(shapes) == [(1, 32768), (2, 8)]
+
+
+@pytest.mark.parametrize("max_rows", [1, 2, 16])
+def test_batched_sampling_preserves_draw_order(sampling_engine, monkeypatch, max_rows):
+    from .. import chunked_prefill
+    from ..utils import _get_token_from_logits
+
+    sample = dict(temperature=0.8, repetition_penalty=1.1, top_k=12, top_p=0.95)
+    other = dict(temperature=1.2, top_p=0.75)
+    greedy = dict(temperature=0.0)
+    configs = [sample, other, greedy, sample, other, sample, dict(top_p=0.0)]
+    reqs = [_sampling_request([1, i, 3], **cfg) for i, cfg in enumerate(configs)]
+    monkeypatch.setattr(chunked_prefill, "_MAX_SAMPLING_ELEMENTS", 32 * max_rows)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(7)
+        logits = torch.randn(len(reqs), 2, 32)
+        logits[2, -1].zero_()  # a tie must follow topk, not the argmax fast path
+        for _ in range(5):
+            state = torch.get_rng_state()
+            expected = [
+                _get_token_from_logits(req, i, logits, *req.get_generate_configs(2)[5:])
+                for i, req in enumerate(reqs)
+            ]
+            after_draws = torch.get_rng_state()
+            torch.set_rng_state(state)
+            assert sampling_engine._sample_tokens(reqs, logits) == expected
+            assert torch.equal(torch.get_rng_state(), after_draws)
+            for req, token in zip(reqs, expected):
+                req.append_new_token(token)
+
+
+def test_batched_sampling_skips_partial_prefills(sampling_engine, monkeypatch):
+    reqs = [
+        _sampling_request([1, 3], temperature=0.0),
+        _sampling_request([1, 4, 5], temperature=0.0),
+        _sampling_request([1, 6], temperature=0.0),
+    ]
+    logits = torch.eye(8)[[3, 4, 5]]
+    monkeypatch.setattr(sampling_engine, "_finish_arrays", lambda arrays: logits)
+    pending = {
+        "kind": "prefill",
+        "arrays": None,
+        "group": [(req, 2) for req in reqs],
+        "caches": [None] * 3,
+        "chunks": [req.prompt_tokens[:2] for req in reqs],
+    }
+    assert sampling_engine.finish_batch(pending) == [reqs[0], reqs[2]]
+    assert [req.new_tokens for req in reqs] == [[3], [], [5]]
+    assert [req.is_prefill for req in reqs] == [False, True, False]
 
 
 @pytest.mark.asyncio
