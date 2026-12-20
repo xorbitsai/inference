@@ -299,7 +299,11 @@ async def _admit_request(self, kwargs, keep_chat_reservation):
 
 async def _forward_kv_request(anchor, target, method, args, kwargs, keep, request):
     """Charge a forwarded call once, from dispatch through stream release."""
-    preflight = await _admit_request(anchor, kwargs, keep)
+    # Unlimited replicas still need the dispatch charge for routing, but
+    # the serving actor owns their reservations and admission.
+    preflight = None
+    if anchor._limited_kv_handoff():
+        preflight = await _admit_request(anchor, kwargs, keep)
     slots = anchor.__dict__.setdefault("_kv_forwarded", {})
     leases = slots.setdefault(target.uid, {})
     pending = uuid.uuid4().hex
@@ -2438,6 +2442,22 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         from ..model.scheduler.core import AbortRequestMessage
 
         request = self.__dict__.get("_kv_requests", {}).get(request_id)
+
+        def remember_abort():
+            # Retain only the exact iterator UID until REST cleanup. Bound
+            # the history in case the API process itself disappears.
+            if (
+                request is not None
+                and request.lease is not None
+                and pending_stream_id is None
+                and stream_uid is None
+                and self.__dict__.get("_kv_slot_owner") is None
+            ):
+                aborted = self.__dict__.setdefault("_kv_aborted_streams", OrderedDict())
+                aborted[request.lease] = None
+                if len(aborted) > 65536:
+                    aborted.popitem(last=False)
+
         if pending_stream_id is not None and getattr(self._model, "_kv_handoff", False):
             # REST has not bound an iterator yet. A late disconnect must not
             # cancel a newer attempt or start an abort window for its ID.
@@ -2469,16 +2489,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 request_id, block_duration, pending_stream_id=pending_stream_id
             )
             if result == AbortRequestMessage.DONE.name:
-                if pending_stream_id is None and request.lease is not None:
-                    # A paused response can resume after its private pool exits.
-                    # Keep only its iterator UID until REST cleanup. Bound the
-                    # history in case the API process itself disappears.
-                    aborted = self.__dict__.setdefault(
-                        "_kv_aborted_streams", OrderedDict()
-                    )
-                    aborted[request.lease] = None
-                    if len(aborted) > 65536:
-                        aborted.popitem(last=False)
+                remember_abort()
                 self._finish_kv_request(request)
             return result
 
@@ -2536,6 +2547,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if request.lease is not None:
                     # The native stream is closed. Leave the exhausted
                     # iterator in place for a client that still reads EOF.
+                    remember_abort()
                     await self._complete_kv_stream(request.lease)
             return AbortRequestMessage.DONE.name
 

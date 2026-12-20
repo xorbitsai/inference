@@ -1064,7 +1064,10 @@ async def test_kv_transport_failure_without_matching_abort_is_not_eof():
 
 
 @pytest.mark.asyncio
-async def test_aborted_kv_stream_destroys_live_iterator_after_read_fault(monkeypatch):
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_aborted_kv_stream_destroys_live_iterator_after_read_fault(
+    monkeypatch, forwarded
+):
     import xoscar as xo
 
     from ...core.tests.test_model_generation import TrackedKVGeneration
@@ -1078,10 +1081,15 @@ async def test_aborted_kv_stream_destroys_live_iterator_after_read_fault(monkeyp
             await xo.create_actor(Owner, name, uid=name, address=pool.external_address)
             for name in ("anchor", "owner")
         ]
-        await anchor.commit_model_generation(owner, "first", True, "cache")
+        if forwarded:
+            await anchor.commit_model_generation(owner, "first", True, "cache")
+        else:
+            owner = anchor
         stream = await anchor.chat(stream=True, request_id="chat-request")
         response, _, _ = await _create_streaming_response(monkeypatch, "chat", stream)
-        assert await anext(response.body_iterator) == "owner:0"
+        assert await anext(response.body_iterator) == (
+            "owner:0" if forwarded else "anchor:0"
+        )
         assert await anchor.abort_request("chat-request", block_duration=0) == "DONE"
         assert await owner.has_iterator(stream._uid)
         # Only the resumed read fails before dispatch. The owner still serves.

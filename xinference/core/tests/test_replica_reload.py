@@ -665,6 +665,7 @@ async def test_old_worker_with_current_actor_blocks_rollout(count, protocol):
     assert not metadata["enabled"]
     assert "kv_cache_handoff" not in metadata
     assert "worker_kv_handoff_protocol" not in metadata
+    assert metadata["kv_handoff_disabled_reason"] == "worker_protocol"
     if count > 1:
         assert [item["enabled"] for item in metadata["replicas"]] == [True, False]
     with pytest.raises(ValueError, match="compatible shared GPU KV pool"):

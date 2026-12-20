@@ -338,7 +338,7 @@ class ModelGenerationMixin:
                                 raise RequestIdConflictError(
                                     f"The request has been aborted: {request_id}"
                                 )
-                        if limited:
+                        if limited or inference:
                             from .model import _forward_kv_request
 
                             result = await _forward_kv_request(
@@ -398,6 +398,7 @@ class ModelGenerationMixin:
                         else:
                             slots = self.__dict__.setdefault("_kv_forwarded", {})
                             leases = slots.setdefault(key, {})
+                        if self.__dict__.get("_kv_slot_owner") is None:
                             result._xinference_kv_anchor = self.ref()
                         leases[result._uid] = request
                         request.lease = result._uid
@@ -815,8 +816,10 @@ class ModelGenerationMixin:
         # Requests keep going to the original engine until the atomic commit.
         await target.generation_ready()
         successor = await target.kv_overlap_operation("identity")
+        lending = True
         try:
             offer = await current.kv_overlap_operation("lend", successor)
+            lending = False
             count = await target.kv_overlap_operation("accept", offer)
             if count != offer["blocks"]:
                 raise RuntimeError("Incomplete KV overlap import")
@@ -828,7 +831,15 @@ class ModelGenerationMixin:
             )
         except BaseException as exc:
             if self.__dict__.get("_serving_generation") != target:
-                if getattr(exc, "restored", None) is False:
+                restored = getattr(exc, "restored", None)
+                if lending and previous is not None and restored is None:
+                    # A private lender can exit before it returns an engine
+                    # error. Probe that exact actor before claiming recovery.
+                    try:
+                        await xo.wait_for(previous.generation_ready(), timeout=1)
+                    except Exception:
+                        restored = False
+                if restored is False:
                     self.fail_generation_reload(operation_id, str(exc), restored=False)
                 try:
                     # The Worker reclaims the partition after removing the

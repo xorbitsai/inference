@@ -1699,7 +1699,11 @@ class VLLMModel(WeightCachedModel, LLM):
         nested = overrides.get("text_config", {})
         if not isinstance(text, dict) or not isinstance(nested, dict):
             return True
-        # vLLM applies HF overrides before it selects each layer's attention.
+        # A saved constructor flag can clear the window (e.g. Qwen2).
+        # vLLM applies HF overrides after construction, so setting that flag
+        # alone cannot clear an existing Mistral window.
+        if text.get("use_sliding_window") is False:
+            text = dict(text, sliding_window=None)
         text = {**text, **overrides, **nested}
         architectures = (
             text.get("architectures")
@@ -1720,7 +1724,8 @@ class VLLMModel(WeightCachedModel, LLM):
         if layers:
             return any(layer != "full_attention" for layer in layers)
         return "Gemma3ForCausalLM" in architectures or bool(
-            text.get("sliding_window") and text.get("use_sliding_window", True)
+            text.get("sliding_window")
+            and config.get("disable_sliding_window") is not True
         )
 
     def _resolve_weight_cache(self) -> None:

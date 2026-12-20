@@ -29,6 +29,7 @@ import request from '@/lib/request';
 interface ReloadConfig {
   enabled: boolean;
   kv_cache_handoff?: boolean;
+  kv_handoff_disabled_reason?: 'worker_protocol';
   model_config: Record<string, number | boolean | Record<string, number>>;
   parameters: Record<string, string>;
   hot_parameters?: string[];
@@ -376,9 +377,11 @@ export function ReloadDialog({
           {config?.enabled === false && (
             <p className="rounded-xl border bg-muted/40 px-4 py-3 text-sm leading-6 text-muted-foreground">
               {t(
-                config.engine?.toLowerCase() === 'vllm'
-                  ? 'runningModels.reload.vllmDisabled'
-                  : 'runningModels.reload.disabled'
+                config.kv_handoff_disabled_reason === 'worker_protocol'
+                  ? 'runningModels.reload.vllmWorkerIncompatible'
+                  : config.engine?.toLowerCase() === 'vllm'
+                    ? 'runningModels.reload.vllmDisabled'
+                    : 'runningModels.reload.disabled'
               )}
             </p>
           )}

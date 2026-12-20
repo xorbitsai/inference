@@ -890,6 +890,8 @@ const zhTW = {
     reload: {
       title: '重新設定 / 升級模型',
       description: '準備新設定期間模型持續提供服務，多個副本逐一更新。',
+      vllmWorkerIncompatible:
+        '請先檢查各副本所在的 Worker 版本。升級或還原至相容版本後再檢查。只有在模型未保留 GPU 權重或缺少相容的共用 KV 快取池時，才需重新啟動模型。',
       vllmDisabled:
         '原地替換 vLLM 引擎需要保留 GPU 權重並使用相容的共用 KV 快取池。升級 Worker 無法為執行中的模型新增快取池。請在支援的設定下重新啟動一次模型以建立快取池。',
       handoffDescription:

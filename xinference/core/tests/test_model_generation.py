@@ -2026,8 +2026,7 @@ async def test_kv_retirement_survives_lost_rest_cleanup(forwarded, abort):
                 side_effect=xo.ServerClosed("lost before send")
             ),
         )
-        if forwarded:
-            stream._xinference_kv_anchor = stream._actor_ref
+        stream._xinference_kv_anchor = stream._actor_ref
         await _finish_model_stream_cleanup(
             abort_controller=None,
             interrupted=False,
@@ -2324,6 +2323,54 @@ async def test_kv_drain_waits_for_aborted_stream_and_unconfirmed_release():
 
 
 @pytest.mark.asyncio
+async def test_kv_routing_counts_unlimited_unary_calls_during_retirement():
+    class HeldUnary(KVGeneration):
+        def hold_calls(self):
+            self.gate = asyncio.Event()
+
+        def release_calls(self):
+            self.gate.set()
+
+        @request_limit
+        async def chat(self, request_id=None):
+            await self.gate.wait()
+            return self.name
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, old, new = [
+            await xo.create_actor(
+                cls, name, limit=float("inf"), uid=name, address=pool.external_address
+            )
+            for cls, name in (
+                (KVGeneration, "anchor"),
+                (HeldUnary, "old"),
+                (KVGeneration, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        await old.hold_calls()
+        calls = asyncio.gather(anchor.chat(request_id="one"), anchor.chat())
+        try:
+
+            async def admitted():
+                while await old.generation_serve_count() != 2:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(admitted(), 2)
+            assert await anchor.get_chat_routing_load() == 2
+            await anchor.commit_model_generation(new, "second", True, "cache")
+            assert await anchor.get_chat_routing_load() == 2
+            assert (await anchor.get_chat_routing_cost())[0] == 2
+            assert (await anchor.get_chat_prefill_load())[0] == 2
+        finally:
+            await old.release_calls()
+            assert await calls == ["old", "old"]
+        await _wait_for_retirement(anchor)
+        assert await anchor.get_chat_routing_load() == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("limit", [3, float("inf")])
 async def test_kv_routing_probes_count_both_generations(limit):
     async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
@@ -2526,6 +2573,48 @@ async def test_restore_rechecks_native_health_and_route_after_probe(failure):
         assert action == "restored"
         assert actor._serving_generation is None and not actor._model._kv_retired
         assert actor._reload_status["restored"]
+
+
+class InterruptibleLender(KVGeneration):
+    async def kv_overlap_operation(self, operation, payload=None):
+        if operation == "lend":
+            self.admission_entered.set()
+            await self.admission_gate.wait()
+            raise ValueError("offer rejected")
+        return await super().kv_overlap_operation(operation, payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_lender", [True, False])
+async def test_private_lender_failure_checks_exact_source_health(exit_lender):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        private = await pool.append_sub_pool() if exit_lender else pool.external_address
+        anchor, old, new = [
+            await xo.create_actor(cls, name, uid=name, address=address)
+            for cls, name, address in (
+                (KVGeneration, "anchor", pool.external_address),
+                (InterruptibleLender, "old", private),
+                (KVGeneration, "new", pool.external_address),
+            )
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await anchor.begin_generation_reload("second", 2)
+        await old.hold_next_chat()
+        pending = asyncio.ensure_future(
+            anchor.replace_kv_generation(new, "second", "cache", old.uid)
+        )
+        await asyncio.wait_for(old.wait_for_pending_chat(), 3)
+        if exit_lender:
+            await pool.remove_sub_pool(private, force=True)
+            with pytest.raises((xo.ServerClosed, ConnectionError, EOFError)):
+                await asyncio.wait_for(pending, 5)
+        else:
+            await old.release_pending_chat()
+            with pytest.raises(ValueError, match="offer rejected"):
+                await asyncio.wait_for(pending, 5)
+        await anchor.fail_generation_reload("second", "worker fallback")
+        assert (await anchor.get_reload_status())["restored"] is not exit_lender
+        assert (await new.get_reload_status())["engine_stopped"]
 
 
 class FailedFenceGeneration(KVGeneration):

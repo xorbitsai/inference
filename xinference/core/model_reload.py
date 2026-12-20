@@ -46,6 +46,8 @@ def normalize_reload_config(
     ):
         config["enabled"] = False
         config.pop("kv_cache_handoff", None)
+        if worker_protocol != ModelGenerationMixin.kv_handoff_protocol:
+            config["kv_handoff_disabled_reason"] = "worker_protocol"
     return config
 
 
@@ -188,6 +190,10 @@ class ModelReloadMixin:
         if len(configs) == 1:
             return configs[0]
         result = _common_values(configs)
+        if any(
+            c.get("kv_handoff_disabled_reason") == "worker_protocol" for c in configs
+        ):
+            result["kv_handoff_disabled_reason"] = "worker_protocol"
         parameters = _common_values([config["parameters"] for config in configs])
         shared = _common_values([config["model_config"] for config in configs])
         # The UI edits image count only. Other modality limits remain per replica.

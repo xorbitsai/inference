@@ -920,6 +920,8 @@ const en = {
       title: 'Reconfigure / upgrade model',
       description:
         'Your model keeps serving while the new configuration is prepared. Replicas update one at a time.',
+      vllmWorkerIncompatible:
+        'Check the Worker version for each replica first. Upgrade or restore a compatible Worker, then check again. Relaunch the model only if it lacks retained GPU weights or a compatible shared KV pool.',
       vllmDisabled:
         'Replacing a vLLM engine requires retained GPU weights and a compatible shared KV pool. A Worker upgrade cannot add the pool to a running model. Relaunch the model once on a supported configuration to create it.',
       handoffDescription:

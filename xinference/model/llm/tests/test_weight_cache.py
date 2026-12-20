@@ -941,13 +941,16 @@ def test_legacy_worker_cannot_stop_the_engine_for_a_kv_upgrade():
     assert model.stops == 0
 
 
-def _vllm_cache_model(monkeypatch, tmp_path, config):
+def _vllm_cache_model(monkeypatch, tmp_path, config, *, model_name="qwen3", size="0_6"):
     from .. import weight_cache
     from ..llm_family import match_llm
     from ..vllm import core
 
-    family = match_llm("qwen3", "pytorch", "0_6", "none", "huggingface")
+    family = match_llm(model_name, "pytorch", size, "none", "huggingface")
     monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
+    monkeypatch.setattr(
+        core, "vllm", SimpleNamespace(__version__="0.34.0"), raising=False
+    )
     model = core.VLLMChatModel("test-rep0", family, str(tmp_path), config)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(weight_cache, "package_version", lambda engine: "0.34.0")
@@ -1002,6 +1005,34 @@ def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, leg
     assert model._model_config["enforce_eager"] is False
     with pytest.raises(ValueError, match="shared GPU KV pool"):
         model.validate_reload({"max_num_seqs": 16})
+
+
+@pytest.mark.parametrize(
+    "config,hybrid,eligible",
+    [
+        ({"hf_overrides": {"use_sliding_window": False}}, False, False),
+        ({"disable_sliding_window": True}, False, True),
+        ({"disable_sliding_window": True}, True, False),
+    ],
+)
+def test_mistral_effective_window_selects_kv_layout(
+    monkeypatch, tmp_path, config, hybrid, eligible
+):
+    saved = {"model_type": "mistral", "sliding_window": 4096}
+    if hybrid:
+        saved["layer_types"] = ["full_attention", "sliding_attention"]
+    (tmp_path / "config.json").write_text(json.dumps(saved))
+    model = _vllm_cache_model(
+        monkeypatch, tmp_path, config, model_name="mistral-v0.1", size=7
+    )
+    model._resolve_weight_cache()
+    assert model._kv_handoff is eligible
+    assert model.get_reload_config()["enabled"] is eligible
+    launch = model._sanitize_model_config(model._model_config)
+    if eligible:
+        assert launch["disable_sliding_window"] and launch["enforce_eager"]
+    else:
+        assert "enforce_eager" not in launch and "async_scheduling" not in launch
 
 
 @pytest.mark.parametrize("nested", [False, True])
