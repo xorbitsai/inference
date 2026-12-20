@@ -550,6 +550,13 @@ class EmbeddingModel(abc.ABC):
                         for (offset, count), index in zip(offsets, indices)
                     )
                 continue
+            except Exception as exc:
+                # Requests with other options are encoded in their own group;
+                # do not fail them with this group's error.
+                results_with_index.extend(
+                    (index, BatchRequestError(exc)) for index in indices
+                )
+                continue
             usage = embedding_list.get("usage", {})
             token_counts = (
                 embedding_list.token_counts
