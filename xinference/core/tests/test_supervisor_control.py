@@ -1117,9 +1117,12 @@ async def test_takeover_restores_worker_gpu_policy_from_service_inventory(monkey
         ref, [], inventory["incarnation"], extension_resources=resources
     )
     assert SupervisorActor.get_worker_resource_policy(owner, worker.address) == [1]
-    await port.restore_worker(
-        ref, [], inventory["incarnation"], extension_resources=None
-    )
+    await port.restore_worker(ref, [], inventory["incarnation"])
+    assert SupervisorActor.get_worker_resource_policy(owner, worker.address) == [1]
+    await port.restore_worker(ref, [], "new-boot")
+    assert not owner._extension_worker_resources
+    await port.restore_worker(ref, [], "new-boot", extension_resources=resources)
+    await port.restore_worker(ref, [], "new-boot", extension_resources=None)
     assert not owner._extension_worker_resources
 
 
@@ -1197,7 +1200,8 @@ async def test_generic_operation_requires_provider_and_does_not_implement_workfl
 
 
 @pytest.mark.asyncio
-async def test_registration_delegates_without_installing_or_probing_workers():
+@pytest.mark.parametrize("timeout", [None, 300])
+async def test_registration_delegates_without_installing_or_probing_workers(timeout):
     owner, _, _ = controlled_owner()
     control = owner._controller_control
     ref = SimpleNamespace(
@@ -1207,7 +1211,13 @@ async def test_registration_delegates_without_installing_or_probing_workers():
         controller_inventory=AsyncMock(),
     )
     control.authority.worker_registered = AsyncMock()
+    if timeout is not None:
+        control.authority.worker_registration_timeout = timeout
+    control.invoke = AsyncMock(wraps=control.invoke)
     assert (await control.register(ref)).address == ref.address
+    control.invoke.assert_awaited_once_with(
+        "worker_registered", ref, timeout=timeout or 60
+    )
     control.authority.worker_registered.assert_awaited_once_with(ref)
     ref.install_controller_session.assert_not_awaited()
     ref.controller_inventory.assert_not_awaited()

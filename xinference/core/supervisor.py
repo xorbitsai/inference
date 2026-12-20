@@ -620,7 +620,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # lookup reached, so a reply from a replaced one is not used.
         self._replica_instances: Dict[Tuple[str, int], int] = {}
         self._async_launch_tasks: Set[asyncio.Task] = set()
-        self._scale_in_terminations: Set[asyncio.Future] = set()
+        self._scale_in_terminations: Dict[asyncio.Future, str] = {}
         self._initial_model_launches: Dict[str, InitialModelLaunch] = {}
         # Active download-only operations, used only for dispatch cancellation.
         # Progress itself is retained by ProgressTrackerActor after completion.
@@ -7230,6 +7230,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 ):
                     return False
             SupervisorActor._check_manual_replica_drain_idle(self, model_uid)
+            # A timed-out observer can release this lock before the Worker
+            # finishes or the replica controller reconciles its routing.
+            # Reject the entire DELETE before disturbing any sibling.
+            controller = getattr(self, "_replica_autoscalers", {}).get(model_uid)
+            if model_uid in getattr(
+                self, "_scale_in_terminations", {}
+            ).values() or getattr(controller, "draining", None):
+                raise ValueError(
+                    "Replica scale-in is still settling. Retry model deletion later."
+                )
             if self._initial_model_launches.get(model_uid) is not operation:
                 raise ValueError(f"Model launch ownership changed, uid: {model_uid}")
             if (
@@ -8638,20 +8648,21 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise RuntimeError("The source replica changed during scale-in")
         if not (launch_args.get("xavier_config") or {}).get("autoscaling_lmcache"):
             return None
-        expected = {replica_uid: model}
-        tokens = await xo.wait_for(
-            (
-                worker.get_drain_replica_tokens(expected)
-                if drain_ticket is None
-                else worker.get_drain_replica_tokens(
-                    expected, drain_ticket=drain_ticket
-                )
-            ),
-            5,
-        )
         lease = uuid.uuid4().hex
+        if drain_ticket is None:
+            tokens = await xo.wait_for(
+                worker.get_drain_replica_tokens({replica_uid: model}), 5
+            )
+            token = tokens[replica_uid]
+        else:
+            token = await xo.wait_for(
+                worker.prepare_scale_in_handoff(
+                    replica_uid, model, drain_ticket, cache, lease
+                ),
+                5,
+            )
         handoff = ReplicaCacheHandoff(
-            cache, lease, worker, tokens[replica_uid], drain_ticket=drain_ticket
+            cache, lease, worker, token, drain_ticket=drain_ticket
         )
         try:
             if drain_ticket is None:
@@ -8677,24 +8688,88 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "Could not release the replica KV handoff lease", exc_info=True
             )
 
+    async def _restore_scale_in_route(
+        self, model_uid: str, replica_id: int, worker, model, ticket: Tuple[str, int]
+    ) -> None:
+        """Reinstate only a retained registration omitted by a concurrent replay."""
+        uid = build_replica_model_uid(model_uid, replica_id)
+        registry = self._ownership_registry()
+        lock = registry.lock(worker.address)
+        # add_worker can have filtered the pending resource but not yet
+        # published its snapshot. Let that writer finish before retrying.
+        if lock.locked():
+            raise ModelNotReadyError("Worker registration in progress")
+        async with lock:
+            if uid in self._replica_model_uid_to_worker:
+                return
+            current = self._worker_address_to_worker.get(worker.address)
+            if current is None:
+                raise ModelNotReadyError("Worker registration unavailable")
+            if current != worker:
+                return
+            inventory = await xo.wait_for(
+                current.controller_inventory(include_services=True), 5
+            )
+            if registry.incarnations.get(worker.address) != inventory["incarnation"]:
+                raise DrainReplicaChanged()
+            if await xo.wait_for(model.scale_in_registration(), 3) != ticket[0]:
+                return
+            rows = [
+                row
+                for row in inventory["replicas"]
+                if row["replica_model_uid"] == uid and row.get("n_worker", 1) == 1
+            ]
+            if (
+                uid in inventory["unsupported"]
+                or len(rows) != 1
+                or not await self._filter_worker_inventory(current, rows)
+            ):
+                raise ModelNotReadyError("Retained replica has not been readmitted")
+            await xo.wait_for(
+                current.get_drain_replica_tokens(
+                    {uid: model}, drain_ticket=ticket, validate_only=True
+                ),
+                3,
+            )
+            info = self._model_uid_to_replica_info.get(model_uid)
+            if (
+                info is None
+                or uid in self._replica_model_uid_to_worker
+                or self._worker_address_to_worker.get(worker.address) is not current
+                or (model_uid, replica_id) in self._replicas_loading
+            ):
+                raise DrainReplicaChanged()
+            self._replica_model_uid_to_worker[uid] = current
+            info.replica_to_worker_refs[replica_id] = [current]
+            if replica_id not in info.active_replica_ids:
+                info.active_replica_ids.append(replica_id)
+            self._refresh_replica_scheduler(info)
+            key = (model_uid, replica_id)
+            self._replica_instances[key] = self._replica_instances.get(key, 0) + 1
+            self._unexpected_down_replicas.pop(key, None)
+            self._invalidate_list_models_debounce_cache()
+            await self._rebuild_worker_status_guard_state(current.address, rows)
+
     async def _reconcile_replica_cache_scale_in(
         self, model_uid: str, replica_id: int, model, handoff: ReplicaCacheHandoff
     ) -> bool:
         replica_uid = build_replica_model_uid(model_uid, replica_id)
         info = self._model_uid_to_replica_info.get(model_uid)
         instance = self._replica_instances.get((model_uid, replica_id))
-        if (
-            self._replica_model_uid_to_worker.get(replica_uid) != handoff.worker
-            or self._xavier_cache_mapping.get(model_uid) != handoff.cache
-        ):
+
+        def changed():
+            routed = self._replica_model_uid_to_worker.get(replica_uid)
+            return (
+                routed != handoff.worker
+                and (routed is not None or handoff.drain_ticket is None)
+            ) or self._xavier_cache_mapping.get(model_uid) != handoff.cache
+
+        if changed():
             return True
         state = await xo.wait_for(
             handoff.worker.reconcile_scaled_in_model(replica_uid, handoff.token), 5
         )
-        if (
-            self._replica_model_uid_to_worker.get(replica_uid) != handoff.worker
-            or self._xavier_cache_mapping.get(model_uid) != handoff.cache
-        ):
+        if changed():
             return True
         if (
             self._model_uid_to_replica_info.get(model_uid) is not info
@@ -8715,6 +8790,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 await xo.wait_for(model.cancel_replica_drain(), 5)
             else:
                 await xo.wait_for(model.settle_scale_in_drain(handoff.drain_ticket), 5)
+                await self._restore_scale_in_route(
+                    model_uid, replica_id, handoff.worker, model, handoff.drain_ticket
+                )
             if handoff.termination_dispatched:
                 handoff.termination_dispatched = False
                 await self._release_replica_cache_scale_in(handoff)
@@ -8794,7 +8872,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         )
                     )
                     cache_handoff.termination_dispatched = True
-                    self._scale_in_terminations.add(termination)
+                    self._scale_in_terminations[termination] = model_uid
                     termination.add_done_callback(self._scale_in_termination_done)
                     await asyncio.wait_for(
                         asyncio.shield(termination), _SCALE_IN_TERMINATION_TIMEOUT
@@ -8836,7 +8914,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
 
     def _scale_in_termination_done(self, task: asyncio.Future) -> None:
-        self._scale_in_terminations.discard(task)
+        self._scale_in_terminations.pop(task, None)
         if not task.cancelled():
             # Observe late exceptions. The token-based reconciliation path
             # independently checks whether the Worker accepted the claim.

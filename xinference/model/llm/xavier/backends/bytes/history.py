@@ -5,7 +5,7 @@
 import asyncio
 import logging
 import re
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Optional
 
 import torch
 
@@ -13,6 +13,9 @@ from ...contract import KVCacheContract
 from ..torch.backend import SnapshotBackend, create_snapshot_backend
 from ..torch.storage import XavierCacheActor
 from .fragments import CanonicalFragments
+
+if TYPE_CHECKING:
+    from ..lmcache import ScaleInReservation
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +34,7 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
         self._protect_scale_in = False
         self._wire_namespace: Optional[str] = None
         self._scale_in_leases: dict[
-            str, tuple[list[Callable[[], None]], asyncio.TimerHandle]
+            str, tuple[list["ScaleInReservation"], asyncio.TimerHandle]
         ] = {}
         self._scale_in_lock = asyncio.Lock()
 
@@ -193,15 +196,15 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
                 raise RuntimeError(
                     "The cache backend cannot reserve a scale-in handoff"
                 )
-            release = await reserve(storage_keys)
-            if release is None:
+            reservation = await reserve(storage_keys)
+            if reservation is None:
                 return False
             current = self._scale_in_leases.get(lease)
-            releases = current[0] if current is not None else []
-            self._renew_scale_in(lease, releases + [release])
+            batches = current[0] if current is not None else []
+            self._renew_scale_in(lease, batches + [reservation])
             return True
 
-    def _renew_scale_in(self, lease, releases):
+    def _renew_scale_in(self, lease, batches):
         current = self._scale_in_leases.get(lease)
         if current is not None:
             current[1].cancel()
@@ -214,12 +217,14 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
                     self._release_scale_in(lease)
 
         timer = loop.call_later(180, lambda: loop.create_task(expire()))
-        self._scale_in_leases[lease] = (releases, timer)
+        self._scale_in_leases[lease] = (batches, timer)
 
     async def renew_scale_in(self, lease: str) -> None:
         async with self._scale_in_lock:
             current = self._scale_in_leases.get(lease)
             if current is not None:
+                for batch in current[0]:
+                    batch.renew()
                 self._renew_scale_in(lease, current[0])
 
     async def release_scale_in(self, lease: str) -> None:
@@ -229,11 +234,11 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
     def _release_scale_in(self, lease: str) -> None:
         held = self._scale_in_leases.pop(lease, None)
         if held is not None:
-            releases, timer = held
+            batches, timer = held
             timer.cancel()
-            for release in releases:
+            for batch in batches:
                 try:
-                    release()
+                    batch.release()
                 except Exception:
                     logger.warning(
                         "Failed to release a scale-in cache batch", exc_info=True

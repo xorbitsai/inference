@@ -305,6 +305,57 @@ async def test_offload_republishes_partially_evicted_disk_prefix(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_scale_in_renews_cpu_only_reservation_past_native_ttl(tmp_path):
+    from ....xavier.backends.lmcache import check_lmcache_scale_in_available
+    from ....xavier.tests.test_backends import _require_real_lmcache
+    from ....xavier.tests.utils import DiskHistoryCacheActor
+
+    _require_real_lmcache()
+    try:
+        check_lmcache_scale_in_available()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    from lmcache.v1.distributed.error import L1Error
+
+    actor = DiskHistoryCacheActor(
+        dict(
+            name="lmcache",
+            namespace="scale-in-cpu-hold",
+            config=dict(
+                cpu_bytes=16 << 20, disk_bytes=64 << 20, disk_path=str(tmp_path)
+            ),
+        )
+    )
+    actor.enable_scale_in()
+    namespace, lease, key = "a" * 64, "b" * 32, "c" * 64
+    actor.configure_pages(namespace, 2 << 20)
+    try:
+        store = actor._store
+        storage = store._storage
+        (l1,) = storage.manager.l1_managers()
+        (number,) = actor._keys(namespace, [key])
+        obj = storage._key(number)
+        # Temporary objects never go to L2 and disappear on the last unlock.
+        # Shorten the native lock lifetime to exercise several renewals.
+        l1._read_ttl_seconds = 3
+        status, page = l1.reserve_write([obj], [True], storage._layout)[obj]
+        assert status == L1Error.SUCCESS
+        page.tensor.zero_()
+        assert l1.finish_write([obj])[obj] == L1Error.SUCCESS
+        store._known[number] = None
+        assert await actor.reserve_scale_in(namespace, [key], lease)
+        for _ in range(4):
+            await asyncio.sleep(1)
+            assert l1.delete([obj])[obj] == L1Error.KEY_IS_LOCKED
+            await actor.renew_scale_in(lease)
+        await actor.release_scale_in(lease)
+        assert l1.delete([obj])[obj] == L1Error.KEY_NOT_EXIST
+        assert not store._scale_in_protected
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
 async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
     from ....xavier.backends.lmcache import check_lmcache_scale_in_available
     from ....xavier.tests.test_backends import _require_real_lmcache

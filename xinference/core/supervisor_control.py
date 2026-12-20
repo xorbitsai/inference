@@ -42,6 +42,7 @@ _service_host: ContextVar[Optional[Tuple[Any, str]]] = ContextVar(
     "xinference_model_service_host", default=None
 )
 _supervisor_calls: ContextVar[tuple] = ContextVar("supervisor_calls", default=())
+_RESOURCES_UNSET = object()
 
 
 @contextlib.contextmanager
@@ -223,7 +224,10 @@ class SupervisorControl:
     async def register(self, ref):
         await self.fence._validate(self.session, ("fencing", "reconciling", "active"))
         if callable(getattr(self.authority, "worker_registered", None)):
-            await self.invoke("worker_registered", ref, timeout=60)
+            # Providers that settle outstanding Worker operations during
+            # registration can supply their own bounded deadline.
+            timeout = getattr(self.authority, "worker_registration_timeout", 60)
+            await self.invoke("worker_registered", ref, timeout=timeout)
         return self.worker(ref)
 
     async def invoke(self, name, *args, timeout=10, preserve_errors=False):
@@ -306,7 +310,13 @@ class SupervisorControlPort:
         control.prepared = True
 
     async def restore_worker(
-        self, ref, replicas, incarnation, coordinators=(), *, extension_resources=None
+        self,
+        ref,
+        replicas,
+        incarnation,
+        coordinators=(),
+        *,
+        extension_resources=_RESOURCES_UNSET,
     ):
         if not isinstance(coordinators, (list, tuple)) or any(
             not isinstance(uid, str) or not uid.endswith("-rank0")
@@ -325,7 +335,14 @@ class SupervisorControlPort:
 
         replicas = SupervisorActor._normalize_replica_states(replica_states=replicas)
         replicas = await owner._filter_worker_inventory(ref, replicas)
-        if extension_resources is not None:
+        incarnations = owner._ownership_registry().incarnations
+        if extension_resources is _RESOURCES_UNSET:
+            # Controlled activation restores inventory after add_worker. A
+            # same-boot retry need not register again. Never inherit GPU policy
+            # from a replaced Worker at the same address.
+            if incarnations.get(ref.address) != incarnation:
+                owner._extension_worker_resources.pop(ref.address, None)
+        elif extension_resources is not None:
             from ..extensions import get_extensions
 
             expected = {extension.name for extension in get_extensions()}
@@ -340,7 +357,7 @@ class SupervisorControlPort:
         else:
             owner._extension_worker_resources.pop(ref.address, None)
         owner._worker_address_to_worker[ref.address] = ref
-        owner._ownership_registry().incarnations[ref.address] = incarnation
+        incarnations[ref.address] = incarnation
         await owner._restore_worker_inventory(
             ref, replica_states=replicas, apply_filter=False
         )

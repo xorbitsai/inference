@@ -17,7 +17,7 @@
 import asyncio
 import itertools
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import xoscar as xo
@@ -1771,6 +1771,77 @@ async def test_scale_in_rechecks_fenced_token_after_worker_replay(replace):
 
 
 @pytest.mark.asyncio
+async def test_scale_in_reconciles_missing_route_only_for_original_registration():
+    uid = "demo-rep1"
+    worker = _FakeScaleWorker("worker-0:9978", {})
+    supervisor = _make_supervisor([worker], {})
+    registry = supervisor._ownership_registry()
+    registry.incarnations[worker.address] = "boot"
+    cache = SimpleNamespace(release_scale_in=AsyncMock())
+    supervisor._xavier_cache_mapping["demo"] = cache
+    ticket = ("original", 1)
+    model = SimpleNamespace(
+        settle_scale_in_drain=AsyncMock(),
+        scale_in_registration=AsyncMock(return_value=ticket[0]),
+    )
+    handoff = ReplicaCacheHandoff(
+        cache, "lease", worker, "token", True, drain_ticket=ticket
+    )
+    runtime = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    runtime._model_uid_to_model[uid] = model
+    status = runtime._model_uid_to_model_status[uid] = ModelStatus(
+        model_state="ready", drain_instance="token", scale_in_ticket=ticket
+    )
+    worker.reconcile_scaled_in_model = runtime.reconcile_scaled_in_model
+
+    async def validate(*args, **kwargs):
+        result = runtime.get_drain_replica_tokens(*args, **kwargs)
+        if worker.get_drain_replica_tokens.await_count == 1:
+            raise asyncio.TimeoutError
+        return result
+
+    worker.get_drain_replica_tokens = AsyncMock(side_effect=validate)
+    row = {"replica_model_uid": uid}
+    inventory = {"incarnation": "other", "replicas": [row], "unsupported": []}
+    worker.controller_inventory = AsyncMock(return_value=inventory)
+    supervisor._rebuild_worker_status_guard_state = AsyncMock()
+
+    async def reconcile():
+        return await supervisor._reconcile_replica_cache_scale_in(
+            "demo", 1, model, handoff
+        )
+
+    async with registry.lock(worker.address):
+        with pytest.raises(ModelNotReadyError):
+            await reconcile()
+    with pytest.raises(DrainReplicaChanged):
+        await reconcile()
+    inventory["incarnation"] = "boot"
+    model.scale_in_registration.return_value = "replacement"
+    await supervisor._restore_scale_in_route("demo", 1, worker, model, ticket)
+    assert uid not in supervisor._replica_model_uid_to_worker
+    worker.get_drain_replica_tokens.assert_not_awaited()
+    cache.release_scale_in.assert_not_awaited()
+    model.scale_in_registration.return_value = ticket[0]
+    with pytest.raises(asyncio.TimeoutError):
+        await reconcile()
+    assert (
+        not status.drain_instance and uid not in supervisor._replica_model_uid_to_worker
+    )
+    assert await reconcile()
+    model.settle_scale_in_drain.assert_awaited_with(ticket)
+    worker.get_drain_replica_tokens.assert_awaited_with(
+        {uid: model}, drain_ticket=ticket, validate_only=True
+    )
+    assert supervisor._replica_model_uid_to_worker[uid] is worker
+    assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0, 1]
+    supervisor._rebuild_worker_status_guard_state.assert_awaited_once_with(
+        worker.address, [row]
+    )
+    cache.release_scale_in.assert_awaited_once_with("lease")
+
+
+@pytest.mark.asyncio
 async def test_scale_in_timeout_keeps_controlled_settlement_alive(monkeypatch):
     raw = _FakeScaleWorker("worker-0:9978", {})
     raw.uid = b"worker"
@@ -1814,6 +1885,56 @@ async def test_scale_in_timeout_keeps_controlled_settlement_alive(monkeypatch):
     assert committed == [command]
     assert not supervisor._scale_in_terminations
     assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0]
+
+
+@pytest.mark.asyncio
+async def test_whole_model_delete_rejects_claimed_scale_in_before_sibling_rpc(
+    monkeypatch,
+):
+    sibling = _FakeScaleWorker("worker-0:9978", {})
+    donor = _FakeScaleWorker("worker-1:9978", {})
+    owner = _make_supervisor([sibling, donor], {})
+    info = owner._model_uid_to_replica_info["demo"] = owner._build_replica_info(2)
+    owner._replica_model_uid_to_worker["demo-rep1"] = donor
+    routes = dict(owner._replica_model_uid_to_worker)
+    cache = SimpleNamespace(address="store:1234", uid=b"cache")
+    owner._xavier_cache_mapping["demo"] = cache
+    handoff = ReplicaCacheHandoff(cache, "lease", donor, "token")
+    claimed, exited = asyncio.Event(), asyncio.Event()
+
+    async def retire(*args):
+        claimed.set()
+        await exited.wait()
+
+    donor.terminate_scaled_in_model = retire
+    monkeypatch.setattr("xinference.core.supervisor._SCALE_IN_TERMINATION_TIMEOUT", 0)
+    async with owner._get_model_replica_lock("demo"):
+        with pytest.raises(asyncio.TimeoutError):
+            await owner._terminate_model_replica("demo", 1, cache_handoff=handoff)
+        await asyncio.wait_for(claimed.wait(), 2)
+        delete = asyncio.create_task(owner.terminate_model("demo"))
+        await asyncio.sleep(0)
+        assert not delete.done()
+    (task,) = owner._scale_in_terminations
+    try:
+        with pytest.raises(ValueError, match="scale-in is still settling"):
+            await delete
+    finally:
+        exited.set()
+        await asyncio.wait_for(task, 2)
+    controller = SimpleNamespace(draining={1}, close=Mock())
+    owner._replica_autoscalers["demo"] = controller
+    with pytest.raises(ValueError, match="scale-in is still settling"):
+        await owner.terminate_model("demo", suppress_exception=True)
+    assert not sibling.terminations and not donor.terminations
+    assert info.active_replica_ids == [0, 1]
+    assert owner._replica_model_uid_to_worker == routes
+    donor.reconcile_scaled_in_model = AsyncMock(return_value="retired")
+    assert await owner._reconcile_replica_cache_scale_in("demo", 1, object(), handoff)
+    controller.draining.clear()
+    await owner.terminate_model("demo")
+    assert sibling.terminations == ["demo-rep0"] and not donor.terminations
+    assert "demo" not in owner._model_uid_to_replica_info
 
 
 @pytest.mark.asyncio

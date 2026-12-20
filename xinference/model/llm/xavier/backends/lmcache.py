@@ -20,7 +20,7 @@ from collections import Counter, OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import torch
 from packaging.version import Version
@@ -73,6 +73,11 @@ def check_lmcache_scale_in_available() -> None:
         hasattr(StorageManager, attr) for attr in ("l1_managers", "l2_adapters")
     ):
         raise RuntimeError("Replica cache handoff requires LMCache 0.5.9 or newer")
+
+
+class ScaleInReservation(NamedTuple):
+    renew: Callable[[], None]
+    release: Callable[[], None]
 
 
 class _FilesystemHandoffGuard:
@@ -358,7 +363,7 @@ class _LMCacheStorage:
         digest = hashlib.sha256(str(key).encode("ascii")).digest()
         return self._key_type(chunk_hash=digest, model_name=self._namespace, kv_rank=0)
 
-    async def reserve_scale_in(self, keys: List[int]):
+    async def reserve_scale_in(self, keys: List[int]) -> Optional[ScaleInReservation]:
         """Hold actual CPU or L2 objects until the source replica has exited."""
         from lmcache.v1.distributed.error import L1Error
 
@@ -385,6 +390,21 @@ class _LMCacheStorage:
                 self._remote_scale_in.update(keys)
         held_l1: list[Any] = []
         held_l2: list[Any] = []
+
+        def renew():
+            if not held_l1:
+                return
+            # Each native read acquisition refreshes the L1 TTL. Acquire
+            # before releasing so eviction never sees a zero reader count.
+            refreshed = [
+                key
+                for key, (status, _) in l1.reserve_read(held_l1).items()
+                if status == L1Error.SUCCESS
+            ]
+            if refreshed:
+                l1.finish_read(refreshed)
+            if len(refreshed) != len(held_l1):
+                raise RuntimeError("LMCache lost a reserved CPU page during scale-in")
 
         def release():
             try:
@@ -441,7 +461,7 @@ class _LMCacheStorage:
         if len(held_l2) != len(missing):
             release()
             return None
-        return release
+        return ScaleInReservation(renew, release)
 
     def finish_write(self, reserved: Dict) -> None:
         """Admit objects returned by ``reserve_write`` on every supported LMCache."""
@@ -756,7 +776,7 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         super().__init__(min(capacity, config["cpu_bytes"] // allocation_bytes))
         self._config = dict(config)
         self._known: OrderedDict[int, object] = OrderedDict()
-        self._scale_in_protected: Dict[int, int] = {}
+        self._scale_in_protected: Counter[int] = Counter()
         self._directory_capacity = (
             config["cpu_bytes"] + storage_bytes
         ) // allocation_bytes
@@ -858,28 +878,25 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 self._known.move_to_end(key)
         return ready
 
-    async def reserve_scale_in(self, keys: List[int]):
-        release = await self._storage.reserve_scale_in(keys)
-        if release is None:
+    async def reserve_scale_in(self, keys: List[int]) -> Optional[ScaleInReservation]:
+        reservation = await self._storage.reserve_scale_in(keys)
+        if reservation is None:
             return None
         if any(key not in self._known for key in keys):
-            release()
+            reservation.release()
             return None
-        for key in keys:
-            self._scale_in_protected[key] = self._scale_in_protected.get(key, 0) + 1
+        self._scale_in_protected.update(keys)
 
         def release_pages():
             try:
-                release()
+                reservation.release()
             finally:
+                self._scale_in_protected.subtract(keys)
                 for key in keys:
-                    held = self._scale_in_protected[key] - 1
-                    if held:
-                        self._scale_in_protected[key] = held
-                    else:
+                    if not self._scale_in_protected[key]:
                         del self._scale_in_protected[key]
 
-        return release_pages
+        return ScaleInReservation(reservation.renew, release_pages)
 
     def stage_packed_blocks(self, keys, packed, layers, *, retain_storage=False):
         # A transient page must release its allocation independently on publish.
