@@ -36,8 +36,19 @@ class HandoffWorker(gpu_worker.Worker):
         original = gpu_worker.request_memory
 
         def request_memory(snapshot, config, external_weight_memory=0):
+            from ..weight_cache import _gpu_memory_snapshot
+
             if external_weight_memory <= 0:
                 raise RuntimeError("KV handoff requires external IPC weights")
+            # Match the native check, before runner buffers sized by the
+            # serving generation's batch limits have been allocated.
+            try:
+                self._startup_baseline = max(
+                    (pids.get(os.getpid()) or 0)
+                    for _, _, pids in _gpu_memory_snapshot().values()
+                )
+            except Exception:
+                self._startup_baseline = 0
             # Reconstruct free memory before the parent allocated the fixed
             # pool. Only IPC weights count against vLLM's fractional budget.
             before_pool = copy.copy(snapshot)
@@ -46,22 +57,9 @@ class HandoffWorker(gpu_worker.Worker):
 
         gpu_worker.request_memory = request_memory
         try:
-            result = super().init_device()
+            return super().init_device()
         finally:
             gpu_worker.request_memory = original
-
-        # Measure this rank after CUDA/NCCL setup, before mapping weights or
-        # KV. Lack of process accounting should only prevent a later reload.
-        from ..weight_cache import _gpu_memory_snapshot
-
-        try:
-            self._startup_baseline = max(
-                (pids.get(os.getpid()) or 0)
-                for _, _, pids in _gpu_memory_snapshot().values()
-            )
-        except Exception:
-            self._startup_baseline = 0
-        return result
 
     def initialize_from_config(self, kv_cache_config):
         groups = kv_cache_config.kv_cache_groups
@@ -220,20 +218,21 @@ def _kv_operation(core, operation, payload):
             ranks = core.collective_rpc(
                 "xinference_kv_fence", timeout=envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
             )
-        except TimeoutError:
-            # Responses are FIFO, so a late fence reply must never reach a
-            # subsequent RPC. Utility exceptions alone do not stop EngineCore.
-            # Use the MP worker monitor's failure path to exit the busy loop.
+            if sorted(ranks) != list(
+                range(partition.geometry["tp"] * partition.geometry["pp"])
+            ):
+                raise RuntimeError("Incomplete KV rank synchronization")
+        except Exception as exc:
+            # A timeout or an early rank failure can leave replies in later
+            # FIFOs. Stop the busy loop before any subsequent inference RPC.
             executor = core.model_executor
             executor.is_failed = True
             callback, executor.failure_callback = executor.failure_callback, None
             if callback is not None:
                 callback()
-            raise
-        if sorted(ranks) != list(
-            range(partition.geometry["tp"] * partition.geometry["pp"])
-        ):
-            raise RuntimeError("Incomplete KV rank synchronization")
+            # vLLM flattens utility exceptions to strings. Distinguish this
+            # fatal exit from a recoverable rejection by partition.lend().
+            return {"fence_error": str(exc)}
         return partition.lend(payload, core.scheduler.completed_prefixes())
     if operation == "accept":
         return partition.accept(payload)

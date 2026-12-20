@@ -595,10 +595,13 @@ async def test_in_place_parser_reload_queues_new_requests_instead_of_rejecting()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failure", ["environment", "capacity", "load", "cancel", "ownership", None]
-)
-@pytest.mark.parametrize(
-    "reused,handoff", [(False, False), (True, False), (True, True)]
+    "reused,handoff,failure",
+    [
+        (reused, handoff, failure)
+        for reused, handoff in [(False, False), (True, False), (True, True)]
+        for failure in ["environment", "capacity", "load", "cancel", "ownership", None]
+    ]
+    + [(True, True, "fence")],
 )
 async def test_private_preparation_never_stops_public_engine(
     monkeypatch, failure, reused, handoff
@@ -625,6 +628,9 @@ async def test_private_preparation_never_stops_public_engine(
     status = {}
 
     async def commit(*args):
+        if failure == "fence":
+            status.update(operation_id="job", status="error", restored=False)
+            raise RuntimeError("Source executor failed")
         status.update(operation_id="job", status="ready")
 
     rollbacks = []
@@ -707,7 +713,9 @@ async def test_private_preparation_never_stops_public_engine(
             worker._main_pool.remove_sub_pool.assert_awaited_once_with(
                 "candidate-pool", force=True
             )
-            if handoff:
+            if failure == "fence":
+                assert not rollbacks
+            elif handoff:
                 assert rollbacks == [(snapshot["kv_target"], 1)]
             if not reused:
                 anchor.discard_generation_cache.assert_awaited_once_with("/new-cache")
@@ -1333,7 +1341,7 @@ async def test_kv_snapshot_probes_daemon_once_off_loop(monkeypatch):
 
 
 class KVGeneration(ServingGeneration, CancelMixin):
-    def __init__(self, name, healthy=True, limit=2):
+    def __init__(self, name, healthy=True, limit=2, capacity=None):
         super().__init__(name, healthy)
         self._request_limits = limit
         self._model_state = "ready"
@@ -1341,6 +1349,8 @@ class KVGeneration(ServingGeneration, CancelMixin):
         self._chat_preflight_reservations = set()
         CancelMixin.__init__(self)
         self._model._kv_handoff = True
+        self._model._engine = SimpleNamespace(check_health=AsyncMock())
+        self._model.get_max_concurrent_requests = lambda: capacity
         self._model._device_count = 4
         self.reclaims = 0
 
@@ -1723,6 +1733,90 @@ async def test_kv_request_limit_spans_first_and_forwarded_cutovers(limit):
             await _wait_for_retirement(anchor)
 
 
+class ParserGeneration(KVGeneration):
+    reload = ModelActor.reload
+
+    async def validate_reload(self, config):
+        self._model.reload = MagicMock()
+        self._model._is_hot_patch = lambda patch: True
+        return config
+
+
+@pytest.mark.asyncio
+async def test_forwarded_chat_waits_for_parser_reload_before_charging_slot():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, target = [
+            await xo.create_actor(
+                ParserGeneration, name, limit=1, uid=name, address=pool.external_address
+            )
+            for name in ("old", "new")
+        ]
+        await anchor.commit_model_generation(target, "first", True, "cache")
+        stream = await anchor.chat(stream=True)
+        try:
+            assert await anext(stream) == "new:0"
+            reload_task = asyncio.create_task(
+                anchor.reload({"reasoning_content": True}, 3)
+            )
+            for _ in range(100):
+                if (await target.get_reload_status()).get("stage") == "draining":
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("Parser reload did not start draining")
+            queued = asyncio.create_task(anchor.chat())
+            await asyncio.sleep(0.05)
+            assert not queued.done()
+        finally:
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+        assert not await reload_task
+        assert await asyncio.wait_for(queued, 2) == "new"
+
+
+@pytest.mark.asyncio
+async def test_local_stream_slot_is_free_before_anchor_release_returns():
+    target = KVGeneration("new", limit=1)
+    target._serve_count = 1
+
+    async def release(key):
+        # A second connection can deliver the next request before the reply.
+        assert await target.chat() == "new"
+
+    target._kv_slot_owner = SimpleNamespace(release_generation_slot=release)
+    await target.decrease_serve_count()
+    assert target.generation_serve_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_kv_reservation_uses_published_capacity_and_forwarded_slots():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, target = [
+            await xo.create_actor(
+                KVGeneration,
+                name,
+                limit=4,
+                capacity=capacity,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name, capacity in (("old", 4), ("new", 2))
+        ]
+        await anchor.commit_model_generation(target, "first", True, "cache")
+        stream = await anchor.chat(stream=True)
+        try:
+            assert await anchor.reserve_chat_request("first")
+            assert not await anchor.reserve_chat_request("second")
+        finally:
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+        assert await anchor.reserve_chat_request("second")
+        for key in ("first", "second"):
+            await anchor.release_chat_reservation(key)
+
+
 class DelayedStreamReply(KVGeneration):
     async def __on_receive__(self, message):
         result = await super().__on_receive__(message)
@@ -1771,6 +1865,85 @@ async def test_kv_forwarded_iterator_in_transit_occupies_exactly_one_slot():
             await stream.destroy()
             await _release_model_stream(anchor, stream)
         await _wait_for_retirement(anchor)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["dead", "retiring", "superseded", None])
+async def test_restore_rechecks_native_health_and_route_after_probe(failure):
+    actor = KVGeneration("old")
+    actor._model._kv_retired = True
+    actor._serve_count = 1
+    actor._retiring_generations = [None]
+    actor._serving_generation = SimpleNamespace(uid=b"new", address="new")
+    actor._generation_operation_ids = {b"new": "upgrade"}
+    actor._reload_status = {"operation_id": "upgrade", "status": "ready"}
+    actor._start_generation_retirement = MagicMock()
+
+    async def check_health():
+        if failure == "dead":
+            raise RuntimeError("EngineCore died")
+        if failure == "retiring":
+            actor._generation_retirement_started.add("initial")
+        if failure == "superseded":
+            actor._serving_generation = SimpleNamespace(uid=b"last", address="last")
+
+    actor._model._engine.check_health.side_effect = check_health
+    action = await actor.handle_generation_pool_exit("new")
+    actor._model._engine.check_health.assert_awaited_once()
+    if failure:
+        assert action == ("retiring" if failure == "superseded" else "recover")
+        assert actor._serving_generation is not None and actor._model._kv_retired
+        assert not actor._reload_status.get("restored")
+    else:
+        assert action == "restored"
+        assert actor._serving_generation is None and not actor._model._kv_retired
+        assert actor._reload_status["restored"]
+
+
+class FailedFenceGeneration(KVGeneration):
+    kv_overlap_operation = ModelGenerationMixin.kv_overlap_operation
+
+    def __init__(self, name):
+        super().__init__(name)
+        self._model._engine.engine_core = SimpleNamespace(
+            call_utility_async=self.call_utility_async
+        )
+
+    async def call_utility_async(self, method, operation, payload):
+        if operation == "lend":
+            return {"fence_error": "rank timed out"}
+        assert operation == "reclaim"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_failed_source_fence_is_not_reported_as_restored(forwarded):
+    from ...model.llm.weight_cache import ModelReloadError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        source, target = [
+            await xo.create_actor(cls, name, uid=name, address=pool.external_address)
+            for cls, name in (
+                (FailedFenceGeneration, "source"),
+                (KVGeneration, "target"),
+            )
+        ]
+        anchor = source
+        if forwarded:
+            anchor = await xo.create_actor(
+                KVGeneration, "anchor", uid="anchor", address=pool.external_address
+            )
+            await anchor.commit_model_generation(source, "first", True, "cache")
+        await anchor.begin_generation_reload("upgrade", 2)
+        with pytest.raises(
+            ModelReloadError, match="terminating.*rank timed out"
+        ) as exc:
+            await anchor.replace_kv_generation(target, "upgrade", "cache", source.uid)
+        assert not exc.value.restored
+        await anchor.fail_generation_reload("upgrade", str(exc.value))
+        status = await anchor.get_reload_status()
+        assert status["status"] == "error" and status["restored"] is False
+        assert (await target.get_reload_status())["engine_stopped"]
 
 
 class DyingInitialGeneration(KVGeneration):

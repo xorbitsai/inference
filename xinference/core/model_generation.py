@@ -264,6 +264,16 @@ class ModelGenerationMixin:
                 if target is None:
                     return await super().__on_receive__(message)
                 if self._limited_kv_handoff():
+                    if method == "reload":
+                        # Parser-only reloads drain the serving generation.
+                        # Gate dispatch at the same public entry point that
+                        # charges its slots, without an extra RPC per request.
+                        gate = self._kv_reload_gate = asyncio.Event()
+                        try:
+                            return await target.reload(*args, **kwargs)
+                        finally:
+                            self.__dict__.pop("_kv_reload_gate", None)
+                            gate.set()
                     # Reservations and active slots stay on the stable actor,
                     # including during dispatch and iterator reply transit.
                     if method in ("reserve_chat_request", "release_chat_reservation"):
@@ -276,6 +286,9 @@ class ModelGenerationMixin:
                     if keep is not None:
                         from .model import _forward_kv_request
 
+                        gate = self.__dict__.get("_kv_reload_gate")
+                        if gate is not None:
+                            await gate.wait()
                         return await _forward_kv_request(
                             self, target, method, args, kwargs or {}, keep
                         )
@@ -340,16 +353,18 @@ class ModelGenerationMixin:
             )
             raise
 
-    def fail_generation_reload(self, operation_id: str, error: str):
+    def fail_generation_reload(
+        self, operation_id: str, error: str, restored: bool = True
+    ):
         status = self.__dict__.get("_reload_status", {})
         if (
             status.get("operation_id") == operation_id
             and status.get("status") == "reloading"
         ):
-            status.update(status="error", stage="error", error=error, restored=True)
+            status.update(status="error", stage="error", error=error, restored=restored)
 
     def generation_serve_count(self) -> int:
-        return self._serve_count
+        return self._serve_count + self.__dict__.get("_kv_releasing", 0)
 
     async def export_model_generation(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         from importlib.metadata import version
@@ -483,6 +498,22 @@ class ModelGenerationMixin:
         if operation == "identity":
             return model._kv_generation.name
         call = model._engine.engine_core.call_utility_async
+        if operation == "lend":
+            from ..model.llm.vllm.utils import VLLM_ENGINE_DEAD_ERRORS
+            from ..model.llm.weight_cache import ModelReloadError
+
+            try:
+                result = await call("xinference_kv_overlap", operation, payload)
+            except VLLM_ENGINE_DEAD_ERRORS:
+                # EngineCore can exit before the utility reply arrives.
+                raise ModelReloadError(
+                    "Serving EngineCore died during KV handoff"
+                ) from None
+            if "fence_error" in result:
+                raise ModelReloadError(
+                    f"KV rank synchronization failed, serving engine is terminating: {result['fence_error']}"
+                )
+            return result
         result = await call("xinference_kv_overlap", operation, payload)
         if operation != "reclaim":
             return result
@@ -527,8 +558,10 @@ class ModelGenerationMixin:
             self._reload_status.update(
                 kv_cache_reused_blocks=count, kv_cache_ranks=self._model._device_count
             )
-        except BaseException:
+        except BaseException as exc:
             if self.__dict__.get("_serving_generation") != target:
+                if getattr(exc, "restored", None) is False:
+                    self.fail_generation_reload(operation_id, str(exc), restored=False)
                 try:
                     # The Worker reclaims the partition after removing the
                     # unpublished pool, even if graceful shutdown fails.
@@ -550,8 +583,9 @@ class ModelGenerationMixin:
             and self.__dict__.get("_serving_generation") == target
         ):
             return True
-        if self._limited_kv_handoff():
-            await target.generation_ready(self.ref())
+        limited = self._limited_kv_handoff()
+        if limited:
+            capacity = await target.generation_ready(self.ref())
         else:
             await target.generation_ready()
         # No await between choosing the old generation and publishing the new
@@ -576,6 +610,8 @@ class ModelGenerationMixin:
             _generation_key(target)
         ] = operation_id
         self._serving_generation = target
+        if limited:
+            self._kv_capacity = capacity
         self.__dict__.setdefault("_retiring_generations", []).append(previous)
         reload_status = self.__dict__.get("_reload_status", {})
         self._reload_status = {
@@ -636,7 +672,7 @@ class ModelGenerationMixin:
         current = self.__dict__.get("_serving_generation")
         retiring = self.__dict__.get("_retiring_generations", [])
         tasks = self.__dict__.get("_generation_retire_tasks", {})
-        started = self.__dict__.get("_generation_retirement_started", set())
+        started = self.__dict__.setdefault("_generation_retirement_started", set())
         if current is not None and current.address == address:
             self.__dict__.get("_kv_forwarded", {}).pop(_generation_key(current), None)
             failed.add(_generation_key(current))
@@ -645,6 +681,17 @@ class ModelGenerationMixin:
                 if key in started or key in failed:
                     continue
                 try:
+                    if getattr(self._model, "_kv_handoff", False):
+                        # An actor with a live iterator can already have lost
+                        # its native engine. Only restore a healthy predecessor.
+                        capacity = await xo.wait_for(
+                            (
+                                self.generation_ready()
+                                if previous is None
+                                else previous.generation_ready()
+                            ),
+                            timeout=1,
+                        )
                     count = (
                         self._serve_count
                         if previous is None
@@ -660,11 +707,20 @@ class ModelGenerationMixin:
                 pending_calls = self.__dict__.get("_generation_pending_calls", {}).get(
                     key, 0
                 )
-                if (count or pending_calls) and key not in started:
+                if self.__dict__.get("_serving_generation") != current:
+                    return "retiring"
+                if (
+                    (count or pending_calls)
+                    and previous in retiring
+                    and key not in started
+                    and key not in failed
+                ):
                     if key in tasks:
                         tasks[key].cancel()
                     retiring.remove(previous)
                     self._serving_generation = previous
+                    if self._limited_kv_handoff():
+                        self._kv_capacity = capacity
                     if previous is None and getattr(self._model, "_kv_handoff", False):
                         self._model._kv_retired = False
                     retiring.append(current)
@@ -682,7 +738,11 @@ class ModelGenerationMixin:
                     return "restored"
             # No previous serving requests can be preserved. The normal Worker
             # recovery path recreates the model with its committed environment.
-            return "recover"
+            return (
+                "recover"
+                if self.__dict__.get("_serving_generation") == current
+                else "retiring"
+            )
         for previous in retiring:
             if previous is not None and previous.address == address:
                 key = _generation_key(previous)
@@ -775,6 +835,11 @@ class ModelGenerationMixin:
             self._kv_slot_owner = slot_owner
         self._require_ready()
         model = self._get_weight_cached_model()
+        if getattr(model, "_kv_handoff", False):
+            await asyncio.to_thread(model._weight_cache.client_config)
+            await model._engine.check_health()
+            capacity = getattr(model, "get_max_concurrent_requests", None)
+            return capacity() if capacity is not None else None
         model._weight_cache.client_config()
         engine = getattr(model, "_engine", None)
         check = getattr(engine, "check_health", None) or getattr(
@@ -1067,9 +1132,14 @@ async def replace_model_generation(
             pass
         raise
     finally:
+        source_failed = False
         if not committed and commit_started:
             try:
                 status = await anchor.get_reload_status()
+                source_failed = (
+                    status.get("operation_id") == operation_id
+                    and status.get("restored") is False
+                )
                 committed = (
                     status.get("operation_id") == operation_id
                     and status.get("status") == "ready"
@@ -1084,7 +1154,9 @@ async def replace_model_generation(
         if not committed:
             if address is not None:
                 await _remove_unpublished_generation_pool(worker, model_uid, address)
-                if handoff:
+                # A fatal fence stops the source before it lends any blocks.
+                # Never send another utility RPC to the failed EngineCore.
+                if handoff and not source_failed:
                     try:
                         await anchor.kv_overlap_operation(
                             "reclaim", snapshot["kv_target"]

@@ -872,13 +872,18 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if streams:
             await _await_owned_task(asyncio.gather(*(s.done for s in streams)))
         owner = self.__dict__.get("_kv_slot_owner")
-        try:
-            if owner is not None and self._serve_count:
+        release = owner is not None and self._serve_count > 0
+        self._serve_count = max(0, self._serve_count - 1)
+        if release:
+            # Free local capacity before another connection can reuse the
+            # shared slot. Keep retirement and parser drain waiting for the RPC.
+            self._kv_releasing = self.__dict__.get("_kv_releasing", 0) + 1
+            try:
                 await _await_owned_task(
                     asyncio.ensure_future(owner.release_generation_slot(self.uid))
                 )
-        finally:
-            self._serve_count = max(0, self._serve_count - 1)
+            finally:
+                self._kv_releasing -= 1
         if "_replica_idle_since" in self.__dict__:
             self._replica_idle_since = time.monotonic()
         await self.record_metrics(
@@ -1352,7 +1357,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         }
         try:
             deadline = time.monotonic() + drain_timeout
-            while self._serve_count:
+            while self._serve_count or self.__dict__.get("_kv_releasing"):
                 if time.monotonic() >= deadline:
                     raise ModelReloadError(
                         "Timed out draining requests; the original engine is still running",
@@ -3527,9 +3532,16 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if (
             self._model_state != "ready"
             or self.__dict__.get("_replica_draining")
+            or self.__dict__.get("_kv_reload_gate") is not None
             or not _has_request_capacity(self)
         ):
             return False
+        if (
+            self.__dict__.get("_serving_generation") is not None
+            and self._limited_kv_handoff()
+        ):
+            capacity = self._kv_capacity
+            return capacity is None or _count_replica_work(self) < capacity
         get_capacity = getattr(self._model, "get_max_concurrent_requests", None)
         capacity = get_capacity() if get_capacity is not None else None
         reserved = _pending_chat_reservations(self)

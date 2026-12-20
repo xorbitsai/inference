@@ -158,6 +158,9 @@ def test_fixed_pool_preserves_vllm_memory_check(
     handoff_engine, monkeypatch, free, kv, weights
 ):
     import math
+    import os
+
+    from .. import weight_cache
 
     gpu_worker = handoff_engine.gpu_worker
     gib = 1024**3
@@ -170,15 +173,23 @@ def test_fixed_pool_preserves_vllm_memory_check(
         enable_extensible_kv_cache=False,
     )
     original = gpu_worker.request_memory
+    usage = {os.getpid(): gib}
     monkeypatch.setattr(
-        gpu_worker.Worker,
-        "init_device",
-        lambda self: gpu_worker.request_memory(snapshot, config, weights * gib),
+        weight_cache, "_gpu_memory_snapshot", lambda: {0: (24 * gib, free * gib, usage)}
     )
+
+    def init_device(self):
+        usage[os.getpid()] = gib
+        requested = gpu_worker.request_memory(snapshot, config, weights * gib)
+        usage[os.getpid()] += 2 * gib  # Runner buffers allocated after the check.
+        return requested
+
+    monkeypatch.setattr(gpu_worker.Worker, "init_device", init_device)
     worker = object.__new__(handoff_engine.HandoffWorker)
     for fraction in (0.3, 0.9):
         config.resolved_gpu_memory_utilization = fraction
         assert worker.init_device() == math.ceil(24 * gib * fraction) - weights * gib
+        assert worker._startup_baseline == gib
         assert snapshot.free_memory == free * gib
     snapshot.free_memory = 2 * gib
     with pytest.raises(ValueError, match="Free memory"):
@@ -258,23 +269,40 @@ def _live_pair(root, minimum=1):
     )
 
 
-def test_fence_timeout_fails_executor_and_engine_loop(handoff_engine, tmp_path):
+@pytest.mark.parametrize(
+    "failure,reason",
+    [("timeout", "timed out"), ("rank", "CUDA error"), ("short", "Incomplete KV rank")],
+)
+def test_failed_fence_stops_executor_and_engine_loop(
+    handoff_engine, tmp_path, failure, reason
+):
     from collections import deque
     from queue import Queue
     from unittest.mock import Mock
 
     from vllm.v1.engine import EngineCoreRequestType
     from vllm.v1.engine.core import EngineCoreProc, EngineShutdownState
-    from vllm.v1.executor.multiproc_executor import MultiprocExecutor
+    from vllm.v1.executor.multiproc_executor import MultiprocExecutor, WorkerProc
 
     source, target = _live_pair(tmp_path)
     executor = object.__new__(MultiprocExecutor)
     executor.is_failed = False
     executor.futures_queue = deque()
     executor.rpc_broadcast_mq = Mock()
-    rank = Mock()
-    rank.dequeue.side_effect = TimeoutError
-    executor.response_mqs = [rank]
+    executor.vllm_config = SimpleNamespace(
+        parallel_config=SimpleNamespace(enable_fault_tolerance=False)
+    )
+    replies = [Mock() for _ in range(4)]
+    for rank, reply in enumerate(replies):
+        reply.dequeue.return_value = (WorkerProc.ResponseStatus.SUCCESS, rank)
+    if failure == "timeout":
+        replies[0].dequeue.side_effect = TimeoutError
+    elif failure == "rank":
+        replies[0].dequeue.return_value = (
+            WorkerProc.ResponseStatus.FAILURE,
+            "CUDA error",
+        )
+    executor.response_mqs = replies[:-1] if failure == "short" else replies
     core = object.__new__(EngineCoreProc)
     core.model_executor = executor
     core.scheduler = SimpleNamespace(partition=source)
@@ -292,19 +320,19 @@ def test_fence_timeout_fails_executor_and_engine_loop(handoff_engine, tmp_path):
     )
     assert (
         0
-        < rank.dequeue.call_args.kwargs["timeout"]
+        < replies[0].dequeue.call_args.kwargs["timeout"]
         <= handoff_engine.envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
     )
     assert executor.is_failed and source.peer is None
-    # The utility catches the timeout, but the failure event escapes it.
-    assert (
-        "timed out" in core.output_queue.get_nowait()[1].utility_output.failure_message
-    )
+    output = core.output_queue.get_nowait()[1].utility_output
+    assert reason in output.result.result["fence_error"]
     with pytest.raises(RuntimeError, match="Executor failed"):
         core._handle_client_request(*core.input_queue.get_nowait())
     with pytest.raises(RuntimeError, match="Executor failed"):
         core.collective_rpc("check_health")
-    rank.dequeue.assert_called_once()
+    replies[0].dequeue.assert_called_once()
+    # The later PP output rank's stale integer must never reach another RPC.
+    replies[-1].dequeue.assert_not_called()
 
 
 def test_live_prefix_readers_and_disjoint_writers(tmp_path):
