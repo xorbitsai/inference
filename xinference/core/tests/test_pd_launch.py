@@ -2111,6 +2111,62 @@ async def test_pd_history_rolls_back_actors_when_prefill_launch_fails(launch_run
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scale_in", [False, True])
+async def test_vllm_lmcache_on_previous_service_host(
+    launch_runtime, monkeypatch, scale_in
+):
+    import xoscar as xo
+
+    supervisor, workers, actors, destroy = launch_runtime
+    create_actor = xo.create_actor
+    kwargs = launch_kwargs()
+    for replica in kwargs["replica_config"]:
+        replica.role = None
+    kwargs.update(
+        enable_xavier=True,
+        xavier_gpu_cache_bytes=0,
+        xavier_cache_backend="lmcache",
+        xavier_cache_backend_config=dict(
+            cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+        ),
+    )
+
+    class LegacyHistory:
+        def __init__(self, cache_backend: dict):
+            self.backend = cache_backend
+
+    async def create(cls, *args, address, uid, **options):
+        if cls.__name__ != "XavierHistoryCacheActor":
+            return await create_actor(cls, *args, address=address, uid=uid, **options)
+        actor = LegacyHistory(*args, **options)
+        actor.address, actor.uid = address, uid.encode()
+        actors[uid] = actor
+        return actor
+
+    monkeypatch.setattr(xo, "create_actor", create)
+    if scale_in:
+        provider = MagicMock(SUPPORTS_XAVIER_SCALE_IN=True)
+        provider.prepare_launch = AsyncMock(
+            return_value=(object(), kwargs["replica_config"])
+        )
+        monkeypatch.setattr(
+            "xinference.core.supervisor.resolve_replica_policy_provider",
+            lambda: provider,
+        )
+        with pytest.raises(RuntimeError, match="Upgrade the Xavier cache service host"):
+            await supervisor.launch_builtin_model(**kwargs, autoscaling={})
+        for worker in workers:
+            worker.launch_builtin_model.assert_not_awaited()
+        assert not supervisor._xavier_cache_mapping
+        destroy.assert_awaited_once_with(actors["xavier-cache-pd"])
+    else:
+        await supervisor.launch_builtin_model(**kwargs)
+        assert actors["xavier-cache-pd"].backend["name"] == "lmcache"
+        for worker in workers:
+            worker.launch_builtin_model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("engine", ["vLLM", "SGLang", "TRT-LLM", "MLX"])
 async def test_single_replica_lmcache_keeps_native_engine_adapter(
     launch_runtime, engine

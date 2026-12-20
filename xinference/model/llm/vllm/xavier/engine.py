@@ -59,7 +59,7 @@ def _checkpoint_hashes(model_config: "ModelConfig") -> tuple[str, str]:
         root = Path(location).resolve()
         if root not in digests:
             files = (
-                {root.name: root}
+                {"checkpoint": root}
                 if root.is_file()
                 else {
                     file.relative_to(root).as_posix(): file

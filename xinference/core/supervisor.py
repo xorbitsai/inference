@@ -410,6 +410,7 @@ MANUAL_DRAIN_DELETE_LEASE = 300.0
 # delete lease, so that peers cannot lease the target between drained and
 # its termination.
 MANUAL_DRAIN_CACHE_FENCE = MANUAL_DRAIN_DELETE_LEASE + MANUAL_DRAIN_POLL_LEASE
+_SCALE_IN_TERMINATION_TIMEOUT = 75.0
 
 
 @dataclass
@@ -618,6 +619,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # lookup reached, so a reply from a replaced one is not used.
         self._replica_instances: Dict[Tuple[str, int], int] = {}
         self._async_launch_tasks: Set[asyncio.Task] = set()
+        self._scale_in_terminations: Set[asyncio.Future] = set()
         self._initial_model_launches: Dict[str, InitialModelLaunch] = {}
         # Active download-only operations, used only for dispatch cancellation.
         # Progress itself is retained by ProgressTrackerActor after completion.
@@ -5429,10 +5431,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         self,
                         cache_actor_class,
                         **(
-                            {
-                                "cache_backend": shared_cache_backend,
-                                "require_scale_in": autoscaling_lmcache,
-                            }
+                            {"cache_backend": shared_cache_backend}
                             if shared_cache_backend
                             else {"capacity_bytes": cache_bytes or 512 * 1024**2}
                         ),
@@ -5440,6 +5439,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         uid=f"xavier-cache-{model_uid}",
                     )
                     self._xavier_cache_mapping[model_uid] = cache_ref
+                    if autoscaling_lmcache:
+                        # A Supervisor upgrade can leave the service pool on
+                        # the previous actor class. Keep its constructor wire
+                        # compatible and require opt-in before launching workers.
+                        try:
+                            await xo.wait_for(cache_ref.enable_scale_in(), 30)
+                        except AttributeError as exc:
+                            raise RuntimeError(
+                                "Upgrade the Xavier cache service host to support "
+                                "LMCache scale-in"
+                            ) from exc
                 if heterogeneous_pd:
                     from ..model.llm.sglang.xavier.directory import XavierPDDirectory
 
@@ -8640,6 +8650,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     ) -> bool:
         replica_uid = build_replica_model_uid(model_uid, replica_id)
         info = self._model_uid_to_replica_info.get(model_uid)
+        instance = self._replica_instances.get((model_uid, replica_id))
         if (
             self._replica_model_uid_to_worker.get(replica_uid) != handoff.worker
             or self._xavier_cache_mapping.get(model_uid) != handoff.cache
@@ -8649,22 +8660,29 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             handoff.worker.reconcile_scaled_in_model(replica_uid, handoff.token), 5
         )
         if (
-            self._model_uid_to_replica_info.get(model_uid) is not info
-            or self._replica_model_uid_to_worker.get(replica_uid) != handoff.worker
+            self._replica_model_uid_to_worker.get(replica_uid) != handoff.worker
             or self._xavier_cache_mapping.get(model_uid) != handoff.cache
         ):
             return True
+        if (
+            self._model_uid_to_replica_info.get(model_uid) is not info
+            or self._replica_instances.get((model_uid, replica_id)) != instance
+        ):
+            # Inventory replay can replace the topology while retaining the
+            # drained actor. Recheck its token on the next stable snapshot.
+            return False
         if state == "retiring":
             return False
         if state == "retired":
             await self._finalize_replica_termination(model_uid, replica_id)
         elif state == "ready":
             # The token was fenced. A lost rejection or a request that never
-            # reached the Worker can no longer start teardown.
+            # reached the Worker can no longer start teardown. Dispatch against
+            # the checked registration before yielding to cache cleanup.
+            await xo.wait_for(model.cancel_replica_drain(), 5)
             if handoff.termination_dispatched:
                 handoff.termination_dispatched = False
                 await self._release_replica_cache_scale_in(handoff)
-            await xo.wait_for(model.cancel_replica_drain(), 5)
         return True
 
     async def _terminate_model_replica(
@@ -8729,16 +8747,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         raise RuntimeError(
                             "The source replica changed during KV handoff"
                         )
-                    cache_handoff.termination_dispatched = True
-                    await xo.wait_for(
+                    # The control hook may still be committing the Worker's
+                    # receipt. Only bound observation, never cancel its owner.
+                    termination = asyncio.ensure_future(
                         worker_ref.terminate_scaled_in_model(
                             replica_model_uid,
                             cache_handoff.token,
                             cache_handoff.cache.address,
                             cache_handoff.cache.uid,
                             cache_handoff.lease,
-                        ),
-                        75,
+                        )
+                    )
+                    cache_handoff.termination_dispatched = True
+                    self._scale_in_terminations.add(termination)
+                    termination.add_done_callback(self._scale_in_termination_done)
+                    await asyncio.wait_for(
+                        asyncio.shield(termination), _SCALE_IN_TERMINATION_TIMEOUT
                     )
                 elif drain is not None and drain.worker_replica_tokens is not None:
                     await worker_ref.terminate_drained_model(
@@ -8775,6 +8799,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return await self._finalize_replica_termination(
             model_uid, replica_id, drain=drain
         )
+
+    def _scale_in_termination_done(self, task: asyncio.Future) -> None:
+        self._scale_in_terminations.discard(task)
+        if not task.cancelled():
+            # Observe late exceptions. The token-based reconciliation path
+            # independently checks whether the Worker accepted the claim.
+            task.exception()
 
     def _check_manual_replica_deletion(
         self, model_uid: str, drain: ManualReplicaDrain

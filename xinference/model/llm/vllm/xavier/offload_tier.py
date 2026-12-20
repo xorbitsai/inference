@@ -109,14 +109,17 @@ class XavierOffloadTier(SecondaryTierManager):
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._ref = None
         self._jobs: dict[Future[JobResult], TransferJob] = {}
-        self._lookup = _XavierLookup(self)
         if checkpoint_identity is not None:
             # Reject a mismatched deployment namespace before the replica is READY.
             try:
-                self._executor.submit(self._rpc, "contains", []).result()
+                self._scale_in_rpc("contains", time.monotonic() + _RPC_TIMEOUT, [])
             except Exception:
-                self.shutdown()
+                # Never join a timed-out probe here. Release its loop on the
+                # owning thread after the bounded transport wait unwinds.
+                self._executor.submit(self._release_loop)
+                self._executor.shutdown(wait=False)
                 raise
+        self._lookup = _XavierLookup(self)
 
     def _rpc(self, method: str, *args, deadline: Optional[float] = None):
         # Actor refs and clients belong to the executor thread and its loop.
@@ -137,7 +140,7 @@ class XavierOffloadTier(SecondaryTierManager):
             if timeout <= 0:
                 raise TimeoutError("Replica KV storage handoff timed out")
         try:
-            return self._loop.run_until_complete(asyncio.wait_for(call(), timeout))
+            return self._loop.run_until_complete(xo.wait_for(call(), timeout))
         except Exception:
             self._ref = None
             raise
@@ -301,11 +304,15 @@ class XavierOffloadTier(SecondaryTierManager):
     def drain_jobs(self) -> None:
         wait(self._jobs)
 
+    def _release_loop(self) -> None:
+        if self._loop is not None:
+            release_actor_loop(self._loop)
+            self._loop = None
+
     def shutdown(self) -> None:
         self._lookup.shutdown()
         self.drain_jobs()
-        if self._loop is not None:
-            self._executor.submit(release_actor_loop, self._loop).result()
+        self._executor.submit(self._release_loop).result()
         self._executor.shutdown()
         # Release the NumPy view before vLLM unmaps the primary cache.
         del self._rows

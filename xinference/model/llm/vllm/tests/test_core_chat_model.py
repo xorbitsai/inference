@@ -41,13 +41,19 @@ from ...tool_parsers.qwen_tool_parser import QwenToolParser
         "initial_pause",
         "copy",
         "unknown_copy",
+        "missing_outcome",
+        "stale_outcome",
+        "barrier_after_copy",
+        "barrier_after_refusal",
+        "barrier_missing_marker",
+        "barrier_cancelled",
         "resume",
     ],
 )
 async def test_replica_cache_handoff_settles_before_return(
     monkeypatch, tmp_path, outcome
 ):
-    from ..core import VLLMModel
+    from .. import core
 
     class RestartReplica(Exception):
         pass
@@ -56,35 +62,63 @@ async def test_replica_cache_handoff_settles_before_return(
         raise RestartReplica()
 
     marker = tmp_path / "scale-in"
-    model = VLLMModel.__new__(VLLMModel)
+    model = core.VLLMModel.__new__(core.VLLMModel)
     model._xavier_config = {"scale_in_path": str(marker)}
-    monkeypatch.setattr(model, "_CACHE_HANDOFF_TIMEOUT", 0.2)
-    monkeypatch.setattr(model, "_CACHE_HANDOFF_RESUME_GRACE", 0.04)
-    monkeypatch.setattr(model, "_CACHE_HANDOFF_REPLY_GRACE", 0.05)
+    now = 100.0
+    waits = []
+
+    async def wait_for(call, timeout):
+        waits.append(timeout)
+        return await call
+
+    monkeypatch.setattr(core, "time", types.SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(
+        core,
+        "asyncio",
+        types.SimpleNamespace(wait_for=wait_for, CancelledError=asyncio.CancelledError),
+    )
     monkeypatch.setattr(model, "_exit_unsettled_cache_handoff", restart)
 
     async def pause(**kwargs):
+        nonlocal now
         if not marker.exists():
             if outcome == "initial_pause":
-                await asyncio.Event().wait()
+                raise asyncio.TimeoutError
             return
         lease, deadline = json.loads(marker.read_text())
         assert lease == "lease"
+        assert deadline == 210.0
         if outcome == "copy":
-            await asyncio.Event().wait()
+            raise asyncio.TimeoutError
         if outcome == "unknown_copy":
             raise RuntimeError("rank RPC failed")
+        if outcome == "missing_outcome":
+            return
         if outcome == "storage_budget":
-            from time import monotonic
-
-            await asyncio.sleep(max(0, deadline - monotonic()))
-        marker.unlink()
-        if outcome in {"storage_error", "storage_budget"}:
-            raise RuntimeError("storage full")
+            now = deadline
+        refusal = outcome in {
+            "storage_error",
+            "storage_budget",
+            "barrier_after_refusal",
+        }
+        marker.write_text(
+            json.dumps(
+                {
+                    "lease": "old" if outcome == "stale_outcome" else lease,
+                    "error": "storage full" if refusal else None,
+                }
+            )
+        )
+        if outcome == "barrier_missing_marker":
+            marker.unlink()
+        if outcome == "barrier_cancelled":
+            raise asyncio.CancelledError
+        if outcome.startswith("barrier_"):
+            raise RuntimeError("non-last rank failed synchronize_device")
 
     async def resume():
         if outcome == "resume":
-            await asyncio.Event().wait()
+            raise asyncio.TimeoutError
 
     model._engine = types.SimpleNamespace(
         pause_generation=AsyncMock(side_effect=pause),
@@ -98,10 +132,15 @@ async def test_replica_cache_handoff_settles_before_return(
     else:
         with pytest.raises(RestartReplica):
             await model.preserve_replica_prefix_cache("lease")
-    if outcome in {"initial_pause", "copy", "unknown_copy"}:
-        model._engine.resume_generation.assert_not_awaited()
-    else:
+    pauses = 1 if outcome == "initial_pause" else 2
+    assert model._engine.pause_generation.await_count == pauses
+    expected = [115.0] * pauses
+    if outcome in {"success", "storage_error", "storage_budget", "resume"}:
         model._engine.resume_generation.assert_awaited_once()
+        expected.append(10.0 if outcome == "storage_budget" else 120.0)
+    else:
+        model._engine.resume_generation.assert_not_awaited()
+    assert waits == expected
     assert not marker.exists()
 
 

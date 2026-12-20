@@ -650,6 +650,7 @@ _PERSIST_RETRY_MAX = 3
 _VRAM_RECLAIM_TIMEOUT = 30
 # VRAM free ratio threshold — ratio >= this means "released".
 _VRAM_READY_RATIO = 0.90
+_SCALE_IN_POOL_TIMEOUT = 10.0
 # nvmlInit timeout (seconds) — bounds a stuck GPU driver so worker startup
 # and pre-launch VRAM checks cannot hang indefinitely.
 _NVML_INIT_TIMEOUT = 10
@@ -1742,6 +1743,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         recovering = self.__dict__.setdefault("_recovering_models_by_pool", {})
         if address in recovering:
             return
+        # A single-token claim is a cache handoff. Only its bounded teardown
+        # may remove the donor pools, even if stop() triggers the monitor.
+        for uid, tokens in getattr(self, "_drained_model_terminations", {}).items():
+            if len(tokens) == 1 and (
+                self._model_uid_to_addr.get(uid) == address
+                or address in self._model_uid_to_subpool_addresses.get(uid, ())
+            ):
+                return
         pending = getattr(self, "_pending_control_faults", {}).get(address, {})
         # Teardown drops the model and address mappings before relaunch can
         # install its launch guard. Keep the affected UIDs visible throughout.
@@ -8186,6 +8195,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if state["empty"]:
             return "retired"
         status = self._model_uid_to_model_status.get(model_uid)
+        if (
+            status is not None
+            and status.model_state == "stopping"
+            and status.drain_instance == token
+        ):
+            return "retiring"
         if state["ready"] and status is not None and status.drain_instance == token:
             # A delayed termination RPC must fail its token check before we
             # let the Supervisor return the original replica to admission.
@@ -8270,7 +8285,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     cache, lease = cache_handoff
                     if renewal is not None:
                         renewal.cancel()
-                    if self._drained_model_terminations.get(model_uid) is tokens:
+                    if (
+                        self._drained_model_terminations.get(model_uid) is tokens
+                        and model_uid not in self._model_uid_to_addr
+                    ):
                         try:
                             await xo.wait_for(cache.release_scale_in(lease), timeout=5)
                         except Exception:
@@ -8280,6 +8298,34 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             )
 
         await finish_before_cancelling(terminate())
+
+    async def _remove_scale_in_pools(
+        self, model_uid: str, addresses: List[str]
+    ) -> None:
+        # Xoscar drops the handle, kills the process, then waits for sibling
+        # sync_config replies. A missing address alone does not prove exit.
+        pool = self._main_pool
+        processes = {addr: pool.sub_processes[addr] for addr in addresses}
+        results = await asyncio.gather(
+            *(
+                xo.wait_for(
+                    pool.remove_sub_pool(addr, force=True), _SCALE_IN_POOL_TIMEOUT
+                )
+                for addr in addresses
+            ),
+            return_exceptions=True,
+        )
+        for addr, result in zip(addresses, results):
+            if processes[addr].returncode is None or addr in pool.sub_processes:
+                # Leave the registration and devices quarantined. Stop lease
+                # renewal, but do not explicitly unpin an unconfirmed donor.
+                raise RuntimeError(
+                    f"Could not confirm scale-in pool exit for {model_uid} at {addr}"
+                )
+            if isinstance(result, BaseException):
+                logger.warning(
+                    "Scale-in pool %s exited but config sync failed: %r", addr, result
+                )
 
     async def _terminate_model(
         self,
@@ -8388,7 +8434,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if not pool_addresses and model_ref is not None and not was_reloading:
             try:
                 # pool addresses if model.need_create_pools()
-                pool_addresses = await model_ref.get_pool_addresses()
+                if stop_timeout is None:
+                    pool_addresses = await model_ref.get_pool_addresses()
+                else:
+                    pool_addresses = await xo.wait_for(
+                        model_ref.get_pool_addresses(), 5
+                    )
             except Exception as e:
                 # process may disappear, we just ignore it.
                 logger.debug("Fail to get pool addresses, error: %s", e)
@@ -8504,20 +8555,28 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             logger.debug(
                 "Destroy model actor failed, model uid: %s, error: %s", model_uid, e
             )
-        try:
-            to_remove_addresses = []
-            subpool_address = self._model_uid_to_addr[model_uid]
-            to_remove_addresses.append(subpool_address)
-            if pool_addresses:
-                to_remove_addresses.extend(pool_addresses)
-            to_remove_addresses = list(dict.fromkeys(to_remove_addresses))
-            logger.debug("Remove sub pools: %s", to_remove_addresses)
-            coros = []
-            for to_remove_addr in to_remove_addresses:
-                coros.append(
-                    self._main_pool.remove_sub_pool(to_remove_addr, force=True)
+
+        def removal_addresses():
+            return list(
+                dict.fromkeys(
+                    [self._model_uid_to_addr[model_uid], *(pool_addresses or [])]
                 )
-            await asyncio.gather(*coros)
+            )
+
+        if stop_timeout is not None:
+            # Confirm process exit before entering the unconditional local
+            # cleanup used by ordinary deletion and recovery.
+            await self._remove_scale_in_pools(model_uid, removal_addresses())
+        try:
+            if stop_timeout is None:
+                addresses = removal_addresses()
+                logger.debug("Remove sub pools: %s", addresses)
+                await asyncio.gather(
+                    *(
+                        self._main_pool.remove_sub_pool(addr, force=True)
+                        for addr in addresses
+                    )
+                )
         except Exception as e:
             logger.debug(
                 "Remove sub pool failed, model uid: %s, error: %s", model_uid, e

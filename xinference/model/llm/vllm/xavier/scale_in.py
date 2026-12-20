@@ -96,15 +96,16 @@ class ScaleInScheduler(Scheduler):
         super().set_pause_state(pause_state)
         if pause_state is PauseState.PAUSED_NEW and self._handoff_path.exists():
             lease, deadline = json.loads(self._handoff_path.read_text())
+            error = None
             try:
                 self._handoff(lease, deadline)
             except _UnsettledCopy:
-                # Leave the marker so the frontend restarts the whole replica.
                 raise
-            except Exception:
-                self._handoff_path.unlink()
-                raise
-            self._handoff_path.unlink()
+            except Exception as exc:
+                # Return a settled refusal through the marker so EngineCore
+                # still runs the all-rank barrier before replying to pause.
+                error = str(exc) or type(exc).__name__
+            self._handoff_path.write_text(json.dumps({"lease": lease, "error": error}))
 
     def _handoff(self, lease: str, deadline: float) -> None:
         if self.has_requests():

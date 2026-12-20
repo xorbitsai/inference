@@ -2,7 +2,8 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 import asyncio
-import time
+import json
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -94,20 +95,65 @@ def test_eviction_during_promotion_does_not_publish_rows(offload_runtime):
     np.testing.assert_array_equal(rows[2:], before)
 
 
-def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime):
+def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime, monkeypatch):
+    from .. import offload_tier
+
     tier, _, keys, _, _ = offload_runtime
     calls = []
+    now = 0.0
 
-    def reject(method, hashes, pages, *, deadline):
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(
+        offload_tier, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
+
+    def reject(method, deadline, hashes, pages):
         calls.append((method, hashes, deadline))
         return [False] * len(pages)
 
-    tier._rpc = reject
-    deadline = time.monotonic() + 0.12
+    # Run the RPC inline so Future.result cannot use a wall-clock deadline.
+    tier._scale_in_rpc = reject
+    deadline = 0.25
     with pytest.raises(TimeoutError, match="Shared LMCache could not store"):
         tier.scale_in_publish(keys, [0, 1], deadline)
-    assert len(calls) >= 2
-    assert all(method == "put" and end == deadline for method, _, end in calls)
+    assert calls == [("put", [tier._key(key) for key in keys], deadline)] * 3
+    assert now == deadline
+
+
+@pytest.mark.parametrize("outcome", ["success", "refused", "unsettled"])
+def test_scale_in_scheduler_records_outcome_before_barrier(
+    monkeypatch, tmp_path, outcome
+):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from .. import scale_in
+
+    marker = tmp_path / "handoff"
+    marker.write_text(json.dumps(["lease", 100]))
+    scheduler = scale_in.ScaleInScheduler.__new__(scale_in.ScaleInScheduler)
+    scheduler._handoff_path = marker
+    monkeypatch.setattr(scale_in.Scheduler, "set_pause_state", lambda *_: None)
+
+    def handoff(lease, deadline):
+        assert (lease, deadline) == ("lease", 100)
+        if outcome == "refused":
+            raise TimeoutError("storage full")
+        if outcome == "unsettled":
+            raise scale_in._UnsettledCopy("rank unavailable")
+
+    scheduler._handoff = handoff
+    if outcome == "unsettled":
+        with pytest.raises(scale_in._UnsettledCopy):
+            scheduler.set_pause_state(scale_in.PauseState.PAUSED_NEW)
+        assert json.loads(marker.read_text()) == ["lease", 100]
+    else:
+        scheduler.set_pause_state(scale_in.PauseState.PAUSED_NEW)
+        assert json.loads(marker.read_text()) == {
+            "lease": "lease",
+            "error": "storage full" if outcome == "refused" else None,
+        }
 
 
 def test_scale_in_namespace_uses_algorithm_and_seed_before_serving(monkeypatch):
@@ -116,8 +162,9 @@ def test_scale_in_namespace_uses_algorithm_and_seed_before_serving(monkeypatch):
 
     namespace = None
 
-    def register(tier, method, keys):
+    def register(tier, method, keys, *, deadline):
         nonlocal namespace
+        assert deadline > 0
         assert (method, keys) == ("contains", [])
         if namespace is None:
             namespace = tier._namespace
@@ -144,6 +191,40 @@ def test_scale_in_namespace_uses_algorithm_and_seed_before_serving(monkeypatch):
     monkeypatch.setenv("PYTHONHASHSEED", "7")
     with pytest.raises(ValueError, match="namespace differs"):
         replica("sha256")
+
+
+def test_scale_in_startup_bounds_unresponsive_cache(monkeypatch):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from .. import offload_tier
+
+    started, closed = threading.Event(), threading.Event()
+    release = offload_tier.release_actor_loop
+
+    async def stuck(**kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # A remote CancelMessage can itself hang until loop teardown.
+            await asyncio.Event().wait()
+
+    def close(loop):
+        release(loop)
+        if loop.is_closed():
+            closed.set()
+
+    monkeypatch.setattr(offload_tier.xo, "actor_ref", stuck)
+    monkeypatch.setattr(offload_tier, "release_actor_loop", close)
+    monkeypatch.setattr(offload_tier, "_RPC_TIMEOUT", 1)
+    with pytest.raises(TimeoutError):
+        _make_tier(
+            np.zeros((4, 8), dtype=np.uint8),
+            "unused",
+            b"cache",
+            checkpoint_identity="verified",
+        )
+    assert started.is_set()
+    assert closed.wait(10)
 
 
 @pytest.mark.asyncio
@@ -242,9 +323,9 @@ async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
             config=dict(
                 cpu_bytes=16 << 20, disk_bytes=64 << 20, disk_path=str(tmp_path)
             ),
-        ),
-        require_scale_in=True,
+        )
     )
+    actor.enable_scale_in()
     namespace, lease = "a" * 64, "b" * 32
     keys = ["c" * 64, "d" * 64]
     page = bytes([17]) * (2 << 20)

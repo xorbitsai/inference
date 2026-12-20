@@ -6348,7 +6348,14 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     monkeypatch,
     scale_in,
 ):
-    pool = SimpleNamespace(remove_sub_pool=AsyncMock())
+    pool = SimpleNamespace(
+        sub_processes={"target-pool": SimpleNamespace(returncode=None)}
+    )
+
+    async def remove(address, *, force=False):
+        pool.sub_processes.pop(address).returncode = -9
+
+    pool.remove_sub_pool = AsyncMock(side_effect=remove)
     worker = WorkerActor("test", None, pool, gpu_devices=[])
     worker.address = "worker:9978"
     uid, survivor_uid = "demo-rep1", "demo-rep0"
@@ -6410,6 +6417,60 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     if scale_in:
         cache.release_scale_in.assert_awaited_once_with("lease")
         assert await worker.reconcile_scaled_in_model(uid, tokens[uid]) == "retired"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exited", [True, False])
+async def test_scale_in_bounds_sibling_config_sync(monkeypatch, exited):
+    uid = "demo-rep1"
+    donor = SimpleNamespace(returncode=None)
+    sibling = SimpleNamespace(returncode=None)
+    pool = SimpleNamespace(sub_processes={"target": donor, "sibling": sibling})
+    cancelled = asyncio.Event()
+
+    async def remove(address, *, force):
+        assert force and pool.sub_processes.pop(address) is donor
+        if exited:
+            donor.returncode = -9
+        try:
+            await asyncio.Event().wait()  # Unresponsive sync_config or stop.
+        finally:
+            cancelled.set()
+
+    pool.remove_sub_pool = remove
+    worker = WorkerActor("test", None, pool, gpu_devices=[])
+    worker.address = "worker:9978"
+    target = SimpleNamespace(stop=AsyncMock())
+    worker._model_uid_to_model[uid] = target
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    worker._model_uid_to_addr[uid] = "target"
+    worker._model_uid_to_subpool_addresses[uid] = {"target"}
+    worker._model_uid_to_launch_args[uid] = {"model_uid": uid}
+    token = worker.get_drain_replica_tokens({uid: target})[uid]
+    cache = SimpleNamespace(release_scale_in=AsyncMock(), renew_scale_in=AsyncMock())
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=cache))
+    monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
+    monkeypatch.setattr(worker, "_remove_persisted_launch_args", lambda _: None)
+    monkeypatch.setattr("xinference.core.worker._SCALE_IN_POOL_TIMEOUT", 0.01)
+    terminate = worker.terminate_scaled_in_model(
+        uid, token, "cache:1234", b"cache", "lease"
+    )
+    if exited:
+        await asyncio.wait_for(terminate, 5)
+        cache.release_scale_in.assert_awaited_once_with("lease")
+        assert worker.controller_resource_state(uid)["empty"]
+        assert await worker.reconcile_scaled_in_model(uid, token) == "retired"
+    else:
+        with pytest.raises(RuntimeError, match="confirm scale-in pool exit"):
+            await asyncio.wait_for(terminate, 5)
+        cache.release_scale_in.assert_not_awaited()
+        assert not worker.controller_resource_state(uid)["empty"]
+        assert await worker.reconcile_scaled_in_model(uid, token) == "retiring"
+    await asyncio.wait_for(cancelled.wait(), 5)
+    assert not worker._drained_model_terminations
+    assert not worker._lifecycle._tasks
+    assert pool.sub_processes == {"sibling": sibling}
 
 
 @pytest.mark.asyncio

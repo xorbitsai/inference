@@ -24,20 +24,24 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
     _namespace: Optional[str]
     _page_elements: int
 
-    def __init__(self, cache_backend: dict, require_scale_in: bool = False):
+    def __init__(self, cache_backend: dict):
         if cache_backend.get("name") != "lmcache":
             raise ValueError("Xavier history requires the LMCache backend")
-        if require_scale_in:
-            from ..lmcache import check_lmcache_scale_in_available
-
-            check_lmcache_scale_in_available()
         super().__init__(cache_backend["config"]["cpu_bytes"], cache_backend)
-        self._protect_scale_in = require_scale_in
+        self._protect_scale_in = False
         self._wire_namespace: Optional[str] = None
         self._scale_in_leases: dict[
             str, tuple[list[Callable[[], None]], asyncio.TimerHandle]
         ] = {}
         self._scale_in_lock = asyncio.Lock()
+
+    def enable_scale_in(self) -> None:
+        from ..lmcache import check_lmcache_scale_in_available
+
+        if self._store is not None:
+            raise RuntimeError("Enable LMCache scale-in before configuring pages")
+        check_lmcache_scale_in_available()
+        self._protect_scale_in = True
 
     # The bytes RPC returns capabilities rather than the native Torch namespace.
     def configure(self, contract: dict) -> dict:  # type: ignore[override]

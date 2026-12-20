@@ -1732,6 +1732,91 @@ async def test_scale_in_releases_only_unclaimed_lease(rejected):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replace", [False, True])
+async def test_scale_in_rechecks_fenced_token_after_worker_replay(replace):
+    uid = "demo-rep0"
+    worker = _FakeScaleWorker("worker-0:9978", {})
+    supervisor = _make_supervisor([worker], {})
+    cache = SimpleNamespace(release_scale_in=AsyncMock())
+    supervisor._xavier_cache_mapping["demo"] = cache
+    model = SimpleNamespace(cancel_replica_drain=AsyncMock())
+    runtime = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    runtime._model_uid_to_model[uid] = model
+    runtime._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    token = runtime.get_drain_replica_tokens({uid: model})[uid]
+    handoff = ReplicaCacheHandoff(cache, "lease", worker, token, True)
+
+    async def replay(*args):
+        reply = await runtime.reconcile_scaled_in_model(*args)
+        assert reply == "ready"
+        supervisor._rebuild_worker_replica_state(worker, [{"replica_model_uid": uid}])
+        if replace:
+            runtime._model_uid_to_model[uid] = object()
+            runtime._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+        return reply
+
+    worker.reconcile_scaled_in_model = replay
+    assert not await supervisor._reconcile_replica_cache_scale_in(
+        "demo", 0, model, handoff
+    )
+    model.cancel_replica_drain.assert_not_awaited()
+    cache.release_scale_in.assert_not_awaited()
+    worker.reconcile_scaled_in_model = runtime.reconcile_scaled_in_model
+    assert await supervisor._reconcile_replica_cache_scale_in("demo", 0, model, handoff)
+    if replace:
+        model.cancel_replica_drain.assert_not_awaited()
+    else:
+        model.cancel_replica_drain.assert_awaited_once()
+        cache.release_scale_in.assert_awaited_once_with("lease")
+
+
+@pytest.mark.asyncio
+async def test_scale_in_timeout_keeps_controlled_settlement_alive(monkeypatch):
+    raw = _FakeScaleWorker("worker-0:9978", {})
+    raw.uid = b"worker"
+    raw.terminate_scaled_in_model = AsyncMock()
+    supervisor = _make_supervisor([raw], {})
+    started, release = asyncio.Event(), asyncio.Event()
+    committed = []
+
+    async def journal(invocation, call):
+        await call()
+        started.set()
+        await release.wait()
+        committed.append(invocation.command)
+
+    session = ControllerSession("cluster", "candidate", "boot", 1)
+    control = SupervisorControl(
+        supervisor,
+        SimpleNamespace(
+            session=session, validate=AsyncMock(), around_worker_call=journal
+        ),
+    )
+    control.fence.ready = True
+    worker = control.worker(raw)
+    supervisor._replica_model_uid_to_worker["demo-rep0"] = worker
+    cache = SimpleNamespace(
+        address="store:1234", uid=b"cache", release_scale_in=AsyncMock()
+    )
+    supervisor._xavier_cache_mapping["demo"] = cache
+    handoff = ReplicaCacheHandoff(cache, "lease", worker, "token")
+    command = ControlContext(session, "scale-in")
+    monkeypatch.setattr("xinference.core.supervisor._SCALE_IN_TERMINATION_TIMEOUT", 0)
+    with control.fence.local_scope(command), pytest.raises(asyncio.TimeoutError):
+        await supervisor._terminate_model_replica("demo", 0, cache_handoff=handoff)
+    await asyncio.wait_for(started.wait(), 5)
+    await supervisor._release_replica_cache_scale_in(handoff)
+    cache.release_scale_in.assert_not_awaited()
+    assert handoff.termination_dispatched and not committed
+    (task,) = supervisor._scale_in_terminations
+    release.set()
+    await asyncio.wait_for(task, 5)
+    assert committed == [command]
+    assert not supervisor._scale_in_terminations
+    assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0]
+
+
+@pytest.mark.asyncio
 async def test_scale_up_reserves_retiring_id_missing_from_worker_replay():
     args = {"n_gpu": None, "n_worker": 1}
     worker = _FakeScaleWorker("worker-0:9978", args)

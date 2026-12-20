@@ -1480,34 +1480,29 @@ class VLLMModel(WeightCachedModel, LLM):
             )
 
         async def handoff():
-            export_error = None
             try:
                 # First complete any existing offload jobs. The second pause
                 # dispatches the explicit handoff with the GPU pool quiescent.
                 await pause()
                 marker.write_text(json.dumps([lease, copy_deadline]))
-                try:
-                    await pause()
-                except asyncio.TimeoutError:
-                    raise
-                except Exception as exc:
-                    # The scheduler clears the marker only after it can prove
-                    # no worker still owns staging rows from the handoff.
-                    if marker.exists():
-                        raise
-                    export_error = exc
-                if marker.exists():
+                # A completed copy says nothing about the following rank
+                # barrier. Any pause error can leave untagged replies queued.
+                await pause()
+                result = json.loads(marker.read_text())
+                if not isinstance(result, dict) or result.get("lease") != lease:
                     raise RuntimeError("vLLM did not run the replica KV handoff")
+                export_error = result["error"]
+                marker.unlink()
                 await asyncio.wait_for(
                     engine.resume_generation(),
                     timeout=max(0.0, deadline - time.monotonic()),
                 )
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 with contextlib.suppress(OSError):
                     marker.unlink(missing_ok=True)
                 self._exit_unsettled_cache_handoff()
             if export_error is not None:
-                raise export_error
+                raise RuntimeError(export_error)
 
         await finish_before_cancelling(handoff())
 

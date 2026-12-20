@@ -641,6 +641,16 @@ def test_scale_in_checkpoint_identity_survives_local_path_changes(
     (second / "model.safetensors").write_bytes(b"different checkpoint")
     assert module._checkpoint_hashes(right) != expected
 
+    a, b = first / "a.gguf", second / "renamed.gguf"
+    a.write_bytes(b"same GGUF")
+    b.write_bytes(a.read_bytes())
+    link = second / "model.gguf"
+    link.symlink_to(b)
+    expected = module._checkpoint_hashes(ModelConfig(a))
+    assert module._checkpoint_hashes(ModelConfig(link)) == expected
+    b.write_bytes(b"different GGUF")
+    assert module._checkpoint_hashes(ModelConfig(link)) != expected
+
 
 @pytest.mark.parametrize(
     "vllm_version, overrides, error",
