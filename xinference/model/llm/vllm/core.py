@@ -2134,6 +2134,14 @@ class VLLMModel(WeightCachedModel, LLM):
         # if shard > 0, the engine will be inited in another process
         if self._engine:
             self._set_context_length()
+            if getattr(self, "_prefill", None) is not None and self.__dict__.get(
+                "_scheduler_stats"
+            ):
+                from ...vllm_load import track_scheduler_observations
+
+                track_scheduler_observations(
+                    getattr(self._engine, "engine_core", None), self._scheduler_stats
+                )
 
         # Create health check here after engine is fully ready.
         # Previously in load(), but self._engine was None after
@@ -2415,6 +2423,11 @@ class VLLMModel(WeightCachedModel, LLM):
         rank_tokens = None
         kv_watermark = 0.0
         gate = getattr(self, "_prefill", None)
+        # A sample delivered after a cancellation can still describe the
+        # previous requests. Require native ordering on every managed rank.
+        observed_at = min(
+            (getattr(load, "observed_at", 0.0) for load in loads.values()), default=0.0
+        )
         if (
             clear
             and getattr(scheduler, "max_num_queued_reqs", None) is None
@@ -2426,9 +2439,9 @@ class VLLMModel(WeightCachedModel, LLM):
             and 0 <= watermark < 1
             and (
                 gate is None
-                or gate.matches_scheduler(
-                    self._active_request_ids,
-                    min(load.updated_at for load in loads.values()),
+                or (
+                    observed_at >= cutoff
+                    and gate.matches_scheduler(self._active_request_ids, observed_at)
                 )
             )
         ):

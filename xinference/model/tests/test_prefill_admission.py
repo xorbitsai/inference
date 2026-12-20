@@ -311,14 +311,75 @@ async def test_recovery_releases_only_the_departing_fixed_share(
         await b.aclose()
 
 
+class _LocalCore:
+    def __init__(self, ranks, local):
+        self.engine_ranks_managed = list(ranks)
+        processes = [object() for _ in ranks] if local else []
+        self.resources = SimpleNamespace(
+            engine_manager=SimpleNamespace(processes=processes)
+        )
+
+    async def get_output_async(self):
+        return self.output
+
+
+def _native_samples(model, *, local=True):
+    # vLLM passes the envelope's stats, but not its timestamp, to the logger.
+    client = model._engine.engine_core = _LocalCore(model._scheduler_stats, local)
+    model._loading_thread = model._loop = None
+    model._set_context_length = Mock()
+    model.wait_for_load()
+
+    async def deliver(observed_at, running, rank=0, *, copy_stats=False):
+        client.output = SimpleNamespace(
+            engine_index=rank,
+            timestamp=observed_at,
+            scheduler_stats=SimpleNamespace(
+                num_waiting_reqs=0, num_running_reqs=running, kv_cache_usage=0.1
+            ),
+        )
+        envelope = await client.get_output_async()
+        assert envelope is client.output
+        stats = envelope.scheduler_stats
+        model._scheduler_stats[rank].record(
+            SimpleNamespace(**vars(stats)) if copy_stats else stats, None
+        )
+
+    return deliver
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["stale", "fresh", "abort_before_submit"])
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("invalid_rank", [2, 3])
+async def test_fast_recovery_requires_ordered_samples_on_every_rank(
+    recovery_clock, local, invalid_rank
+):
+    model = _recovery_model((2, 3))
+    model._engine.vllm_config.cache_config.num_gpu_blocks_override = 6250
+    model._prefill = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    deliver = _native_samples(model, local=local)
+    await deliver(9.9, 0, 2)
+    await deliver(9.9, 0, 3)
+    assert model._prefill_pressure().rank_kv_tokens == (100000 if local else None)
+    # A logger call must not inherit another sample's timestamp, even with
+    # identical counters. The normal load gauges remain available.
+    await deliver(9.9, 0, invalid_rank, copy_stats=True)
+    assert model._prefill_pressure().rank_kv_tokens is None
+    assert model._prefill_pressure().peak_kv_usage == 0.1
+    for invalid in (None, 8.0, 10.1, float("nan")):
+        await deliver(invalid, 0, invalid_rank)
+        assert model._prefill_pressure().rank_kv_tokens is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["stale", "delayed", "fresh", "abort_before_submit"])
 async def test_cancellation_cannot_reuse_pre_grant_sample(recovery_clock, case):
     model = _recovery_model()
     cache = model._engine.vllm_config.cache_config
     cache.num_gpu_blocks, cache.kv_cache_size_tokens = 25000, 400000
     gate = model._prefill = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
     load = model._scheduler_stats[0]
+    deliver = _native_samples(model)
     recovery_clock.now = 8
     streams = [
         gate.submit(name, n, [], _hold_prefill)
@@ -335,7 +396,7 @@ async def test_cancellation_cannot_reuse_pre_grant_sample(recovery_clock, case):
         await asyncio.sleep(0)
         recovery_clock.now = 10
         model._active_request_ids = {"a", "c"}
-        load.update(0, 2)
+        await deliver(9.9, 2)
         gate._wake()
         assert gate.active == 3 and gate._budget == 72768
         if case == "abort_before_submit":
@@ -350,7 +411,11 @@ async def test_cancellation_cannot_reuse_pre_grant_sample(recovery_clock, case):
         recovery_clock.now += 0.1
         refresh = case == "fresh"
         if refresh:
-            load.update(0, 2)
+            await deliver(10.05, 2)
+        elif case == "delayed":
+            # Another A+C sample produced before B, delivered after B replaced A.
+            await deliver(9.95, 2)
+            assert load.updated_at == recovery_clock.now
         await a.aclose()
         assert gate.active == (3 if refresh else 2)
         assert gate.waiting["d"].ready.done() is refresh
@@ -369,6 +434,7 @@ async def test_cancellation_cannot_reuse_pre_grant_sample(recovery_clock, case):
 async def test_fast_recovery_requires_gate_owned_native_ids(recovery_clock, active):
     model = _recovery_model(max_num_active_seqs=2)
     gate = model._prefill = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    deliver = _native_samples(model)
     recovery_clock.now = 8
     a = gate.submit("a", 40000, [], _hold_prefill)
     try:
@@ -377,7 +443,7 @@ async def test_fast_recovery_requires_gate_owned_native_ids(recovery_clock, acti
         gate._budget = 0
         recovery_clock.now = 10
         model._active_request_ids = active
-        model._scheduler_stats[0].update(0, 1)
+        await deliver(10.0, 1)
         window = gate._window(10, head_cost=39415)
         assert gate._fits(39415, window) is (active == {"a"})
     finally:
