@@ -65,9 +65,13 @@ class HandoffWorker(gpu_worker.Worker):
             if (path / "source").exists():
                 with (path.parent / f"{self.rank}.ipc").open("rb") as ipc:
                     size = int.from_bytes(ipc.read(8), "little")
-                if not size or config.kv_cache_memory_bytes not in (None, size):
+                limit = config.kv_cache_memory_bytes
+                if not size or (limit is not None and size > limit):
                     raise ValueError("KV allocation size does not match the owner")
-                config.kv_cache_memory_bytes = size
+                # Preserve an explicit budget for the native planner. Only the
+                # physical bytes held by this rank count towards free memory.
+                if limit is None:
+                    config.kv_cache_memory_bytes = size
                 before_pool = copy.copy(snapshot)
                 before_pool.free_memory += size
                 return original(before_pool, config, external_weight_memory)
@@ -103,14 +107,19 @@ class HandoffWorker(gpu_worker.Worker):
             return super().extensible_kv_cache_unsupported_reason()
         return "Xinference shared KV storage requires fixed blocks"
 
-    def _provision_kv(self, kv_cache_config):
+    def _provision_kv(self, kv_cache_config) -> int:
         # vLLM has already validated each stage against its local budget and
         # harmonized block counts. Its tensor views share one backing buffer.
         sizes = {tensor.size for tensor in kv_cache_config.kv_cache_tensors}
         if len(sizes) != 1:
             raise ValueError("Expected one KV backing allocation per rank")
-        size = self.cache_config.kv_cache_memory_bytes or sizes.pop()
+        size = sizes.pop()
+        limit = self.cache_config.kv_cache_memory_bytes
+        if size <= 0 or (limit is not None and size > limit):
+            raise ValueError("KV allocation exceeds the configured budget")
         path = self._path
+        if (path / "source").exists():
+            return size
         write_record(path / f"{self.rank}.bytes", size)
         deadline = time.monotonic() + envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
         while not (path / "pool_ready").exists():
@@ -119,7 +128,7 @@ class HandoffWorker(gpu_worker.Worker):
             if time.monotonic() >= deadline:
                 raise TimeoutError("Timed out waiting for the shared KV pool")
             time.sleep(0.05)
-        self.cache_config.kv_cache_memory_bytes = size
+        return size
 
     def initialize_from_config(self, kv_cache_config):
         self._path = _directory(self.vllm_config)
@@ -136,15 +145,11 @@ class HandoffWorker(gpu_worker.Worker):
             raise ValueError(
                 "KV handoff requires one full-attention group with fixed GPU placement"
             )
-        if not (self._path / "source").exists():
-            self._provision_kv(kv_cache_config)
+        size = self._provision_kv(kv_cache_config)
         # Match by worker PID, not CUDA ordinal (visible devices can be remapped).
         write_record(
             self._path / f"{os.getpid()}.startup",
-            [
-                self.requested_memory + self._startup_baseline,
-                self.cache_config.kv_cache_memory_bytes,
-            ],
+            [self.requested_memory + self._startup_baseline, size],
         )
         root = self._path.parent
         # The owner takes the exclusive pool lease before freeing storage.
@@ -154,7 +159,6 @@ class HandoffWorker(gpu_worker.Worker):
         self._writer = writer_lease(root, read_slot(self._path), self.rank)
         if not self._path.is_dir() or (self._path / "revoked").exists():
             raise RuntimeError("KV writer has been retired")
-        size = self.cache_config.kv_cache_memory_bytes
         if int.from_bytes(self._lease.read(8), "little") != size:
             raise ValueError("KV allocation size does not match the owner")
         desc = dict(
@@ -172,7 +176,7 @@ class HandoffWorker(gpu_worker.Worker):
         original = attn_utils.allocate_kv_cache
 
         def allocate(size):
-            if self._used or not 0 < size <= self._raw.numel():
+            if self._used or size != self._raw.numel():
                 raise ValueError(f"Unexpected KV buffer size {size}")
             self._used = size
             return self._raw[:size]

@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-PROTOCOL = 4
+PROTOCOL = 5
 MODULE = "xinference.model.llm.vllm.kv_handoff_engine"
 
 

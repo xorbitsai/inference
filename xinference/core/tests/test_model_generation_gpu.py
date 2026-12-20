@@ -778,17 +778,20 @@ async def _verify_handoff(
     model = await supervisor.get_model(uid)
     before = await model.export_model_generation({})
     root = Path(before["cache"]["directory"]) / "kv"
-    handles = [p.read_bytes() for p in sorted(root.glob("*.ipc"))]
+    handles = [
+        p.read_bytes() for p in sorted(root.glob("*.ipc"), key=lambda p: int(p.stem))
+    ]
     assert len(handles) == ranks
     sizes = [int.from_bytes(h[:8], "little") for h in handles]
     assert min(sizes) > 0
     if report["requested_kv_bytes"] is not None:
-        assert sizes == [report["requested_kv_bytes"]] * ranks
+        assert before["config"]["kv_cache_memory_bytes"] == report["requested_kv_bytes"]
+        assert max(sizes) <= report["requested_kv_bytes"]
     else:
         assert "kv_cache_memory_bytes" not in before["config"]
-        for rank, size in enumerate(sizes):
-            plan = root / before["kv_source"] / f"{rank}.ready"
-            assert size == json.loads(plan.read_text())["bytes"]
+    for rank, size in enumerate(sizes):
+        plan = root / before["kv_source"] / f"{rank}.ready"
+        assert size == json.loads(plan.read_text())["bytes"]
     report["kv_bytes_per_rank"] = sizes
     reload_url = endpoint + f"/v1/models/{uid}/reload"
 

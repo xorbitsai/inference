@@ -590,6 +590,7 @@ async def _create_streaming_response(
     limit_getter=None,
     configure_model=None,
     finish_prefill=None,
+    omit_request_id=False,
 ):
     method = "generate" if kind == "completion" else "chat"
     decrease_completed = asyncio.Event()
@@ -639,6 +640,8 @@ async def _create_streaming_response(
             "request_id": f"{kind}-request",
         }
     body.update(extra_body or {})
+    if omit_request_id:
+        body.pop("request_id")
     if configure_model is not None:
         configure_model(model)
     if kind == "responses":
@@ -1042,6 +1045,70 @@ async def test_sse_disconnect_after_kv_switch_reaches_original_stream(
     finally:
         await _close(stream)
         await previous.decrease_serve_count()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,method", [("chat", "chat"), ("completion", "generate")])
+async def test_generated_sse_id_settles_disconnect_before_iterator_delivery(
+    monkeypatch, kind, method
+):
+    import xoscar as xo
+
+    from ...core.tests.test_model_generation import (
+        DelayedStreamReply,
+        TrackedKVGeneration,
+    )
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, target = [
+            await xo.create_actor(
+                cls, name, limit=1, uid=name, address=pool.external_address
+            )
+            for cls, name in (
+                (TrackedKVGeneration, "anchor"),
+                (DelayedStreamReply, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(target, "first", True, "cache")
+        await target.hold_reply()
+
+        async def dispatch(*args, request_id, raw_params, **kwargs):
+            return await anchor.chat(
+                stream=True, request_id=request_id, raw_params=raw_params
+            )
+
+        aborted = asyncio.Event()
+
+        async def abort(*args, **kwargs):
+            result = await anchor.abort_request(*args, **kwargs)
+            aborted.set()
+            return result
+
+        response, model, _ = await _create_streaming_response(
+            monkeypatch, kind, None, omit_request_id=True
+        )
+        getattr(model, method).side_effect = dispatch
+        model.abort_request.side_effect = abort
+        pending = asyncio.create_task(anext(response.body_iterator))
+        try:
+            await asyncio.wait_for(target.wait_for_reply(), 2)
+            disconnect = asyncio.create_task(
+                response._listen_for_disconnect(
+                    AsyncMock(return_value={"type": "http.disconnect"})
+                )
+            )
+            await asyncio.wait_for(aborted.wait(), 2)
+        finally:
+            await target.release_reply()
+        await asyncio.wait_for(disconnect, 2)
+        await asyncio.gather(pending, return_exceptions=True)
+        assert await target.generation_serve_count() == 0
+        assert await anchor.chat(request_id="next") == "new"
+        params = getattr(model, method).await_args.kwargs
+        model.abort_request.assert_awaited_once_with(
+            params["request_id"],
+            pending_stream_id=params["raw_params"]["_pending_stream_id"],
+        )
 
 
 @pytest.mark.asyncio

@@ -1875,7 +1875,7 @@ async def test_pending_disconnect_cannot_abort_reused_kv_request_id(forwarded):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("forwarded", [False, True])
-@pytest.mark.parametrize("limit", [2, float("inf")])
+@pytest.mark.parametrize("limit", [1, float("inf")])
 async def test_kv_stream_eof_allows_id_reuse_before_rest_cleanup(forwarded, limit):
     from ..exceptions import RequestIdConflictError
 
@@ -1896,7 +1896,7 @@ async def test_kv_stream_eof_allows_id_reuse_before_rest_cleanup(forwarded, limi
         first = await anchor.chat(stream=True, request_id="same")
         first._gc_destroy = False
         assert len([chunk async for chunk in first]) == 3
-        assert await owner.generation_serve_count() == 1
+        assert await owner.generation_serve_count() == 0
         second = await anchor.chat(stream=True, request_id="same")
         second._gc_destroy = False
         try:
@@ -1910,6 +1910,121 @@ async def test_kv_stream_eof_allows_id_reuse_before_rest_cleanup(forwarded, limi
             await second.destroy()
             await _release_model_stream(anchor, second)
         assert await owner.generation_serve_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_duplicate_kv_cleanup_waits_for_native_close():
+    from .test_request_tracking import _start, _streaming_actor
+
+    actor, _, _ = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = True
+    closing, resume = asyncio.Event(), asyncio.Event()
+
+    async def chunks():
+        try:
+            yield {"choices": []}
+        finally:
+            closing.set()
+            await resume.wait()
+
+    actor._model.async_chat = AsyncMock(return_value=chunks())
+    stream = await _start(actor, "chat")
+    await anext(stream)
+    destroy = asyncio.create_task(stream.destroy())
+    try:
+        await asyncio.wait_for(closing.wait(), 2)
+        await actor.__xoscar_destroy_generator__(stream._uid)
+        await actor.decrease_serve_count()
+        assert actor._serve_count == 1
+        actor.record_metrics.side_effect = xo.ServerClosed("worker unavailable")
+    finally:
+        resume.set()
+        await destroy
+    assert actor._serve_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_first", [False, True])
+async def test_mixed_rest_cleanup_cannot_take_another_kv_slot(legacy_first):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, owner, new = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=2,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("anchor", "old", "new")
+        ]
+        await anchor.commit_model_generation(owner, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        exact = await anchor.chat(stream=True, request_id="A")
+        legacy = await anchor.chat(stream=True, request_id="B")
+        for stream in (exact, legacy):
+            stream._gc_destroy = False
+            assert len([item async for item in stream]) == 3
+        if legacy_first:
+            await owner.decrease_serve_count()
+        await _release_model_stream(anchor, exact)
+        if not legacy_first:
+            await owner.decrease_serve_count()
+        assert await owner.generation_serve_count() == 0
+        assert await anchor.reserve_chat_request("one")
+        assert await anchor.reserve_chat_request("two")
+        for key in ("one", "two"):
+            await anchor.release_chat_reservation(key)
+        await anchor.commit_model_generation(new, "second", True, "cache")
+        await _wait_for_retirement(anchor)
+        assert (await new.get_reload_status())["reclaims"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_kv_retirement_survives_lost_rest_cleanup(forwarded):
+    from ...api.restful_api import _finish_model_stream_cleanup
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, owner, new = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=1,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("anchor", "old", "new")
+        ]
+        if forwarded:
+            await anchor.commit_model_generation(owner, "first", True, "cache")
+            await _wait_for_retirement(anchor)
+        stream = await anchor.chat(stream=True, request_id="old")
+        stream._gc_destroy = False
+        await anext(stream)
+        await anchor.commit_model_generation(new, "switch", True, "cache")
+        assert len([item async for item in stream]) == 2
+        # The RPC fails before reaching the actor. No REST retry is possible.
+        stream._actor_ref = SimpleNamespace(
+            __xoscar_destroy_generator__=AsyncMock(),
+            decrease_serve_count=AsyncMock(
+                side_effect=xo.ServerClosed("lost before send")
+            ),
+        )
+        await _finish_model_stream_cleanup(
+            abort_controller=None,
+            interrupted=False,
+            observed_iterator=stream,
+            model_iterator=stream,
+            model=anchor,
+            request_id="old",
+            kind="chat",
+        )
+        stream._actor_ref.decrease_serve_count.assert_awaited_once_with(
+            kv_lease=stream._uid
+        )
+        assert await anchor.chat(request_id="next") == "new"
+        await _wait_for_retirement(anchor)
+        assert (await new.get_reload_status())["reclaims"] == 1
 
 
 class ParserGeneration(TrackedKVGeneration):
@@ -2004,11 +2119,11 @@ class LossySlotGeneration(KVGeneration):
         self.attempts = 0
         self.connected = self.name != "disconnected"
 
-        async def release(key, *leases, **kwargs):
+        async def release(key, *leases):
             self.attempts += 1
             if not self.connected or (self.name == "before" and self.attempts == 1):
                 raise xo.ServerClosed("Request lost")
-            await slot_owner.release_generation_slot(key, *leases, **kwargs)
+            await slot_owner.release_generation_slot(key, *leases)
             if self.name == "after" and self.attempts == 1:
                 raise ConnectionResetError("Reply lost")
 

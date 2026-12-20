@@ -402,7 +402,7 @@ class _SSERequestAbortController:
         )
 
     def bind_pending_stream(self, raw_params: Dict[str, Any]) -> None:
-        # A caller-supplied request ID can also belong to a live stream.
+        # Track the attempt until the iterator arrives, even for generated IDs.
         # Older actors discard raw_params before invoking the engine.
         self._pending_stream_id = raw_params["_pending_stream_id"] = uuid.uuid4().hex
 
@@ -3765,7 +3765,7 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "generate"
             )
-            if is_vllm_backend and raw_body.get("request_id"):
+            if is_vllm_backend:
                 abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 
@@ -7333,7 +7333,7 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "chat"
             )
-            if is_vllm_backend and raw_body.get("request_id"):
+            if is_vllm_backend:
                 abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 

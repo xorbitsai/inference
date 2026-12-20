@@ -437,11 +437,13 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                         {"labels": self._metrics_labels, "value": 1},
                     )
             stream_transferred = _is_stream
-            if (
-                isinstance(ret, IteratorWrapper)
-                and self.__dict__.get("_kv_slot_owner") is not None
+            if isinstance(ret, IteratorWrapper) and getattr(
+                self.__dict__.get("_model"), "_kv_handoff", False
             ):
+                # Every KV stream belongs to its admitting actor, including
+                # the initial generation and streams without a request ID.
                 self.__dict__.setdefault("_kv_stream_leases", {})[ret._uid] = None
+                ret._xinference_kv_lease = ret._uid
             return ret
         finally:
             if not released and not stream_transferred:
@@ -847,6 +849,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._native_stream_next.pop(generator_uid, None)
 
     async def __xoscar_destroy_generator__(self, generator_uid: str):
+        # A concurrent destroy may already be awaiting native close.
+        if generator_uid not in self._generators:
+            return
         stream = self._get_request_stream(generator_uid)
         if (
             not getattr(self._model, "realtime_native_async", False)
@@ -866,50 +871,32 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 with suppress(asyncio.CancelledError, Exception):
                     await pending
             generator = self._generators.pop(generator_uid, None)
-            if inspect.isasyncgen(generator):
-                await generator.aclose()
-            elif stream is not None and inspect.isgenerator(generator):
-                await asyncio.to_thread(generator.close)
+            if generator is None:
+                return
+            try:
+                if inspect.isasyncgen(generator):
+                    await generator.aclose()
+                elif stream is not None and inspect.isgenerator(generator):
+                    await asyncio.to_thread(generator.close)
+            finally:
+                await self._complete_kv_stream(generator_uid)
 
         await _await_owned_task(asyncio.create_task(close()))
-        await self._complete_kv_stream(generator_uid)
 
     @rpc_context
     async def decrease_serve_count(self, kv_lease: Optional[str] = None):
+        # KV slots are settled at native close. A delayed REST cleanup, with
+        # or without a UID, must never consume another stream's capacity.
+        if kv_lease is not None or "_kv_stream_leases" in self.__dict__:
+            return
         # API stream cleanup can arrive while a cancelled next() is still
         # executing. Do not release its request-limit slot before native drain.
         # This legacy RPC has no request ID, so conservatively join live leases.
         streams = list(self.__dict__.get("_realtime_file_streams", ()))
         if streams:
             await _await_owned_task(asyncio.gather(*(s.done for s in streams)))
-        owner = self.__dict__.get("_kv_slot_owner")
-        leases = self.__dict__.get("_kv_stream_leases", {})
-        if owner is not None or kv_lease is not None or leases:
-            if kv_lease is None:
-                # An older REST process destroys the iterator before calling
-                # the original no-argument release RPC.
-                kv_lease = next(
-                    (uid for uid in leases if uid not in self._generators), None
-                )
-            if kv_lease is not None and kv_lease in leases:
-                self._finish_kv_request(leases.pop(kv_lease))
-            elif owner is not None or kv_lease is not None:
-                return
         self._serve_count = max(0, self._serve_count - 1)
-        if kv_lease is not None and owner is not None:
-            # Free local capacity before another connection can reuse the
-            # shared slot. Keep retirement and parser drain waiting for the RPC.
-            self.__dict__.setdefault("_kv_releasing", set()).add(kv_lease)
-            await _await_owned_task(
-                asyncio.create_task(self._release_kv_slot(kv_lease))
-            )
-        if "_replica_idle_since" in self.__dict__:
-            self._replica_idle_since = time.monotonic()
-        await self.record_metrics(
-            "model_serve_count",
-            "set",
-            {"labels": self._metrics_labels, "value": self._serve_count},
-        )
+        await self._record_serve_count()
 
     @no_type_check
     async def start_transfer_for_vllm(self, rank_addresses: List[str]):
@@ -2527,7 +2514,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if pending_stream_id is not None and request is not None and request.lease:
                 # The caller disconnected before binding the iterator, so
                 # it may never receive the lease to release it through REST.
-                await self.decrease_serve_count(kv_lease=request.lease)
+                await self._complete_kv_stream(request.lease)
             return AbortRequestMessage.DONE.name
 
         # Always cancel the running task first

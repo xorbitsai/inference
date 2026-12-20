@@ -216,6 +216,8 @@ class ModelGenerationMixin:
 
         async def validate_reload(self, config: Dict[str, Any]) -> Dict[str, Any]: ...
 
+        async def record_metrics(self, *args: Any) -> None: ...
+
     async def close_model_generations(self):
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
         reconcile = self.__dict__.pop("_kv_release_task", None)
@@ -235,7 +237,7 @@ class ModelGenerationMixin:
                 except Exception:
                     pass
 
-    kv_handoff_protocol = 4
+    kv_handoff_protocol = 5
 
     def model_generation_protocol(self) -> int:
         return 1
@@ -332,9 +334,6 @@ class ModelGenerationMixin:
                         if isinstance(reply, IteratorWrapper):
                             from .model import _await_owned_task
 
-                            self.__dict__.setdefault("_kv_stream_leases", {})[
-                                reply._uid
-                            ] = None
                             await _await_owned_task(
                                 asyncio.create_task(self._discard_kv_iterator(reply))
                             )
@@ -380,14 +379,10 @@ class ModelGenerationMixin:
 
     async def _discard_kv_iterator(self, iterator, target=None):
         iterator._gc_destroy = False
-        owner = self if target is None else target
-        try:
-            if target is None:
-                await self.__xoscar_destroy_generator__(iterator._uid)
-            else:
-                await iterator.destroy()
-        finally:
-            await owner.decrease_serve_count(kv_lease=iterator._uid)
+        if target is None:
+            await self.__xoscar_destroy_generator__(iterator._uid)
+        else:
+            await iterator.destroy()
 
     async def _call_generation(self, target, method, args, kwargs, request):
         call = getattr(target, method)(*args, **kwargs)
@@ -435,27 +430,36 @@ class ModelGenerationMixin:
         await self._complete_kv_stream(generator_uid)
 
     async def _complete_kv_stream(self, uid: str) -> None:
-        # Xoscar destroys the generator before returning EOF. At this point
-        # REST still owns its capacity lease, but the ID can be reused.
+        # Forget the exact attempt and free local capacity before any await.
+        # Retirement still waits until the anchor confirms the same UID.
         leases = self.__dict__.get("_kv_stream_leases", {})
-        request = leases.get(uid)
-        if request is None:
+        if uid not in leases:
             return
-        leases[uid] = None
-        self._finish_kv_request(request)
+        self._finish_kv_request(leases.pop(uid))
+        self._serve_count -= 1
         if self.__dict__.get("_kv_slot_owner") is not None:
             from .model import _await_owned_task
 
-            self.__dict__.setdefault("_kv_completed", set()).add(uid)
-            await _await_owned_task(asyncio.create_task(self._release_kv_slot()))
+            self.__dict__.setdefault("_kv_releasing", set()).add(uid)
+            await _await_owned_task(asyncio.create_task(self._release_kv_slot(uid)))
+        try:
+            await self._record_serve_count()
+        except Exception:
+            # A metrics failure must not turn a successful EOF into a stream error.
+            logger.debug("Failed to report KV stream completion", exc_info=True)
 
-    def release_generation_slot(
-        self, key: bytes, *leases: str, completed: tuple[str, ...] = ()
-    ) -> None:
+    async def _record_serve_count(self) -> None:
+        if "_replica_idle_since" in self.__dict__:
+            self._replica_idle_since = time.monotonic()
+        await self.record_metrics(
+            "model_serve_count",
+            "set",
+            {"labels": self._metrics_labels, "value": self._serve_count},
+        )
+
+    def release_generation_slot(self, key: bytes, *leases: str) -> None:
         slots = self.__dict__.get("_kv_forwarded", {})
         if key in slots:
-            for uid in completed:
-                self._finish_kv_request(slots[key].get(uid))
             for lease in leases:
                 self._finish_kv_request(slots[key].pop(lease, None))
             if not slots[key]:
@@ -467,14 +471,9 @@ class ModelGenerationMixin:
 
     async def _confirm_kv_releases(self, *leases: str) -> bool:
         owner = self.__dict__["_kv_slot_owner"]
-        pending = self.__dict__.get("_kv_completed", set())
-        completed = tuple(pending)
         try:
             await xo.wait_for(
-                owner.release_generation_slot(
-                    self.uid, *leases, **({"completed": completed} if completed else {})
-                ),
-                timeout=1,
+                owner.release_generation_slot(self.uid, *leases), timeout=1
             )
         except (
             OSError,
@@ -484,7 +483,6 @@ class ModelGenerationMixin:
             xo.SendMessageFailed,
         ):
             return False
-        pending.difference_update(completed)
         self.__dict__.get("_kv_releasing", set()).difference_update(leases)
         return True
 
@@ -496,7 +494,7 @@ class ModelGenerationMixin:
         await asyncio.sleep(0.05)
         if await self._confirm_kv_releases(*leases):
             return
-        # Bound the wait for REST cleanup. One task per generation reconciles
+        # Bound the wait at EOF. One task per generation reconciles
         # outstanding releases on reconnect, including after cutover.
         task = self.__dict__.get("_kv_release_task")
         if task is None or task.done():
@@ -504,11 +502,10 @@ class ModelGenerationMixin:
 
     async def _reconcile_kv_releases(self) -> None:
         pending = self.__dict__.setdefault("_kv_releasing", set())
-        completed = self.__dict__.setdefault("_kv_completed", set())
         delay = 0.25
-        while pending or completed:
+        while pending:
             await asyncio.sleep(delay)
-            if (pending or completed) and not await self._confirm_kv_releases(*pending):
+            if pending and not await self._confirm_kv_releases(*pending):
                 delay = min(delay * 2, 5)
 
     async def begin_generation_reload(

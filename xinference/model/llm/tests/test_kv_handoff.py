@@ -212,6 +212,26 @@ def test_unsupported_attention_never_joins_a_live_pool(
     assert not (tmp_path / "unsupported").exists()
 
 
+def test_explicit_budget_preserves_uneven_pp_plan(handoff_engine, tmp_path):
+    gib = 1024**3
+    cap = 12 * gib
+    # 8 and 20 layers, 16 tokens per block, 4 KiB per layer/token.
+    blocks = cap // (20 * 16 * 4096)
+    (tmp_path / "pool_ready").touch()
+    for rank, (layers, free) in enumerate(((8, 6 * gib), (20, 14 * gib))):
+        size = blocks * layers * 16 * 4096
+        worker = object.__new__(handoff_engine.HandoffWorker)
+        worker._path = tmp_path
+        worker.rank = rank
+        worker.cache_config = SimpleNamespace(kv_cache_memory_bytes=cap)
+        plan = SimpleNamespace(kv_cache_tensors=[SimpleNamespace(size=size)] * layers)
+        assert worker._provision_kv(plan) == size
+        assert int((tmp_path / f"{rank}.bytes").read_text()) == size <= free
+        assert worker.cache_config.kv_cache_memory_bytes == cap
+    (tmp_path / "source").touch()
+    assert worker._provision_kv(plan) == size
+
+
 @pytest.mark.parametrize("free,kv,weights", [(9, 12, 1), (18, 12, 1), (18, 2, 2)])
 def test_fixed_pool_preserves_vllm_memory_check(
     handoff_engine, monkeypatch, tmp_path, free, kv, weights
@@ -267,11 +287,17 @@ def test_fixed_pool_preserves_vllm_memory_check(
     config.enable_extensible_kv_cache = False
     (path / "source").touch()
     (tmp_path / "0.ipc").write_bytes((kv * gib).to_bytes(8, "little"))
+    config.kv_cache_memory_bytes = (kv - 1) * gib
+    with pytest.raises(ValueError, match="KV allocation size"):
+        worker.init_device()
     for fraction in (0.3, 0.9):
+        config.kv_cache_memory_bytes = (kv + 8) * gib
         config.resolved_gpu_memory_utilization = fraction
         assert worker.init_device() == math.ceil(24 * gib * fraction) - weights * gib
+        assert config.kv_cache_memory_bytes == (kv + 8) * gib
         assert worker._startup_baseline == gib
         assert snapshot.free_memory == free * gib
+    config.kv_cache_memory_bytes = None
     snapshot.free_memory = 2 * gib
     with pytest.raises(ValueError, match="Free memory"):
         worker.init_device()
