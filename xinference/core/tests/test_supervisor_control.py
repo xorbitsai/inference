@@ -1902,7 +1902,8 @@ async def test_inventory_filter_failure_does_not_publish_worker(monkeypatch, fai
 
 
 @pytest.mark.asyncio
-async def test_deferred_status_cannot_recreate_replica_after_delete():
+@pytest.mark.parametrize("invalidate", [True, False])
+async def test_deferred_status_cannot_recreate_replica_after_delete(invalidate):
     owner = SupervisorActor()
     state = SimpleNamespace(owner=session(), phase="active", failed=False)
     control = owner._controller_control = SupervisorControl(
@@ -1921,6 +1922,8 @@ async def test_deferred_status_cannot_recreate_replica_after_delete():
     owner._status_guard_ref = SimpleNamespace(
         get_instance_info=AsyncMock(wraps=guard.get_instance_info),
         set_instance_info=AsyncMock(wraps=guard.set_instance_info),
+        update_instance_info=AsyncMock(wraps=guard.update_instance_info),
+        get_replica_statuses=AsyncMock(wraps=guard.get_replica_statuses),
         update_replica_status=update,
     )
 
@@ -1937,6 +1940,20 @@ async def test_deferred_status_cannot_recreate_replica_after_delete():
     groups = [(worker, "boot", [{"replica_model_uid": "model-rep0"}])]
     publish = asyncio.create_task(port.restore_model_routes("model", {}, groups))
     await asyncio.wait_for(entered.wait(), 2)
+    assert guard.get_instance_info(model_uid="model")
+    assert not await owner.get_instance_info(None, "model")
+    assert await owner.get_instance_count("model") == 0
+    assert not await owner.get_replica_statuses("model")
+    if invalidate:
+        owner._worker_address_to_worker.pop(worker.address)
+        resume.set()
+        with pytest.raises(ControlSessionRejected, match="worker_registration_changed"):
+            await publish
+        assert not guard.get_instance_info(model_uid="model")
+        assert not guard.get_replica_statuses("model")
+        assert not owner._replica_model_uid_to_worker
+        assert not owner._unpublished_model_status
+        return
     delete = asyncio.create_task(owner.terminate_model("model"))
     try:
         await asyncio.sleep(0)

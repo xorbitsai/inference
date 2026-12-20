@@ -220,6 +220,21 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
     assert not actor._can_accept_chat_request()
     await actor.settle_scale_in_drain(new)
     assert actor._can_accept_chat_request()
+    context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
+    await worker.release_scale_in_drain(uid, actor, old, **context)
+    await worker.release_scale_in_drain(uid, object(), new, **context)
+    assert uid in worker._scale_in_drains
+    await worker.release_scale_in_drain(uid, actor, new, **context)
+    assert uid not in worker._scale_in_drains
+    assert worker._model_uid_to_model_status[uid].scale_in_owner is None
+    later = await reserve()
+    assert later[1] > new[1]
+    assert not await actor.begin_replica_drain(9999999999, later)
+    await worker.release_scale_in_drain(uid, actor, later, **context)
+    assert not worker.controller_session_status().get("scale_in_reserved")
+    authority.owner = session(3)
+    await worker.install_controller_session(authority.owner.to_dict())
+    assert not worker._exited_scale_in_replicas
     replacement = ModelActor.__new__(ModelActor)
     assert not await replacement.begin_replica_drain(0, new)
 
@@ -236,6 +251,7 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         "child",
         "before_prepare",
         "monitor",
+        "rolled_back",
         "stale_fault",
     ],
 )
@@ -305,7 +321,12 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         return
     stop = MagicMock(side_effect=[False, True] if outcome == "child" else [True])
     monkeypatch.setattr(worker_module, "_stop_reload_children", stop)
-    cache = SimpleNamespace(release_scale_in=AsyncMock())
+    monkeypatch.setattr(worker_module, "_SCALE_IN_RENEW_INTERVAL", 0.01)
+    renewed = asyncio.Event()
+    cache = SimpleNamespace(
+        release_scale_in=AsyncMock(),
+        renew_scale_in=AsyncMock(side_effect=lambda lease: renewed.set()),
+    )
     context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
     with monkeypatch.context() as scoped:
         parent = MagicMock()
@@ -320,8 +341,13 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             await worker.prepare_scale_in_handoff(
                 uid, actor, ticket, cache, "other", **context
             )
+    renewal = worker._scale_in_drains[uid].renewal
+    assert renewal is not None
+    if outcome == "rolled_back":
+        await worker.release_scale_in_drain(uid, actor, ticket, **context)
+        worker._retry_control_faults = AsyncMock()
     monitor = None
-    if outcome in {"monitor", "stale_fault"}:
+    if outcome in {"monitor", "stale_fault", "rolled_back"}:
         primary.returncode = 1
         monitor = pool._monitor_task = asyncio.create_task(
             worker._recover_sub_pool_event("actor")
@@ -353,8 +379,16 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
                 await takeover
             assert worker._pending_control_faults["actor"][uid] is fault
             assert uid in worker._gpu_to_model_uids[1] and not fence.ready
+            renewal.cancel()
             return
         assert (await takeover)["ready"]
+        if outcome == "rolled_back":
+            # The fault belongs to ordinary recovery, not the old handoff.
+            worker._retry_control_faults.assert_awaited_once()
+            assert worker._pending_control_faults["actor"][uid] is fault
+            assert not worker._exited_scale_in_replicas
+            assert renewal.cancelled()
+            return
         assert not worker._pending_control_faults
         await worker._retry_control_faults()
         assert uid not in worker._model_uid_to_model
@@ -388,6 +422,7 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         assert uid in worker._model_uid_to_model
         stop.assert_not_called()
         cache.release_scale_in.assert_not_awaited()
+        renewal.cancel()
         return
 
     if outcome in {"rank", "child"}:
@@ -396,8 +431,16 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         assert not fence.ready and pools == {"other": healthy}
         assert worker._gpu_to_model_uids[1] == {uid}
         cache.release_scale_in.assert_not_awaited()
+        assert not renewal.done()
+        # Another renewal must occur between installation attempts, while
+        # the Worker is still waiting for the retained process to exit.
+        renewed.clear()
+        await asyncio.wait_for(renewed.wait(), timeout=1)
+        cache.renew_scale_in.assert_awaited_with("lease")
         rank.returncode = -9
     assert (await install())["ready"]
+    await asyncio.wait({renewal}, timeout=1)
+    assert renewal.cancelled()
     stop.assert_called_with([child])
     cache.release_scale_in.assert_awaited_once_with("lease")
     assert pool.remove_sub_pool.await_count == 2

@@ -1793,6 +1793,7 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
         model_state="ready", drain_instance="token", scale_in_ticket=ticket
     )
     worker.reconcile_scaled_in_model = runtime.reconcile_scaled_in_model
+    worker.release_scale_in_drain = runtime.release_scale_in_drain
 
     async def validate(*args, **kwargs):
         result = runtime.get_drain_replica_tokens(*args, **kwargs)
@@ -1828,6 +1829,11 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
     assert (
         not status.drain_instance and uid not in supervisor._replica_model_uid_to_worker
     )
+    supervisor._rebuild_worker_status_guard_state.side_effect = [TimeoutError(), None]
+    with pytest.raises(TimeoutError):
+        await reconcile()
+    assert uid not in supervisor._replica_model_uid_to_worker
+    assert status.scale_in_ticket is None and status.settled_scale_in_ticket == ticket
     assert await reconcile()
     model.settle_scale_in_drain.assert_awaited_with(ticket)
     worker.get_drain_replica_tokens.assert_awaited_with(
@@ -1835,8 +1841,9 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
     )
     assert supervisor._replica_model_uid_to_worker[uid] is worker
     assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0, 1]
-    supervisor._rebuild_worker_status_guard_state.assert_awaited_once_with(
-        worker.address, [row]
+    assert supervisor._rebuild_worker_status_guard_state.await_count == 2
+    supervisor._rebuild_worker_status_guard_state.assert_awaited_with(
+        worker.address, [row], replica_count=2
     )
     cache.release_scale_in.assert_awaited_once_with("lease")
 

@@ -495,15 +495,35 @@ class SupervisorControlPort:
             raise ControlSessionRejected("model_routes_changed")
         async with lock:
             replicas = self._check_model_routes(model_uid, groups)
-            for ref, _, rows in groups:
-                if rows:
-                    await finish_before_cancelling(
-                        owner._rebuild_worker_status_guard_state(
-                            ref.address, rows, replica_count=len(replicas)
+            owner._unpublished_model_status.add(model_uid)
+            try:
+                for ref, _, rows in groups:
+                    if rows:
+                        await finish_before_cancelling(
+                            owner._rebuild_worker_status_guard_state(
+                                ref.address, rows, replica_count=len(replicas)
+                            )
                         )
-                    )
-            await self._control().check()
-            self._check_model_routes(model_uid, groups)
+                await self._control().check()
+                self._check_model_routes(model_uid, groups)
+            except BaseException:
+                # Worker loss cannot find an unpublished route. Undo partial
+                # writes while the model lock still excludes delete/reuse.
+                if owner._status_guard_ref is not None:
+                    from .status_guard import LaunchStatus
+
+                    with contextlib.suppress(KeyError):
+                        await finish_before_cancelling(
+                            owner._status_guard_ref.update_instance_info(
+                                model_uid,
+                                {
+                                    "status": LaunchStatus.TERMINATED.name,
+                                    "replica_statuses": [],
+                                },
+                            )
+                        )
+                owner._unpublished_model_status.discard(model_uid)
+                raise
             self.restore_model_services(model_uid, services)
             for ref, _, rows in groups:
                 owner._add_worker_replica_state(ref, rows)
@@ -511,6 +531,7 @@ class SupervisorControlPort:
                 owner._replica_instances[key] = owner._replica_instances.get(key, 0) + 1
                 owner._unexpected_down_replicas.pop(key, None)
             owner._invalidate_list_models_debounce_cache()
+            owner._unpublished_model_status.discard(model_uid)
             owner._restore_replica_autoscalers(
                 [row for _, _, rows in groups for row in rows]
             )

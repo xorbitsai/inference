@@ -651,6 +651,7 @@ _VRAM_RECLAIM_TIMEOUT = 30
 # VRAM free ratio threshold — ratio >= this means "released".
 _VRAM_READY_RATIO = 0.90
 _SCALE_IN_POOL_TIMEOUT = 10.0
+_SCALE_IN_RENEW_INTERVAL = 45.0
 # nvmlInit timeout (seconds) — bounds a stuck GPU driver so worker startup
 # and pre-launch VRAM checks cannot hang indefinitely.
 _NVML_INIT_TIMEOUT = 10
@@ -1302,6 +1303,7 @@ class ModelStatus:
     cancelled_scale_in_token: str = ""
     scale_in_owner: Optional[ControllerSession] = None
     scale_in_ticket: Optional[Tuple[str, int]] = None
+    settled_scale_in_ticket: Optional[Tuple[str, int]] = None
 
 
 @dataclass
@@ -1310,6 +1312,18 @@ class _ScaleInDrain:
     pools: Dict[str, Any]
     children: List[Any] = field(default_factory=list)
     handoff: Optional[Tuple[Any, str]] = None
+    renewal: Optional[asyncio.Task] = None
+
+
+async def _renew_scale_in_lease(cache, lease: str) -> None:
+    while True:
+        try:
+            await xo.wait_for(cache.renew_scale_in(lease), 5)
+        except Exception:
+            logger.warning(
+                "Could not renew the replica KV handoff lease", exc_info=True
+            )
+        await asyncio.sleep(_SCALE_IN_RENEW_INTERVAL)
 
 
 @dataclass
@@ -1774,9 +1788,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         del self._pending_control_faults[primary]
                 self._exited_scale_in_replicas[uid] = shard
                 return
-            status.drain_instance = ""
-            status.scale_in_owner = None
-            self._scale_in_drains.pop(uid, None)
+            self._finish_scale_in_reservation(uid, status)
 
         pending = [
             settle(uid, status)
@@ -8371,12 +8383,41 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 )
             ):
                 raise DrainReplicaChanged()
-        serial = status.scale_in_ticket[1] if status.scale_in_ticket else 0
+        previous = status.scale_in_ticket or status.settled_scale_in_ticket
+        serial = previous[1] if previous else 0
+        self._forget_scale_in_drain(model_uid)
         self._scale_in_drains[model_uid] = _ScaleInDrain(pools, children)
         status.scale_in_owner = command.session
         status.scale_in_ticket = (registration, serial + 1)
         status.drain_instance = uuid.uuid4().hex
         return status.scale_in_ticket
+
+    def _forget_scale_in_drain(self, model_uid: str) -> None:
+        drain = getattr(self, "_scale_in_drains", {}).pop(model_uid, None)
+        if drain is not None and drain.renewal is not None:
+            drain.renewal.cancel()
+
+    def _finish_scale_in_reservation(self, model_uid: str, status: ModelStatus) -> None:
+        status.settled_scale_in_ticket = status.scale_in_ticket
+        status.scale_in_ticket = None
+        status.drain_instance = ""
+        status.scale_in_owner = None
+        self._forget_scale_in_drain(model_uid)
+
+    @management_operation
+    async def release_scale_in_drain(
+        self, model_uid: str, model, ticket: Tuple[str, int]
+    ) -> None:
+        """Retire only the reservation whose actor has settled or refused."""
+        status = self._model_uid_to_model_status.get(model_uid)
+        if (
+            status is not None
+            and status.scale_in_ticket is not None
+            and status.scale_in_ticket == ticket
+            and self._model_uid_to_model.get(model_uid) == model
+            and model_uid not in self._drained_model_terminations
+        ):
+            self._finish_scale_in_reservation(model_uid, status)
 
     async def prepare_scale_in_handoff(
         self, model_uid: str, model, ticket: Tuple[str, int], cache, lease: str
@@ -8410,6 +8451,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             child for child in children if child not in drain.children
         )
         drain.handoff = (cache, lease)
+        # Keep ownership across loss of the exporter or its Supervisor,
+        # including the interval between successive install attempts.
+        drain.renewal = asyncio.create_task(_renew_scale_in_lease(cache, lease))
         return token
 
     def get_drain_replica_tokens(
@@ -8423,8 +8467,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         tokens = {}
         for uid, ref in expected_replicas.items():
             status = self._get_ready_drain_replica(uid)
+            ticket = status.scale_in_ticket
+            if validate_only and ticket is None:
+                ticket = status.settled_scale_in_ticket
             if self._model_uid_to_model[uid] != ref or (
-                drain_ticket is not None and status.scale_in_ticket != drain_ticket
+                drain_ticket is not None and ticket != drain_ticket
             ):
                 raise DrainReplicaChanged()
             if validate_only:
@@ -8532,24 +8579,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             )
             cache_handoff = (cache, lease)
 
-        async def renew(cache, lease):
-            while True:
-                try:
-                    await xo.wait_for(cache.renew_scale_in(lease), 5)
-                except Exception:
-                    logger.warning(
-                        "Could not renew the replica KV handoff lease", exc_info=True
-                    )
-                await asyncio.sleep(45)
-
         async def terminate() -> None:
             # The shielded task must have its own lifecycle admission for
             # the control-session teardown checkpoints.
-            renewal = (
-                asyncio.create_task(renew(*cache_handoff))
-                if cache_handoff is not None
-                else None
-            )
+            drain = self._scale_in_drains.get(model_uid)
+            renewal = None
+            if cache_handoff is not None and not (
+                drain and drain.renewal and drain.handoff == cache_handoff
+            ):
+                renewal = asyncio.create_task(_renew_scale_in_lease(*cache_handoff))
             try:
                 async with self._lifecycle.operation():
                     await self._terminate_model(
@@ -8633,7 +8671,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._model_uid_to_model.pop(model_uid, None)
         if getattr(self, "_control_fence", None) is not None:
             self._model_uid_to_status_token.pop(model_uid, None)
-        getattr(self, "_scale_in_drains", {}).pop(model_uid, None)
+        self._forget_scale_in_drain(model_uid)
         self._model_uid_to_model_spec.pop(model_uid, None)
         if pre_ready:
             # The installation fence owns cleanup before command admission.
