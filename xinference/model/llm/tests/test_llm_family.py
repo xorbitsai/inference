@@ -589,6 +589,34 @@ def test_builtin_gemma_4_sglang_requires_supported_runtime():
     assert modern_kernel is True
 
 
+@pytest.mark.parametrize("model_name", ["Ling-3.0-flash", "Ling-3.0-tiny"])
+def test_ling3_sglang_cuda13_dependencies(model_name):
+    from ....core.utils import (
+        filter_virtualenv_packages_by_markers,
+        merge_virtual_env_packages,
+        normalize_sglang_kernel_packages,
+    )
+    from ....core.virtual_env_manager import expand_engine_dependency_placeholders
+    from ..llm_family import BUILTIN_LLM_FAMILIES
+
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == model_name)
+    packages = expand_engine_dependency_placeholders(
+        family.virtualenv.packages, "sglang"
+    )
+    packages = filter_virtualenv_packages_by_markers(
+        merge_virtual_env_packages(packages, None), "sglang", "13.0", "linux"
+    )
+    packages, modern_kernel = normalize_sglang_kernel_packages(packages)
+
+    assert modern_kernel
+    assert "sglang-kernel" in packages
+    assert not any("sgl_kernel-" in p for p in packages)
+    assert "flash-attn-4>=4.0.0b18" in packages
+    assert [p for p in packages if p.startswith("nvidia-cusparselt-cu13")] == [
+        "nvidia-cusparselt-cu13==0.8.1"
+    ]
+
+
 @pytest.mark.parametrize("model_name", ["Spark-X2.5", "Spark-X2.5-Base"])
 def test_builtin_spark_x2_5_sglang_requires_official_runtime(model_name):
     from ....core.utils import (
