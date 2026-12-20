@@ -1802,6 +1802,11 @@ class ChatModelMixin:
         if not self.tool_parser:
             return self._to_chat_completion(c, self.reasoning_parser)
 
+        # Restore the start tag that the prompt opened, as the streaming tool
+        # path and the path without tools do.
+        if self.reasoning_parser:
+            c = self.reasoning_parser.prepare_reasoning_content(c)
+
         _id = str(uuid.uuid4())
         # With n > 1 the completion holds one choice per sample; parse each.
         choices = [
