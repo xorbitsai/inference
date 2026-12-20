@@ -76,6 +76,7 @@ class EnginePressure:
     running: int = 0
     # Verified capacity per destination, only with a spare native running slot.
     rank_kv_tokens: Optional[int] = None
+    kv_watermark: float = 0.0
 
 
 @dataclass
@@ -110,6 +111,7 @@ class PrefillAdmission:
         self._max_sequences: Optional[int] = None
         self.active = 0
         self.active_tokens = 0
+        self._fixed_active_tokens = 0
         self.pending = 0
         self.short_pending = 0
         self._decoding = 0
@@ -215,7 +217,10 @@ class PrefillAdmission:
             return False
         # Reusing a prefix can pin previously free cache blocks. Only charge
         # uncached work to the scheduler, but check KV for the full input.
-        limit = load.rank_kv_tokens * self.policy.kv_high_percent // 100
+        limit = min(
+            load.rank_kv_tokens * self.policy.kv_high_percent // 100,
+            load.rank_kv_tokens * (1 - load.kv_watermark),
+        )
         return load.rank_kv_tokens * load.peak_kv_usage <= limit - head_tokens
 
     def _window(
@@ -276,10 +281,10 @@ class PrefillAdmission:
                 if not self.active and not self.waiting and not self.short_pending:
                     self._budget = None
                 elif probe:
-                    base = max(self.active_tokens, self._budget)
+                    base = max(self._fixed_active_tokens, self._budget)
                     self._budget = base + self.policy.long_tokens
                     if accelerate:
-                        fast_base = max(base, self._fast_budget)
+                        fast_base = max(base, self.active_tokens, self._fast_budget)
                         gap = self.active_tokens + head_cost - fast_base
                         step = min(gap, int(self._rate * RECOVERY_SECONDS))
                         self._fast_budget = fast_base + max(
@@ -376,6 +381,11 @@ class PrefillAdmission:
             self._busy_tokens = 0
         self.active += 1
         self.active_tokens += cost
+        # Only the part covered by the ordinary window can raise its next
+        # probe base. The first idle grant has always been allowed in full.
+        self._fixed_active_tokens = self.active_tokens
+        if self.active > 1 and self._budget is not None:
+            self._fixed_active_tokens = min(self.active_tokens, self._budget)
         self._running[scope] = self._running.get(scope, 0) + 1
         self._service[scope] = self._service.get(scope, 0) + cost
 
@@ -391,6 +401,7 @@ class PrefillAdmission:
             self._unverified -= 1
         self.active -= 1
         self.active_tokens -= cost
+        self._fixed_active_tokens = min(self.active_tokens, self._fixed_active_tokens)
         self._running[scope] -= 1
         if not self._running[scope]:
             del self._running[scope]

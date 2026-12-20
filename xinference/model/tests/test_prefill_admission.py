@@ -225,7 +225,7 @@ async def test_recovery_uses_fair_heads_uncached_cost(monkeypatch):
     assert not (gate.active or gate.pending or gate._timer or gate.waiting)
 
 
-def _recovery_model(ranks=(0,), **scheduler_options):
+def _recovery_model(ranks=(0,), *, watermark=0.0, **scheduler_options):
     from ..llm.vllm.core import VLLMModel
     from ..vllm_load import VLLMSchedulerLoad
 
@@ -237,7 +237,9 @@ def _recovery_model(ranks=(0,), **scheduler_options):
                 num_gpu_blocks=6250 * len(ranks), block_size=16
             ),
             parallel_config=SimpleNamespace(data_parallel_size=len(ranks)),
-            scheduler_config=SimpleNamespace(max_num_seqs=256, **scheduler_options),
+            scheduler_config=SimpleNamespace(
+                max_num_seqs=256, watermark=watermark, **scheduler_options
+            ),
         ),
     )
     model._scheduler_stats = {}
@@ -249,12 +251,110 @@ def _recovery_model(ranks=(0,), **scheduler_options):
     return model
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reported,cap", [(False, 3), (True, 3), (False, 4), (True, 4)])
-async def test_fast_credit_cannot_fill_last_frontend_slot(
-    recovery_clock, reported, cap
-):
+@pytest.mark.parametrize("cap", [None, 3])
+def test_timed_probe_cannot_rebase_on_fast_grant(recovery_clock, cap):
     model = _recovery_model(max_num_queued_reqs=cap)
+    model._engine.vllm_config.cache_config.num_gpu_blocks = 25000
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 100000, 8)
+    gate._record_long(39415, 9)
+    gate._budget = 0
+    window = gate._window(recovery_clock.now, head_cost=39415)
+    if gate._fits(39415, window):
+        gate._claim(b"b", 39415, recovery_clock.now)
+    assert gate._budget == 116384
+    recovery_clock.now += 1
+    model._scheduler_stats[0].update(0, gate.active)
+    # Without a frontend cap the first grant was accelerated. Lose the
+    # fast signal for the next probe without completing either request.
+    if cap is None:
+        model._engine.vllm_config.scheduler_config.max_num_active_seqs = gate.active
+    window = gate._window(recovery_clock.now, head_cost=16384)
+    assert window == 132768
+    if cap is None:
+        assert gate.active == 2 and not gate._fits(16384, window)
+    else:
+        assert gate.active == 1 and not gate._fits(39415, window)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("short_n,decision", [(2, False), (1, True)])
+async def test_frontend_cap_preserves_short_admission(
+    recovery_clock, short_n, decision
+):
+    model = _recovery_model(max_num_queued_reqs=3)
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 40000, 8)
+    gate._record_long(40000, 9)
+    gate._budget = 0
+    model._active_request_ids = {"a"}
+    if decision:
+        # async_decision registers directly with the same frontend after
+        # the last scheduler sample, without claiming prefill capacity.
+        model._active_request_ids.add("decision")
+    assert model._prefill_pressure().running == 1
+
+    async def frontend(request_id, n):
+        # vLLM checks unfinished requests plus the requested sample count.
+        if len(model._active_request_ids) + n > 3:
+            pytest.fail("short request rejected by the native queue cap")
+        model._active_request_ids.add(request_id)
+        yield output(())
+
+    long = gate.submit("b", 39415, [], lambda: frontend("b", 1))
+    short = gate.submit("short", 128, [], lambda: frontend("short", short_n))
+    task = asyncio.create_task(anext(long))
+    try:
+        await asyncio.sleep(0)
+        await anext(short)
+        assert not task.done() and "short" in model._active_request_ids
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await short.aclose()
+        await long.aclose()
+        gate._release(b"a", 40000)
+
+
+@pytest.mark.parametrize("watermark,fast", [(0.0, True), (0.30, False), (None, False)])
+def test_recovery_respects_native_kv_watermark(recovery_clock, watermark, fast):
+    model = _recovery_model(watermark=watermark)
+    model._scheduler_stats[0].kv_cache_usage = 0.45
+    gate = PrefillAdmission(PrefillPolicy(kv_high_percent=90), model._prefill_pressure)
+    gate._claim(b"a", 50000, 8)
+    gate._record_long(30000, 9)
+    gate._budget = 0
+    window = gate._window(recovery_clock.now, head_cost=30000)
+    assert gate._fits(30000, window) is fast
+
+
+@pytest.mark.asyncio
+async def test_active_cap_does_not_delay_ordinary_submit_without_stats(recovery_clock):
+    model = _recovery_model(max_num_active_seqs=1)
+    model._engine.vllm_config.scheduler_config.max_num_seqs = 8
+    model._scheduler_stats.clear()
+    gate = PrefillAdmission(PrefillPolicy(timeout_ms=100), model._prefill_pressure)
+
+    async def hold():
+        yield output(())
+
+    first = gate.submit("a", 40000, [], hold)
+    second = gate.submit("b", 40000, [], hold)
+    try:
+        await anext(first)
+        await anext(second)
+        assert gate.active == 2 and not gate.waiting
+    finally:
+        await second.aclose()
+        await first.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported", [False, True])
+async def test_fast_credit_requires_previous_grant_to_be_visible(
+    recovery_clock, reported
+):
+    model = _recovery_model()
     gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
     gate._claim(b"busy", 40000, 8)
     gate._record_long(32768, 9)
@@ -278,9 +378,8 @@ async def test_fast_credit_cannot_fill_last_frontend_slot(
                 model._scheduler_stats[0].update(0, 2)
         await asyncio.wait_for(tasks[1], 1)
         assert gate.snapshot()["prefill_budget_fast_recoveries"] == 1
-        # Reuse the remaining credit only after vLLM sees the first grant
-        # and confirms another long would still leave a frontend slot.
-        if reported and cap == 4:
+        # Reuse remaining credit only after vLLM sees the first grant.
+        if reported:
             await asyncio.wait_for(tasks[2], 1)
             assert gate.active == 3
         else:
@@ -316,7 +415,7 @@ async def test_fast_grant_does_not_spend_two_frontend_slots(
     )
     monkeypatch.setattr(core, "VLLM_INSTALLED", True)
     monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.32.0"))
-    model = _recovery_model(max_num_queued_reqs=3, max_num_active_seqs=2)
+    model = _recovery_model(max_num_active_seqs=2)
     model.model_uid = "test"
     model.reasoning_parser = None
     model._nixl_config = model._xavier_config = None
@@ -393,7 +492,7 @@ def test_native_prompt_token_limit_keeps_fixed_probe(recovery_clock):
 def test_fast_credit_rechecks_the_replacement_head(
     recovery_clock, full_input, reported
 ):
-    model = _recovery_model(max_num_queued_reqs=3)
+    model = _recovery_model()
     load = model._scheduler_stats[0]
     load.kv_cache_usage = 0.4
     gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
@@ -459,24 +558,19 @@ def test_legacy_external_dp_does_not_treat_fleet_blocks_as_local(
 
 
 def test_fast_recovery_respects_native_running_limit(recovery_clock):
-    model = _recovery_model(max_num_active_seqs=1, max_num_queued_reqs=2)
+    model = _recovery_model(max_num_active_seqs=1)
     gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
     gate._claim(b"a", 39415, 10)
     gate._record_long(39415, 11)
     gate._budget = 0
     window = gate._window(12, head_cost=39415)
     assert not gate._fits(39415, window)
-    assert model._prefill_pressure().max_sequences == 1
+    assert model._prefill_pressure().max_sequences == 256
     assert gate.snapshot()["prefill_budget_fast_recoveries"] == 0
     # Without a separate active limit, the runner's sequence limit applies.
     scheduler = model._engine.vllm_config.scheduler_config
     scheduler.max_num_active_seqs = None
-    assert model._prefill_pressure().max_sequences == 256
-    # A native slot is free but a larger step would use the last frontend slot.
-    assert not gate._fits(39415, gate._window(13, head_cost=39415))
-    scheduler.max_num_queued_reqs = None
-    gate._budget = 0
-    assert gate._fits(39415, gate._window(14, head_cost=39415))
+    assert gate._fits(39415, gate._window(13, head_cost=39415))
     assert gate.snapshot()["prefill_budget_fast_recoveries"] == 1
 
 

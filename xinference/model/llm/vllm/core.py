@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Collection
 from functools import partial
 from typing import (
     TYPE_CHECKING,
@@ -2324,16 +2325,24 @@ class VLLMModel(WeightCachedModel, LLM):
         # vLLM sums the block counts of the engines managed by this client.
         kv_tokens = blocks * block_size if blocks and block_size else None
         scheduler = getattr(config, "scheduler_config", None)
+        # Preserve the ordinary admission limit even when native running
+        # capacity is smaller or no scheduler samples are available.
         sequences = normalize_runtime_positive_int(
-            getattr(scheduler, "max_num_active_seqs", None)
-        ) or normalize_runtime_positive_int(getattr(scheduler, "max_num_seqs", None))
+            getattr(scheduler, "max_num_seqs", None)
+        )
+        active_limit = (
+            normalize_runtime_positive_int(
+                getattr(scheduler, "max_num_active_seqs", None)
+            )
+            or sequences
+        )
         # Hybrid and external load balancers may manage only a subset of DP.
         loads = self.__dict__.get("_scheduler_stats", {})
         client = getattr(self._engine, "engine_core", None)
         managed = getattr(client, "engine_ranks_managed", None)
         parallel = getattr(config, "parallel_config", None)
-        if isinstance(managed, (list, tuple, range, set, frozenset)):
-            complete = set(managed) == loads.keys()
+        if managed is not None:
+            complete = isinstance(managed, Collection) and set(managed) == loads.keys()
         else:
             if getattr(parallel, "data_parallel_external_lb", False) is True:
                 expected: Optional[int] = 1
@@ -2341,9 +2350,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 expected = getattr(parallel, "data_parallel_size_local", None)
             else:
                 expected = getattr(parallel, "data_parallel_size", 1)
-            complete = managed is None and cores == normalize_runtime_positive_int(
-                expected
-            )
+            complete = cores == normalize_runtime_positive_int(expected)
         # The 30s metrics retention window is too long for increasing admission.
         cutoff = time.monotonic() - RECOVERY_SECONDS
         clear = (
@@ -2360,9 +2367,7 @@ class VLLMModel(WeightCachedModel, LLM):
             )
         )
         running = sum(s["running"] for s in fresh) if clear else 0
-        frontend_limit = normalize_runtime_positive_int(
-            getattr(scheduler, "max_num_queued_reqs", None)
-        )
+        watermark = getattr(scheduler, "watermark", None)
         # Older external-DP clients can sum remote READY blocks on rank zero.
         # A local logger alone does not establish ownership of that total.
         global_size = normalize_runtime_positive_int(
@@ -2371,16 +2376,19 @@ class VLLMModel(WeightCachedModel, LLM):
         local_blocks = global_size == cores or (
             VLLM_VERSION is not None and VLLM_VERSION >= version.parse("0.32.0")
         )
-        # vLLM picks the destination after admission. Require a running slot
-        # on every rank and leave the last frontend slot for a short prompt.
+        # A scheduler sample cannot account for later frontend registrations
+        # or predict short-request fan-out. Keep both native queue caps fixed-step.
         rank_tokens = None
+        kv_watermark = 0.0
         if (
             clear
-            and sequences
-            and all(s["running"] < sequences for s in fresh)
-            and (frontend_limit is None or running + 1 < frontend_limit)
-            # Native queued tokens count full prompts, independently of KV hits.
+            and getattr(scheduler, "max_num_queued_reqs", None) is None
             and getattr(scheduler, "max_num_queued_tokens", None) is None
+            and active_limit
+            and all(s["running"] < active_limit for s in fresh)
+            and isinstance(watermark, (int, float))
+            and not isinstance(watermark, bool)
+            and 0 <= watermark < 1
         ):
             # Aggregate blocks alone cannot prove equal capacity across ranks.
             override = normalize_runtime_positive_int(
@@ -2391,11 +2399,13 @@ class VLLMModel(WeightCachedModel, LLM):
                 or (override and blocks == override * cores)
             ):
                 rank_tokens = kv_tokens // cores
+                kv_watermark = watermark
         return EnginePressure(
             waiting=waiting,
             kv_usage=usage,
             kv_tokens=kv_tokens,
             rank_kv_tokens=rank_tokens,
+            kv_watermark=kv_watermark,
             max_sequences=sequences * cores if sequences else None,
             peak_kv_usage=max(s["kv_cache_usage"] for s in fresh) if clear else None,
             running=running,

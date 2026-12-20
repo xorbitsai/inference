@@ -228,18 +228,21 @@ are starting points to check against the actual model and traffic.
   waits. Each admission check revalidates it against the current head.
   Only the checked head can use extra credit in that scheduling pass.
   A later pass can reuse the remaining room after a fresh capacity check.
+  An accelerated grant cannot raise the base for the next regular step.
   If a check fails, the regular fixed-step budget still applies.
   Larger steps require a throughput sample within 30 seconds, no live
   decoder, and queue-free samples within the last second from every core
   managed by this client. Running counts must match outstanding long
   prefills. Each destination needs a spare running slot (`max_num_active_seqs`
-  when set, otherwise `max_num_seqs`) and KV room for the full input,
-  since a cache hit can pin free blocks. Only uncached tokens count
-  toward the work budget.
-  A larger step leaves one slot under `max_num_queued_reqs` when configured.
-  Recovery uses the fixed step when the head or an active prefill has
-  multiple samples or an unknown input footprint, or when the engine sets
-  `max_num_queued_tokens`. Multiple ranks require a per-rank block override
+  when set, otherwise `max_num_seqs`) and KV room for the full input after
+  reserving the engine's `watermark`. Only uncached tokens count toward
+  the work budget. Ordinary admission still uses `max_num_seqs`.
+  Recovery uses the fixed step if either `max_num_queued_reqs` or
+  `max_num_queued_tokens` is configured. A scheduler sample cannot predict
+  how many slots the next short request needs or see every frontend arrival.
+  The fixed step also applies if the watermark is unknown or the head or
+  an active prefill has multiple samples or an unknown input footprint.
+  Multiple ranks require a per-rank block override
   consistent with the aggregate. Older external-DP clients can report
   fleet-wide blocks, so an unverified local capacity also uses the fixed step.
   An empty idle queue resets the limit.
