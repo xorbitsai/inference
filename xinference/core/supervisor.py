@@ -102,7 +102,7 @@ from .download_task_store import (
     RESUMABLE_DOWNLOAD_STATUSES,
     DownloadTaskStore,
 )
-from .exceptions import DrainReplicaChanged, ModelNotReadyError
+from .exceptions import DrainReplicaChanged, ModelNotReadyError, ScaleInNotStarted
 from .launch_strategy import (
     IdleFirstLaunchStrategy,
     reserve_free_gpu_slots,
@@ -7534,17 +7534,28 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(f"Model has no active replicas, uid: {model_uid}")
 
         # ---- 2. Generate new replica id -----------------------------------------
-        new_replica_id = max(replica_info.active_replica_ids) + 1
+        autoscaler = getattr(self, "_replica_autoscalers", {}).get(model_uid)
+        reserved = autoscaler.draining if autoscaler is not None else set()
+        new_replica_id = max(reserved.union(replica_info.active_replica_ids)) + 1
         new_replica_uid = build_replica_model_uid(model_uid, new_replica_id)
 
         # ---- 3. Idempotency check ------------------------------------------------
         if new_replica_uid in self._replica_model_uid_to_worker:
             raise ValueError(f"Replica already exists, uid: {new_replica_uid}")
 
-        # ---- 4. Retrieve original launch args from any existing replica ----------
-        any_replica_uid = build_replica_model_uid(
-            model_uid, replica_info.active_replica_ids[0]
+        # Keep retiring IDs reserved, but never depend on a retiring Worker
+        # for the launch arguments of a new replica.
+        source_id = next(
+            (
+                index
+                for index in replica_info.active_replica_ids
+                if not self._replica_is_draining(model_uid, index)
+            ),
+            None,
         )
+        if source_id is None:
+            raise RuntimeError(f"No serving replica for {model_uid}")
+        any_replica_uid = build_replica_model_uid(model_uid, source_id)
         existing_worker_ref = self._replica_model_uid_to_worker.get(any_replica_uid)
         if existing_worker_ref is None:
             raise ValueError(
@@ -7718,6 +7729,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         try:
             await target_worker_ref.launch_builtin_model(**modified_args)
             await target_worker_ref.wait_for_load(new_replica_uid)
+            if xavier_config:
+                await SupervisorActor._notify_model_services_changed(self, model_uid)
         except Exception:
             # Best-effort cleanup: terminate the partially-launched replica on the
             # worker so it doesn't leak GPU memory.
@@ -7751,6 +7764,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     new_replica_uid,
                     exc_info=True,
                 )
+            if xavier_config:
+                await SupervisorActor._notify_model_services_changed(self, model_uid)
             raise
         finally:
             self._replicas_loading.discard((model_uid, new_replica_id))
@@ -8644,6 +8659,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if state == "retired":
             await self._finalize_replica_termination(model_uid, replica_id)
         elif state == "ready":
+            # The token was fenced. A lost rejection or a request that never
+            # reached the Worker can no longer start teardown.
+            if handoff.termination_dispatched:
+                handoff.termination_dispatched = False
+                await self._release_replica_cache_scale_in(handoff)
             await xo.wait_for(model.cancel_replica_drain(), 5)
         return True
 
@@ -8726,6 +8746,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     )
                 else:
                     await worker_ref.terminate_model(model_uid=replica_model_uid)
+        except ScaleInNotStarted:
+            if cache_handoff is not None:
+                cache_handoff.termination_dispatched = False
+            raise
         except Exception:
             if not suppress_exception:
                 raise

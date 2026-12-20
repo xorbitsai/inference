@@ -135,7 +135,12 @@ from .control_session import (
     run_worker_control_callback,
 )
 from .event import Event, EventCollectorActor, EventType
-from .exceptions import DrainReplicaChanged, ModelNotReadyError, ModelReloadInProgress
+from .exceptions import (
+    DrainReplicaChanged,
+    ModelNotReadyError,
+    ModelReloadInProgress,
+    ScaleInNotStarted,
+)
 from .lifecycle import (
     WorkerLifecycle,
     WorkerPhase,
@@ -8158,7 +8163,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             raise DrainReplicaChanged()
         await self._terminate_confirmed_replica(model_uid, dict(tokens))
 
-    @management_operation
     async def terminate_scaled_in_model(
         self,
         model_uid: str,
@@ -8167,14 +8171,16 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         cache_uid: bytes,
         lease: str,
     ) -> None:
-        cache = await xo.wait_for(xo.actor_ref(address=cache_address, uid=cache_uid), 5)
         await self._terminate_confirmed_replica(
-            model_uid, {model_uid: token}, cache_handoff=(cache, lease)
+            model_uid,
+            {model_uid: token},
+            cache_identity=(cache_address, cache_uid, lease),
         )
 
     @management_operation
     async def reconcile_scaled_in_model(self, model_uid: str, token: str) -> str:
-        if self._drained_model_terminations.get(model_uid, {}).get(model_uid) == token:
+        claim = self._drained_model_terminations.get(model_uid)
+        if claim or self._is_model_recovering(model_uid):
             return "retiring"
         state = self.controller_resource_state(model_uid)
         if state["empty"]:
@@ -8200,8 +8206,40 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         model_uid: str,
         tokens: Dict[str, str],
         *,
-        cache_handoff: Optional[Tuple[xo.ActorRefType, str]] = None,
-    ):
+        cache_identity: Optional[Tuple[str, bytes, str]] = None,
+    ) -> None:
+        try:
+            await self._run_confirmed_termination(model_uid, tokens, cache_identity)
+        except Exception as exc:
+            # Only this exact invocation's claim proves that teardown began.
+            # Keep it through shielded cleanup, including any failure there.
+            if (
+                cache_identity is not None
+                and model_uid not in self._drained_model_terminations
+            ):
+                raise ScaleInNotStarted(
+                    f"Scale-in rejected for {model_uid}: {exc}"
+                ) from exc
+            raise
+        finally:
+            if self._drained_model_terminations.get(model_uid) is tokens:
+                self._drained_model_terminations.pop(model_uid)
+
+    @management_operation
+    async def _run_confirmed_termination(
+        self,
+        model_uid: str,
+        tokens: Dict[str, str],
+        cache_identity: Optional[Tuple[str, bytes, str]],
+    ) -> None:
+        cache_handoff = None
+        if cache_identity is not None:
+            cache_address, cache_uid, lease = cache_identity
+            cache = await xo.wait_for(
+                xo.actor_ref(address=cache_address, uid=cache_uid), 5
+            )
+            cache_handoff = (cache, lease)
+
         async def renew(cache, lease):
             while True:
                 try:
@@ -8232,19 +8270,16 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     cache, lease = cache_handoff
                     if renewal is not None:
                         renewal.cancel()
-                    try:
-                        await xo.wait_for(cache.release_scale_in(lease), timeout=5)
-                    except Exception:
-                        logger.warning(
-                            "Could not release the replica KV handoff lease",
-                            exc_info=True,
-                        )
+                    if self._drained_model_terminations.get(model_uid) is tokens:
+                        try:
+                            await xo.wait_for(cache.release_scale_in(lease), timeout=5)
+                        except Exception:
+                            logger.warning(
+                                "Could not release the replica KV handoff lease",
+                                exc_info=True,
+                            )
 
-        try:
-            await finish_before_cancelling(terminate())
-        finally:
-            if self._drained_model_terminations.get(model_uid) is tokens:
-                self._drained_model_terminations.pop(model_uid)
+        await finish_before_cancelling(terminate())
 
     async def _terminate_model(
         self,
@@ -8458,6 +8493,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         except (ControlSessionRejected, DrainReplicaChanged):
             raise
         except Exception as e:
+            if (
+                drain_replica_tokens is not None
+                and self._drained_model_terminations.get(model_uid)
+                is not drain_replica_tokens
+            ):
+                # A failed final admission check must not fall through into
+                # forced pool removal.
+                raise
             logger.debug(
                 "Destroy model actor failed, model uid: %s, error: %s", model_uid, e
             )

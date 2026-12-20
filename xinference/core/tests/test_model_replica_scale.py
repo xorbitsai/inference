@@ -24,10 +24,15 @@ import xoscar as xo
 from xoscar.backends.router import Router
 
 from ..control_session import ControlContext, ControllerSession
-from ..exceptions import DrainReplicaChanged, ModelNotReadyError
+from ..exceptions import DrainReplicaChanged, ModelNotReadyError, ScaleInNotStarted
 from ..progress_tracker import ProgressTrackerActor
 from ..replica_config import DeviceConfig, ReplicaConfig
-from ..supervisor import MANUAL_DRAIN_CACHE_FENCE, ReplicaInfo, SupervisorActor
+from ..supervisor import (
+    MANUAL_DRAIN_CACHE_FENCE,
+    ReplicaCacheHandoff,
+    ReplicaInfo,
+    SupervisorActor,
+)
 from ..supervisor_control import SupervisorControl
 from ..supervisor_upgrade import SupervisorMaintenance
 from ..utils import build_replica_model_uid
@@ -1692,6 +1697,86 @@ async def test_weight_cached_model_supports_scale_up(enabled):
     supervisor = _make_supervisor([worker], launch_args)
     await supervisor.add_model_replica("demo")
     assert worker.launches[0]["enable_weight_cache"] == enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected", [True, False])
+async def test_scale_in_releases_only_unclaimed_lease(rejected):
+    worker = _FakeScaleWorker("worker-0:9978", {})
+    supervisor = _make_supervisor([worker], {})
+    cache = SimpleNamespace(
+        address="store:1234", uid=b"cache", release_scale_in=AsyncMock()
+    )
+    supervisor._xavier_cache_mapping["demo"] = cache
+    handoff = ReplicaCacheHandoff(cache, "lease", worker, "token")
+    error = ScaleInNotStarted if rejected else asyncio.TimeoutError
+    worker.terminate_scaled_in_model = AsyncMock(side_effect=error)
+    with pytest.raises(error):
+        await supervisor._terminate_model_replica("demo", 0, cache_handoff=handoff)
+    await supervisor._release_replica_cache_scale_in(handoff)
+    if not rejected:
+        cache.release_scale_in.assert_not_awaited()
+        model = SimpleNamespace(cancel_replica_drain=AsyncMock())
+        worker.reconcile_scaled_in_model = AsyncMock(side_effect=["retiring", "ready"])
+        assert not await supervisor._reconcile_replica_cache_scale_in(
+            "demo", 0, model, handoff
+        )
+        cache.release_scale_in.assert_not_awaited()
+        model.cancel_replica_drain.assert_not_awaited()
+        assert await supervisor._reconcile_replica_cache_scale_in(
+            "demo", 0, model, handoff
+        )
+        model.cancel_replica_drain.assert_awaited_once()
+    cache.release_scale_in.assert_awaited_once_with("lease")
+    assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0]
+
+
+@pytest.mark.asyncio
+async def test_scale_up_reserves_retiring_id_missing_from_worker_replay():
+    args = {"n_gpu": None, "n_worker": 1}
+    worker = _FakeScaleWorker("worker-0:9978", args)
+    supervisor = _make_supervisor([worker], args)
+    supervisor._replica_autoscalers["demo"] = SimpleNamespace(draining={1})
+    result = await supervisor._add_model_replica("demo")
+    assert result["replica_id"] == 2
+    assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rollback", [True, False])
+async def test_scale_up_recommits_xavier_service_after_launch_or_rollback(rollback):
+    args = {
+        "n_gpu": None,
+        "model_engine": "vLLM",
+        "xavier_config": {"autoscaling_lmcache": True, "cpu_prefix_cache": {}},
+    }
+    retiring = _FakeScaleWorker("worker-0:9978", {})
+    worker = _FakeScaleWorker("worker-1:9978", args)
+    supervisor = _make_supervisor([retiring, worker], {})
+    supervisor._model_uid_to_replica_info["demo"] = supervisor._build_replica_info(2)
+    supervisor._replica_model_uid_to_worker["demo-rep1"] = worker
+    supervisor._replica_autoscalers["demo"] = SimpleNamespace(draining={0})
+    supervisor._xavier_cache_mapping["demo"] = SimpleNamespace(
+        address="storage:9876", uid=b"cache"
+    )
+    retiring.get_launch_args = AsyncMock(side_effect=AssertionError("retiring"))
+    supervisor._controller_control = control = SimpleNamespace(
+        authority=SimpleNamespace(model_services_changed=AsyncMock()),
+        invoke=AsyncMock(),
+    )
+    config = ReplicaConfig(devices=[DeviceConfig(worker_ip=worker.address, n_gpu=0)])
+    if rollback:
+        worker.wait_for_load = AsyncMock(side_effect=RuntimeError("load failed"))
+        with pytest.raises(RuntimeError, match="load failed"):
+            await supervisor._add_model_replica("demo", config)
+        assert worker.terminations == ["demo-rep2"]
+    else:
+        result = await supervisor._add_model_replica("demo", config)
+        assert result["replica_id"] == 2
+    control.invoke.assert_awaited_once_with("model_services_changed", "demo")
+    assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == (
+        [0, 1] if rollback else [0, 1, 2]
+    )
 
 
 @pytest.mark.asyncio
