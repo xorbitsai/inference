@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 """Export idle GPU prefix blocks before an autoscaled vLLM replica exits."""
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -22,9 +23,12 @@ from vllm.v1.kv_offload.pointer_utils import resolve_device_pointers
 from .offload_tier import XavierOffloadTier
 
 logger = init_logger("vllm.xavier.scale_in")
-HANDOFF_TIMEOUT = 120
 _COPY_JOB = -1  # Native scheduler job IDs are nonnegative.
 _executors: WeakValueDictionary[int, Any] = WeakValueDictionary()
+
+
+class _UnsettledCopy(RuntimeError):
+    """A worker may still own GPU or CPU staging rows after a failed RPC."""
 
 
 class _RegisterExecutor:
@@ -91,11 +95,18 @@ class ScaleInScheduler(Scheduler):
     def set_pause_state(self, pause_state: PauseState) -> None:
         super().set_pause_state(pause_state)
         if pause_state is PauseState.PAUSED_NEW and self._handoff_path.exists():
-            lease = self._handoff_path.read_text()
+            lease, deadline = json.loads(self._handoff_path.read_text())
+            try:
+                self._handoff(lease, deadline)
+            except _UnsettledCopy:
+                # Leave the marker so the frontend restarts the whole replica.
+                raise
+            except Exception:
+                self._handoff_path.unlink()
+                raise
             self._handoff_path.unlink()
-            self._handoff(lease)
 
-    def _handoff(self, lease: str) -> None:
+    def _handoff(self, lease: str, deadline: float) -> None:
         if self.has_requests():
             raise RuntimeError("Cannot hand off KV while the engine has pending work")
         scheduler = self.connector.scheduler
@@ -124,7 +135,6 @@ class ScaleInScheduler(Scheduler):
         if not keys:
             return
 
-        deadline = time.monotonic() + HANDOFF_TIMEOUT
         context = ReqContext(lease)
         published = 0
         with scheduler._manager_locked():
@@ -151,26 +161,27 @@ class ScaleInScheduler(Scheduler):
         )
 
     def _publish(self, primary, tier, context, keys, entries, deadline):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if time.monotonic() >= deadline:
             raise TimeoutError("Replica KV handoff timed out")
         store = primary.prepare_write(keys, context)
         if store is None:
             raise RuntimeError("Replica KV handoff could not allocate CPU staging")
         if store.keys_to_store:
             success = False
+            block_ids = [entries[key] for key in store.keys_to_store]
             try:
-                block_ids = [entries[key] for key in store.keys_to_store]
                 success = all(
                     self._executor.collective_rpc(
-                        _copy_to_cpu, args=(block_ids, store.store_spec)
+                        _copy_to_cpu,
+                        timeout=max(0.0, deadline - time.monotonic()),
+                        args=(block_ids, store.store_spec),
                     )
                 )
-            except Exception:
+            except Exception as exc:
                 # A transport failure cannot prove that every worker stopped
                 # writing. Keep those rows out of circulation for this engine.
                 primary.defer_write_release(store.keys_to_store)
-                raise
+                raise _UnsettledCopy("GPU KV copy did not settle") from exc
             primary.complete_write(store.keys_to_store, context, success)
             if not success:
                 raise RuntimeError("Replica KV handoff could not copy every GPU shard")

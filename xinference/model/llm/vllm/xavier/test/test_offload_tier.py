@@ -157,20 +157,86 @@ async def test_offload_republishes_partially_evicted_disk_prefix(tmp_path):
                 > stored["backend_stats"]["stored_pages"]
             )
             await actor.force_disk_reads()
-            hashes = [writer._key(key) for key in keys]
-            lease = "a" * 32
-            assert not await actor.reserve_scale_in(
-                writer._namespace, [hashes[0], "f" * 64], lease
-            )
-            assert await actor.reserve_scale_in(writer._namespace, hashes, lease)
             result = await asyncio.to_thread(
                 _transfer, reader, keys, [2, 3], True, context
             )
             assert result.success
             np.testing.assert_array_equal(other_rows[2:], rows[:2])
             assert (await actor.get_stats())["backend_stats"]["l2_hits"] == 2
-            await actor.release_scale_in(lease)
         finally:
             await asyncio.to_thread(writer.shutdown)
             await asyncio.to_thread(reader.shutdown)
             await xo.destroy_actor(actor)
+
+
+@pytest.mark.asyncio
+async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
+    from ....xavier.backends.lmcache import check_lmcache_scale_in_available
+    from ....xavier.tests.test_backends import _require_real_lmcache
+    from ....xavier.tests.utils import DiskHistoryCacheActor
+
+    _require_real_lmcache()
+    try:
+        check_lmcache_scale_in_available()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+
+    actor = DiskHistoryCacheActor(
+        dict(
+            name="lmcache",
+            namespace="scale-in-disk-eviction",
+            config=dict(
+                cpu_bytes=16 << 20, disk_bytes=64 << 20, disk_path=str(tmp_path)
+            ),
+        ),
+        require_scale_in=True,
+    )
+    namespace, lease = "a" * 64, "b" * 32
+    keys = ["c" * 64, "d" * 64]
+    page = bytes([17]) * (2 << 20)
+    actor.configure_pages(namespace, len(page))
+    try:
+        assert actor.put(namespace, keys, [page, page]) == [True, True]
+        await actor.force_disk_reads()
+        assert not await actor.reserve_scale_in(namespace, [keys[0], "f" * 64], lease)
+        assert await actor.reserve_scale_in(namespace, keys[:1], lease)
+
+        # Exercise the same native adapter deletion that the LRU calls.
+        await actor.evict_l2_pages(namespace, keys)
+        assert await actor.verified_pages(namespace, keys) == [True, False]
+
+        await actor.release_scale_in(lease)
+        await actor.evict_l2_pages(namespace, keys[:1])
+        assert await actor.verified_pages(namespace, keys) == [False, False]
+    finally:
+        await actor.__pre_destroy__()
+
+
+def test_filesystem_handoff_waits_for_native_delete_completion():
+    pytest.importorskip(
+        "lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter"
+    )
+    from lmcache.v1.distributed.api import ObjectKey
+    from lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter import (
+        _object_key_to_string,
+    )
+
+    from ....xavier.backends.lmcache import _FilesystemHandoffGuard
+
+    page = ObjectKey(chunk_hash=b"a" * 32, model_name="model", kv_rank=0)
+    native = SimpleNamespace(
+        submit_batch_delete=lambda _: 1,
+        drain_completions=lambda: [(1, True, None, [True])],
+    )
+    adapter = SimpleNamespace(_client=native)
+    # Model the adapter returning before its native delete has completed.
+    adapter.delete = lambda keys: adapter._client.submit_batch_delete(
+        [_object_key_to_string(key) for key in keys]
+    )
+    guard = _FilesystemHandoffGuard(adapter)
+    adapter.delete([page])
+    assert guard.hold([page]) is None
+    adapter._client.drain_completions()
+    release = guard.hold([page])
+    assert release is not None
+    release()

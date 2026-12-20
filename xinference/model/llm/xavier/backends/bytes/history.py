@@ -27,11 +27,12 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
     def __init__(self, cache_backend: dict, require_scale_in: bool = False):
         if cache_backend.get("name") != "lmcache":
             raise ValueError("Xavier history requires the LMCache backend")
-        super().__init__(cache_backend["config"]["cpu_bytes"], cache_backend)
         if require_scale_in:
             from ..lmcache import check_lmcache_scale_in_available
 
             check_lmcache_scale_in_available()
+        super().__init__(cache_backend["config"]["cpu_bytes"], cache_backend)
+        self._protect_scale_in = require_scale_in
         self._wire_namespace: Optional[str] = None
         self._scale_in_leases: dict[
             str, tuple[list[Callable[[], None]], asyncio.TimerHandle]
@@ -89,6 +90,7 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
                 self._backend_options,
                 namespace=f"{self._deployment}-{namespace[:16]}",
                 schema={"page": ((self._page_elements,), torch.float16)},
+                protect_scale_in=self._protect_scale_in,
             )
             self._namespace = self._wire_namespace = namespace
         assert self._store is not None

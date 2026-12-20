@@ -75,6 +75,76 @@ def check_lmcache_scale_in_available() -> None:
         raise RuntimeError("Replica cache handoff requires LMCache 0.5.9 or newer")
 
 
+class _FilesystemHandoffGuard:
+    """Fence filesystem deletes for objects reserved by a scale-in handoff."""
+
+    def __init__(self, adapter):
+        from lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter import (
+            _object_key_to_string,
+        )
+
+        self._key_string = _object_key_to_string
+        self._delete = adapter.delete
+        self._client = adapter._client
+        self._lock = threading.Lock()
+        self._holds: Counter[str] = Counter()
+        self._deleting: Counter[str] = Counter()
+        self._pending: dict[int, list[str]] = {}
+        adapter.delete = self.delete
+        adapter._client = self
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    @staticmethod
+    def _drop(counts, keys):
+        for key in keys:
+            counts[key] -= 1
+            if not counts[key]:
+                del counts[key]
+
+    def hold(self, objects):
+        keys = [self._key_string(key) for key in objects]
+        with self._lock:
+            if any(key in self._deleting for key in keys):
+                return None
+            self._holds.update(keys)
+
+        def release():
+            with self._lock:
+                self._drop(self._holds, keys)
+
+        return release
+
+    def delete(self, objects):
+        with self._lock:
+            selected = [(obj, self._key_string(obj)) for obj in objects]
+            allowed = [(obj, key) for obj, key in selected if key not in self._holds]
+            keys = [key for _, key in allowed]
+            self._deleting.update(keys)
+        try:
+            self._delete([obj for obj, _ in allowed])
+        finally:
+            with self._lock:
+                self._drop(self._deleting, keys)
+
+    def submit_batch_delete(self, keys):
+        # The adapter's synchronous delete may time out while the native
+        # request is still queued. Hold its fence through actual completion.
+        with self._lock:
+            future = self._client.submit_batch_delete(keys)
+            self._pending[int(future)] = keys
+            self._deleting.update(keys)
+            return future
+
+    def drain_completions(self):
+        with self._lock:
+            completions = self._client.drain_completions()
+            for future, *_ in completions:
+                self._drop(self._deleting, self._pending.pop(int(future), ()))
+            return completions
+
+
 class _LMCacheStorage:
     """The version-specific LMCache API is confined to this adapter."""
 
@@ -117,6 +187,7 @@ class _LMCacheStorage:
         self._alignment = alignment
         self._closed = threading.Event()
         self._disk_path = None
+        self._filesystem_guard: Optional[_FilesystemHandoffGuard] = None
         self._remote_keys: Optional[OrderedDict[int, None]] = None
         self._remote_scale_in: Counter[int] = Counter()
         self._remote_lock = threading.Lock()
@@ -191,6 +262,9 @@ class _LMCacheStorage:
                 prefetch_policy=prefetch_policy,
             )
         )
+        if self._disk_path is not None and config.get("_protect_scale_in"):
+            ((_, filesystem),) = self.manager.l2_adapters()
+            self._filesystem_guard = _FilesystemHandoffGuard(filesystem)
         if self._remote_keys is not None:
             self._delete_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="xavier-mooncake-evict"
@@ -276,6 +350,13 @@ class _LMCacheStorage:
         (l1,) = l1s()
         ((_, l2),) = l2s()
         objects = [self._key(key) for key in keys]
+        release_filesystem = None
+        if self._disk_path is not None:
+            if self._filesystem_guard is None:
+                raise RuntimeError("LMCache filesystem handoff retention is disabled")
+            release_filesystem = self._filesystem_guard.hold(objects)
+            if release_filesystem is None:
+                return None
         if self._remote_keys is not None:
             with self._remote_lock:
                 if self._evicting_remote in keys:
@@ -293,6 +374,8 @@ class _LMCacheStorage:
                     if held_l1:
                         l1.finish_read(held_l1)
                 finally:
+                    if release_filesystem is not None:
+                        release_filesystem()
                     if self._remote_keys is not None:
                         with self._remote_lock:
                             self._remote_scale_in.subtract(keys)

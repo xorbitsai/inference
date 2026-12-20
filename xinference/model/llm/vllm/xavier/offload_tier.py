@@ -65,6 +65,7 @@ class XavierOffloadTier(SecondaryTierManager):
         uid: bytes,
         model_hash: str,
         state_dtypes: list[str],
+        checkpoint_identity: Optional[str] = None,
         backpressure_detector: Optional["BackpressureDetector"] = None,
     ) -> None:
         super().__init__(
@@ -78,11 +79,14 @@ class XavierOffloadTier(SecondaryTierManager):
         self._rows = np.asarray(primary_kv_view)
         self._page_bytes = self._rows.shape[1]
         mapper = FileMapper.from_offloading_spec("", offloading_spec)
+        layout = mapper.get_run_config()
+        if checkpoint_identity is not None:
+            layout["model_name"] = checkpoint_identity
         self._namespace = fingerprint_metadata(
             {
                 "vllm": VLLM_VERSION,
                 "model": model_hash,
-                "layout": mapper.get_run_config(),
+                "layout": layout,
                 "cache_layout": offloading_spec.config.kv_cache_layout,
                 "worker_bytes": offloading_spec.config.worker_kv_bytes_per_block,
                 "chunk_bytes": self._page_bytes,
@@ -98,6 +102,13 @@ class XavierOffloadTier(SecondaryTierManager):
         self._ref = None
         self._jobs: dict[Future[JobResult], TransferJob] = {}
         self._lookup = _XavierLookup(self)
+        if checkpoint_identity is not None:
+            # Reject a mismatched deployment namespace before the replica is READY.
+            try:
+                self._executor.submit(self._rpc, "contains", []).result()
+            except Exception:
+                self.shutdown()
+                raise
 
     def _rpc(self, method: str, *args):
         # Actor refs and clients belong to the executor thread and its loop.

@@ -35,6 +35,7 @@ from typing import (
     Dict,
     List,
     Mapping,
+    NoReturn,
     Optional,
     Set,
     Tuple,
@@ -1439,26 +1440,72 @@ class VLLMModel(WeightCachedModel, LLM):
         self._autoscaling_pending_aborts = 0
         self._autoscaling_abort_failed_at = 0.0
 
+    _CACHE_HANDOFF_TIMEOUT = 120.0
+    _CACHE_HANDOFF_RESUME_GRACE = 5.0
+
+    def _exit_unsettled_cache_handoff(self) -> NoReturn:
+        import psutil
+
+        logger.exception("Replica KV handoff did not settle; restarting the replica")
+        # A cancelled frontend RPC cannot cancel a worker's copy. Stop this
+        # model subpool's local EngineCore and ranks before triggering recovery.
+        try:
+            for child in reversed(psutil.Process().children(recursive=True)):
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+                except psutil.AccessDenied:
+                    logger.warning("Could not stop replica child %d", child.pid)
+        finally:
+            os._exit(1)
+
     async def preserve_replica_prefix_cache(self, lease: str) -> None:
         from pathlib import Path
 
         engine = self._engine
-        if engine is None:
-            raise RuntimeError("Cannot hand off replica KV without a running engine")
-        marker = Path(self._xavier_config["scale_in_path"])
+        marker_path = (self._xavier_config or {}).get("scale_in_path")
+        if engine is None or marker_path is None:
+            raise RuntimeError("Replica has no running Xavier LMCache engine")
+        marker = Path(marker_path)
+        deadline = time.monotonic() + self._CACHE_HANDOFF_TIMEOUT
+        copy_deadline = deadline - self._CACHE_HANDOFF_RESUME_GRACE
+
+        async def pause():
+            await asyncio.wait_for(
+                engine.pause_generation(mode="wait", clear_cache=False),
+                timeout=max(0.0, copy_deadline - time.monotonic()),
+            )
 
         async def handoff():
+            export_error = None
             try:
                 # First complete any existing offload jobs. The second pause
                 # dispatches the explicit handoff with the GPU pool quiescent.
-                await engine.pause_generation(mode="wait", clear_cache=False)
-                marker.write_text(lease)
-                await engine.pause_generation(mode="wait", clear_cache=False)
+                await pause()
+                marker.write_text(json.dumps([lease, copy_deadline]))
+                try:
+                    await pause()
+                except asyncio.TimeoutError:
+                    raise
+                except Exception as exc:
+                    # The scheduler clears the marker only after it can prove
+                    # no worker still owns staging rows from the handoff.
+                    if marker.exists():
+                        raise
+                    export_error = exc
                 if marker.exists():
                     raise RuntimeError("vLLM did not run the replica KV handoff")
-            finally:
-                marker.unlink(missing_ok=True)
-                await engine.resume_generation()
+                await asyncio.wait_for(
+                    engine.resume_generation(),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except Exception:
+                with contextlib.suppress(OSError):
+                    marker.unlink(missing_ok=True)
+                self._exit_unsettled_cache_handoff()
+            if export_error is not None:
+                raise export_error
 
         await finish_before_cancelling(handoff())
 

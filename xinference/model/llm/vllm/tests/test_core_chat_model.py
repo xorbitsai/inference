@@ -13,6 +13,7 @@
 # limitations under the License.
 
 # CI: linux
+import asyncio
 import base64
 import copy
 import json
@@ -28,6 +29,67 @@ from packaging import version
 
 from ...llm_family import match_llm
 from ...tool_parsers.qwen_tool_parser import QwenToolParser
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    ["success", "storage_error", "initial_pause", "copy", "unknown_copy", "resume"],
+)
+async def test_replica_cache_handoff_settles_before_return(
+    monkeypatch, tmp_path, outcome
+):
+    from ..core import VLLMModel
+
+    class RestartReplica(Exception):
+        pass
+
+    def restart():
+        raise RestartReplica()
+
+    marker = tmp_path / "scale-in"
+    model = VLLMModel.__new__(VLLMModel)
+    model._xavier_config = {"scale_in_path": str(marker)}
+    monkeypatch.setattr(model, "_CACHE_HANDOFF_TIMEOUT", 0.2)
+    monkeypatch.setattr(model, "_CACHE_HANDOFF_RESUME_GRACE", 0.1)
+    monkeypatch.setattr(model, "_exit_unsettled_cache_handoff", restart)
+
+    async def pause(**kwargs):
+        if not marker.exists():
+            if outcome == "initial_pause":
+                await asyncio.Event().wait()
+            return
+        lease, _ = json.loads(marker.read_text())
+        assert lease == "lease"
+        if outcome == "copy":
+            await asyncio.Event().wait()
+        if outcome == "unknown_copy":
+            raise RuntimeError("rank RPC failed")
+        marker.unlink()
+        if outcome == "storage_error":
+            raise RuntimeError("storage full")
+
+    async def resume():
+        if outcome == "resume":
+            await asyncio.Event().wait()
+
+    model._engine = types.SimpleNamespace(
+        pause_generation=AsyncMock(side_effect=pause),
+        resume_generation=AsyncMock(side_effect=resume),
+    )
+    if outcome == "success":
+        await model.preserve_replica_prefix_cache("lease")
+    elif outcome == "storage_error":
+        with pytest.raises(RuntimeError, match="storage full"):
+            await model.preserve_replica_prefix_cache("lease")
+    else:
+        with pytest.raises(RestartReplica):
+            await model.preserve_replica_prefix_cache("lease")
+    if outcome in {"initial_pause", "copy", "unknown_copy"}:
+        model._engine.resume_generation.assert_not_awaited()
+    else:
+        model._engine.resume_generation.assert_awaited_once()
+    assert not marker.exists()
 
 
 class TestVLLMFP8Quantization:

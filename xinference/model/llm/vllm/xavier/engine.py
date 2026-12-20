@@ -14,7 +14,9 @@
 import logging
 import os
 import sys
+from copy import copy, deepcopy
 from importlib import import_module
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from packaging import version
@@ -23,6 +25,8 @@ from vllm import __version__ as VLLM_VERSION
 from vllm.engine.async_llm_engine import AsyncLLMEngine
 from vllm.usage.usage_lib import UsageContext
 
+from .....constants import XINFERENCE_CACHE_DIR
+from ...xavier.contract import fingerprint_files, fingerprint_metadata
 from ..utils import get_vllm_config_hash
 from .transport import (
     XAVIER_CONNECTOR,
@@ -43,6 +47,50 @@ logger = logging.getLogger(__name__)
 _ASYNC_KV_QUEUE_ENABLED = sys.maxsize
 
 
+def _checkpoint_hashes(model_config: "ModelConfig") -> tuple[str, str]:
+    """Identify local assets and the effective model config across workers."""
+    normalized = copy(model_config)
+    digests: dict[Path, str] = {}
+    assets = {}
+    for field in ("model", "model_weights", "tokenizer", "hf_config_path"):
+        location = getattr(model_config, field, None)
+        if not location:
+            continue
+        root = Path(location).resolve()
+        if root not in digests:
+            files = (
+                {root.name: root}
+                if root.is_file()
+                else {
+                    file.relative_to(root).as_posix(): file
+                    for file in root.rglob("*")
+                    if file.is_file()
+                    and not any(
+                        part.startswith(".") for part in file.relative_to(root).parts
+                    )
+                }
+            )
+            if not files:
+                raise ValueError(
+                    f"Autoscaled LMCache requires local model assets for {field}"
+                )
+            digests[root] = fingerprint_files(
+                files,
+                cache_dir=Path(XINFERENCE_CACHE_DIR) / "xavier-fingerprints",
+                workers=4,
+            )
+        assets[field] = digests[root]
+        setattr(normalized, field, digests[root])
+    checkpoint = fingerprint_metadata(assets)
+    for field in ("hf_config", "hf_text_config"):
+        config = getattr(normalized, field, None)
+        if config is not None:
+            config = deepcopy(config)
+            config._name_or_path = checkpoint
+            setattr(normalized, field, config)
+    return checkpoint, get_vllm_config_hash(normalized)
+
+
 class XavierEngine:
     _xavier_config: Optional[Dict] = None
 
@@ -51,7 +99,22 @@ class XavierEngine:
         engine_args: AsyncEngineArgs,
         model_config: "ModelConfig",
         cache_config: Dict[str, Any],
+        checkpoint_hashes: Optional[tuple[str, str]] = None,
     ) -> Dict[str, Any]:
+        tier = {
+            "type": "XavierOffloadTier",
+            "module_path": "xinference.model.llm.vllm.xavier.offload_tier",
+            "address": cache_config["address"],
+            "uid": cache_config["uid"],
+            "state_dtypes": [
+                getattr(engine_args, name, "auto")
+                for name in ("mamba_cache_dtype", "mamba_ssm_cache_dtype")
+            ],
+        }
+        if checkpoint_hashes is None:
+            tier["model_hash"] = get_vllm_config_hash(model_config)
+        else:
+            tier["checkpoint_identity"], tier["model_hash"] = checkpoint_hashes
         return dict(
             kv_connector="OffloadingConnector",
             kv_connector_module_path=None,
@@ -59,19 +122,7 @@ class XavierEngine:
             kv_connector_extra_config={
                 "spec_name": "TieringOffloadingSpec",
                 "cpu_bytes_to_use": cache_config["capacity_bytes"],
-                "secondary_tiers": [
-                    {
-                        "type": "XavierOffloadTier",
-                        "module_path": "xinference.model.llm.vllm.xavier.offload_tier",
-                        "address": cache_config["address"],
-                        "uid": cache_config["uid"],
-                        "model_hash": get_vllm_config_hash(model_config),
-                        "state_dtypes": [
-                            getattr(engine_args, name, "auto")
-                            for name in ("mamba_cache_dtype", "mamba_ssm_cache_dtype")
-                        ],
-                    }
-                ],
+                "secondary_tiers": [tier],
             },
         )
 
@@ -123,7 +174,10 @@ class XavierEngine:
         )
         engine_args.enable_prefix_caching = True
         connector = cls._offload_connector_config(
-            engine_args, model_config, xavier_config["cpu_prefix_cache"]
+            engine_args,
+            model_config,
+            xavier_config["cpu_prefix_cache"],
+            checkpoint_hashes=_checkpoint_hashes(model_config),
         )
         connector["kv_connector_extra_config"]["xavier_scale_in_path"] = xavier_config[
             "scale_in_path"

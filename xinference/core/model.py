@@ -3494,7 +3494,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             raise RuntimeError(
                 "Replica must be draining before handing off its KV cache"
             )
-        await self._model.preserve_replica_prefix_cache(lease)
+        preserve = getattr(self._model, "preserve_replica_prefix_cache", None)
+        if preserve is None:
+            raise RuntimeError("Replica engine does not support KV cache handoff")
+        await preserve(lease)
 
     def _replica_is_idle(self, idle_seconds: float) -> bool:
         return (

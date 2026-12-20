@@ -613,6 +613,35 @@ def test_autoscaled_lmcache_uses_only_shared_offload(
     factory.assert_called_once()
 
 
+def test_scale_in_checkpoint_identity_survives_local_path_changes(
+    engine, monkeypatch, tmp_path
+):
+    module, _ = engine
+    monkeypatch.setattr(module, "XINFERENCE_CACHE_DIR", str(tmp_path / "fingerprints"))
+
+    class ModelConfig:
+        def __init__(self, path):
+            self.model = self.tokenizer = str(path)
+            self.hf_config = SimpleNamespace(_name_or_path=str(path))
+
+        def compute_hash(self):
+            return self.model, self.tokenizer, self.hf_config._name_or_path
+
+    first, second = tmp_path / "worker-a", tmp_path / "worker-b"
+    for root in (first, second):
+        root.mkdir()
+        (root / "model.safetensors").write_bytes(b"identical checkpoint")
+        (root / "tokenizer.json").write_text("{}")
+
+    left = ModelConfig(first)
+    right = ModelConfig(second)
+    expected = module._checkpoint_hashes(left)
+    assert module._checkpoint_hashes(right) == expected
+    assert right.hf_config._name_or_path == str(second)
+    (second / "model.safetensors").write_bytes(b"different checkpoint")
+    assert module._checkpoint_hashes(right) != expected
+
+
 @pytest.mark.parametrize(
     "vllm_version, overrides, error",
     [

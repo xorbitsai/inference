@@ -412,12 +412,13 @@ MANUAL_DRAIN_DELETE_LEASE = 300.0
 MANUAL_DRAIN_CACHE_FENCE = MANUAL_DRAIN_DELETE_LEASE + MANUAL_DRAIN_POLL_LEASE
 
 
-@dataclass(frozen=True)
+@dataclass
 class ReplicaCacheHandoff:
     cache: xo.ActorRefType
     lease: str
     worker: xo.ActorRefType["WorkerActor"]
     token: str
+    termination_dispatched: bool = False
 
 
 @dataclass
@@ -4470,6 +4471,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 model_name, n_gpu, gpu_idx, kwargs.get("device")
             )
         policy = None
+        provider = None
         if autoscaling is not None:
             provider = resolve_replica_policy_provider()
             if provider is None:
@@ -4896,8 +4898,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "Xavier with replica autoscaling requires ordinary single-worker "
                 "vLLM replicas and the LMCache backend"
             )
-        if autoscaling_lmcache and "enable_kv_cache_handoff" in kwargs:
-            raise ValueError("Autoscaled LMCache cannot be combined with KV handoff")
+        if autoscaling_lmcache:
+            if getattr(provider, "SUPPORTS_XAVIER_SCALE_IN", False) is not True:
+                raise ValueError(
+                    "Autoscaled LMCache requires a replica policy provider "
+                    "with Xavier scale-in handoff support"
+                )
+            if "enable_kv_cache_handoff" in kwargs:
+                raise ValueError(
+                    "Autoscaled LMCache cannot be combined with KV handoff"
+                )
         cache_bytes = kwargs.pop("xavier_cache_bytes", None)
         xavier_tp = kwargs.get("tensor_parallel_size")
         if xavier_tp is None:
@@ -8596,6 +8606,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _release_replica_cache_scale_in(
         self, handoff: ReplicaCacheHandoff
     ) -> None:
+        if handoff.termination_dispatched:
+            # The Worker owns release even if its termination reply is lost.
+            return
         try:
             await xo.wait_for(handoff.cache.release_scale_in(handoff.lease), timeout=5)
         except Exception:
@@ -8665,8 +8678,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         raise RuntimeError(
                             "The source replica changed during KV handoff"
                         )
+                    cache_handoff.termination_dispatched = True
                     await worker_ref.terminate_scaled_in_model(
-                        replica_model_uid, cache_handoff.token
+                        replica_model_uid,
+                        cache_handoff.token,
+                        cache_handoff.cache,
+                        cache_handoff.lease,
                     )
                 elif drain is not None and drain.worker_replica_tokens is not None:
                     await worker_ref.terminate_drained_model(

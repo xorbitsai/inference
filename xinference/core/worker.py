@@ -8158,17 +8158,36 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         await self._terminate_confirmed_replica(model_uid, dict(tokens))
 
     @management_operation
-    async def terminate_scaled_in_model(self, model_uid: str, token: str) -> None:
-        await self._terminate_confirmed_replica(model_uid, {model_uid: token})
+    async def terminate_scaled_in_model(
+        self, model_uid: str, token: str, cache: xo.ActorRefType, lease: str
+    ) -> None:
+        await self._terminate_confirmed_replica(
+            model_uid, {model_uid: token}, cache_handoff=(cache, lease)
+        )
 
     async def _terminate_confirmed_replica(
-        self, model_uid: str, tokens: Dict[str, str]
+        self,
+        model_uid: str,
+        tokens: Dict[str, str],
+        *,
+        cache_handoff: Optional[Tuple[xo.ActorRefType, str]] = None,
     ):
         async def terminate() -> None:
             # The shielded task must have its own lifecycle admission for
             # the control-session teardown checkpoints.
-            async with self._lifecycle.operation():
-                await self._terminate_model(model_uid, drain_replica_tokens=tokens)
+            try:
+                async with self._lifecycle.operation():
+                    await self._terminate_model(model_uid, drain_replica_tokens=tokens)
+            finally:
+                if cache_handoff is not None:
+                    cache, lease = cache_handoff
+                    try:
+                        await xo.wait_for(cache.release_scale_in(lease), timeout=5)
+                    except Exception:
+                        logger.warning(
+                            "Could not release the replica KV handoff lease",
+                            exc_info=True,
+                        )
 
         try:
             await finish_before_cancelling(terminate())

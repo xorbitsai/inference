@@ -6343,8 +6343,10 @@ async def test_terminate_missing_model_does_not_destroy_none(setup_pool, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scale_in", [False, True])
 async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     monkeypatch,
+    scale_in,
 ):
     pool = SimpleNamespace(remove_sub_pool=AsyncMock())
     worker = WorkerActor("test", None, pool, gpu_devices=[])
@@ -6373,7 +6375,12 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     monkeypatch.setattr(xo, "destroy_actor", destroy_actor)
 
     tokens = worker.get_drain_replica_tokens(replicas)
-    delete = asyncio.create_task(worker.terminate_drained_model(uid, tokens))
+    cache = SimpleNamespace(release_scale_in=AsyncMock())
+    delete = asyncio.create_task(
+        worker.terminate_scaled_in_model(uid, tokens[uid], cache, "lease")
+        if scale_in
+        else worker.terminate_drained_model(uid, tokens)
+    )
     try:
         await asyncio.wait_for(stopping.wait(), 5)
         with pytest.raises(DrainReplicaChanged):
@@ -6382,6 +6389,7 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
         await worker.recover_sub_pool("target-pool")
         assert worker._model_uid_to_model[uid] is target
         recover_model.assert_not_awaited()
+        cache.release_scale_in.assert_not_awaited()
     finally:
         resume.set()
     with pytest.raises(asyncio.CancelledError):
@@ -6390,6 +6398,8 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     destroy_actor.assert_awaited_once_with(target)
     assert worker._model_uid_to_model == {survivor_uid: survivor}
     assert not worker._drained_model_terminations
+    if scale_in:
+        cache.release_scale_in.assert_awaited_once_with("lease")
 
 
 @pytest.mark.asyncio
