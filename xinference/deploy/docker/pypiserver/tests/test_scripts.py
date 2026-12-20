@@ -183,6 +183,33 @@ def test_generate_package_lists_from_docker_sources(tmp_path, platform):
         gemma_source
         in next(pin for pin in pins if pin["spec"] == "vllm>=0.32.0")["sources"]
     )
+    # Each group should resolve from one shared vLLM requirement without
+    # retaining the old version-specific CUDA indexes.
+    by_spec = {pin["spec"]: pin for pin in pins}
+    for spec, models in (
+        ("vllm>=0.23,<0.24", {"qwen3.5", "MinerU2.5", "OvisOCR2", "OvisOCR3"}),
+        ("vllm>=0.32,<0.33", {"qwen3.8-max", "Ling-3.0-tiny", "LightOnOCR-3-1B"}),
+    ):
+        sources = by_spec[spec]["sources"]
+        for model in models:
+            assert any(s.endswith(f":{model} (vllm)") for s in sources)
+        assert {
+            "https://wheels.vllm.ai/0.22.1/cu130",
+            "https://wheels.vllm.ai/0.27.1/cu130",
+        }.isdisjoint(by_spec[spec].get("extra_index_urls", []))
+
+    matrix = {}
+    for pin in pins:
+        if any(s.endswith(":Matrix-Game-3.0-5B (pytorch)") for s in pin["sources"]):
+            req = Requirement(pin["spec"])
+            matrix[req.name] = req.specifier
+    for name, version in (
+        ("torch", "2.11.0"),
+        ("torchvision", "0.26.0"),
+        ("torchaudio", "2.11.0"),
+    ):
+        assert version in matrix[name]
+
     indexed_pin = next(pin for pin in pins if pin["spec"] == nightly)
     assert indexed_pin["extra_index_urls"] == [model_index, secondary_index]
     assert indexed_pin["sources"] == [

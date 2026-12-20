@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from packaging.utils import canonicalize_name
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 
 from ..constants import (
     XINFERENCE_VIRTUAL_ENV_DIR,
@@ -1159,10 +1159,11 @@ class VirtualEnvManager:
 # flashinfer AOT workaround for sm_120 Blackwell consumer GPUs.
 # See optimize/20260702/2026070209.md for full root cause analysis.
 FLASHINFER_AOT_ARCHES = frozenset({"Qwen3_5MoeForConditionalGeneration"})
+FLASHINFER_AOT_VERSION = "0.6.11.post3"
 FLASHINFER_AOT_PACKAGES = [
-    "flashinfer-python==0.6.11.post3",
-    "flashinfer-cubin==0.6.11.post3",
-    "flashinfer-jit-cache==0.6.11.post3+cu130",
+    f"flashinfer-python=={FLASHINFER_AOT_VERSION}",
+    f"flashinfer-cubin=={FLASHINFER_AOT_VERSION}",
+    f"flashinfer-jit-cache=={FLASHINFER_AOT_VERSION}+cu130",
 ]
 FLASHINFER_CUBIN_WHEEL_URL = "https://flashinfer.ai/whl"
 FLASHINFER_AOT_WHEEL_URL = "https://flashinfer.ai/whl/cu130"
@@ -1920,7 +1921,8 @@ def apply_flashinfer_aot_post_install(
     bug). Force-upgrade to 0.6.11.post3 + AOT wheel to bypass JIT.
 
     Uses --no-deps --upgrade to bypass vllm's hard pin without triggering
-    uv dependency resolution conflict.
+    uv dependency resolution conflict. Leave newer FlashInfer versions
+    selected by vLLM intact.
 
     Fallback: if upgrade fails (e.g. wheel unavailable offline), set
     FLASHINFER_DISABLE_VERSION_CHECK=1 — model still works because
@@ -1932,18 +1934,31 @@ def apply_flashinfer_aot_post_install(
     if not needs_flashinfer_aot(model_engine, architectures, cuda_version):
         return
 
-    logger.info(
-        "Post-install: force-upgrading flashinfer to AOT versions for %s "
-        "(sm_120 Blackwell workaround)",
-        list(architectures or []),
-    )
-
     if not allow_public_install and not _has_configured_package_source(conf):
         logger.info(
             "Skipping the FlashInfer AOT post-install because public installs "
             "are disabled and no package source is configured"
         )
         return
+
+    # Newer vLLM releases (e.g. 0.23) already require a newer FlashInfer
+    # pair. The legacy --no-deps workaround would silently downgrade both.
+    installed = _get_virtualenv_distribution_version(
+        virtual_env_manager, "flashinfer-python", cancel_event
+    )
+    if installed:
+        try:
+            if Version(installed) > Version(FLASHINFER_AOT_VERSION):
+                return
+        except InvalidVersion:
+            logger.warning("Skipping FlashInfer AOT for unknown version %r", installed)
+            return
+
+    logger.info(
+        "Post-install: force-upgrading flashinfer to AOT versions for %s "
+        "(sm_120 Blackwell workaround)",
+        list(architectures or []),
+    )
 
     # Resolve uv path with a fallback. ``_get_uv_path`` is a private method
     # on xoscar's VirtualEnvManager and could be renamed/removed in future

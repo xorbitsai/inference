@@ -2510,7 +2510,7 @@
         "qwen_omni_utils ; #engine# == \"vllm\"",
         "audioread ; #engine# == \"vllm\"",
         "#system_numpy# ; #engine# == \"vllm\"",
-        "vllm==0.21.0 ; #engine# == \"vllm\"",
+        "vllm>=0.23,<0.24 ; #engine# == \"vllm\"",
         "ninja ; #engine# == \"vllm\"",
         "#llama_cpp_dependencies# ; #engine# == \"llama.cpp\""
       ]

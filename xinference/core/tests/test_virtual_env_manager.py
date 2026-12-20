@@ -1244,6 +1244,7 @@ class TestApplyFlashinferAotPostInstall:
     def fake_venv_manager(self):
         """Build a minimal fake virtual_env_manager with _get_uv_path and env_path."""
         m = mock.MagicMock()
+        m.get_python_path.return_value = None
         m._get_uv_path.return_value = "/fake/uv"
         m.env_path = "/fake/venv"
         return m
@@ -1272,7 +1273,31 @@ class TestApplyFlashinferAotPostInstall:
             )
             run_mock.assert_not_called()
 
-    def test_success_no_env_var_set(self, fake_venv_manager):
+    @pytest.mark.parametrize("installed", ["0.6.12", "0.7.3+cu130", "unknown"])
+    def test_preserve_newer_flashinfer(self, fake_venv_manager, installed):
+        with (
+            mock.patch(
+                "xinference.core.virtual_env_manager._get_virtualenv_distribution_version",
+                return_value=installed,
+            ) as version,
+            mock.patch("xinference.core.virtual_env_manager.subprocess.run") as run,
+        ):
+            apply_flashinfer_aot_post_install(
+                "vllm",
+                ["Qwen3_5MoeForConditionalGeneration"],
+                fake_venv_manager,
+                {},
+                "13.0",
+            )
+        version.assert_called_once_with(fake_venv_manager, "flashinfer-python", None)
+        run.assert_not_called()
+        assert "FLASHINFER_DISABLE_VERSION_CHECK" not in os.environ
+
+    @mock.patch(
+        "xinference.core.virtual_env_manager._get_virtualenv_distribution_version",
+        return_value="0.6.8.post1",
+    )
+    def test_success_no_env_var_set(self, _version, fake_venv_manager):
         """Successful upgrade should NOT set FLASHINFER_DISABLE_VERSION_CHECK."""
         result = mock.MagicMock()
         result.returncode = 0

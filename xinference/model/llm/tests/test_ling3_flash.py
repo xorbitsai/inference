@@ -226,8 +226,8 @@ def test_sglang_ling_format_error_lists_fp4(family, monkeypatch):
     "engine,requirement",
     [
         ("Transformers", "transformers>=4.57.1,<5.0.0"),
-        ("vllm", "vllm==0.29.0"),
-        ("sglang", "sglang==0.5.19"),
+        ("vllm", "vllm>=0.32,<0.33"),
+        ("sglang", "sglang>=0.5.19,<0.6"),
         ("llama.cpp", "xllamacpp==2026.9.10809"),
     ],
 )
@@ -238,7 +238,7 @@ def test_engine_install_requirements(family, engine, requirement):
     packages = expand_engine_dependency_placeholders(family.virtualenv.packages, engine)
     prepared = filter_virtualenv_packages_by_markers(packages, engine, None)
     if engine == "sglang":
-        assert {"numpy<2.3", "pandas<3", "sglang==0.5.19"} <= set(prepared)
+        assert {"numpy<2.3", "pandas<3", requirement} <= set(prepared)
         assert not any(p.startswith("nvidia-cusparselt-cu13") for p in prepared)
         return
     name = requirement.split("=")[0].rstrip(">")
