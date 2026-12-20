@@ -360,6 +360,12 @@ msgstr "Web UIのユーザーは、Web UIを開くと最初にログインペー
 msgid "Api-Key"
 msgstr "API-Key認証に基づく使用方法"
 
+#: ../../source/user_guide/auth_system.rst:186
+msgid ""
+"API keys can only list models and run inference. To launch, stop or "
+"register models, sign in first."
+msgstr "API キーで実行できるのは、モデルの一覧表示と推論のみです。モデルの起動、停止、登録を行うには、先にログインしてください。"
+
 #: ../../source/user_guide/auth_system.rst:175
 msgid ""
 "For command line users, just add ``--api-key`` or ``-ak`` option in the "

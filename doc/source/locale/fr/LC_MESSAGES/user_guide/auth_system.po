@@ -424,6 +424,15 @@ msgstr ""
 msgid "Api-Key"
 msgstr "Méthode d'utilisation basée sur l'authentification par clé API"
 
+#: ../../source/user_guide/auth_system.rst:186
+msgid ""
+"API keys can only list models and run inference. To launch, stop or "
+"register models, sign in first."
+msgstr ""
+"Les clés API permettent uniquement de lister les modèles et d'exécuter "
+"des inférences. Pour lancer, arrêter ou enregistrer des modèles, "
+"connectez-vous d'abord."
+
 #: ../../source/user_guide/auth_system.rst:175
 msgid ""
 "For command line users, just add ``--api-key`` or ``-ak`` option in the "
