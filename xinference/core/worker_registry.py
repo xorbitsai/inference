@@ -222,7 +222,25 @@ def worker_message(*, registration=False, forward_incarnation=False):
                     if previous is not None and previous != incarnation:
                         registry.retired.setdefault(worker_address, set()).add(previous)
                     registry.incarnations[worker_address] = incarnation
-                return result
+            # A provider may have deferred routes until the new inventory and
+            # its incarnation are both committed. Never hold the registry lock
+            # across a notification or reject an already-committed registration.
+            if registration and incarnation:
+                control = getattr(self, "_controller_control", None)
+                if control and callable(
+                    getattr(control.authority, "worker_inventory_applied", None)
+                ):
+                    try:
+                        await control.invoke(
+                            "worker_inventory_applied", worker_address, timeout=60
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Worker inventory notification failed for %s",
+                            worker_address,
+                            exc_info=True,
+                        )
+            return result
 
         return checked
 

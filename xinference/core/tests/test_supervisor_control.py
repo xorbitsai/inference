@@ -1902,6 +1902,52 @@ async def test_inventory_filter_failure_does_not_publish_worker(monkeypatch, fai
 
 
 @pytest.mark.asyncio
+async def test_publish_only_deferred_routes_after_registration(monkeypatch):
+    monkeypatch.setattr(extensions, "get_extensions", lambda: ())
+    worker = SimpleNamespace(
+        address="worker:1234",
+        uid=b"worker",
+        worker_incarnation=AsyncMock(return_value="boot"),
+        get_extension_resources=AsyncMock(return_value={"extensions": {}}),
+        update_system_settings=AsyncMock(),
+    )
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=worker))
+    owner = SupervisorActor()
+    owner._status_guard_ref = None
+    owner._refresh_worker_metadata = AsyncMock(return_value=True)
+    owner._schedule_autostart = Mock()
+    state = SimpleNamespace(owner=session(), phase="active", failed=False)
+    authority = Provider(state, state.owner)
+    control = owner._controller_control = SupervisorControl(owner, authority)
+    control.fence.ready = True
+    port = SupervisorControlPort(owner)
+    fields = {"_xavier_cache_mapping": object()}
+    rows = [{"replica_model_uid": "held-rep0"}]
+
+    async def publish(address):
+        ref = owner._worker_address_to_worker[address]
+        await port.restore_model_routes("held", fields, [(ref, "boot", rows)])
+
+    authority.worker_inventory_applied = AsyncMock(side_effect=publish)
+    await owner.add_worker(
+        worker.address,
+        replica_states=[{"replica_model_uid": "other-rep0"}],
+        incarnation="boot",
+    )
+    authority.worker_inventory_applied.assert_awaited_once_with(worker.address)
+    assert set(owner._replica_model_uid_to_worker) == {"held-rep0", "other-rep0"}
+    assert owner._xavier_cache_mapping == {"held": fields["_xavier_cache_mapping"]}
+    ref = owner._worker_address_to_worker[worker.address]
+    with pytest.raises(ControlSessionRejected, match="worker_registration_changed"):
+        port.restore_model_routes(
+            "late", fields, [(ref, "old", [{"replica_model_uid": "late-rep0"}])]
+        )
+    with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
+        port.restore_model_routes("late", fields, [(ref, "boot", rows)])
+    assert "late" not in owner._xavier_cache_mapping
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("coordinators", ["model-rank0", None, ["bad"], [1]])
 async def test_coordinator_validation_precedes_registry_mutation(coordinators):
     owner, _, port = controlled_owner()

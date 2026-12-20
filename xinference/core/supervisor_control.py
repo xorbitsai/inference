@@ -442,6 +442,66 @@ class SupervisorControlPort:
             else:
                 mapping[model_uid] = value
 
+    def restore_model_routes(self, model_uid, services, groups):
+        """Publish one previously withheld single-Worker-per-replica model.
+
+        The provider supplies verified (ref, incarnation, rows) groups. Check
+        every binding before changing any route, without replacing other
+        models on the same Workers. Empty groups guard service hosts.
+        """
+        owner = self._owner
+        registry = owner._ownership_registry()
+        if (
+            not self._control().ready
+            or model_uid in owner._model_uid_to_replica_info
+            or model_uid in owner._initial_model_launches
+            or owner._get_model_replica_lock(model_uid).locked()
+        ):
+            raise ControlSessionRejected("model_routes_changed")
+        replicas = set()
+        for ref, incarnation, rows in groups:
+            if (
+                owner._worker_address_to_worker.get(ref.address) is not ref
+                or registry.incarnations.get(ref.address) != incarnation
+                or registry.lock(ref.address).locked()
+                or registry.protected(ref.address)
+            ):
+                raise ControlSessionRejected("worker_registration_changed")
+            for row in rows:
+                uid = row["replica_model_uid"]
+                key = owner._get_model_uid_and_replica_index(uid)
+                if (
+                    not key
+                    or key[0] != model_uid
+                    or row.get("model_uid", model_uid) != model_uid
+                    or row.get("n_worker", 1) != 1
+                    or row.get("shard", 0) != 0
+                    or key in replicas
+                    or key in owner._replicas_loading
+                    or uid in owner._replica_model_uid_to_worker
+                ):
+                    raise ControlSessionRejected("model_routes_changed")
+                replicas.add(key)
+        if not replicas:
+            raise ControlSessionRejected("model_routes_missing")
+        self.restore_model_services(model_uid, services)
+        for ref, _, rows in groups:
+            owner._add_worker_replica_state(ref, rows)
+        for key in replicas:
+            owner._replica_instances[key] = owner._replica_instances.get(key, 0) + 1
+            owner._unexpected_down_replicas.pop(key, None)
+        owner._invalidate_list_models_debounce_cache()
+        owner._restore_replica_autoscalers(
+            [row for _, _, rows in groups for row in rows]
+        )
+        return asyncio.gather(
+            *(
+                owner._rebuild_worker_status_guard_state(ref.address, rows)
+                for ref, _, rows in groups
+                if rows
+            )
+        )
+
     def close_admission(self):
         self._control().fence.ready = False
 

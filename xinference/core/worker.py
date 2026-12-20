@@ -1031,6 +1031,15 @@ async def _wait_vram_reclaim_after_terminate(
     return True
 
 
+def _scale_in_children(process) -> List[Any]:
+    """Capture PID and creation time while the engine still has its parent."""
+    import psutil
+
+    if process.returncode is not None or process.pid is None:
+        raise DrainReplicaChanged()
+    return psutil.Process(process.pid).children(recursive=True)
+
+
 def _stop_reload_children(processes: List[Any]) -> bool:
     """Reap retained process identities after force-removing their actor pool."""
     import psutil
@@ -1082,6 +1091,8 @@ def _stop_reload_children(processes: List[Any]) -> bool:
     alive = wait(alive, 5)
     if alive:
         logger.warning("Engine children did not exit: %s", [p.pid for p in alive])
+        # Remember late descendants even if their original parent has exited.
+        processes.extend(p for p in alive if p not in processes)
     return not alive and not unconfirmed
 
 
@@ -1684,6 +1695,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             pools = drain.pools
             primary = self._model_uid_to_addr.get(uid)
             process = pools.get(primary)
+            pending = self._pending_control_faults.get(primary, {}).get(uid)
 
             def check_registration():
                 if (
@@ -1691,10 +1703,29 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     or self._model_uid_to_model.get(uid) is not model
                     or status.scale_in_ticket != ticket
                     or self._model_uid_to_addr.get(uid) != primary
-                    or self._is_model_recovering(uid)
+                    or self._pending_control_faults.get(primary, {}).get(uid)
+                    is not pending
+                    or any(
+                        uid in active
+                        for active in self._recovering_models_by_pool.values()
+                    )
+                    or any(
+                        uid in faults
+                        and (addr != primary or faults[uid] is not pending)
+                        for addr, faults in self._pending_control_faults.items()
+                    )
+                    or (pending is not None and pending.model_ref is not model)
                 ):
                     raise DrainReplicaChanged()
+                # The old monitor may have detached this exact pool and
+                # lost authority at its next checkpoint. Deferred intent is
+                # consumable only after the captured handle confirms exit.
+                if pending is not None and (
+                    process is None or process.returncode is None
+                ):
+                    raise ControlSessionRejected("scale_in_unconfirmed")
 
+            check_registration()
             try:
                 if process is None or process.returncode is None:
                     await xo.wait_for(model.settle_scale_in_drain(ticket), 130)
@@ -1736,6 +1767,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 self._release_virtual_env_usage(uid)
                 self._discard_model_registration(uid, pre_ready=True)
                 self._model_uid_to_model_status.pop(uid, None)
+                if pending is not None:
+                    faults = self._pending_control_faults[primary]
+                    del faults[uid]
+                    if not faults:
+                        del self._pending_control_faults[primary]
                 self._exited_scale_in_replicas[uid] = shard
                 return
             status.drain_instance = ""
@@ -8326,8 +8362,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self, model_uid: str, model, ticket: Tuple[str, int], cache, lease: str
     ) -> str:
         """Keep the lease and native children reachable if the exporter dies."""
-        import psutil
-
         fence = self._control_fence
         if fence is None:
             raise ControlSessionRejected("authority_not_configured")
@@ -8341,13 +8375,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         primary = drain.pools.get(self._model_uid_to_addr.get(model_uid, ""))
         children = []
         if primary is not None:
-            if primary.returncode is not None or primary.pid is None:
-                raise DrainReplicaChanged()
-            # Retain psutil identities, including creation times, before a
-            # native EngineCore or TP worker can be reparented to init.
-            children = await asyncio.to_thread(
-                psutil.Process(primary.pid).children, recursive=True
-            )
+            children = await asyncio.to_thread(_scale_in_children, primary)
         fence.check_local()
         if (
             self._scale_in_drains.get(model_uid) is not drain
@@ -8793,6 +8821,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         exc_info=True,
                     )
 
+        native_children = []
+        if stop_timeout is not None and model_uid in self._model_uid_to_addr:
+            drain = self._scale_in_drains.get(model_uid)
+            if drain is not None and drain.handoff is not None:
+                native_children = drain.children
+            else:
+                # Without a controller there is no export ticket. Capture the
+                # donor's processes before stop can orphan the engine ranks.
+                primary = self._main_pool.sub_processes[
+                    self._model_uid_to_addr[model_uid]
+                ]
+                native_children = await asyncio.to_thread(_scale_in_children, primary)
+
         try:
             await checkpoint()
             if drain_replica_tokens is not None:
@@ -8852,6 +8893,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # Confirm process exit before entering the unconditional local
             # cleanup used by ordinary deletion and recovery.
             await self._remove_scale_in_pools(model_uid, removal_addresses())
+            # Keep the claim, device allocation and lease renewer until the
+            # entire native engine has exited, including orphaned TP/PP ranks.
+            while native_children and not await asyncio.to_thread(
+                _stop_reload_children, native_children
+            ):
+                await asyncio.sleep(0.2)
             if (
                 self._model_uid_to_model_status.get(model_uid) is not model_status
                 or self._model_uid_to_model.get(model_uid) is not model_ref

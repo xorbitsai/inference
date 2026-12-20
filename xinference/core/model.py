@@ -3560,7 +3560,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             await settled.wait()
         if self._scale_in_ticket != current:
             return
-        retained = self.__dict__.get("_scale_in_lease")
+        # The export has settled. Reopen admission before the best-effort
+        # cache RPC so a lost or cancelled reply cannot leave us draining.
+        retained = self.__dict__.pop("_scale_in_lease", None)
+        self._scale_in_ticket = None
+        self.cancel_replica_drain()
         if retained is not None:
             cache, lease = retained
             try:
@@ -3570,10 +3574,6 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 logger.warning(
                     "Could not release the old KV handoff lease", exc_info=True
                 )
-        if self._scale_in_ticket == current:
-            self.__dict__.pop("_scale_in_lease", None)
-            self._scale_in_ticket = None
-            self.cancel_replica_drain()
 
     def _replica_is_idle(self, idle_seconds: float) -> bool:
         return (

@@ -223,7 +223,17 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome", ["dead", "timeout", "reused", "replaced", "rank", "child"]
+    "outcome",
+    [
+        "dead",
+        "timeout",
+        "reused",
+        "replaced",
+        "rank",
+        "child",
+        "monitor",
+        "stale_fault",
+    ],
 )
 async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome):
     from ..exceptions import DrainReplicaChanged
@@ -232,9 +242,15 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
     uid, survivor = "model-rep1", "model-rep0"
     primary, rank, healthy = (SimpleNamespace(returncode=None) for _ in range(3))
     pools = {"actor": primary, "rank": rank, "other": healthy}
+    removed, resume = asyncio.Event(), asyncio.Event()
 
-    async def remove(address, *, force):
-        assert force and not fence.ready
+    async def remove(address, *, force=False):
+        if not force:
+            assert address == "actor" and pools.pop(address) is primary
+            removed.set()
+            await resume.wait()
+            return
+        assert not fence.ready
         process = pools.pop(address)
         if address != "rank" or outcome != "rank":
             process.returncode = -9
@@ -282,10 +298,44 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             await worker.prepare_scale_in_handoff(
                 uid, actor, ticket, cache, "other", **context
             )
+    monitor = None
+    if outcome in {"monitor", "stale_fault"}:
+        primary.returncode = 1
+        monitor = pool._monitor_task = asyncio.create_task(
+            worker._recover_sub_pool_event("actor")
+        )
+        await asyncio.wait_for(removed.wait(), 2)
+        fault = worker._pending_control_faults["actor"][uid]
+        assert fault.model_ref is actor
+        if outcome == "stale_fault":
+            fault.model_ref = object()
     authority.owner = session(2)
 
     async def install():
         return await worker.install_controller_session(authority.owner.to_dict())
+
+    if monitor is not None:
+        takeover = asyncio.create_task(install())
+        try:
+
+            async def wait_for_drain():
+                while fence.ready:
+                    await asyncio.sleep(0)
+
+            await asyncio.wait_for(wait_for_drain(), 2)
+        finally:
+            resume.set()
+            await monitor
+        if outcome == "stale_fault":
+            with pytest.raises(DrainReplicaChanged):
+                await takeover
+            assert worker._pending_control_faults["actor"][uid] is fault
+            assert uid in worker._gpu_to_model_uids[1] and not fence.ready
+            return
+        assert (await takeover)["ready"]
+        assert not worker._pending_control_faults
+        await worker._retry_control_faults()
+        assert uid not in worker._model_uid_to_model
 
     if outcome == "timeout":
         with pytest.raises(ControlSessionRejected, match="scale_in_unconfirmed"):
@@ -338,6 +388,37 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
     assert inventory["exited_scale_in_replicas"] == {uid: 0}
     assert uid not in worker._scale_in_drains
     worker._remove_persisted_launch_args.assert_called_once_with(uid)
+
+
+@pytest.mark.asyncio
+async def test_scale_in_settlement_cancellation_cannot_strand_admission():
+    actor = ModelActor.__new__(ModelActor)
+    actor._model = SimpleNamespace(model_uid="demo")
+    actor._model_state = "ready"
+    actor._replica_idle_since = 0
+    actor._replica_concurrency = 1
+    actor._request_limits = float("inf")
+    actor._serve_count = 0
+    ticket = (await actor.scale_in_registration(), 1)
+    assert await actor.begin_replica_drain(0, ticket)
+    releasing, finish = asyncio.Event(), asyncio.Event()
+
+    async def release(lease):
+        releasing.set()
+        await finish.wait()
+
+    actor._scale_in_lease = SimpleNamespace(release_scale_in=release), "old"
+    task = asyncio.create_task(actor.settle_scale_in_drain(ticket))
+    try:
+        await asyncio.wait_for(releasing.wait(), 2)
+        assert actor._can_accept_chat_request()
+        assert actor._scale_in_ticket is None
+        task.cancel()
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+    await actor.settle_scale_in_drain(ticket)
+    assert actor._can_accept_chat_request()
 
 
 def test_inaccessible_engine_child_is_not_exit_evidence():

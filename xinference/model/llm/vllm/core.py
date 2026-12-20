@@ -1459,7 +1459,13 @@ class VLLMModel(WeightCachedModel, LLM):
                 except psutil.AccessDenied:
                     logger.warning("Could not stop replica child %d", child.pid)
         finally:
-            os._exit(1)
+            try:
+                # _exit bypasses TemporaryDirectory's normal finalizer.
+                directory = getattr(self, "_scale_in_directory", None)
+                if directory is not None:
+                    directory.cleanup()
+            finally:
+                os._exit(1)
 
     async def preserve_replica_prefix_cache(self, lease: str) -> None:
         from pathlib import Path

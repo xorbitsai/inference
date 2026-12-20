@@ -1249,9 +1249,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         worker_ref: xo.ActorRefType["WorkerActor"],
         replica_states: List[Dict[str, Any]],
     ):
-        worker_address = worker_ref.address
-        self._remove_worker_from_replica_mappings(worker_address)
+        self._remove_worker_from_replica_mappings(worker_ref.address)
+        SupervisorActor._add_worker_replica_state(self, worker_ref, replica_states)
 
+    def _add_worker_replica_state(self, worker_ref, replica_states):
         if not replica_states:
             return
 
@@ -8789,7 +8790,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if handoff.drain_ticket is None:
                 await xo.wait_for(model.cancel_replica_drain(), 5)
             else:
-                await xo.wait_for(model.settle_scale_in_drain(handoff.drain_ticket), 5)
+                await xo.wait_for(model.settle_scale_in_drain(handoff.drain_ticket), 10)
                 await self._restore_scale_in_route(
                     model_uid, replica_id, handoff.worker, model, handoff.drain_ticket
                 )
@@ -11195,6 +11196,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 parsed = self._get_model_uid_and_replica_index(replica_model_uid)
                 if parsed is not None and parsed not in self._replicas_loading:
                     self._unexpected_down_replicas.pop(parsed, None)
+        SupervisorActor._restore_replica_autoscalers(self, normalized)
+        await self._rebuild_worker_status_guard_state(worker_address, normalized)
+        await self._reconcile_affected_model_statuses(base_uids_affected)
+
+    def _restore_replica_autoscalers(self, normalized):
         for row in normalized:
             policy = row.get("replica_autoscaling", row.get("embedding_autoscaling"))
             uid = row.get("model_uid")
@@ -11217,8 +11223,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     self._start_replica_autoscaler(
                         uid, parsed_policy, row.get("model_type", "embedding")
                     )
-        await self._rebuild_worker_status_guard_state(worker_address, normalized)
-        await self._reconcile_affected_model_statuses(base_uids_affected)
 
     def get_registered_worker_resources(self) -> List[Dict[str, Any]]:
         return [
