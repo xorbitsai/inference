@@ -1,6 +1,6 @@
 # ![Xinference](../assets/xinference-banner-platform-types.webp)
 
-<div dir="rtl">
+<div dir="rtl" lang="ar">
 
 **إن Xinference (أو Xorbits Inference) منصة مفتوحة المصدر للاستدلال (inference) الموزَّع.**
 
@@ -25,7 +25,7 @@
 [![Telegram community](https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white&style=flat-square)](https://t.me/+nCNpwmySwk9iYmI1)
 [![Follow Xinference on X](https://img.shields.io/badge/X-follow-171717?logo=x&logoColor=white&style=flat-square)](https://x.com/Xinference_ai)
 
-<div dir="rtl">
+<div dir="rtl" lang="ar">
 
 **اللغات** · <span dir="ltr">[English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · **العربية** · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)</span>
 
@@ -44,7 +44,7 @@ pip install xinference
 xinference-local --host 127.0.0.1
 ```
 
-<div dir="rtl">
+<div dir="rtl" lang="ar">
 
 افتح [http://127.0.0.1:9997](http://127.0.0.1:9997). في التثبيت الجديد، استخدم رمز الإعداد (setup token) المطبوع في سجل الخادم لإنشاء حساب مدير، ثم سجّل الدخول. [إعداد التشغيل الأول](https://inference.readthedocs.io/en/latest/user_guide/auth_system.html#initial-admin-account)
 
@@ -75,7 +75,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
   }'
 ```
 
-<div dir="rtl">
+<div dir="rtl" lang="ar">
 
 ![ساحة تجربة المحادثة مع qwen3.5 وفيها رد مكتمل](../assets/guide-chat-en.webp)
 
@@ -282,7 +282,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 }
 ```
 
-<div dir="rtl">
+<div dir="rtl" lang="ar">
 
 ## المساهمون
 
