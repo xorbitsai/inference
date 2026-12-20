@@ -531,3 +531,7 @@ msgstr "이미지 입력을 지원하는 모델에서는 Chat Completions의 사
 #: user_guide/client_api.rst:37
 msgid "For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400."
 msgstr "이미지와 동영상을 생성할 때는 ``n`` 에 양의 정수를 지정하세요(기본값 ``1``). 음성 합성 시에는 ``speed`` 에 유한한 양수를 지정하세요(기본값 ``1.0``). 0이나 음수를 지정하면 HTTP 400이 반환됩니다."
+
+#: user_guide/client_api.rst:146
+msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes."
+msgstr "실측한 반환 구간을 사용하려면 ``waiting`` 업데이트에서 ``wait_window_ms`` 와 ``expected_wait_ms`` 를 함께 전송하세요. 현재 시점 기준 두 정수 오프셋(0~300000ms) 사이에 추정값이 있어야 합니다. 이 구간은 고정 보존 구간을 대체합니다. 종료 시점은 시작 시점보다 늦어야 합니다. LMCache는 시작 시점에 프리페치를 예약하며 작업자가 구간이 끝난 후에 깨어나면 프리페치를 건너뜁니다."
