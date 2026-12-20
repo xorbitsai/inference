@@ -3749,8 +3749,10 @@ def test_to_chat_completion_stopped_while_thinking(text):
             "\n\nHello",
         ),
         ("\n<think>\nThe user asks\n</think>", "\nThe user asks\n", ""),
-        ("a</think>Use the <think> tag", "a", "Use the <think> tag"),
-        ("a</think>b<think>c</think>d", "a", "b<think>c</think>d"),
+        # A start tag after the end tag is content, so the start tag is still
+        # restored in front of the reasoning, as when streaming.
+        ("a</think>Use the <think> tag", "\na", "Use the <think> tag"),
+        ("a</think>b<think>c</think>d", "\na", "b<think>c</think>d"),
     ],
 )
 def test_to_chat_completion_text_before_start_tag(text, reasoning, content):
@@ -4971,6 +4973,10 @@ def test_deepseek_templates_render_without_layout_whitespace(model_name, expecte
     [
         "The weather is sunny.",
         '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n'
+        "</tool_call>",
+        # A literal start tag after the reasoning must stay as it is.
+        "Use the <think> tag.",
+        '<tool_call>\n{"name": "get_weather", "arguments": {"city": "<think>"}}\n'
         "</tool_call>",
     ],
 )

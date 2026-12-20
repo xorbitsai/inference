@@ -582,7 +582,14 @@ class ReasoningParser:
             text = target.get(key)
             if not isinstance(text, str) or not text:
                 continue
-            if self.reasoning_start_tag not in text:
+            # Only the reasoning can hold the start tag; a literal tag in the
+            # answer or a tool argument after the end tag does not count.
+            reasoning = (
+                text.split(self.reasoning_end_tag, 1)[0]
+                if self.reasoning_end_tag
+                else text
+            )
+            if self.reasoning_start_tag not in reasoning:
                 logger.debug(
                     "[ReasoningParser] prepending start tag to choice %s, text: %r",
                     choice.get("index"),
