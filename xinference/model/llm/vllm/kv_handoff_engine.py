@@ -18,16 +18,7 @@ from vllm.v1.worker.gpu import attn_utils
 from vllm.v1.worker.gpu.eplb_utils import preserve_serving_state
 
 from ..xavier.backends.torch.cuda_ipc import close_imports, import_caches
-from .kv_handoff import (
-    PROTOCOL,
-    LivePartition,
-    read_slot,
-    restore,
-    snapshot,
-    validated_entries,
-    write_record,
-    writer_lease,
-)
+from .kv_handoff import PROTOCOL, LivePartition, read_slot, write_record, writer_lease
 
 
 def _directory(config) -> Path:
@@ -38,7 +29,6 @@ class HandoffWorker(gpu_worker.Worker):
     _imports = None
     _lease = None
     _writer = None
-    _overlap = False
 
     def init_device(self):
         original = gpu_worker.request_memory
@@ -75,16 +65,13 @@ class HandoffWorker(gpu_worker.Worker):
             )
         self._path = _directory(self.vllm_config)
         root = self._path.parent
-        # The pool owner takes an exclusive lease to free the allocation.
-        # In overlap mode each generation also owns one of two writer slots.
-        self._overlap = (self._path / "slot").exists()
+        # The owner takes the exclusive pool lease before freeing storage.
+        # Each live writer also needs one of the two rank-local slots.
         self._lease = (root / f"{self.rank}.ipc").open("rb")
-        mode = fcntl.LOCK_SH if self._overlap else fcntl.LOCK_EX
-        fcntl.flock(self._lease, mode | fcntl.LOCK_NB)
-        if self._overlap:
-            self._writer = writer_lease(root, read_slot(self._path), self.rank)
-            if not self._path.is_dir() or (self._path / "revoked").exists():
-                raise RuntimeError("KV writer has been retired")
+        fcntl.flock(self._lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        self._writer = writer_lease(root, read_slot(self._path), self.rank)
+        if not self._path.is_dir() or (self._path / "revoked").exists():
+            raise RuntimeError("KV writer has been retired")
         size = self.cache_config.kv_cache_memory_bytes
         if int.from_bytes(self._lease.read(8), "little") != size:
             raise ValueError("KV allocation size does not match the owner")
@@ -125,20 +112,19 @@ class HandoffWorker(gpu_worker.Worker):
         if not self._used:
             raise RuntimeError("vLLM bypassed the shared KV allocator")
 
-        if self._overlap:
-            # Validate physical layout before warmup touches even the null page.
-            self._record("ready")
-            if (self._path / "source").exists():
-                source = root / (self._path / "source").read_text()
-                record = f"{self.rank}.ready"
-                if (source / record).read_bytes() != (self._path / record).read_bytes():
-                    raise ValueError(f"KV layout changed on rank {self.rank}")
+        # Validate physical layout before warmup touches even the null page.
+        self._record()
+        if (self._path / "source").exists():
+            source = root / (self._path / "source").read_text()
+            record = f"{self.rank}.ready"
+            if (source / record).read_bytes() != (self._path / record).read_bytes():
+                raise ValueError(f"KV layout changed on rank {self.rank}")
 
     def xinference_kv_fence(self):
         torch.cuda.synchronize(self.device)
         return self.rank
 
-    def _record(self, suffix: str) -> None:
+    def _record(self) -> None:
         torch.cuda.synchronize(self.device)
         views = {}
         for name, tensor in self.model_runner.kv_caches_by_layer.items():
@@ -152,14 +138,8 @@ class HandoffWorker(gpu_worker.Worker):
                 list(tensor.stride()),
                 str(tensor.dtype),
             ]
-        # The sequential path compares the entire idle pool. A live peer
-        # continues to modify its private pages, so only layout is invariant.
-        checksum = None
-        if not self._overlap:
-            sample = self._raw.view(torch.int64).reshape(-1, 128).sum(0)
-            checksum = hashlib.sha256(sample.cpu().numpy().tobytes()).hexdigest()
         write_record(
-            self._path / f"{self.rank}.{suffix}",
+            self._path / f"{self.rank}.ready",
             {
                 "rank": [
                     get_pp_group().rank_in_group,
@@ -172,7 +152,6 @@ class HandoffWorker(gpu_worker.Worker):
                 "layout": hashlib.sha256(
                     json.dumps(views, sort_keys=True).encode()
                 ).hexdigest(),
-                "checksum": checksum,
             },
         )
 
@@ -182,7 +161,6 @@ class HandoffWorker(gpu_worker.Worker):
 
         # Even eager FlashInfer runs a mixed batch with real block IDs. Use
         # vLLM's warmup guard on every PP rank to redirect writes to block 0.
-        # Restore that reserved block too, as the checksum covers all bytes.
         runner = self.model_runner
         spec = runner.kv_cache_config.kv_cache_groups[0].kv_cache_spec
         pages = spec.block_size // runner.kernel_block_sizes[0]
@@ -196,27 +174,21 @@ class HandoffWorker(gpu_worker.Worker):
             with torch.inference_mode():
                 for block, data in zip(reserved, saved):
                     block.copy_(data)
-        if not self._overlap:
-            self._record("ready")
         return result
 
     def shutdown(self):
         try:
-            if self._imports and (self._path / "export").exists():
-                self._record("closed")
+            super().shutdown()
         finally:
-            try:
-                super().shutdown()
-            finally:
-                if self._imports:
-                    torch.cuda.synchronize(self.device)
-                    self._raw = None
-                    close_imports(self._imports)
-                    self._imports = None
-                if self._writer is not None:
-                    self._writer.close()
-                if self._lease is not None:
-                    self._lease.close()
+            if self._imports:
+                torch.cuda.synchronize(self.device)
+                self._raw = None
+                close_imports(self._imports)
+                self._imports = None
+            if self._writer is not None:
+                self._writer.close()
+            if self._lease is not None:
+                self._lease.close()
 
 
 def _kv_operation(core, operation, payload):
@@ -266,31 +238,17 @@ class HandoffScheduler(Scheduler):
             seed=hashlib.sha256(seed.encode()).hexdigest(),
             lookahead=pool.num_hash_lookahead_tokens,
         )
-        self.partition = None
-        if (self._path / "slot").exists():
-            from vllm.v1.engine.core import EngineCore
+        from vllm.v1.engine.core import EngineCore
 
-            # The native MP process owns a single EngineCore. Register only
-            # the scoped command used by this scheduler in overlap mode.
-            setattr(EngineCore, "xinference_kv_overlap", _kv_operation)
-            minimum = (self.max_model_len + self._block_size - 1) // self._block_size
-            minimum += self.kv_cache_manager.watermark_blocks
-            if len(pool.blocks) - 1 < 2 * minimum:
-                raise ValueError(
-                    "KV overlap requires capacity for two full context windows"
-                )
-            self.partition = LivePartition(self._path, pool, self._geometry, minimum)
-            write_record(
-                self._path / "ready.json",
-                dict(geometry=self._geometry, minimum=minimum, ranks=tp * pp),
-            )
-            return
-        entries = []
-        if (self._path / "source").exists():
-            entries = validated_entries(self._path, self._geometry, tp, pp)
-            restore(pool, entries, self._block_size)
+        # The native MP process owns a single EngineCore. Register only
+        # the scoped command used by this scheduler.
+        setattr(EngineCore, "xinference_kv_overlap", _kv_operation)
+        minimum = (self.max_model_len + self._block_size - 1) // self._block_size
+        minimum += self.kv_cache_manager.watermark_blocks
+        self.partition = LivePartition(self._path, pool, self._geometry, minimum)
         write_record(
-            self._path / "ready.json", {"blocks": len(entries), "ranks": tp * pp}
+            self._path / "ready.json",
+            dict(geometry=self._geometry, minimum=minimum, ranks=tp * pp),
         )
 
     def completed_prefixes(self):
@@ -312,19 +270,6 @@ class HandoffScheduler(Scheduler):
         return readers.values()
 
     def add_request(self, request):
-        if self.partition is not None and not self.partition.active:
+        if not self.partition.active:
             raise RuntimeError("KV partition is not yet active")
         return super().add_request(request)
-
-    def shutdown(self):
-        try:
-            if (
-                self._path / "export"
-            ).exists() and not self.get_num_unfinished_requests():
-                entries = snapshot(self.kv_cache_manager.block_pool, self._block_size)
-                write_record(
-                    self._path / "index.json",
-                    dict(geometry=self._geometry, entries=entries),
-                )
-        finally:
-            super().shutdown()

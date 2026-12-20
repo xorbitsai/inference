@@ -12,11 +12,10 @@ import pytest
 from ..vllm.kv_handoff import (
     LivePartition,
     configure,
+    decode_entries,
     generation,
+    idle_blocks,
     read_slot,
-    restore,
-    snapshot,
-    validated_entries,
     write_record,
     writer_lease,
 )
@@ -57,27 +56,11 @@ class Pool:
                 self.free.append(block)
 
 
-def test_handoff_moves_only_full_blocks_in_eviction_order():
-    source = Pool()
-    source._insert_block_hash(KEY, source.blocks[1], 16)
-    source._insert_block_hash(KEY, source.blocks[2], 8)
-    source._insert_block_hash(b"y" * 32 + bytes(4), source.blocks[4], 32)
-    source.free.reverse()
-    entries = snapshot(source, 16)
-    assert [entry[0] for entry in entries] == [4, 1]
-    target = Pool()
-    restore(target, entries, 16)
-    assert snapshot(target, 16) == entries
-    assert [b.block_id for b in target.free] == [2, 3, 4, 1]
-    with pytest.raises(RuntimeError, match="not empty"):
-        restore(target, entries, 16)
-
-
-def test_handoff_requires_drain():
+def test_handoff_requires_empty_destination():
     pool = Pool()
     pool.touch([pool.blocks[1]])
     with pytest.raises(RuntimeError, match="active blocks"):
-        snapshot(pool, 16)
+        idle_blocks(pool)
 
 
 @pytest.mark.parametrize(
@@ -94,43 +77,41 @@ def test_handoff_requires_drain():
 def test_invalid_index_does_not_publish_earlier_blocks(invalid):
     pool = Pool()
     with pytest.raises(ValueError):
-        restore(pool, [[1, KEY.hex(), 16], invalid], 16)
-    assert snapshot(pool, 16) == []
+        decode_entries(pool, [[1, KEY.hex(), 16], invalid], 16)
+    assert all(b.block_hash is None for b in idle_blocks(pool))
 
 
 @pytest.mark.parametrize(
     "error",
-    ["missing", "layout", "checksum", "rank", "layers", "overlap", "geometry", None],
+    ["missing", "layout", "device", "rank", "layers", "overlap", "geometry", None],
 )
 def test_all_tensor_and_pipeline_ranks_required(tmp_path, error):
     source = generation(tmp_path, {}, None)
     target = generation(tmp_path, {}, source.name)
-    geometry = dict(tp=2, pp=2, blocks=5)
-    entries = [[1, KEY.hex(), 16]]
-    write_record(source / "index.json", dict(geometry=geometry, entries=entries))
+    geometry = dict(tp=2, pp=2, blocks=5, block_size=16)
+    write_record(target / "ready.json", dict(geometry=geometry, minimum=1))
+    partition = LivePartition(source, Pool(), geometry, 1)
     for rank in range(4):
         pp, tp = divmod(rank, 2)
-        item = dict(
-            rank=[pp, tp, rank], layers=[str(pp)], layout="shape", checksum="value"
-        )
+        item = dict(rank=[pp, tp, rank], layers=[str(pp)], layout="shape", device="gpu")
         if error == "overlap":
             item["layers"] = ["0"]
         if rank == 3 and error == "layers":
             item["layers"] = ["2"]
-        write_record(source / f"{rank}.closed", item)
+        write_record(source / f"{rank}.ready", item)
         if rank == 3:
             if error == "missing":
                 continue
-            if error in ("layout", "checksum", "rank"):
+            if error in ("layout", "device", "rank"):
                 item[error] = "changed"
         write_record(target / f"{rank}.ready", item)
     if error == "geometry":
         geometry["blocks"] += 1
     if error:
         with pytest.raises((ValueError, FileNotFoundError)):
-            validated_entries(target, geometry, 2, 2)
+            partition.lend(target.name)
     else:
-        assert validated_entries(target, geometry, 2, 2) == entries
+        assert partition.lend(target.name)["blocks"] == 0
 
 
 def test_only_fixed_eager_engine_supported(monkeypatch):
@@ -236,8 +217,6 @@ def test_flashinfer_warmup_preserves_all_pages(
         kernel_block_sizes=[16],
         kv_caches_by_layer={"layer": cache},
     )
-    records = []
-    worker._record = records.append
 
     def warmup(self):
         tables.append_block_ids(0, ([1, 2],), overwrite=True)
@@ -253,17 +232,15 @@ def test_flashinfer_warmup_preserves_all_pages(
     if fail:
         with pytest.raises(RuntimeError, match="warmup failed"):
             worker.compile_or_warm_up_model()
-        assert not records
     else:
         assert worker.compile_or_warm_up_model() == 42
-        assert records == ["ready"]
     assert ids == [0, 0] and not tables.redirect_writes_to_null_block
     assert torch.equal(cache, original)
 
 
 def _live_pair(root, minimum=1):
-    old = generation(root, {}, None, overlap=True)
-    new = generation(root, {}, old.name, overlap=True)
+    old = generation(root, {}, None)
+    new = generation(root, {}, old.name)
     geometry = dict(tp=2, pp=2, blocks=5, block_size=16)
     write_record(new / "ready.json", dict(geometry=geometry, minimum=minimum))
     for rank in range(4):
@@ -346,9 +323,11 @@ def test_live_offer_validation_before_mutation(tmp_path, invalid):
     grant["digest"] = hashlib.sha256(index.read_bytes()).hexdigest()
     with pytest.raises(ValueError):
         target.accept(grant)
-    assert not target.active and snapshot(target.pool, 16) == []
+    assert not target.active and all(
+        b.block_hash is None for b in idle_blocks(target.pool)
+    )
     source.reclaim()
-    assert snapshot(source.pool, 16) == [[3, KEY.hex(), 16]]
+    assert [b.block_id for b in idle_blocks(source.pool) if b.block_hash == KEY] == [3]
 
 
 def test_live_lend_refuses_missing_capacity_or_rank(tmp_path):

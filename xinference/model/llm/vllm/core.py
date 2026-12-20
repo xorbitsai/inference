@@ -113,7 +113,7 @@ from ..utils import (
     generate_completion_chunk,
     with_continuous_usage,
 )
-from ..weight_cache import WeightCachedModel, parse_kv_handoff_mode
+from ..weight_cache import WeightCachedModel, parse_kv_handoff_option
 from .utils import vllm_check
 from .xavier.transport import XAVIER_V0_VERSION_CUTOFF
 
@@ -145,7 +145,6 @@ VLLMMultimodalLimit = Union[int, Dict[str, Any]]
 
 class VLLMModelConfig(TypedDict, total=False):
     enable_kv_cache_handoff: bool
-    kv_cache_handoff_mode: str
     kv_cache_memory_bytes: int
     prefill_admission: Union[bool, Dict[str, int]]
     xinference_vllm_executor_backend: str
@@ -1355,11 +1354,9 @@ class VLLMModel(WeightCachedModel, LLM):
 
         model_config = model_config.copy() if model_config else VLLMModelConfig()
         self._model_config = model_config
-        mode = parse_kv_handoff_mode(model_config)
-        model_config.pop("enable_kv_cache_handoff", None)
-        model_config.pop("kv_cache_handoff_mode", None)
-        self._kv_handoff = mode is not None
-        self._kv_overlap = mode == "overlap"
+        self._kv_handoff = parse_kv_handoff_option(
+            model_config.pop("enable_kv_cache_handoff", False)
+        )
         self._kv_pool = None
         self._kv_source = None
         self._kv_generation = None
@@ -1834,10 +1831,7 @@ class VLLMModel(WeightCachedModel, LLM):
                     self._model_config["kv_cache_memory_bytes"],
                 )
             self._kv_generation = generation(
-                root,
-                cast(dict, self._model_config),
-                self._kv_source,
-                overlap=self._kv_overlap,
+                root, cast(dict, self._model_config), self._kv_source
             )
             self._kv_source = None
 

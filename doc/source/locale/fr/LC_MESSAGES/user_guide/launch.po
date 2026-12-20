@@ -443,7 +443,7 @@ msgid ""
 "``GET /v1/models/{model_uid}/reload/config`` for supported parameters, "
 "current values, engine version and Python executable. Invalid patches return"
 " HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` "
-"limits how long parser-only updates and sequential KV handoffs wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
+"limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
 " never force existing requests to stop."
 msgstr ""
 "``POST /v1/models/{model_uid}/reload`` accepte un objet ``model_config`` "
@@ -455,7 +455,7 @@ msgstr ""
 "/v1/models/{model_uid}/reload/config`` fournit les paramètres disponibles, "
 "leurs valeurs, la version du moteur et l’exécutable Python. Une modification"
 " invalide renvoie HTTP 400 ; un rechargement déjà en cours renvoie HTTP 409."
-" ``drain_timeout`` limite l’attente de la fin des requêtes en cours lors des modifications du seul parseur ou du transfert séquentiel du cache KV "
+" ``drain_timeout`` limite l’attente de la fin des requêtes en cours lors des modifications du seul parseur "
 "(300 secondes par défaut, maximum 3600) ; remplacer le moteur ne force "
 "jamais l’arrêt des requêtes existantes."
 
@@ -1052,9 +1052,9 @@ msgid "To reuse one GPU KV pool across reloads, launch with ``enable_kv_cache_ha
 msgstr "Pour réutiliser un même pool KV sur GPU lors du rechargement, démarrez avec ``enable_kv_cache_handoff=True`` et fixez ``kv_cache_memory_bytes`` par GPU à un multiple positif de 1024. Ce mode facultatif exige la conservation des poids, Linux, des GPU NVIDIA, vLLM 0.34.0, une exécution immédiate et un modèle de texte avec un seul groupe d’attention complète. Utilisez un Worker par réplique et un GPU par rang. Conservez TP, PP, le modèle et les versions de PyTorch et de vLLM. Les deux environnements doivent prendre en charge le même protocole de transfert du cache KV de Xinference. Les versions du paquet Xinference peuvent différer. Seules les limites de lot et les options de l’analyseur prises en charge sont modifiables. P/D, les adaptateurs, le décodage spéculatif et les connecteurs KV externes ne sont pas pris en charge."
 
 #: ../../source/user_guide/launch.rst:728
-msgid "By default, new requests wait while existing requests drain and the replacement takes over the pool. If ``drain_timeout`` expires, the old engine keeps serving. If loading or validation fails after shutdown, Xinference tries to restart the previous configuration with a cold cache. Check ``restored`` on failure. On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
-msgstr "Par défaut, les nouvelles requêtes attendent la fin des requêtes en cours et la reprise du pool par le nouveau moteur. À l’expiration de ``drain_timeout``, l’ancien moteur reste en service. En cas d’échec du chargement ou de la validation après l’arrêt, Xinference tente de redémarrer avec la configuration précédente et un cache vide. Vérifiez ``restored`` en cas d’échec. En cas de succès, l’état du rechargement indique le nombre de blocs de préfixe complets réutilisés dans ``kv_cache_reused_blocks`` et le nombre de rangs participants dans ``kv_cache_ranks``."
+msgid "New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving."
+msgstr "Une fois préchauffé, le nouveau moteur reçoit les nouvelles requêtes et le moteur initial termine les requêtes en cours. Les deux moteurs partagent les blocs de préfixe complets en lecture seule et écrivent dans des blocs distincts. Prévoyez de la mémoire GPU supplémentaire pour le second moteur et assez de blocs KV libres pour deux fenêtres de contexte complètes et la marge de l’ordonnanceur. Si la vérification de capacité ou de compatibilité échoue, le moteur initial reste en service."
 
 #: ../../source/user_guide/launch.rst:730
-msgid "To keep serving during replacement, also set ``kv_cache_handoff_mode=\"overlap\"`` at launch. New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving."
-msgstr "Pour maintenir le service pendant le remplacement, définissez aussi ``kv_cache_handoff_mode=\"overlap\"`` au démarrage. Une fois préchauffé, le nouveau moteur reçoit les nouvelles requêtes et le moteur initial termine les requêtes en cours. Les deux moteurs partagent les blocs de préfixe complets en lecture seule et écrivent dans des blocs distincts. Prévoyez de la mémoire GPU supplémentaire pour le second moteur et assez de blocs KV libres pour deux fenêtres de contexte complètes et la marge de l’ordonnanceur. Si la vérification de capacité ou de compatibilité échoue, le moteur initial reste en service."
+msgid "On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
+msgstr "En cas de succès, l’état du rechargement indique le nombre de blocs de préfixe complets réutilisés dans ``kv_cache_reused_blocks`` et le nombre de rangs participants dans ``kv_cache_ranks``."

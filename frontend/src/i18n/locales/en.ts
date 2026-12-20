@@ -920,10 +920,8 @@ const en = {
       title: 'Reconfigure / upgrade model',
       description:
         'Your model keeps serving while the new configuration is prepared. Replicas update one at a time.',
-      overlapDescription:
-        'The current engine keeps serving while its replacement starts. New requests switch to the new engine once it is ready. Active requests finish on the old engine. Both engines need GPU memory for execution.',
       handoffDescription:
-        'Replicas update one at a time. During engine replacement, new requests wait for active requests to finish and the new engine to take over the KV cache.',
+        'The current engine keeps serving while its replacement starts. New requests switch to the new engine once it is ready. Active requests finish on the old engine. Both engines need GPU memory for execution.',
       replicaProgress: 'Replicas updated: {{completed}} / {{total}}',
       mixed: 'Values differ between replicas',
       partial:

@@ -3,8 +3,8 @@
 """Private KV storage with one writer per physical block.
 
 The stable model actor owns the allocations. A generation gets its own private
-directory under the weight daemon's directory. Sequential handoff uses a closed
-index. Overlap partitions a live pool between two adjacent generations.
+directory under the weight daemon's directory. Adjacent generations share immutable
+prefixes and partition the remaining storage while both engines are serving.
 """
 import ctypes
 import hashlib
@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-PROTOCOL = 1
+PROTOCOL = 2
 MODULE = "xinference.model.llm.vllm.kv_handoff_engine"
 
 
@@ -124,18 +124,17 @@ class KVPool:
                 self._allocations.pop()
 
 
-def generation(
-    root: Path, config: dict, previous: Optional[str], *, overlap: bool = False
-) -> Path:
+def generation(root: Path, config: dict, previous: Optional[str]) -> Path:
     path = root / uuid.uuid4().hex
     path.mkdir(mode=0o700)
     if previous:
         source = root / uuid.UUID(hex=previous).hex
         # Never search for a "latest" index after a crash or a failed candidate.
         (path / "source").write_text(source.name)
-    if overlap:
-        slot = 1 - read_slot(source) if previous else 0
-        (path / "slot").write_text(str(slot))
+        slot = 1 - read_slot(source)
+    else:
+        slot = 0
+    (path / "slot").write_text(str(slot))
     config["worker_cls"] = MODULE + ".HandoffWorker"
     config["scheduler_cls"] = MODULE + ".HandoffScheduler"
     config["additional_config"] = {
@@ -156,28 +155,6 @@ def idle_blocks(pool) -> list:
     if len(blocks) != len(pool.blocks) - 1 or any(b.ref_cnt for b in blocks):
         raise RuntimeError("Cannot hand off active blocks")
     return blocks
-
-
-def snapshot(pool, block_size: int) -> list:
-    return [
-        [b.block_id, b.block_hash.hex(), b.block_hash_num_tokens]
-        for b in idle_blocks(pool)
-        if b.block_hash is not None
-        and b.block_hash_num_tokens
-        and b.block_hash_num_tokens % block_size == 0
-    ]
-
-
-def restore(pool, entries: list, block_size: int) -> None:
-    if any(b.block_hash is not None for b in idle_blocks(pool)):
-        raise RuntimeError("Destination prefix cache is not empty")
-    decoded = decode_entries(pool, entries, block_size)
-    # Restore the cache index and LRU order together.
-    blocks = [b for b, _, _ in decoded]
-    pool.touch(blocks)
-    for block, key, tokens in decoded:
-        pool._insert_block_hash(key, block, num_tokens=tokens)
-    pool.free_blocks(blocks)
 
 
 def decode_entries(pool, entries, block_size):
@@ -202,22 +179,13 @@ def decode_entries(pool, entries, block_size):
     return decoded
 
 
-def validated_entries(path: Path, geometry: dict, tp: int, pp: int) -> list:
-    source = path.parent / uuid.UUID(hex=(path / "source").read_text()).hex
-    saved = json.loads((source / "index.json").read_text())
-    if saved["geometry"] != geometry:
-        raise ValueError("Incompatible KV block geometry or prefix key configuration")
-    validate_ranks(source, path, tp, pp, "closed")
-    return saved["entries"]
-
-
-def validate_ranks(source, path, tp, pp, suffix):
+def validate_ranks(source, path, tp, pp):
     stages: set[str] = set()
     for stage in range(pp):
         layers = None
         for shard in range(tp):
             rank = stage * tp + shard
-            previous = json.loads((source / f"{rank}.{suffix}").read_text())
+            previous = json.loads((source / f"{rank}.ready").read_text())
             current = json.loads((path / f"{rank}.ready").read_text())
             if previous != current or current["rank"] != [stage, shard, rank]:
                 raise ValueError(f"KV layout or contents changed on rank {rank}")
@@ -275,9 +243,7 @@ class LivePartition:
         ready = json.loads((target / "ready.json").read_text())
         if ready["geometry"] != self.geometry or ready["minimum"] != self.minimum:
             raise ValueError("Incompatible live KV geometry")
-        validate_ranks(
-            self.path, target, self.geometry["tp"], self.geometry["pp"], "ready"
-        )
+        validate_ranks(self.path, target, self.geometry["tp"], self.geometry["pp"])
 
         # Only free blocks can change writers. The scheduler can also
         # certify completed prefixes of active readers for read-only use.
