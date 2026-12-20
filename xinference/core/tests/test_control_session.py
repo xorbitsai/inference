@@ -127,6 +127,100 @@ def setup_fence(owner=None, phase="active"):
     return WorkerControlFence(authority, WorkerLifecycle(active=True)), authority
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["reserved", "admitted", "exporting", "exported"])
+async def test_takeover_fences_only_previous_registration_drain(phase):
+    from ..exceptions import DrainReplicaChanged
+
+    fence, authority = setup_fence()
+    worker = WorkerActor("supervisor:1234", None, SimpleNamespace(), [])
+    worker.address = "worker:1234"
+    worker._control_fence, worker._lifecycle = fence, fence.lifecycle
+    uid = "model-rep1"
+    actor = ModelActor.__new__(ModelActor)
+    started, finish = asyncio.Event(), asyncio.Event()
+    cache = SimpleNamespace(release_scale_in=AsyncMock())
+
+    async def export(lease):
+        started.set()
+        await finish.wait()
+
+    actor._model = SimpleNamespace(
+        model_uid="model", preserve_replica_prefix_cache=export
+    )
+    actor._replica_model_uid = uid
+    actor._model_state = "ready"
+    actor._replica_idle_since = 0
+    actor._replica_concurrency = 2
+    actor._request_limits = float("inf")
+    actor._serve_count = 0
+    worker._model_uid_to_model[uid] = actor
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+
+    async def reserve():
+        return await worker.reserve_scale_in_drain(
+            uid, actor, **{CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
+        )
+
+    await worker.install_controller_session(authority.owner.to_dict())
+    old = await reserve()
+    tokens = worker.get_drain_replica_tokens({uid: actor}, drain_ticket=old)
+    if phase != "reserved":
+        assert await actor.begin_replica_drain(0, old)
+        await worker.install_controller_session(authority.owner.to_dict())
+        assert not actor._can_accept_chat_request()
+    if phase in {"exporting", "exported"}:
+        task = asyncio.create_task(
+            actor.preserve_replica_prefix_cache("lease", old, cache)
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        if phase == "exported":
+            finish.set()
+            await task
+    authority.owner = session(2)
+    takeover = asyncio.create_task(
+        worker.install_controller_session(authority.owner.to_dict())
+    )
+    if phase == "exporting":
+
+        async def wait_for_fence():
+            while not worker.controller_session_status().get("settling_scale_in"):
+                await asyncio.sleep(0)
+
+        try:
+            await asyncio.wait_for(wait_for_fence(), 2)
+            assert not fence.ready and not takeover.done()
+            cache.release_scale_in.assert_not_awaited()
+            assert await actor.get_replica_load() is None
+            actor.cancel_replica_drain()
+            assert not actor._can_accept_chat_request()
+        finally:
+            finish.set()
+        await task
+    assert (await takeover)["ready"]
+    if phase in {"exporting", "exported"}:
+        cache.release_scale_in.assert_awaited_once_with("lease")
+    else:
+        cache.release_scale_in.assert_not_awaited()
+    assert actor._can_accept_chat_request()
+    assert (await actor.get_replica_load()).spare == 2
+    with pytest.raises(DrainReplicaChanged):
+        worker._check_drain_replica_tokens(tokens)
+    assert not await actor.begin_replica_drain(0, old)
+    new = await reserve()
+    assert await actor.begin_replica_drain(0, new)
+    with pytest.raises(DrainReplicaChanged):
+        worker.get_drain_replica_tokens({uid: actor}, drain_ticket=old)
+    with pytest.raises(RuntimeError, match="draining"):
+        await actor.preserve_replica_prefix_cache("late", old)
+    await actor.settle_scale_in_drain(old)
+    assert not actor._can_accept_chat_request()
+    await actor.settle_scale_in_drain(new)
+    assert actor._can_accept_chat_request()
+    replacement = ModelActor.__new__(ModelActor)
+    assert not await replacement.begin_replica_drain(0, new)
+
+
 def test_strict_immutable_protocol_and_remote_diagnostic():
     owner = session()
     context = command(owner)

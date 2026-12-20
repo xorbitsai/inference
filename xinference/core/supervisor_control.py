@@ -305,7 +305,9 @@ class SupervisorControlPort:
         await self._owner._upgrade_state.pause()
         control.prepared = True
 
-    async def restore_worker(self, ref, replicas, incarnation, coordinators=()):
+    async def restore_worker(
+        self, ref, replicas, incarnation, coordinators=(), *, extension_resources=None
+    ):
         if not isinstance(coordinators, (list, tuple)) or any(
             not isinstance(uid, str) or not uid.endswith("-rank0")
             for uid in coordinators
@@ -323,6 +325,20 @@ class SupervisorControlPort:
 
         replicas = SupervisorActor._normalize_replica_states(replica_states=replicas)
         replicas = await owner._filter_worker_inventory(ref, replicas)
+        if extension_resources is not None:
+            from ..extensions import get_extensions
+
+            expected = {extension.name for extension in get_extensions()}
+            if (
+                extension_resources.get("address") != ref.address
+                or set(extension_resources.get("extensions", {})) != expected
+            ):
+                raise ControlSessionRejected("worker_resources_changed")
+            if worker_id := extension_resources.get("worker_id"):
+                owner._check_worker_name(worker_id, ref.address)
+            owner._extension_worker_resources[ref.address] = extension_resources
+        else:
+            owner._extension_worker_resources.pop(ref.address, None)
         owner._worker_address_to_worker[ref.address] = ref
         owner._ownership_registry().incarnations[ref.address] = incarnation
         await owner._restore_worker_inventory(

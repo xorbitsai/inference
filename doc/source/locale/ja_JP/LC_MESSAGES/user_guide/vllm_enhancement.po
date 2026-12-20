@@ -196,3 +196,19 @@ msgstr ""
 "``language_model_only=True`` を指定します。 ``mamba_cache_mode=\"align\"`` "
 "とプレフィックスキャッシュを使います。LoRA と投機的デコードは未対応です。TP>1 または PP>1 には vLLM >= ``0.34.0`` "
 "が必要です。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:272
+msgid "For an autoscaled deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. This mode requires a replica policy provider with Xavier scale-in handoff support, vLLM >= ``0.34.0``, one full-attention KV group with equal cache and hash block sizes, and one worker per replica with the native vLLM executor. Each replica writes prefix blocks through vLLM offload to the same storage actor, including when the replicas run on different machines. Install LMCache >= ``0.5.9`` and < ``0.6`` on the model-service or supervisor host. The filesystem budget and path belong to that storage host. Replicas must load matching checkpoint assets and use the same KV layout. Their local paths can differ."
+msgstr "自動スケーリングを使用する場合は、``autoscaling`` ポリシー、``enable_xavier=True``、上記の LMCache 設定を一緒に指定します。このモードには、Xavier のスケールイン時の引き継ぎに対応したレプリカポリシープロバイダー、vLLM ``0.34.0`` 以上、キャッシュとハッシュのブロックサイズが等しい単一のフルアテンション KV グループが必要です。各レプリカは 1 台の Worker 上で vLLM 標準のエグゼキューターを使用します。異なるマシン上のレプリカも、vLLM のオフロード機能で同じストレージ Actor にプレフィックスブロックを書き込みます。モデルサービスまたは Supervisor のホストに LMCache ``0.5.9`` 以上 ``0.6`` 未満をインストールします。ファイルシステムの容量とパスはこのホストのものです。各レプリカは同じチェックポイントと KV レイアウトを使用する必要があります。ローカルパスは異なっていても構いません。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:274
+msgid "Enable prefix caching and set ``DP=PCP=DCP=1``. Tensor and pipeline parallelism are supported. Leave ``speculative_config``, ``kv_offloading_size``, ``kv_transfer_config`` and ``scheduler_cls`` unset. Xavier manages the scheduler and KV transfer, so speculative decoding and separate KV offloading or transfer configurations are incompatible with this mode."
+msgstr "プレフィックスキャッシュを有効にし、``DP=PCP=DCP=1`` を設定します。テンソル並列とパイプライン並列を利用できます。``speculative_config``、``kv_offloading_size``、``kv_transfer_config``、``scheduler_cls`` は指定しないでください。Xavier がスケジューラーと KV 転送を管理するため、このモードでは投機的デコーディングや個別の KV オフロード設定、KV 転送設定は使用できません。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:276
+msgid "Before scale-in, Xavier fills in any reusable GPU prefix blocks missing from shared LMCache. It holds the acknowledged CPU or disk objects until the source replica exits. If storage cannot accept or reserve the complete prefix inventory, the source resumes serving and the controller can retry. Surviving replicas and subsequent scale-outs load from the shared cache on demand. Normal cache eviction applies after the handoff completes."
+msgstr "スケールインの前に、Xavier は再利用可能な GPU プレフィックスブロックのうち、共有 LMCache にないものを補います。保存を確認した CPU またはディスク上のオブジェクトは、転送元レプリカの終了まで保持します。すべてのブロックを保存または保持できない場合、転送元はサービスを再開し、コントローラーは再試行できます。残ったレプリカと後から追加したレプリカは、必要に応じて共有キャッシュから読み込みます。引き継ぎ後は通常のキャッシュ置換ポリシーが適用されます。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:278
+msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
+msgstr "自動スケーリングにはファイルシステム L2 アダプターと共通のプレフィックスキー設定が必要です。``sha256`` または ``sha256_cbor`` を使用します。すべての Worker で ``PYTHONHASHSEED`` を未設定にするか、同じ値に設定します。レプリカの削除中は Worker がキャッシュの予約を更新します。Worker がキャッシュにアクセスできなくなると、最後の更新から 3 分後に予約が失効します。エンジンの一時停止、コピー、再開の完了を確認できない場合、Worker は転送元レプリカを復旧してからリクエストの受け付けを再開します。"

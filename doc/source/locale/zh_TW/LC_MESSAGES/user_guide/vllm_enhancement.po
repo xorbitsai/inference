@@ -652,3 +652,19 @@ msgstr "原生 CPU 快照預留限時五秒，LMCache 預留為每個來源的 `
 #: user_guide/vllm_enhancement.rst:270
 msgid "A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard."
 msgstr "單一非循環 vLLM 副本在啟用張量並行且未設定 ``xavier_gpu_cache_bytes`` 時，可還原自己的 LMCache 快照。vLLM >= ``0.34.0`` 時，這些副本也支援 DP=PCP=DCP=1 的管線並行。每個管線階段的所有 TP rank 都儲存各自的分片後，前綴才可重複使用。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:272
+msgid "For an autoscaled deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. This mode requires a replica policy provider with Xavier scale-in handoff support, vLLM >= ``0.34.0``, one full-attention KV group with equal cache and hash block sizes, and one worker per replica with the native vLLM executor. Each replica writes prefix blocks through vLLM offload to the same storage actor, including when the replicas run on different machines. Install LMCache >= ``0.5.9`` and < ``0.6`` on the model-service or supervisor host. The filesystem budget and path belong to that storage host. Replicas must load matching checkpoint assets and use the same KV layout. Their local paths can differ."
+msgstr "部署自動調整副本數量的服務時，請一併提供 ``autoscaling`` 策略、``enable_xavier=True`` 和上述 LMCache 設定。此模式要求副本策略提供者支援 Xavier 縮減副本時的交接，且 vLLM 版本不得低於 ``0.34.0``。模型只能有一個全注意力 KV 群組，快取區塊與雜湊區塊的大小必須相同。每個副本在單一 Worker 上使用 vLLM 原生執行器執行。即使副本分布在不同機器上，也會透過 vLLM 的卸載機制將前綴區塊寫入同一個儲存 Actor。請在模型服務或 Supervisor 所在的主機上安裝 LMCache >= ``0.5.9`` 且 < ``0.6``。檔案系統容量和路徑均指該主機上的資源。各副本必須載入相同的檢查點檔案並使用相同的 KV 配置，本機路徑可以不同。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:274
+msgid "Enable prefix caching and set ``DP=PCP=DCP=1``. Tensor and pipeline parallelism are supported. Leave ``speculative_config``, ``kv_offloading_size``, ``kv_transfer_config`` and ``scheduler_cls`` unset. Xavier manages the scheduler and KV transfer, so speculative decoding and separate KV offloading or transfer configurations are incompatible with this mode."
+msgstr "啟用前綴快取並設定 ``DP=PCP=DCP=1``。支援張量平行和管線平行。請勿設定 ``speculative_config``、``kv_offloading_size``、``kv_transfer_config`` 和 ``scheduler_cls``。Xavier 負責管理排程器和 KV 傳輸，因此此模式不支援推測解碼，也不支援另外設定 KV 卸載或傳輸。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:276
+msgid "Before scale-in, Xavier fills in any reusable GPU prefix blocks missing from shared LMCache. It holds the acknowledged CPU or disk objects until the source replica exits. If storage cannot accept or reserve the complete prefix inventory, the source resumes serving and the controller can retry. Surviving replicas and subsequent scale-outs load from the shared cache on demand. Normal cache eviction applies after the handoff completes."
+msgstr "縮減副本前，Xavier 會將共用 LMCache 中缺少的可重用 GPU 前綴區塊補齊，並保留已確認寫入的 CPU 或磁碟物件，直到來源副本結束。如果儲存系統無法接收或保留所有前綴區塊，來源副本會恢復服務，控制器可稍後重試。剩餘副本與日後新增的副本會視需要從共用快取載入資料。交接完成後，快取會恢復正常的汰換策略。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:278
+msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
+msgstr "自動調整數量的副本需要使用檔案系統 L2 配接器和一致的前綴鍵設定。請選擇 ``sha256`` 或 ``sha256_cbor``，並在所有 Worker 上保持 ``PYTHONHASHSEED`` 未設定或將其設為相同的值。移除副本時，Worker 會持續為快取續租。若 Worker 無法存取快取，租約會在最後一次續租三分鐘後到期。若無法確認引擎暫停、複製或恢復作業的結果，Worker 會先復原來源副本，再讓它接收請求。"

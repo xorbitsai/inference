@@ -1067,6 +1067,7 @@ def controlled_owner():
         _activate_supervisor=AsyncMock(),
         _schedule_autostart=Mock(),
         _worker_address_to_worker={},
+        _extension_worker_resources={},
         _ownership_registry=Mock(return_value=SimpleNamespace(incarnations={})),
         _restore_worker_inventory=AsyncMock(),
         _filter_worker_inventory=AsyncMock(side_effect=lambda ref, rows: rows),
@@ -1085,6 +1086,41 @@ async def test_invalid_pause_preserves_admission(timeout):
     with pytest.raises(ValueError):
         await port.pause(timeout)
     assert port.status()["ready"]
+
+
+@pytest.mark.asyncio
+async def test_takeover_restores_worker_gpu_policy_from_service_inventory(monkeypatch):
+    extension = SimpleNamespace(
+        name="test",
+        worker_metadata=lambda: {"node": "first"},
+        filter_worker_resources=lambda worker, workers: [1],
+    )
+    monkeypatch.setattr(extensions, "get_extensions", lambda: [extension])
+    owner, _, port = controlled_owner()
+    owner._check_worker_name = Mock()
+    await port.pause(1)
+    worker = WorkerActor("supervisor:1234", None, SimpleNamespace(), [0, 1])
+    worker.address = "worker:1234"
+    ref = SimpleNamespace(address=worker.address, uid=b"worker")
+    inventory = worker.controller_inventory(include_services=True)
+    resources = inventory["extension_resources"]
+    for invalid in ({"address": "other:1234"}, {"extensions": {}}):
+        with pytest.raises(ControlSessionRejected, match="worker_resources_changed"):
+            await port.restore_worker(
+                ref,
+                [],
+                inventory["incarnation"],
+                extension_resources={**resources, **invalid},
+            )
+        assert not owner._worker_address_to_worker
+    await port.restore_worker(
+        ref, [], inventory["incarnation"], extension_resources=resources
+    )
+    assert SupervisorActor.get_worker_resource_policy(owner, worker.address) == [1]
+    await port.restore_worker(
+        ref, [], inventory["incarnation"], extension_resources=None
+    )
+    assert not owner._extension_worker_resources
 
 
 @pytest.mark.asyncio

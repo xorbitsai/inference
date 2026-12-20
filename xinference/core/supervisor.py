@@ -420,6 +420,7 @@ class ReplicaCacheHandoff:
     worker: xo.ActorRefType["WorkerActor"]
     token: str
     termination_dispatched: bool = False
+    drain_ticket: Optional[Tuple[str, int]] = None
 
 
 @dataclass
@@ -8606,8 +8607,25 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 replica_info.active_replica_ids.remove(replica_id)
             self._refresh_replica_scheduler(replica_info)
 
-    async def _prepare_replica_cache_for_scale_in(
+    async def _reserve_replica_scale_in_drain(
         self, model_uid: str, replica_uid: str, model
+    ) -> Optional[Tuple[str, int]]:
+        if (
+            getattr(self, "_controller_control", None) is None
+            or model_uid not in self._xavier_cache_mapping
+        ):
+            return None
+        worker = self._replica_model_uid_to_worker.get(replica_uid)
+        if worker is None or isinstance(worker, (list, tuple)):
+            raise RuntimeError("The source replica changed during scale-in")
+        return await xo.wait_for(worker.reserve_scale_in_drain(replica_uid, model), 5)
+
+    async def _prepare_replica_cache_for_scale_in(
+        self,
+        model_uid: str,
+        replica_uid: str,
+        model,
+        drain_ticket: Optional[Tuple[str, int]] = None,
     ) -> Optional[ReplicaCacheHandoff]:
         cache = getattr(self, "_xavier_cache_mapping", {}).get(model_uid)
         if cache is None:
@@ -8620,13 +8638,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise RuntimeError("The source replica changed during scale-in")
         if not (launch_args.get("xavier_config") or {}).get("autoscaling_lmcache"):
             return None
+        expected = {replica_uid: model}
         tokens = await xo.wait_for(
-            worker.get_drain_replica_tokens({replica_uid: model}), 5
+            (
+                worker.get_drain_replica_tokens(expected)
+                if drain_ticket is None
+                else worker.get_drain_replica_tokens(
+                    expected, drain_ticket=drain_ticket
+                )
+            ),
+            5,
         )
         lease = uuid.uuid4().hex
-        handoff = ReplicaCacheHandoff(cache, lease, worker, tokens[replica_uid])
+        handoff = ReplicaCacheHandoff(
+            cache, lease, worker, tokens[replica_uid], drain_ticket=drain_ticket
+        )
         try:
-            await xo.wait_for(model.preserve_replica_prefix_cache(lease), 125)
+            if drain_ticket is None:
+                export = model.preserve_replica_prefix_cache(lease)
+            else:
+                export = model.preserve_replica_prefix_cache(lease, drain_ticket, cache)
+            await xo.wait_for(export, 125)
         except (Exception, asyncio.CancelledError):
             await self._release_replica_cache_scale_in(handoff)
             raise
@@ -8679,7 +8711,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # The token was fenced. A lost rejection or a request that never
             # reached the Worker can no longer start teardown. Dispatch against
             # the checked registration before yielding to cache cleanup.
-            await xo.wait_for(model.cancel_replica_drain(), 5)
+            if handoff.drain_ticket is None:
+                await xo.wait_for(model.cancel_replica_drain(), 5)
+            else:
+                await xo.wait_for(model.settle_scale_in_drain(handoff.drain_ticket), 5)
             if handoff.termination_dispatched:
                 handoff.termination_dispatched = False
                 await self._release_replica_cache_scale_in(handoff)
