@@ -1012,24 +1012,33 @@ async def test_completion_disconnect_aborts_propagated_request_id(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,method", [("chat", "chat"), ("completion", "generate")])
-async def test_sse_disconnect_after_kv_switch_reaches_original_stream(kind, method):
+@pytest.mark.parametrize("first_switch", [True, False])
+async def test_sse_disconnect_after_kv_switch_reaches_original_stream(
+    kind, method, first_switch
+):
     from ...core.tests.test_request_priority import _close
     from ...core.tests.test_request_tracking import _start, _streaming_actor
 
     previous, closed, _ = _streaming_actor(method, native=True)
     previous._model._kv_handoff = True
     stream = await _start(previous, method)
+    previous.abort_request = AsyncMock(wraps=previous.abort_request)
     current = SimpleNamespace(abort_request=AsyncMock())
+    anchor = previous if first_switch else SimpleNamespace(abort_request=AsyncMock())
+    anchor._serving_generation = current
     try:
         await anext(stream)
         controller = restful_api._SSERequestAbortController(
-            current, "r", _Request({}), kind
+            anchor, "r", _Request({}), kind
         )
         controller.bind_model_iterator(stream)
         await controller.abort()
         assert closed.is_set()
+        previous.abort_request.assert_awaited_once_with("r", stream_uid=stream._uid)
         previous._model.abort_request.assert_awaited_once_with("r")
         current.abort_request.assert_not_awaited()
+        if not first_switch:
+            anchor.abort_request.assert_not_awaited()
     finally:
         await _close(stream)
         await previous.decrease_serve_count()

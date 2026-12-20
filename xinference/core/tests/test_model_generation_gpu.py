@@ -361,6 +361,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     options["attention_backend"] = backend
                 options.update(
                     enable_kv_cache_handoff=True,
+                    request_limits=2,
                     pipeline_parallel_size=pp,
                     disable_custom_all_reduce=True,
                     gpu_memory_utilization=float(
@@ -829,6 +830,7 @@ async def _verify_handoff(
         report["failed_upgrade"] = await until(failed)
         flag.unlink(missing_ok=True)
         assert report["failed_upgrade"]["restored"]
+        assert {p.name for p in root.iterdir() if p.is_dir()} == {before["kv_source"]}
         assert any(
             "Invalid live KV offer" in log.read_text(errors="replace")
             for log in Path(report["folder"]).glob("*.log")
@@ -901,6 +903,7 @@ async def _verify_handoff(
         assert [p.read_bytes() for p in sorted(root.glob("*.ipc"))] == handles
         after = await model.export_model_generation({})
         assert after["generation_uid"] != before["generation_uid"]
+        assert {p.name for p in root.iterdir() if p.is_dir()} == {after["kv_source"]}
         assert after["cache"]["pid"] == before["cache"]["pid"]
         assert after["model_python_executable"] == target_python
         before = after

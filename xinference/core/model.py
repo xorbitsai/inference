@@ -240,9 +240,12 @@ def _pending_chat_reservations(
 
 
 def _has_request_capacity(
-    model: "ModelActor", reservation_id: Optional[str] = None
+    model: "ModelActor", reservation_id: Optional[str] = None, retiring: int = 0
 ) -> bool:
-    return 1 + _count_replica_work(model, reservation_id) <= model._request_limits
+    return (
+        1 + _count_replica_work(model, reservation_id) + max(0, retiring)
+        <= model._request_limits
+    )
 
 
 def _count_replica_work(
@@ -293,7 +296,9 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
             and reservation_id not in self._chat_preflight_reservations
         ):
             preflight_reservation_id = reservation_id
-        if _has_request_capacity(self, preflight_reservation_id):
+        if _has_request_capacity(
+            self, preflight_reservation_id, kwargs.pop("_kv_retiring", 0)
+        ):
             self._serve_count += 1
             if preflight_reservation_id is not None:
                 self._chat_preflight_reservations.add(preflight_reservation_id)
@@ -409,6 +414,10 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                         {"labels": self._metrics_labels, "value": 1},
                     )
             stream_transferred = _is_stream
+            if _is_stream and getattr(
+                self.__dict__.get("_model"), "_kv_handoff", False
+            ):
+                self._kv_stream_count = self.__dict__.get("_kv_stream_count", 0) + 1
             return ret
         finally:
             if not released and not stream_transferred:
@@ -848,6 +857,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if streams:
             await _await_owned_task(asyncio.gather(*(s.done for s in streams)))
         self._serve_count = max(0, self._serve_count - 1)
+        if self.__dict__.get("_kv_stream_count"):
+            self._kv_stream_count -= 1
         if "_replica_idle_since" in self.__dict__:
             self._replica_idle_since = time.monotonic()
         await self.record_metrics(
@@ -2409,31 +2420,33 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 stream.cancelled.set()
                 stream_cancelled = True
 
-        generation_results = []
+        generation_result = AbortRequestMessage.NO_OP.name
         active_error = None
         active = self.__dict__.get("_serving_generation")
-        for ref in [
-            active,
-            *self.__dict__.get("_retiring_generations", []),
-        ]:
-            if ref is not None:
-                try:
-                    generation_results.append(
-                        await ref.abort_request(request_id, block_duration)
-                    )
-                except Exception as error:
-                    if ref == active:
-                        active_error = error
-                    logger.debug("Generation could not abort request", exc_info=True)
-        generation_result = next(
-            (
-                value
-                for value in generation_results
-                if value != AbortRequestMessage.NO_OP.name
-            ),
-            AbortRequestMessage.NO_OP.name,
+        # A UID-scoped disconnect has already matched this actor's iterator.
+        # Only a request-ID abort should fan out to other generations.
+        generations = (
+            []
+            if stream_uid is not None
+            else [
+                ref
+                for ref in (active, *self.__dict__.get("_retiring_generations", ()))
+                if ref is not None
+            ]
         )
-        if (generation_results or active_error is not None) and not self._serve_count:
+        for ref in generations:
+            try:
+                value = await ref.abort_request(request_id, block_duration)
+                if (
+                    value == AbortRequestMessage.DONE.name
+                    or generation_result == AbortRequestMessage.NO_OP.name
+                ):
+                    generation_result = value
+            except Exception as error:
+                if ref == active:
+                    active_error = error
+                logger.debug("Generation could not abort request", exc_info=True)
+        if generations and not self._serve_count:
             if (
                 active_error is not None
                 and generation_result == AbortRequestMessage.NO_OP.name
@@ -2463,6 +2476,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         # If model has abort_request method, delegate to it
         if hasattr(self._model, "abort_request"):
             result = await self._model.abort_request(request_id)
+            if generation_result == AbortRequestMessage.DONE.name:
+                return generation_result
             if (
                 result is not None
                 and (
@@ -3488,11 +3503,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     def cancel_embedding_drain(self) -> None:
         self.cancel_replica_drain()
 
-    def _can_accept_chat_request(self) -> bool:
+    def _can_accept_chat_request(self, retiring: int = 0) -> bool:
         if (
             self._model_state != "ready"
             or self.__dict__.get("_replica_draining")
-            or not _has_request_capacity(self)
+            or not _has_request_capacity(self, retiring=retiring)
         ):
             return False
         get_capacity = getattr(self._model, "get_max_concurrent_requests", None)
@@ -3535,10 +3550,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             return await render(messages, config)
         return None
 
-    async def reserve_chat_request(self, reservation_id: str) -> bool:
+    async def reserve_chat_request(
+        self, reservation_id: str, *, _kv_retiring: int = 0
+    ) -> bool:
         if reservation_id in self._chat_reservations:
             return True
-        if not self._can_accept_chat_request():
+        if not self._can_accept_chat_request(_kv_retiring):
             return False
         # A timed-out RPC or a disconnected REST process can lose the reply.
         self._chat_reservations[reservation_id] = asyncio.get_running_loop().call_later(

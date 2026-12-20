@@ -124,8 +124,10 @@ class KVPool:
                 self._allocations.pop()
 
 
-def generation(root: Path, config: dict, previous: Optional[str]) -> Path:
-    path = root / uuid.uuid4().hex
+def generation(
+    root: Path, config: dict, previous: Optional[str], name: Optional[str] = None
+) -> Path:
+    path = root / (uuid.UUID(hex=name).hex if name else uuid.uuid4().hex)
     path.mkdir(mode=0o700)
     if previous:
         source = root / uuid.UUID(hex=previous).hex
@@ -337,17 +339,31 @@ class LivePartition:
         self.active = True
         return len(entries)
 
-    def reclaim(self) -> None:
-        if self.peer is None:
-            return
+    def reclaim(self, failed: Optional[str] = None) -> Optional[str]:
+        peer = self.peer
+        if failed is not None:
+            # A failed load may have created its directory before lend().
+            candidate = self.path.parent / uuid.UUID(hex=failed).hex
+            if candidate == self.path or (peer is not None and candidate != peer):
+                raise ValueError("Unexpected KV generation during rollback")
+            if (
+                candidate.exists()
+                and (candidate / "source").read_text() != self.path.name
+            ):
+                raise ValueError("Unexpected KV source during rollback")
+            peer = candidate
+        if peer is None:
+            return None
         # Process exit, a lost reply or a missing directory alone cannot
         # prove that every rank has stopped writing. Fence late openers too.
         with ExitStack() as stack:
             other = 1 - read_slot(self.path)
             for rank in range(self.geometry["tp"] * self.geometry["pp"]):
                 stack.enter_context(writer_lease(self.path.parent, other, rank))
-            if self.peer.exists():
-                (self.peer / "revoked").touch()
-            self.pool.free_blocks(self.pinned)
-            self.pinned = []
-            self.peer = None
+            if peer.exists():
+                (peer / "revoked").touch()
+            if self.peer is not None:
+                self.pool.free_blocks(self.pinned)
+                self.pinned = []
+                self.peer = None
+            return peer.name

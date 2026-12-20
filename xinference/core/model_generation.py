@@ -52,6 +52,16 @@ LOCAL_METHODS = {
 }
 
 
+# These RPCs use a request-limit slot or reserve one for a later chat.
+_KV_ADMISSION_METHODS = {
+    "chat",
+    "generate",
+    "prepare_reasoning_request",
+    "preflight_multimodal_request",
+    "reserve_chat_request",
+}
+
+
 def _generation_key(ref):
     return "initial" if ref is None else ref.uid
 
@@ -122,21 +132,27 @@ def _check_generation_capacity(model, caches, config, reused):
             )
             return max(int(total * fraction), kv_bytes + weights + margin)
 
-        reserve = max(0, budget(original) - current)
-        candidate = budget(config)
         if handoff:
-            # Both engines map the same retained weights and KV allocation.
-            # Keep a separate execution/context budget for each engine.
-            shared = weights + int(config["kv_cache_memory_bytes"])
-            reserve = max(0, budget(original) - max(current, shared + margin))
-            candidate -= shared
-        elif reused:
-            candidate -= weights
+            # Free memory already excludes the live runtime, weights and pool.
+            # Only the original actor's PID tree owns the fixed KV allocation.
+            # Estimate one more runtime from the serving ranks. vLLM still
+            # enforces its own memory fraction at device initialization.
+            execution = current - weights
+            if getattr(model, "_kv_pool", None) is not None:
+                execution -= int(config["kv_cache_memory_bytes"])
+            if execution <= 0:
+                raise ValueError("Cannot safely account for the serving KV runtime")
+            required = max(execution, margin) + margin
         else:
-            # Preload can temporarily hold another copy while transferring
-            # weights. Keep that allowance outside the old engine's budget.
-            candidate = max(candidate, 2 * weights)
-        required = candidate + reserve + margin
+            reserve = max(0, budget(original) - current)
+            candidate = budget(config)
+            if reused:
+                candidate -= weights
+            else:
+                # Preload can temporarily hold another copy while transferring
+                # weights. Keep that allowance outside the old engine's budget.
+                candidate = max(candidate, 2 * weights)
+            required = candidate + reserve + margin
         if free < required:
             raise ValueError(
                 f"Insufficient GPU memory for uninterrupted replacement on GPU {index}: "
@@ -231,15 +247,46 @@ class ModelGenerationMixin:
             key = _generation_key(target)
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
+            limited = (
+                target is not None
+                and method in _KV_ADMISSION_METHODS
+                and getattr(self.__dict__.get("_model"), "_kv_handoff", False)
+                and self._request_limits != float("inf")
+            )
+            if limited:
+                pending = self.__dict__.setdefault("_kv_pending_requests", {})
+                pending[key] = pending.get(key, 0) + 1
             try:
                 if target is None:
                     return await super().__on_receive__(message)
+                if limited and self.__dict__.get("_retiring_generations"):
+                    occupied = await self._retiring_kv_requests(
+                        self._retiring_generations[0]
+                    )
+                    kwargs = dict(kwargs or {}, _kv_retiring=occupied)
                 return await getattr(target, method)(*args, **kwargs)
             finally:
+                if limited:
+                    pending[key] -= 1
+                    if not pending[key]:
+                        pending.pop(key)
                 pending_calls[key] -= 1
                 if not pending_calls[key]:
                     pending_calls.pop(key)
         return await super().__on_receive__(message)
+
+    async def _retiring_kv_requests(self, previous) -> int:
+        # Upgrades serialize retirement. Only the successor can admit new
+        # requests, so it can check this count against its own slots locally.
+        if previous is None:
+            return self._serve_count
+        key = _generation_key(previous)
+        if key in self.__dict__.get(
+            "_generation_retirement_started", ()
+        ) or key in self.__dict__.get("_failed_generation_addresses", ()):
+            return 0
+        pending = self.__dict__.get("_kv_pending_requests", {}).get(key, 0)
+        return await previous.generation_serve_count(pending)
 
     async def begin_generation_reload(
         self, operation_id: str, drain_timeout: float = 300
@@ -291,8 +338,12 @@ class ModelGenerationMixin:
         ):
             status.update(status="error", stage="error", error=error, restored=True)
 
-    def generation_serve_count(self) -> int:
-        return self._serve_count
+    def generation_serve_count(self, pending: int = 0) -> int:
+        # Pending RPCs include active non-streaming calls, but not streams
+        # already handed to their clients. Never charge a running call twice.
+        return max(
+            self._serve_count, pending + self.__dict__.get("_kv_stream_count", 0)
+        )
 
     async def export_model_generation(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         from importlib.metadata import version
@@ -425,9 +476,22 @@ class ModelGenerationMixin:
             raise RuntimeError("KV handoff is disabled")
         if operation == "identity":
             return model._kv_generation.name
-        return await model._engine.engine_core.call_utility_async(
-            "xinference_kv_overlap", operation, payload
-        )
+        call = model._engine.engine_core.call_utility_async
+        result = await call("xinference_kv_overlap", operation, payload)
+        if operation != "reclaim":
+            return result
+        deadline = time.monotonic() + 30
+        while result is False:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("KV peer still holds a writer lease")
+            await asyncio.sleep(0.1)
+            result = await call("xinference_kv_overlap", operation, payload)
+        if result:
+            import shutil
+
+            path = model._kv_generation.parent / uuid.UUID(hex=result).hex
+            if path.exists():
+                await asyncio.to_thread(shutil.rmtree, path)
 
     async def replace_kv_generation(
         self, target, operation_id, cache_directory, expected_uid
@@ -460,10 +524,11 @@ class ModelGenerationMixin:
         except BaseException:
             if self.__dict__.get("_serving_generation") != target:
                 try:
+                    # The Worker reclaims the partition after removing the
+                    # unpublished pool, even if graceful shutdown fails.
                     await target.retire_generation_engine()
-                    await current.kv_overlap_operation("reclaim")
                 except Exception:
-                    logger.exception("KV partition remains reserved until peer cleanup")
+                    logger.exception("KV peer requires forced shutdown")
             raise
 
     async def commit_model_generation(
@@ -706,11 +771,7 @@ class ModelGenerationMixin:
     async def retire_generation_engine(self):
         await asyncio.to_thread(self._model._stop_engine)
         if getattr(self._model, "_kv_generation", None) is not None:
-            import shutil
-
-            await asyncio.to_thread(
-                shutil.rmtree, self._model._kv_generation, ignore_errors=True
-            )
+            # The survivor removes the records only after fencing every rank.
             self._model._kv_generation = None
 
     async def rebind_model_generations(self, expected_address, address, generation):
@@ -748,6 +809,7 @@ def build_generation_model(snapshot):
     model._weight_cache = BorrowedWeightCache(snapshot["cache"])
     if "kv_source" in snapshot:
         model._kv_source = snapshot["kv_source"]
+        model._kv_target = snapshot["kv_target"]
     return model
 
 
@@ -908,7 +970,8 @@ async def replace_model_generation(
                 raise ValueError(
                     "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions"
                 )
-            # Retry reclaim after an unpublished peer lost its shutdown reply.
+            # Know the candidate's identity even if its actor dies during load.
+            snapshot["kv_target"] = uuid.uuid4().hex
             await anchor.kv_overlap_operation("reclaim")
         await anchor.check_generation_capacity(snapshot["config"], reused)
         if not reused:
@@ -1002,6 +1065,13 @@ async def replace_model_generation(
         if not committed:
             if address is not None:
                 await _remove_unpublished_generation_pool(worker, model_uid, address)
+                if handoff:
+                    try:
+                        await anchor.kv_overlap_operation(
+                            "reclaim", snapshot["kv_target"]
+                        )
+                    except Exception:
+                        logger.exception("Failed to reclaim unpublished KV generation")
             if cache_directory is not None:
                 try:
                     await anchor.discard_generation_cache(cache_directory)

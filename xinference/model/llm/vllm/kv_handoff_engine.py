@@ -205,7 +205,12 @@ def _kv_operation(core, operation, payload):
     if operation == "accept":
         return partition.accept(payload)
     if operation == "reclaim":
-        return partition.reclaim()
+        try:
+            return partition.reclaim(payload)
+        except BlockingIOError:
+            # A signalled rank can still own its writer lease. Let the actor
+            # retry without sleeping on EngineCore's scheduling thread.
+            return False
     raise ValueError("Unknown KV operation")
 
 

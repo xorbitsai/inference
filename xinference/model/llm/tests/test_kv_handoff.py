@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 
+import asyncio
 import hashlib
 import json
 import sys
@@ -152,30 +153,33 @@ def handoff_engine():
     return kv_handoff_engine
 
 
-def test_fixed_pool_preserves_vllm_memory_check(handoff_engine, monkeypatch):
+@pytest.mark.parametrize("free,kv,weights", [(9, 12, 1), (18, 2, 2)])
+def test_fixed_pool_preserves_vllm_memory_check(
+    handoff_engine, monkeypatch, free, kv, weights
+):
     import math
 
     gpu_worker = handoff_engine.gpu_worker
     gib = 1024**3
     snapshot = SimpleNamespace(
-        device_="cuda:0", total_memory=24 * gib, free_memory=9 * gib
+        device_="cuda:0", total_memory=24 * gib, free_memory=free * gib
     )
     config = SimpleNamespace(
-        resolved_gpu_memory_utilization=0.3,
-        kv_cache_memory_bytes=12 * gib,
+        resolved_gpu_memory_utilization=0.9,
+        kv_cache_memory_bytes=kv * gib,
         enable_extensible_kv_cache=False,
     )
     original = gpu_worker.request_memory
     monkeypatch.setattr(
         gpu_worker.Worker,
         "init_device",
-        lambda self: gpu_worker.request_memory(snapshot, config, gib),
+        lambda self: gpu_worker.request_memory(snapshot, config, weights * gib),
     )
     worker = object.__new__(handoff_engine.HandoffWorker)
     for fraction in (0.3, 0.9):
         config.resolved_gpu_memory_utilization = fraction
-        assert worker.init_device() == math.ceil(24 * gib * fraction) - gib
-        assert snapshot.free_memory == 9 * gib
+        assert worker.init_device() == math.ceil(24 * gib * fraction) - weights * gib
+        assert snapshot.free_memory == free * gib
     snapshot.free_memory = 2 * gib
     with pytest.raises(ValueError, match="Free memory"):
         worker.init_device()
@@ -300,6 +304,44 @@ def test_live_reclaim_waits_for_every_peer_rank(tmp_path, rollback):
     survivor.reclaim()
     assert len(survivor.pool.free) == 4
     assert (retiring.path / "revoked").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["load", "rollback", "retire"])
+async def test_reclaim_retries_on_delayed_rank_exit(tmp_path, handoff_engine, stage):
+    from ....core.model_generation import ModelGenerationMixin
+
+    source, target = _live_pair(tmp_path)
+    if stage != "load":
+        target.accept(source.lend(target.path.name))
+    survivor, retired = (target, source) if stage == "retire" else (source, target)
+    failed = None if stage == "retire" else target.path.name
+    core = SimpleNamespace(scheduler=SimpleNamespace(partition=survivor))
+    attempts = []
+
+    async def call(name, operation, payload):
+        result = handoff_engine._kv_operation(core, operation, payload)
+        attempts.append(result)
+        return result
+
+    model = SimpleNamespace(
+        _kv_handoff=True,
+        _kv_generation=survivor.path,
+        _engine=SimpleNamespace(engine_core=SimpleNamespace(call_utility_async=call)),
+    )
+    actor = SimpleNamespace(_get_weight_cached_model=lambda: model)
+    with writer_lease(tmp_path, read_slot(retired.path), 3):
+        task = asyncio.create_task(
+            ModelGenerationMixin.kv_overlap_operation(actor, "reclaim", failed)
+        )
+        await asyncio.sleep(0)
+        assert attempts == [False]
+        assert retired.path.exists() and not (retired.path / "revoked").exists()
+        assert len(survivor.pool.free) == (4 if stage == "load" else 2)
+    await asyncio.wait_for(task, 2)
+    assert attempts == [False, retired.path.name]
+    assert not retired.path.exists() and survivor.path.exists()
+    assert len(survivor.pool.free) == 4
 
 
 @pytest.mark.parametrize(

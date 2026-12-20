@@ -597,9 +597,11 @@ async def test_in_place_parser_reload_queues_new_requests_instead_of_rejecting()
 @pytest.mark.parametrize(
     "failure", ["environment", "capacity", "load", "cancel", "ownership", None]
 )
-@pytest.mark.parametrize("reused", [False, True])
+@pytest.mark.parametrize(
+    "reused,handoff", [(False, False), (True, False), (True, True)]
+)
 async def test_private_preparation_never_stops_public_engine(
-    monkeypatch, failure, reused
+    monkeypatch, failure, reused, handoff
 ):
     from .. import model_generation as module
 
@@ -615,10 +617,21 @@ async def test_private_preparation_never_stops_public_engine(
         "config": {},
         "cache": {"directory": "/cache"},
     }
+    if handoff:
+        snapshot.update(
+            kv_source="old",
+            kv_handoff_protocol=ModelGenerationMixin.kv_handoff_protocol,
+        )
     status = {}
 
     async def commit(*args):
         status.update(operation_id="job", status="ready")
+
+    rollbacks = []
+
+    async def reclaim(operation, candidate=None):
+        if candidate is not None:
+            rollbacks.append((candidate, worker._main_pool.remove_sub_pool.await_count))
 
     anchor = SimpleNamespace(
         model_generation_protocol=AsyncMock(return_value=1),
@@ -630,6 +643,8 @@ async def test_private_preparation_never_stops_public_engine(
             )
         ),
         commit_model_generation=AsyncMock(side_effect=commit),
+        replace_kv_generation=AsyncMock(side_effect=commit),
+        kv_overlap_operation=AsyncMock(side_effect=reclaim),
         fail_generation_reload=AsyncMock(),
         get_reload_status=AsyncMock(side_effect=lambda: status),
         discard_generation_cache=AsyncMock(),
@@ -669,7 +684,11 @@ async def test_private_preparation_never_stops_public_engine(
             side_effect=(
                 ValueError("Missing environment") if failure == "environment" else None
             ),
-            return_value={"vllm": "0.31.0" if reused else "0.32.0", "torch": "2.13.0"},
+            return_value={
+                "vllm": "0.31.0" if reused else "0.32.0",
+                "torch": "2.13.0",
+                "kv_handoff_protocol": ModelGenerationMixin.kv_handoff_protocol,
+            },
         ),
     )
     monkeypatch.setattr(xo, "create_actor", AsyncMock(return_value=candidate))
@@ -688,6 +707,8 @@ async def test_private_preparation_never_stops_public_engine(
             worker._main_pool.remove_sub_pool.assert_awaited_once_with(
                 "candidate-pool", force=True
             )
+            if handoff:
+                assert rollbacks == [(snapshot["kv_target"], 1)]
             if not reused:
                 anchor.discard_generation_cache.assert_awaited_once_with("/new-cache")
         else:
@@ -1094,24 +1115,35 @@ def test_capacity_refuses_unavailable_driver_memory(monkeypatch, unknown):
 
 
 @pytest.mark.asyncio
-async def test_forwarded_request_before_target_admission_prevents_retirement():
+@pytest.mark.parametrize("handoff", [False, True])
+async def test_forwarded_request_before_target_admission_prevents_retirement(handoff):
     async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
         anchor, old, new = [
             await xo.create_actor(
-                ServingGeneration, name, uid=name, address=pool.external_address
+                KVGeneration if handoff else ServingGeneration,
+                name,
+                uid=name,
+                address=pool.external_address,
             )
             for name in ("anchor", "old", "new")
         ]
         await anchor.commit_model_generation(old, "first", True, "cache")
         await anchor.begin_generation_reload("second", 1)
+        stream = await anchor.chat(stream=True) if handoff else None
         await old.hold_next_chat()
         pending = asyncio.create_task(anchor.chat())
         try:
             await asyncio.wait_for(old.wait_for_pending_chat(), 1)
-            assert await old.generation_serve_count() == 0
+            assert await old.generation_serve_count() == int(handoff)
             await anchor.commit_model_generation(new, "second", True, "cache")
             await asyncio.sleep(0.1)
             assert not (await old.get_reload_status())["engine_stopped"]
+            if stream is not None:
+                with pytest.raises(RuntimeError, match="Rate limit reached"):
+                    await anchor.chat()
+                await stream.destroy()
+                stream._gc_destroy = False
+                await _release_model_stream(anchor, stream)
             assert await anchor.chat() == "new"
             await old.release_pending_chat()
             assert await pending == "old"
@@ -1301,8 +1333,12 @@ async def test_kv_snapshot_probes_daemon_once_off_loop(monkeypatch):
 
 
 class KVGeneration(ServingGeneration, CancelMixin):
-    def __init__(self, name, healthy=True):
+    def __init__(self, name, healthy=True, limit=2):
         super().__init__(name, healthy)
+        self._request_limits = limit
+        self._model_state = "ready"
+        self._chat_reservations = {}
+        self._chat_preflight_reservations = set()
         CancelMixin.__init__(self)
         self._model._kv_handoff = True
         self._model._device_count = 4
@@ -1325,7 +1361,11 @@ class KVGeneration(ServingGeneration, CancelMixin):
     def get_reload_status(self):
         return {**super().get_reload_status(), "reclaims": self.reclaims}
 
+    generate = ServingGeneration.chat
     abort_request = ModelActor.abort_request
+    _can_accept_chat_request = ModelActor._can_accept_chat_request
+    reserve_chat_request = ModelActor.reserve_chat_request
+    release_chat_reservation = ModelActor.release_chat_reservation
     get_assistant_runtime_context_length = (
         ModelActor.get_assistant_runtime_context_length
     )
@@ -1526,7 +1566,8 @@ async def test_overlap_switches_before_old_stream_retires(reject):
                 with pytest.raises(ValueError, match="Invalid partition"):
                     await switch
                 assert (await target.get_reload_status())["engine_stopped"]
-                assert (await source.get_reload_status())["reclaims"] == 1
+                # The Worker fences the peer after forced pool removal.
+                assert (await source.get_reload_status())["reclaims"] == 0
                 assert await source.chat() == "old"
             else:
                 await asyncio.wait_for(switch, 2)
@@ -1547,41 +1588,107 @@ async def test_overlap_switches_before_old_stream_retires(reject):
             assert (await target.get_reload_status())["reclaims"] == 1
 
 
-def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(monkeypatch):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fraction,kv,execution", [(0.9, 2, 2), (0.625, 6, 6)])
+async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
+    monkeypatch, fraction, kv, execution
+):
     import os
 
     import psutil
 
     from ...model.llm import weight_cache
-    from ..model_generation import _check_generation_capacity
 
     gib = 1024**3
     config = dict(
         tensor_parallel_size=2,
         pipeline_parallel_size=2,
-        gpu_memory_utilization=0.3,
-        kv_cache_memory_bytes=12 * gib,
+        gpu_memory_utilization=fraction,
+        kv_cache_memory_bytes=kv * gib,
     )
-    model = SimpleNamespace(
-        _weight_cache=SimpleNamespace(
+    anchor, target = KVGeneration("old"), KVGeneration("new")
+    for actor in (anchor, target):
+        actor._model._weight_cache = SimpleNamespace(
             process=SimpleNamespace(pid=12345), config=config
-        ),
-        _weight_cache_engine="vllm",
-        _kv_handoff=True,
-        _reload_config=config,
-    )
+        )
+        actor._model._weight_cache_engine = "vllm"
+        actor._model._reload_config = config
+    anchor._model._kv_pool = object()
     monkeypatch.setattr(
         psutil, "Process", lambda pid: SimpleNamespace(children=lambda recursive: [])
     )
-    devices = {
-        i: (24 * gib, 6 * gib, {os.getpid(): 14 * gib, 12345: 2 * gib})
-        for i in range(4)
-    }
+    devices = {}
     monkeypatch.setattr(weight_cache, "_gpu_memory_snapshot", lambda: devices)
-    _check_generation_capacity(model, [], config, True)
-    devices[3] = (24 * gib, gib, devices[3][2])
-    with pytest.raises(ValueError, match="Insufficient GPU memory"):
-        _check_generation_capacity(model, [], config, True)
-    del devices[3]
-    with pytest.raises(ValueError, match="every serving GPU"):
-        _check_generation_capacity(model, [], config, True)
+    for serving in (None, target):
+        anchor._serving_generation = serving
+        # On the second check the allocator is outside the serving PID tree.
+        current = execution + (kv if serving is None else 0)
+        free = 24 - 2 - kv - execution
+        for i in range(4):
+            devices[i] = (
+                24 * gib,
+                free * gib,
+                {os.getpid(): current * gib, 12345: 2 * gib},
+            )
+        message = ("check_generation_capacity", 0, (config, True), {})
+        await anchor.__on_receive__(message)
+        devices[3] = (24 * gib, execution * gib, devices[3][2])
+        with pytest.raises(ValueError, match="Insufficient GPU memory"):
+            await anchor.__on_receive__(message)
+        del devices[3]
+        with pytest.raises(ValueError, match="every serving GPU"):
+            await anchor.__on_receive__(message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local_count", [0, 1])
+async def test_kv_abort_prefers_retiring_owner_acknowledgement(local_count):
+    anchor = KVGeneration("old")
+    anchor._serve_count = local_count
+    anchor._model.abort_request = AsyncMock(return_value="NOT_FOUND")
+    anchor._serving_generation = SimpleNamespace(
+        abort_request=AsyncMock(return_value="NOT_FOUND")
+    )
+    owner = SimpleNamespace(abort_request=AsyncMock(return_value="DONE"))
+    anchor._retiring_generations = [owner]
+    assert await anchor.abort_request("retiring", block_duration=0) == "DONE"
+    owner.abort_request.assert_awaited_once_with("retiring", 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_kv_request_limit_spans_first_and_forwarded_cutovers(limit):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, second, third = [
+            await xo.create_actor(
+                KVGeneration, name, limit=limit, uid=name, address=pool.external_address
+            )
+            for name in ("old", "new", "last")
+        ]
+
+        async def close_stream(stream):
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+
+        for previous, target in ((anchor, second), (second, third)):
+            async with AsyncExitStack() as stack:
+                stream = await anchor.chat(stream=True)
+                stack.push_async_callback(close_stream, stream)
+                await anext(stream)
+                await anchor.begin_generation_reload("upgrade")
+                await anchor.replace_kv_generation(
+                    target, "upgrade", "cache", previous.uid
+                )
+                assert await anchor.reserve_chat_request("chat") is (limit == 2)
+                if limit == 2:
+                    new_stream = await anchor.chat(
+                        stream=True, _chat_reservation_id="chat"
+                    )
+                    stack.push_async_callback(close_stream, new_stream)
+                    assert await anext(new_stream) == target.uid.decode() + ":0"
+                with pytest.raises(RuntimeError, match="Rate limit reached"):
+                    await anchor.generate(request_id="distinct")
+                assert not await anchor.reserve_chat_request("full")
+            assert await anchor.generate(request_id="next") == target.uid.decode()
+            await _wait_for_retirement(anchor)

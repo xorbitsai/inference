@@ -1359,6 +1359,7 @@ class VLLMModel(WeightCachedModel, LLM):
         )
         self._kv_pool = None
         self._kv_source = None
+        self._kv_target = None
         self._kv_generation = None
         raw_policy = cast(dict, model_config).pop("prefill_admission", None)
         if isinstance(raw_policy, str):
@@ -1831,9 +1832,9 @@ class VLLMModel(WeightCachedModel, LLM):
                     self._model_config["kv_cache_memory_bytes"],
                 )
             self._kv_generation = generation(
-                root, cast(dict, self._model_config), self._kv_source
+                root, cast(dict, self._model_config), self._kv_source, self._kv_target
             )
-            self._kv_source = None
+            self._kv_source = self._kv_target = None
 
         if (
             isinstance(self.model_spec, LlamaCppLLMSpecV2)
