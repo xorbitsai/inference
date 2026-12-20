@@ -805,10 +805,11 @@ class MLXBatchModel:
         prompt_token_ids: Optional[List[int]] = None,
         cache_salt: Optional[str] = None,
         stop: Optional[Union[str, List[str]]] = None,
-    ) -> Tuple[str, CompletionUsage]:
+    ) -> Tuple[str, CompletionUsage, str]:
         """Async generate method using BatchGenerator."""
         # Non-streaming: collect all tokens
         result_text = ""
+        finish_reason = "stop"
         usage = CompletionUsage(
             prompt_tokens=0,
             completion_tokens=0,
@@ -832,8 +833,10 @@ class MLXBatchModel:
             if chunk.get("usage") is not None:
                 usage = chunk["usage"]
             if chunk.get("choices") and len(chunk["choices"]) > 0:
-                result_text += chunk["choices"][0].get("text", "")
-        return result_text, usage
+                choice = chunk["choices"][0]
+                result_text += choice.get("text", "")
+                finish_reason = choice.get("finish_reason") or finish_reason
+        return result_text, usage, finish_reason
 
 
 class MLXModelConfig(TypedDict, total=False):
@@ -2369,7 +2372,11 @@ class MLXModel(LLM, ChatModelMixin):
                 return stream_generator()
             else:
                 # Non-streaming: get full result and return completion
-                result, batch_usage = await self._batch_model.generate(
+                (
+                    result,
+                    batch_usage,
+                    finish_reason,
+                ) = await self._batch_model.generate(
                     prompt=prompt_text,
                     max_tokens=max_tokens,
                     temperature=generate_config.get("temperature", 1.0),
@@ -2397,7 +2404,7 @@ class MLXModel(LLM, ChatModelMixin):
                             "text": str(result),
                             "index": 0,
                             "logprobs": None,
-                            "finish_reason": "stop",
+                            "finish_reason": finish_reason,
                         }
                     ],
                     usage=batch_usage,

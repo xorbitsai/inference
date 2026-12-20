@@ -59,7 +59,7 @@ def set_batch_model(model):
         yield {"choices": [{"text": "ok"}], "usage": {}}
 
     model._batch_model = SimpleNamespace(
-        generate=AsyncMock(return_value=("ok", {})),
+        generate=AsyncMock(return_value=("ok", {}, "stop")),
         generate_stream=Mock(side_effect=chunks),
     )
 
