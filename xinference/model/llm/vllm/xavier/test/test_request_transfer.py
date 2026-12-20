@@ -376,3 +376,24 @@ def test_shared_packed_rows_keep_layer_order_and_owned_bytes():
     output = torch.empty_like(expected)
     write_reads(sources, reads, output)
     assert torch.equal(output, expected)
+
+
+def test_packed_rows_require_exact_schema_and_publication():
+    store = KVSnapshotStore(4)
+    slab = torch.arange(24, dtype=torch.uint8).view(3, 8)
+    layout = (("K", (2,), torch.bfloat16), ("V", (2,), torch.float16))
+    schema = [(*layout[0], 0, 4), (*layout[1], 4, 4)]
+    store.stage_packed_blocks([7, 8, 9], slab, schema, retain_storage=True)
+    assert store.packed_rows([7], layout) is None
+    store.publish([7, 8, 9], {"K", "V"})
+    assert store.packed_rows([7], layout[::-1]) is None
+    assert store.packed_rows([7], layout[:1]) is None
+    assert store.packed_rows([7], (("K", (2,), torch.float16), layout[1])) is None
+    assert store.packed_rows([7], (("K", (1, 2), torch.bfloat16), layout[1])) is None
+    assert store.packed_rows([7, 42], layout) is None
+    del store.blocks[8]["K"]
+    assert store.packed_rows([7, 8], layout) is None
+    rows = store.packed_rows([9, 7], layout)
+    assert rows is not None
+    assert rows[0].data_ptr() == slab[2].data_ptr()
+    assert torch.equal(torch.stack(rows), slab[[2, 0]])

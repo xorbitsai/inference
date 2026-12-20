@@ -293,6 +293,7 @@ async def test_active_shared_writer_survives_cache_shutdown(monkeypatch):
         entered.set()
         await finish.wait()
         target.fill_(23)
+        return True
 
     monkeypatch.setattr(TransferActor, "_write_request_blocks_v1", write)
     lease, data = owner.acquire(8)
@@ -363,3 +364,446 @@ async def test_shutdown_waits_for_shared_read_falling_back_to_gloo():
         drained.set()
         await asyncio.gather(read, shutdown)
     assert owner._payload is None
+
+
+@pytest.fixture
+def packed_transfer(connector, connector_module, monkeypatch):
+    """Two real shared mappings, with the peer RPC dispatched in process."""
+    from ....xavier.backends.torch import local_read
+    from ....xavier.backends.torch.request_transfer import PackedRead, pack_reads
+    from .. import transfer as module
+    from ..snapshot import KVSnapshotStore
+
+    keys = [50, 51, 52, 53, 54]
+    data = torch.arange(80, dtype=torch.uint8).reshape(5, 16)
+    data[0, :4] = torch.tensor([255, 127, 0, 128], dtype=torch.uint8)
+    layers = [("K", (4,), torch.bfloat16, 0, 8), ("V", (4,), torch.bfloat16, 8, 8)]
+    store = KVSnapshotStore(8)
+    for start in (0, 3):
+        store.stage_packed_blocks(
+            keys[start : start + 3],
+            data[start : start + 3].clone(),
+            layers,
+            retain_storage=True,
+        )
+    store.publish(keys, {"K", "V"})
+    store.reserve("1:test", keys)
+    producer = SimpleNamespace(_snapshot_store=store, _rank=0)
+    consumer = SimpleNamespace(
+        _rank=1, _world_addresses=["peer"], _local_read_tasks_v1=set()
+    )
+    for name in ("pack_request_blocks_shared_v1", "pack_snapshot_rows_v1"):
+        setattr(producer, name, MethodType(getattr(TransferActor, name), producer))
+    for name in ("_read_request_blocks_shared_v1", "_retire_local_read_buffer_v1"):
+        setattr(consumer, name, MethodType(getattr(TransferActor, name), consumer))
+    monkeypatch.setattr(module.xo, "actor_ref", AsyncMock(return_value=producer))
+    make = local_read.SharedReadBuffer
+    monkeypatch.setattr(local_read, "SharedReadBuffer", lambda *a, **kw: make(32))
+    reads = []
+
+    async def read(rank, parts, token):
+        reads.append((isinstance(parts[0], PackedRead), parts[0].keys, token))
+        return await TransferActor.read_request_blocks_local_v1(
+            consumer, rank, parts, token
+        )
+
+    transfer = SimpleNamespace(
+        get_local_read_metadata_v1=AsyncMock(
+            side_effect=MethodType(TransferActor.get_local_read_metadata_v1, consumer)
+        ),
+        get_packed_read_metadata_v1=AsyncMock(
+            side_effect=MethodType(TransferActor.get_packed_read_metadata_v1, consumer)
+        ),
+        read_request_blocks_local_v1=read,
+        release_local_read_v1=AsyncMock(
+            side_effect=MethodType(TransferActor.release_local_read_v1, consumer)
+        ),
+        read_request_blocks_v1=AsyncMock(
+            side_effect=lambda rank, reads: pack_reads(store, reads)
+        ),
+    )
+    connector._get_transfer_ref = AsyncMock(return_value=transfer)
+    connector._registered_kv_caches = {
+        k: torch.zeros(8, 4, dtype=torch.bfloat16) for k in ("K", "V")
+    }
+    connector._layer_group_ids = {"K": 0, "V": 0}
+    src = [3, 0, 4, 2, 1]
+    dst = [5, 2, 7, 1, 6]
+    mapping = {keys[i]: d for i, d in zip(src, dst)}
+    req = connector_module.XavierLoadRequest(
+        "r", {0: mapping}, local_transfers_by_group={0: {0: mapping}}
+    )
+
+    def verify():
+        for l, cache in enumerate(connector._registered_kv_caches.values()):
+            assert torch.equal(
+                cache[dst].view(torch.uint8).cpu(), data[src, 8 * l : 8 * (l + 1)]
+            )
+            assert not cache[[0, 3, 4]].count_nonzero()
+        assert not consumer._local_read_tasks_v1
+        assert not getattr(consumer, "_packed_receipts_v1", {})
+        assert all(slot._lease is None for slot in module._local_read_owners(consumer))
+
+    try:
+        yield SimpleNamespace(
+            transfer=transfer,
+            producer=producer,
+            consumer=consumer,
+            store=store,
+            request=req,
+            reads=reads,
+            verify=verify,
+            mapping=mapping,
+        )
+    finally:
+        connector.shutdown()
+        for owner in module._local_read_owners(consumer):
+            owner.close()
+        for writer in getattr(producer, "_shared_pack_writers_v1", {}).values():
+            writer.close()
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_packed_read_alternates_slots_and_preserves_bits(
+    connector, packed_transfer, device
+):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    case = packed_transfer
+    connector._registered_kv_caches = {
+        k: t.to(device) for k, t in connector._registered_kv_caches.items()
+    }
+    connector._load_request_blocks(case.request)
+    case.verify()
+    assert [keys for packed, keys, _ in case.reads if packed] == [
+        [53, 50],
+        [54, 52],
+        [51],
+    ]
+    a, b, c = [token for _, _, token in case.reads]
+    assert a == c and a != b
+    assert case.transfer.release_local_read_v1.await_count == 3
+    slots = [connector._local_read, connector._prefetch_buffer]
+    connector.shutdown()
+    assert not any(slot.valid() for slot in slots)
+
+
+def test_packed_read_reuses_single_slot_when_full(
+    connector, packed_transfer, monkeypatch
+):
+    from ....xavier.backends.torch import local_read
+
+    case = packed_transfer
+    connector._call(connector._attach_local_read(case.transfer, packed=True))
+
+    def full(*args, **kwargs):
+        raise OSError("no shared memory")
+
+    monkeypatch.setattr(local_read, "SharedReadBuffer", full)
+    connector._load_request_blocks(case.request)
+    case.verify()
+    assert len(case.reads) == 3 and len({r[2] for r in case.reads}) == 1
+    assert connector._prefetch_buffer is None
+
+
+@pytest.mark.parametrize(
+    "reason", ["legacy", "changed", "old_receiver", "different_groups"]
+)
+def test_packed_read_falls_back_to_layers(connector, packed_transfer, reason):
+    case = packed_transfer
+    if reason == "legacy":
+        del case.producer.pack_snapshot_rows_v1
+    elif reason == "changed":
+        # Override only a row of the second batch. The first is already restored.
+        block = case.store.blocks[54]
+        block["K"] = block["K"].clone()
+    elif reason == "old_receiver":
+        del case.transfer.get_packed_read_metadata_v1
+    else:
+        connector._layer_group_ids["V"] = 1
+        case.request.local_transfers_by_group[1] = {0: case.mapping}
+    connector._load_request_blocks(case.request)
+    case.verify()
+    assert not case.reads[-1][0]
+    assert case.reads[-1][1] == (
+        [54, 52, 51] if reason == "changed" else list(case.mapping)
+    )
+    if reason in ("old_receiver", "different_groups"):
+        assert not any(r[0] for r in case.reads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_prefetch_drained_on_failure_or_repeated_cancel(
+    connector, packed_transfer, monkeypatch, cancel
+):
+    from ....xavier.backends.torch.local_read import LocalReadBuffer
+
+    case = packed_transfer
+    started, complete = asyncio.Event(), asyncio.Event()
+    read = case.transfer.read_request_blocks_local_v1
+
+    async def delayed(*args):
+        if case.reads:
+            started.set()
+            await complete.wait()
+        return await read(*args)
+
+    case.transfer.read_request_blocks_local_v1 = delayed
+
+    def fail(*args, **kwargs):
+        assert started.is_set()
+        raise ValueError("host copy failed")
+
+    if not cancel:
+        monkeypatch.setattr(LocalReadBuffer, "copy", fail)
+    task = asyncio.create_task(
+        connector._load_packed_rows(
+            case.transfer,
+            case.request,
+            0,
+            connector._registered_kv_caches,
+            case.mapping,
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        if cancel:
+            for _ in range(2):
+                task.cancel()
+                await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        complete.set()
+    with pytest.raises(asyncio.CancelledError if cancel else ValueError):
+        await asyncio.wait_for(task, 5)
+    assert case.transfer.release_local_read_v1.await_count == 2
+    assert not case.consumer._local_read_tasks_v1
+    assert case.consumer._local_read_buffer_v1._lease is None
+    assert case.consumer._local_prefetch_buffer_v1._lease is None
+
+
+def test_failed_prefetch_retires_only_its_slot(connector, packed_transfer):
+    case = packed_transfer
+    send = case.producer.pack_snapshot_rows_v1
+
+    async def fail_second(*args):
+        if len(case.reads) == 2:
+            raise RuntimeError("ambiguous packed write")
+        return await send(*args)
+
+    case.producer.pack_snapshot_rows_v1 = fail_second
+    with pytest.raises(RuntimeError, match="ambiguous packed write"):
+        connector._load_request_blocks(case.request)
+    primary = case.consumer._local_read_buffer_v1
+    assert primary._lease is None
+    assert case.consumer._local_prefetch_buffer_v1 is None
+    assert not case.consumer._local_read_tasks_v1
+    case.transfer.read_request_blocks_v1.assert_not_awaited()
+    case.producer.pack_snapshot_rows_v1 = send
+    connector._load_request_blocks(case.request)
+    case.verify()
+    assert case.consumer._local_read_buffer_v1 is primary
+    assert case.reads[1][2] != case.reads[3][2]
+
+
+def test_packed_read_retries_lost_release(connector, packed_transfer):
+    case = packed_transfer
+    release = case.transfer.release_local_read_v1
+
+    async def lost(lease):
+        if release.await_count == 1:
+            raise ConnectionError("lost release")
+        TransferActor.release_local_read_v1(case.consumer, lease)
+
+    release.side_effect = lost
+    connector._load_request_blocks(case.request)
+    case.verify()
+    assert release.await_count == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_shutdown", [False, True])
+async def test_shutdown_drains_shared_slot_allocation(monkeypatch, cancel_shutdown):
+    import threading
+    from unittest.mock import Mock
+
+    from ....xavier.backends.torch import local_read
+
+    actor = SimpleNamespace(
+        close_gpu_caches_v1=AsyncMock(),
+        _layer_send_tasks_v1=set(),
+        _snapshot_store=None,
+        _context=Mock(),
+    )
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    resume = threading.Event()
+    make = local_read.SharedReadBuffer
+    slots = []
+
+    def reserve(**kwargs):
+        loop.call_soon_threadsafe(started.set)
+        assert resume.wait(5)
+        slots.append(make(32))
+        return slots[-1]
+
+    monkeypatch.setattr(local_read, "SharedReadBuffer", reserve)
+    calls = [
+        asyncio.create_task(TransferActor.get_packed_read_metadata_v1(actor))
+        for _ in range(2)
+    ]
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        assert len(actor._local_read_tasks_v1) == 1
+        shutdown = asyncio.create_task(TransferActor.__pre_destroy__(actor))
+        await asyncio.sleep(0)
+        assert not shutdown.done()
+        calls[0].cancel()
+        if cancel_shutdown:
+            shutdown.cancel()
+            await asyncio.sleep(0)
+    finally:
+        resume.set()
+    if cancel_shutdown:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(shutdown, 5)
+    else:
+        await asyncio.wait_for(shutdown, 5)
+    actor._context.closeConnections.assert_called_once()
+    with pytest.raises(asyncio.CancelledError):
+        await calls[0]
+    assert await calls[1] is None
+    assert len(slots) == 1 and slots[0]._payload is None
+    assert not actor._local_read_tasks_v1 and not actor._local_read_allocations_v1
+    assert await TransferActor.get_packed_read_metadata_v1(actor) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_packed_scatter_failure_drains_cuda_and_lookahead(
+    connector, packed_transfer, monkeypatch
+):
+    case = packed_transfer
+    connector._registered_kv_caches = {
+        k: v.cuda() for k, v in connector._registered_kv_caches.items()
+    }
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    marker = torch.cuda.Event()
+    original = torch.Tensor.__setitem__
+
+    def fail_after_write(tensor, index, value):
+        original(tensor, index, value)
+        if tensor is connector._registered_kv_caches["K"]:
+            marker.record()
+            raise RuntimeError("partial scatter")
+
+    monkeypatch.setattr(torch.Tensor, "__setitem__", fail_after_write)
+    drain = connector._drain_shard_stream = AsyncMock(
+        wraps=connector._drain_shard_stream
+    )
+    with (
+        torch.cuda.stream(stream),
+        pytest.raises(RuntimeError, match="partial scatter"),
+    ):
+        connector._load_request_blocks(case.request)
+    drain.assert_awaited_once_with(stream)
+    assert marker.query()
+    assert case.transfer.release_local_read_v1.await_count == 2
+    assert not case.consumer._local_read_tasks_v1
+    assert case.consumer._local_read_buffer_v1._lease is None
+    assert case.consumer._local_prefetch_buffer_v1._lease is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_failed_layer_fallback_drains_previous_packed_writes(
+    connector, packed_transfer
+):
+    case = packed_transfer
+    connector._registered_kv_caches = {
+        k: v.cuda() for k, v in connector._registered_kv_caches.items()
+    }
+    block = case.store.blocks[54]
+    block["K"] = block["K"].clone()
+    case.transfer.read_request_blocks_v1.side_effect = RuntimeError("layer read failed")
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    drain = connector._drain_shard_stream = AsyncMock(
+        wraps=connector._drain_shard_stream
+    )
+    with (
+        torch.cuda.stream(stream),
+        pytest.raises(RuntimeError, match="layer read failed"),
+    ):
+        connector._load_request_blocks(case.request)
+    assert case.reads[-1][:2] == (False, [54, 52, 51])
+    drain.assert_awaited_once_with(stream)
+    assert not case.consumer._local_read_tasks_v1
+    assert case.consumer._local_read_buffer_v1._lease is None
+    assert case.consumer._local_prefetch_buffer_v1._lease is None
+
+
+def test_packed_read_lost_reply_does_not_pin_prefetch_slot(connector, packed_transfer):
+    case = packed_transfer
+    read = case.transfer.read_request_blocks_local_v1
+
+    async def lose_reply(*args):
+        lease = await read(*args)
+        if len(case.reads) == 2:
+            assert lease is not None
+            raise ConnectionError("lost packed read reply")
+        return lease
+
+    case.transfer.read_request_blocks_local_v1 = lose_reply
+    with pytest.raises(ConnectionError, match="lost packed read reply"):
+        connector._load_request_blocks(case.request)
+    assert case.consumer._local_prefetch_buffer_v1._lease is None
+    case.transfer.read_request_blocks_local_v1 = read
+    case.reads.clear()
+    connector._load_request_blocks(case.request)
+    case.verify()
+    assert len(case.reads) == 3 and all(row for row, _, _ in case.reads)
+
+
+@pytest.mark.asyncio
+async def test_abandon_does_not_release_active_or_newer_packed_read(packed_transfer):
+    from ....xavier.backends.torch.request_transfer import PackedRead
+
+    case = packed_transfer
+    transfer = case.transfer
+    meta = await transfer.get_packed_read_metadata_v1()
+    owner = case.consumer._local_read_buffer_v1
+    started, finish = asyncio.Event(), asyncio.Event()
+    send = case.producer.pack_snapshot_rows_v1
+
+    async def held(*args):
+        started.set()
+        await finish.wait()
+        return await send(*args)
+
+    case.producer.pack_snapshot_rows_v1 = held
+    layout = tuple((name, (4,), torch.bfloat16) for name in ("K", "V"))
+
+    async def read(tag):
+        return await transfer.read_request_blocks_local_v1(
+            0, [PackedRead([50], layout, tag)], meta["token"]
+        )
+
+    task = asyncio.create_task(read(b"first"))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        await transfer.release_local_read_v1(b"first")
+        assert owner._lease is not None
+        assert await read(b"busy") is None
+    finally:
+        finish.set()
+        await asyncio.wait_for(task, 5)
+    assert task.result() is None
+    assert owner._lease is None
+    lease = await read(b"second")
+    assert lease is not None
+    await transfer.release_local_read_v1(b"first")
+    assert owner._lease == lease
+    await transfer.release_local_read_v1(lease)
+    assert not case.consumer._packed_receipts_v1
+    assert owner._lease is None
