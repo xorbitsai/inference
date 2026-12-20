@@ -210,14 +210,18 @@ class FunASRModel:
         if not audio:
             raise InvalidAudioInputError("Invalid audio file: audio is empty.")
         if response_format not in ("json", "verbose_json"):
-            raise ValueError(f"Unsupported response format: {response_format}")
+            raise InvalidModelRequestError(
+                f"Unsupported response format: {response_format}"
+            )
+        if temperature != 0:
+            raise InvalidModelRequestError("`temperature` is not supported for FunASR")
+        if timestamp_granularities is not None:
+            raise InvalidModelRequestError(
+                "`timestamp_granularities` is not supported for FunASR"
+            )
 
         from funasr.utils.postprocess_utils import rich_transcription_postprocess
 
-        if temperature != 0:
-            raise RuntimeError("`temperature`is not supported for FunASR")
-        if timestamp_granularities is not None:
-            raise RuntimeError("`timestamp_granularities`is not supported for FunASR")
         if prompt is not None:
             logger.warning(
                 "Prompt for funasr transcriptions will be ignored: %s", prompt
