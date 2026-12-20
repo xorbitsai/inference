@@ -152,6 +152,49 @@ async def test_standard_path_requires_version_header(root_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["2023-06-01", "2026-10-21"])
+@pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/messages/count_tokens"])
+async def test_standard_paths_accept_supported_versions(monkeypatch, endpoint, version):
+    class Model:
+        async def prepare_anthropic_request(self, messages, config):
+            return {"messages": messages, "generate_config": config, "input_tokens": 3}
+
+        async def chat(self, *args, **kwargs):
+            return {
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 1},
+            }
+
+    async def require_model(*args):
+        return Model()
+
+    monkeypatch.setattr(restful_api_module, "require_model", require_model)
+    api = make_rest_api()
+    app = make_app(api)
+    app.add_api_route(
+        "/v1/messages/count_tokens", api.count_anthropic_tokens, methods=["POST"]
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            endpoint,
+            headers={"anthropic-version": version},
+            json={
+                "model": "local",
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 32,
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    if endpoint.endswith("count_tokens"):
+        assert response.json() == {"input_tokens": 3}
+    else:
+        assert response.json()["content"] == [{"type": "text", "text": "ok"}]
+
+
+@pytest.mark.asyncio
 async def test_standard_path_rejects_unsupported_version():
     app = make_app(make_rest_api())
     transport = httpx.ASGITransport(app=app)
