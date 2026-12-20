@@ -439,7 +439,7 @@ jobs:
               [ -n "$file" ] || continue
               seen=true
               case "$file" in
-                README.md|README_*.md|README-*.md|doc/source/*.rst|doc/source/locale/*.po|doc/source/locale/*.pot) ;;
+                README.md|README_*.md|README-*.md|READMES/README_*.md|doc/source/*.rst|doc/source/locale/*.po|doc/source/locale/*.pot) ;;
                 doc/source/_static/*.png|doc/source/_static/*.jpg|doc/source/_static/*.jpeg|doc/source/_static/*.gif|doc/source/_static/*.svg|doc/source/_static/*.webp|doc/source/_static/*.ico|doc/source/_static/*.css) ;;
                 *) docs_only=false; break ;;
               esac
