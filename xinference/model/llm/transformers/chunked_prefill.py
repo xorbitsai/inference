@@ -81,6 +81,7 @@ _MAX_SAMPLING_ELEMENTS = 1 << 20
 # histories within a factor of two instead of padding to an outlier.
 _MIN_HISTORY_BUCKET = 4096
 _SamplingParams = Tuple[float, float, float, int]
+_SamplingGroup = Tuple[_SamplingParams, int]
 
 
 def _positive_int(value, default: int) -> int:
@@ -958,9 +959,9 @@ class ChunkedPrefillEngine:
         group = pending["group"]
         caches = pending["caches"]
         chunks = pending["chunks"]
-        touched: List[InferenceRequest] = []
+        reqs = [req for req, _ in group]
         sample_rows = []
-        for row, (req, _token_count) in enumerate(group):
+        for row, req in enumerate(reqs):
             cache = caches[row]
             if req.is_prefill:
                 consumed = len(chunks[row])
@@ -974,14 +975,13 @@ class ChunkedPrefillEngine:
             else:
                 self._step_stats["decode_tokens"] += 1
             sample_rows.append(row)
-            touched.append(req)
-        if touched:
-            if len(touched) != len(group):
-                logits = torch.stack([logits[row] for row in sample_rows])
-            tokens = self._sample_tokens(touched, logits)
-            for req, token in zip(touched, tokens):
-                self._handle_generated_token(req, token)
-            self._model_obj.handle_batch_inference_results(touched)
+        if not sample_rows:
+            return []
+        tokens = self._sample_tokens(reqs, logits, sample_rows)
+        touched = [reqs[row] for row in sample_rows]
+        for req, token in zip(touched, tokens):
+            self._handle_generated_token(req, token)
+        self._model_obj.handle_batch_inference_results(touched)
         return touched
 
     # ------------------------------------------------------------------
@@ -1207,29 +1207,43 @@ class ChunkedPrefillEngine:
         return [int(token) for token in token_logits.argmax(dim=-1).tolist()]
 
     def _sample_tokens(
-        self, reqs: Sequence[InferenceRequest], logits: torch.Tensor
+        self,
+        reqs: Sequence[InferenceRequest],
+        logits: torch.Tensor,
+        sample_rows: Optional[Sequence[int]] = None,
     ) -> List[int]:
-        """Batch logits processing, preserving row order and the RNG sequence."""
+        """Sample selected source rows in order without gathering all logits."""
         logits = self._last_logits(logits)
         eos = self._tokenizer.eos_token_id
         stops = self._model_obj.get_builtin_stop_token_ids()
-        if len(reqs) == 1:
-            params = reqs[0].get_generate_configs(eos, stops)[5:]
-            return [_get_token_from_logits(reqs[0], 0, logits.unsqueeze(1), *params)]
+        if sample_rows is None:
+            sample_rows = range(len(reqs))
+        if len(sample_rows) == 1:
+            row = sample_rows[0]
+            params = reqs[row].get_generate_configs(eos, stops)[5:]
+            return [
+                _get_token_from_logits(reqs[row], row, logits.unsqueeze(1), *params)
+            ]
 
         max_rows = max(1, _MAX_SAMPLING_ELEMENTS // logits.size(-1))
-        greedy: Dict[_SamplingParams, List[int]] = {}
-        draws: List[Tuple[int, _SamplingParams]] = []
-        for row, req in enumerate(reqs):
+        greedy: Dict[_SamplingGroup, List[int]] = {}
+        draws: List[Tuple[int, _SamplingGroup]] = []
+        for row in sample_rows:
+            req = reqs[row]
             params = req.get_generate_configs(eos, stops)[5:]
-            temperature, _, top_p, _ = params
+            temperature, penalty, top_p, _ = params
+            bucket = 0
+            if penalty > 1.0:
+                length = len(req.prompt_tokens) + len(req.new_tokens)
+                bucket = (length // _MIN_HISTORY_BUCKET).bit_length()
+            key = (params, bucket)
             if temperature < 1e-5 or top_p < 1e-8:
-                greedy.setdefault(params, []).append(row)
+                greedy.setdefault(key, []).append(row)
             else:
-                draws.append((row, params))
+                draws.append((row, key))
 
         tokens: Dict[int, torch.Tensor] = {}
-        for params, rows in greedy.items():
+        for (params, _), rows in greedy.items():
             num_batches = math.ceil(len(rows) / max_rows)
             size = math.ceil(len(rows) / num_batches)
             for start in range(0, len(rows), size):
@@ -1245,22 +1259,17 @@ class ChunkedPrefillEngine:
         for start in range(0, len(draws), max_rows):
             window = draws[start : start + max_rows]
             tokens.update(self._sample_window(reqs, logits, window))
-        return torch.stack([tokens[i] for i in range(len(reqs))]).tolist()
+        return torch.stack([tokens[i] for i in sample_rows]).tolist()
 
     def _sample_window(
         self,
         reqs: Sequence[InferenceRequest],
         logits: torch.Tensor,
-        window: List[Tuple[int, _SamplingParams]],
+        window: List[Tuple[int, _SamplingGroup]],
     ) -> Dict[int, torch.Tensor]:
-        groups: Dict[Tuple[_SamplingParams, int], List[int]] = {}
-        for row, params in window:
-            bucket = 0
-            if params[1] > 1.0:
-                req = reqs[row]
-                length = len(req.prompt_tokens) + len(req.new_tokens)
-                bucket = (length // _MIN_HISTORY_BUCKET).bit_length()
-            groups.setdefault((params, bucket), []).append(row)
+        groups: Dict[_SamplingGroup, List[int]] = {}
+        for row, key in window:
+            groups.setdefault(key, []).append(row)
         scores: Dict[int, torch.Tensor] = {}
         for (params, _), rows in groups.items():
             batch = self._process_scores(reqs, logits, rows, params)

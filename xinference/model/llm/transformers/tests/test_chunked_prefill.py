@@ -449,12 +449,15 @@ def test_sampling_releases_scores_between_windows(sampling_engine, monkeypatch):
     assert torch.equal(logits, original)
 
 
-def test_sampling_isolates_long_penalty_histories(sampling_engine, monkeypatch):
+@pytest.mark.parametrize("temperature", [0.0, 0.8])
+def test_sampling_isolates_long_penalty_histories(
+    sampling_engine, monkeypatch, temperature
+):
     from ..utils import _get_token_from_logits
 
     # The longest row sits between two short rows with identical settings.
     reqs = [
-        _sampling_request([i] * n, temperature=0.8, repetition_penalty=1.1)
+        _sampling_request([i] * n, temperature=temperature, repetition_penalty=1.1)
         for i, n in enumerate([6, 32768, 8])
     ]
     shapes = []
@@ -510,24 +513,47 @@ def test_batched_sampling_preserves_draw_order(sampling_engine, monkeypatch, max
                 req.append_new_token(token)
 
 
-def test_batched_sampling_skips_partial_prefills(sampling_engine, monkeypatch):
+@pytest.mark.parametrize("temperature", [0.0, 0.8])
+@pytest.mark.parametrize("completed", [[1], [0, 2, 3, 4, 5, 6, 7]])
+def test_batched_sampling_skips_partial_prefills(
+    sampling_engine, monkeypatch, temperature, completed
+):
+    from .. import chunked_prefill
+
     reqs = [
-        _sampling_request([1, 3], temperature=0.0),
-        _sampling_request([1, 4, 5], temperature=0.0),
-        _sampling_request([1, 6], temperature=0.0),
+        _sampling_request(
+            [1, 3] if i in completed else [1, 4, 5], temperature=temperature
+        )
+        for i in range(8)
     ]
-    logits = torch.eye(8)[[3, 4, 5]]
+    logits = torch.full((8, 16), -torch.inf)
+    for row in range(8):
+        logits[row, row + 3] = 1
+    monkeypatch.setattr(chunked_prefill, "_MAX_SAMPLING_ELEMENTS", 3 * 16)
+    stack = torch.stack
+    copies = []
+
+    def track_stack(tensors, *args, **kwargs):
+        result = stack(tensors, *args, **kwargs)
+        if result.ndim == 2 and result.size(1) == 16:
+            copies.append(result.size(0))
+        return result
+
+    monkeypatch.setattr(torch, "stack", track_stack)
     monkeypatch.setattr(sampling_engine, "_finish_arrays", lambda arrays: logits)
     pending = {
         "kind": "prefill",
         "arrays": None,
         "group": [(req, 2) for req in reqs],
-        "caches": [None] * 3,
+        "caches": [None] * len(reqs),
         "chunks": [req.prompt_tokens[:2] for req in reqs],
     }
-    assert sampling_engine.finish_batch(pending) == [reqs[0], reqs[2]]
-    assert [req.new_tokens for req in reqs] == [[3], [], [5]]
-    assert [req.is_prefill for req in reqs] == [False, True, False]
+    assert sampling_engine.finish_batch(pending) == [reqs[i] for i in completed]
+    for i, req in enumerate(reqs):
+        assert req.new_tokens == ([i + 3] if i in completed else [])
+        assert req.is_prefill == (i not in completed)
+    # Only the first window spans a gap. Contiguous rows use views.
+    assert copies == ([3] if len(completed) > 1 else [])
 
 
 @pytest.mark.asyncio
