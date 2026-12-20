@@ -442,7 +442,7 @@ class SupervisorControlPort:
             else:
                 mapping[model_uid] = value
 
-    def restore_model_routes(self, model_uid, services, groups):
+    def _check_model_routes(self, model_uid, groups):
         """Publish one previously withheld single-Worker-per-replica model.
 
         The provider supplies verified (ref, incarnation, rows) groups. Check
@@ -455,7 +455,6 @@ class SupervisorControlPort:
             not self._control().ready
             or model_uid in owner._model_uid_to_replica_info
             or model_uid in owner._initial_model_launches
-            or owner._get_model_replica_lock(model_uid).locked()
         ):
             raise ControlSessionRejected("model_routes_changed")
         replicas = set()
@@ -484,23 +483,37 @@ class SupervisorControlPort:
                 replicas.add(key)
         if not replicas:
             raise ControlSessionRejected("model_routes_missing")
-        self.restore_model_services(model_uid, services)
-        for ref, _, rows in groups:
-            owner._add_worker_replica_state(ref, rows)
-        for key in replicas:
-            owner._replica_instances[key] = owner._replica_instances.get(key, 0) + 1
-            owner._unexpected_down_replicas.pop(key, None)
-        owner._invalidate_list_models_debounce_cache()
-        owner._restore_replica_autoscalers(
-            [row for _, _, rows in groups for row in rows]
-        )
-        return asyncio.gather(
-            *(
-                owner._rebuild_worker_status_guard_state(ref.address, rows)
-                for ref, _, rows in groups
-                if rows
+        return replicas
+
+    async def restore_model_routes(self, model_uid, services, groups):
+        """Serialize status restoration with deletion before publishing routes."""
+        from .lifecycle import finish_before_cancelling
+
+        owner = self._owner
+        lock = owner._get_model_replica_lock(model_uid)
+        if lock.locked():
+            raise ControlSessionRejected("model_routes_changed")
+        async with lock:
+            replicas = self._check_model_routes(model_uid, groups)
+            for ref, _, rows in groups:
+                if rows:
+                    await finish_before_cancelling(
+                        owner._rebuild_worker_status_guard_state(
+                            ref.address, rows, replica_count=len(replicas)
+                        )
+                    )
+            await self._control().check()
+            self._check_model_routes(model_uid, groups)
+            self.restore_model_services(model_uid, services)
+            for ref, _, rows in groups:
+                owner._add_worker_replica_state(ref, rows)
+            for key in replicas:
+                owner._replica_instances[key] = owner._replica_instances.get(key, 0) + 1
+                owner._unexpected_down_replicas.pop(key, None)
+            owner._invalidate_list_models_debounce_cache()
+            owner._restore_replica_autoscalers(
+                [row for _, _, rows in groups for row in rows]
             )
-        )
 
     def close_admission(self):
         self._control().fence.ready = False

@@ -1902,6 +1902,55 @@ async def test_inventory_filter_failure_does_not_publish_worker(monkeypatch, fai
 
 
 @pytest.mark.asyncio
+async def test_deferred_status_cannot_recreate_replica_after_delete():
+    owner = SupervisorActor()
+    state = SimpleNamespace(owner=session(), phase="active", failed=False)
+    control = owner._controller_control = SupervisorControl(
+        owner, Provider(state, state.owner)
+    )
+    control.fence.ready = True
+    port = SupervisorControlPort(owner)
+    guard = StatusGuardActor()
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def update(*args):
+        entered.set()
+        await resume.wait()
+        guard.update_replica_status(*args)
+
+    owner._status_guard_ref = SimpleNamespace(
+        get_instance_info=AsyncMock(wraps=guard.get_instance_info),
+        set_instance_info=AsyncMock(wraps=guard.set_instance_info),
+        update_replica_status=update,
+    )
+
+    async def terminate(model_uid):
+        assert model_uid == "model-rep0"
+        guard.remove_replica_status("model", 0)
+
+    worker = SimpleNamespace(
+        address="worker:1234", terminate_model=AsyncMock(side_effect=terminate)
+    )
+    owner._worker_address_to_worker[worker.address] = worker
+    owner._ownership_registry().incarnations[worker.address] = "boot"
+    owner._cleanup_distributed_actors = AsyncMock()
+    groups = [(worker, "boot", [{"replica_model_uid": "model-rep0"}])]
+    publish = asyncio.create_task(port.restore_model_routes("model", {}, groups))
+    await asyncio.wait_for(entered.wait(), 2)
+    delete = asyncio.create_task(owner.terminate_model("model"))
+    try:
+        await asyncio.sleep(0)
+        assert not delete.done()
+        assert "model" not in owner._model_uid_to_replica_info
+    finally:
+        resume.set()
+        await asyncio.gather(publish, delete)
+    worker.terminate_model.assert_awaited_once()
+    assert not guard.get_replica_statuses("model")
+    assert not owner._replica_model_uid_to_worker
+
+
+@pytest.mark.asyncio
 async def test_publish_only_deferred_routes_after_registration(monkeypatch):
     monkeypatch.setattr(extensions, "get_extensions", lambda: ())
     worker = SimpleNamespace(
@@ -1939,11 +1988,11 @@ async def test_publish_only_deferred_routes_after_registration(monkeypatch):
     assert owner._xavier_cache_mapping == {"held": fields["_xavier_cache_mapping"]}
     ref = owner._worker_address_to_worker[worker.address]
     with pytest.raises(ControlSessionRejected, match="worker_registration_changed"):
-        port.restore_model_routes(
+        await port.restore_model_routes(
             "late", fields, [(ref, "old", [{"replica_model_uid": "late-rep0"}])]
         )
     with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
-        port.restore_model_routes("late", fields, [(ref, "boot", rows)])
+        await port.restore_model_routes("late", fields, [(ref, "boot", rows)])
     assert "late" not in owner._xavier_cache_mapping
 
 

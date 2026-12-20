@@ -1814,6 +1814,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if fence is None:
             return {"version": 1, "configured": False}
         result = {"configured": True, **fence.status()}
+        # A retained ticket precedes an export and survives the idle interval
+        # before settlement. It is independent of the install's current phase.
+        if getattr(self, "_scale_in_drains", None):
+            result["scale_in_reserved"] = True
         if getattr(self, "_settling_scale_in", False):
             result["settling_scale_in"] = True
         return result
@@ -8344,15 +8348,31 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             or not fence.ready
         ):
             raise DrainReplicaChanged()
-        serial = status.scale_in_ticket[1] if status.scale_in_ticket else 0
         # Capture process identity while the actor is still live. Addresses
         # and UIDs alone can be reused before the next authority takes over.
         addresses = set(self._model_uid_to_subpool_addresses.get(model_uid, ()))
         if primary := self._model_uid_to_addr.get(model_uid):
             addresses.add(primary)
-        self._scale_in_drains[model_uid] = _ScaleInDrain(
-            {addr: self._main_pool.sub_processes[addr] for addr in addresses}
-        )
+        pools = {addr: self._main_pool.sub_processes[addr] for addr in addresses}
+        children = []
+        if primary:
+            # A crash can occur before prepare_scale_in_handoff. Never
+            # publish a ticket with an unobserved native process tree.
+            children = await asyncio.to_thread(_scale_in_children, pools[primary])
+            fence.check_local()
+            if (
+                self._get_ready_drain_replica(model_uid) is not status
+                or self._model_uid_to_model.get(model_uid) is not model
+                or self._model_uid_to_addr.get(model_uid) != primary
+                or any(
+                    self._main_pool.sub_processes.get(addr) is not handle
+                    or handle.returncode is not None
+                    for addr, handle in pools.items()
+                )
+            ):
+                raise DrainReplicaChanged()
+        serial = status.scale_in_ticket[1] if status.scale_in_ticket else 0
+        self._scale_in_drains[model_uid] = _ScaleInDrain(pools, children)
         status.scale_in_owner = command.session
         status.scale_in_ticket = (registration, serial + 1)
         status.drain_instance = uuid.uuid4().hex
@@ -8386,7 +8406,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         token = self.get_drain_replica_tokens({model_uid: model}, drain_ticket=ticket)[
             model_uid
         ]
-        drain.children = children
+        drain.children.extend(
+            child for child in children if child not in drain.children
+        )
         drain.handoff = (cache, lease)
         return token
 

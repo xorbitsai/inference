@@ -1368,6 +1368,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self,
         worker_address: str,
         replica_states: List[Dict[str, Any]],
+        *,
+        replica_count: Optional[int] = None,
     ):
         if self._status_guard_ref is None or not replica_states:
             return
@@ -1404,7 +1406,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             inferred_replica_count = (
                 replica_info.replica
                 if replica_info is not None
-                else len(set(replica_indexes))
+                else replica_count or len(set(replica_indexes))
             )
             # Identity fields are None when no replica reported a usable value.
             # The worker fills gaps with defaults (None version, empty ability

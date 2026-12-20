@@ -163,7 +163,9 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         )
 
     await worker.install_controller_session(authority.owner.to_dict())
+    assert not worker.controller_session_status().get("scale_in_reserved")
     old = await reserve()
+    assert worker.controller_session_status()["scale_in_reserved"]
     tokens = worker.get_drain_replica_tokens({uid: actor}, drain_ticket=old)
     if phase != "reserved":
         assert await actor.begin_replica_drain(0, old)
@@ -198,6 +200,7 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
             finish.set()
         await task
     assert (await takeover)["ready"]
+    assert not worker.controller_session_status().get("scale_in_reserved")
     if phase in {"exporting", "exported"}:
         cache.release_scale_in.assert_awaited_once_with("lease")
     else:
@@ -231,6 +234,7 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         "replaced",
         "rank",
         "child",
+        "before_prepare",
         "monitor",
         "stale_fault",
     ],
@@ -276,11 +280,29 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         worker._model_uid_to_launch_args[name] = {"model_uid": name}
         worker._gpu_to_model_uids[0].add(name)
     worker._gpu_to_model_uids[1].add(uid)
-    ticket = await worker.reserve_scale_in_drain(
-        uid, actor, **{CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
-    )
     primary.pid = 1234
     child = object()
+    with monkeypatch.context() as scoped:
+        capture = MagicMock(return_value=[child])
+        scoped.setattr(worker_module, "_scale_in_children", capture)
+        ticket = await worker.reserve_scale_in_drain(
+            uid, actor, **{CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
+        )
+        capture.assert_called_once_with(primary)
+    if outcome == "before_prepare":
+        primary.returncode = 1
+        authority.owner = session(2)
+        reap = MagicMock(side_effect=[False, True])
+        monkeypatch.setattr(worker_module, "_stop_reload_children", reap)
+        with pytest.raises(ControlSessionRejected, match="scale_in_pending"):
+            await worker.install_controller_session(authority.owner.to_dict())
+        reap.assert_called_once_with([child])
+        assert worker._gpu_to_model_uids[1] == {uid}
+        assert not worker._exited_scale_in_replicas and not fence.ready
+        await worker.install_controller_session(authority.owner.to_dict())
+        assert fence.ready and worker._exited_scale_in_replicas == {uid: 0}
+        assert worker._gpu_to_model_uids == {0: {survivor}}
+        return
     stop = MagicMock(side_effect=[False, True] if outcome == "child" else [True])
     monkeypatch.setattr(worker_module, "_stop_reload_children", stop)
     cache = SimpleNamespace(release_scale_in=AsyncMock())
