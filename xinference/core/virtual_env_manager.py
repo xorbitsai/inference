@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from packaging.utils import canonicalize_name
-from packaging.version import InvalidVersion, Version
+from packaging.version import Version
 
 from ..constants import (
     XINFERENCE_VIRTUAL_ENV_DIR,
@@ -1159,11 +1159,10 @@ class VirtualEnvManager:
 # flashinfer AOT workaround for sm_120 Blackwell consumer GPUs.
 # See optimize/20260702/2026070209.md for full root cause analysis.
 FLASHINFER_AOT_ARCHES = frozenset({"Qwen3_5MoeForConditionalGeneration"})
-FLASHINFER_AOT_VERSION = "0.6.11.post3"
 FLASHINFER_AOT_PACKAGES = [
-    f"flashinfer-python=={FLASHINFER_AOT_VERSION}",
-    f"flashinfer-cubin=={FLASHINFER_AOT_VERSION}",
-    f"flashinfer-jit-cache=={FLASHINFER_AOT_VERSION}+cu130",
+    "flashinfer-python==0.6.11.post3",
+    "flashinfer-cubin==0.6.11.post3",
+    "flashinfer-jit-cache==0.6.11.post3+cu130",
 ]
 FLASHINFER_CUBIN_WHEEL_URL = "https://flashinfer.ai/whl"
 FLASHINFER_AOT_WHEEL_URL = "https://flashinfer.ai/whl/cu130"
@@ -1921,8 +1920,7 @@ def apply_flashinfer_aot_post_install(
     bug). Force-upgrade to 0.6.11.post3 + AOT wheel to bypass JIT.
 
     Uses --no-deps --upgrade to bypass vllm's hard pin without triggering
-    uv dependency resolution conflict. Leave newer FlashInfer versions
-    selected by vLLM intact.
+    uv dependency resolution conflict.
 
     Fallback: if upgrade fails (e.g. wheel unavailable offline), set
     FLASHINFER_DISABLE_VERSION_CHECK=1 — model still works because
@@ -1932,6 +1930,19 @@ def apply_flashinfer_aot_post_install(
     See optimize/20260702/2026070209.md for root cause analysis.
     """
     if not needs_flashinfer_aot(model_engine, architectures, cuda_version):
+        return
+
+    logger.info(
+        "Post-install: force-upgrading flashinfer to AOT versions for %s "
+        "(sm_120 Blackwell workaround)",
+        list(architectures or []),
+    )
+
+    if not allow_public_install and not _has_configured_package_source(conf):
+        logger.info(
+            "Skipping the FlashInfer AOT post-install because public installs "
+            "are disabled and no package source is configured"
+        )
         return
 
     # Resolve uv path with a fallback. ``_get_uv_path`` is a private method
@@ -1945,57 +1956,6 @@ def apply_flashinfer_aot_post_install(
             pass
     if not uv_path:
         uv_path = shutil.which("uv") or "uv"
-
-    # Newer vLLM releases (e.g. 0.23) already require a newer FlashInfer
-    # pair. The legacy --no-deps workaround would silently downgrade both.
-    installed = _get_virtualenv_distribution_version(
-        virtual_env_manager, "flashinfer-python", cancel_event
-    )
-    try:
-        version = Version(installed) if installed else None
-    except InvalidVersion:
-        logger.warning("Skipping FlashInfer AOT for unknown version %r", installed)
-        return
-    if version is not None and version > Version(FLASHINFER_AOT_VERSION):
-        # uv leaves the old optional JIT cache in reused environments. FlashInfer
-        # checks its version at import, ignoring the cache's CUDA suffix.
-        def stale_cache() -> bool:
-            cache = _get_virtualenv_distribution_version(
-                virtual_env_manager, "flashinfer-jit-cache", cancel_event
-            )
-            return bool(cache and cache.split("+", 1)[0] != version.public)
-
-        if stale_cache():
-            result = _run_post_install_command(
-                [
-                    uv_path,
-                    "pip",
-                    "uninstall",
-                    "--python",
-                    str(virtual_env_manager.env_path),
-                    "flashinfer-jit-cache",
-                ],
-                cancel_event,
-            )
-            if result.returncode != 0 or stale_cache():
-                raise RuntimeError(
-                    f"Failed to remove stale flashinfer-jit-cache for "
-                    f"flashinfer-python {installed} in {virtual_env_manager.env_path}"
-                )
-        return
-
-    if not allow_public_install and not _has_configured_package_source(conf):
-        logger.info(
-            "Skipping the FlashInfer AOT post-install because public installs "
-            "are disabled and no package source is configured"
-        )
-        return
-
-    logger.info(
-        "Post-install: force-upgrading flashinfer to AOT versions for %s "
-        "(sm_120 Blackwell workaround)",
-        list(architectures or []),
-    )
 
     cmd = [
         uv_path,

@@ -4359,7 +4359,7 @@ def test_ornith_15_builtin_family_matches_modelscope_qwen3_5_moe():
         in family.virtualenv.packages
     )
     assert 'sglang>=0.5.9 ; #engine# == "sglang"' in family.virtualenv.packages
-    assert 'vllm>=0.23,<0.24 ; #engine# == "vllm"' in family.virtualenv.packages
+    assert 'vllm==0.21.0 ; #engine# == "vllm"' in family.virtualenv.packages
 
 
 def test_ornith_15_397b_builtin_family_matches_modelscope_qwen3_5_moe():
@@ -4414,7 +4414,7 @@ def test_ornith_15_397b_builtin_family_matches_modelscope_qwen3_5_moe():
     )
     assert 'sglang>=0.5.9 ; #engine# == "sglang"' in family.virtualenv.packages
     assert 'qwen-vl-utils!=0.0.9 ; #engine# == "sglang"' in family.virtualenv.packages
-    assert 'vllm>=0.23,<0.24 ; #engine# == "vllm"' in family.virtualenv.packages
+    assert 'vllm==0.21.0 ; #engine# == "vllm"' in family.virtualenv.packages
 
 
 def test_ornith_15_397b_matches_vllm_021_multimodal(monkeypatch):

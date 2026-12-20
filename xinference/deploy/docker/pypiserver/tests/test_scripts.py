@@ -187,7 +187,9 @@ def test_generate_package_lists_from_docker_sources(tmp_path, platform):
     # retaining the old version-specific CUDA indexes.
     by_spec = {pin["spec"]: pin for pin in pins}
     for spec, models in (
-        ("vllm>=0.23,<0.24", {"qwen3.5", "MinerU2.5", "OvisOCR2", "OvisOCR3"}),
+        # Preserve the vLLM stack used by the existing FlashInfer AOT hook.
+        ("vllm==0.21.0", {"qwen3.5", "qwen3.6", "Ornith-1.0-35B"}),
+        ("vllm>=0.23,<0.24", {"OvisOCR2", "OvisOCR3"}),
         # vLLM 0.31 supports Python 3.10. The mirror on 3.12 can use 0.32.
         (
             "vllm>=0.31,<0.33",
