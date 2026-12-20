@@ -26,7 +26,7 @@ import typing
 import uuid
 import weakref
 from collections import Counter, OrderedDict, defaultdict
-from contextlib import aclosing, asynccontextmanager, contextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from logging import getLogger
@@ -9227,7 +9227,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             ):
                 return
             try:
-                await state.reconcile(self, model_uid)
+                control = getattr(self, "_controller_control", None)
+                # The autoscaler task may inherit the original launch request's
+                # control context. Each tick can retire or recreate the same UID
+                # and must have its own durable operation identity.
+                scope = (
+                    control.fence.local_scope(control.fence.capture_event())
+                    if control is not None
+                    else nullcontext()
+                )
+                with scope:
+                    await state.reconcile(self, model_uid)
             finally:
                 self._upgrade_state.maintenance.end()
 

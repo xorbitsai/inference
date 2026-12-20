@@ -23,14 +23,46 @@ import pytest
 import xoscar as xo
 from xoscar.backends.router import Router
 
+from ..control_session import ControlContext, ControllerSession
 from ..exceptions import DrainReplicaChanged, ModelNotReadyError
 from ..progress_tracker import ProgressTrackerActor
 from ..replica_config import DeviceConfig, ReplicaConfig
 from ..supervisor import MANUAL_DRAIN_CACHE_FENCE, ReplicaInfo, SupervisorActor
+from ..supervisor_control import SupervisorControl
 from ..supervisor_upgrade import SupervisorMaintenance
 from ..utils import build_replica_model_uid
 from ..worker import ModelStatus, WorkerActor
 from ..worker_handoff import PROTOCOL_VERSION, WorkerSnapshot
+
+
+@pytest.mark.asyncio
+async def test_autoscaling_ticks_get_distinct_controller_operation_ids():
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._initial_model_launches = {}
+    supervisor._standby = False
+    supervisor._model_replica_locks = {}
+    supervisor._upgrade_state = SimpleNamespace(maintenance=SupervisorMaintenance())
+    session = ControllerSession("cluster", "candidate", "boot", 1)
+    control = SupervisorControl(
+        supervisor, SimpleNamespace(session=session, validate=AsyncMock())
+    )
+    control.fence.ready = True
+    supervisor._controller_control = control
+    commands = []
+
+    async def reconcile(owner, model_uid):
+        commands.append(control.capture())
+
+    supervisor._replica_autoscalers = {"demo": SimpleNamespace(reconcile=reconcile)}
+    launch = ControlContext(session, "original-launch")
+    with control.fence.local_scope(launch):
+        await SupervisorActor.reconcile_autoscaled_replicas(supervisor, "demo")
+        await SupervisorActor.reconcile_autoscaled_replicas(supervisor, "demo")
+        assert control.capture() == launch
+    assert all(command.session == session for command in commands)
+    assert (
+        len({launch.operation_id, *(command.operation_id for command in commands)}) == 3
+    )
 
 
 @pytest.mark.asyncio
