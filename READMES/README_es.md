@@ -21,7 +21,7 @@ Despliega y ejecuta modelos en hardware heterogéneo, desde un equipo local hast
 [![Comunidad en Telegram](https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white&style=flat-square)](https://t.me/+nCNpwmySwk9iYmI1)
 [![Sigue a Xinference en X](https://img.shields.io/badge/X-follow-171717?logo=x&logoColor=white&style=flat-square)](https://x.com/Xinference_ai)
 
-**Idiomas** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · **Español** · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)
+**Idiomas** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · **Español** · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [العربية](./README_ar.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)
 
 ## Inicio rápido
 
@@ -74,7 +74,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | Inferencia distribuida | Ejecuta los modelos en un equipo, añade workers y réplicas, o ejecuta un modelo grande en varios workers con un motor compatible. Los despliegues compatibles permiten separar el prefill y la decodificación en hardware heterogéneo. [Inferencia distribuida](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [Separación P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API y herramientas | Endpoints compatibles con OpenAI y Anthropic, con streaming y llamadas a herramientas según el modelo. Despliega y gestiona los modelos desde la interfaz web, la CLI o el SDK de Python. [Guía del cliente](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [Llamadas a herramientas](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
 | Rendimiento y operaciones | Mide el rendimiento de los modelos de chat activos desde la interfaz web. Los despliegues compatibles pueden compartir la caché de prefijos con Xavier, cambiar determinados ajustes en ejecución y recargar las réplicas de una en una. [Pruebas de rendimiento](https://inference.readthedocs.io/en/latest/user_guide/benchmarks.html) · [Configuración en ejecución](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |
-| Idiomas | La interfaz web está disponible en inglés, chino simplificado, chino tradicional, japonés y coreano. El README está disponible en diez idiomas. |
+| Idiomas | La interfaz web está disponible en inglés, chino simplificado, chino tradicional, japonés y coreano. El README está disponible en once idiomas. |
 
 ## Comparación de plataformas
 

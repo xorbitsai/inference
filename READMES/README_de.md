@@ -21,7 +21,7 @@ Modelle lassen sich auf heterogener Hardware bereitstellen und ausführen, vom e
 [![Telegram-Community](https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white&style=flat-square)](https://t.me/+nCNpwmySwk9iYmI1)
 [![Xinference auf X folgen](https://img.shields.io/badge/X-follow-171717?logo=x&logoColor=white&style=flat-square)](https://x.com/Xinference_ai)
 
-**Sprachen** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · **Deutsch** · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)
+**Sprachen** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · **Deutsch** · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [العربية](./README_ar.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)
 
 ## Schnellstart
 
@@ -74,7 +74,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | Verteilte Inferenz | Nutzen Sie einen einzelnen Rechner, fügen Sie Worker und Replikate hinzu oder verteilen Sie ein großes Modell mit einer geeigneten Engine über mehrere Worker. Kompatible Bereitstellungen trennen Prefill und Decode auf heterogener Hardware. [Verteilte Inferenz](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D-Trennung](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | APIs und Werkzeuge | OpenAI- und Anthropic-kompatible Endpunkte mit Streaming und Tool-Aufrufen, soweit unterstützt. Stellen Sie Modelle über Weboberfläche, CLI oder Python-SDK bereit und verwalten Sie sie dort. [Client-Dokumentation](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [Tool-Aufrufe](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
 | Leistung und Betrieb | Testen Sie laufende Chatmodelle in der Weboberfläche. Bei unterstützten Konfigurationen können Replikate über Xavier Präfix-Caches teilen, ausgewählte Laufzeitparameter ändern und einzeln neu geladen werden. [Leistungstests](https://inference.readthedocs.io/en/latest/user_guide/benchmarks.html) · [Laufzeitkonfiguration](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |
-| Sprachen | Die Weboberfläche ist auf Englisch, vereinfachtem Chinesisch, traditionellem Chinesisch, Japanisch und Koreanisch verfügbar. Das README gibt es in zehn Sprachen. |
+| Sprachen | Die Weboberfläche ist auf Englisch, vereinfachtem Chinesisch, traditionellem Chinesisch, Japanisch und Koreanisch verfügbar. Das README gibt es in elf Sprachen. |
 
 ## Plattformvergleich
 

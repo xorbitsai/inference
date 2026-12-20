@@ -22,7 +22,7 @@
 [![微信社群](https://img.shields.io/badge/%E5%BE%AE%E4%BF%A1-%E5%8A%A0%E5%85%A5%E7%A4%BE%E7%BE%A4-07C160?logo=wechat&logoColor=white&style=flat-square)](https://xinference.cn/images/WeCom.jpg)
 [![知乎](https://img.shields.io/badge/%E7%9F%A5%E4%B9%8E-%E6%9C%AA%E6%9D%A5%E9%80%9F%E5%BA%A6-0084FF?logo=zhihu&logoColor=white&style=flat-square)](https://www.zhihu.com/org/xorbits)
 
-**阅读语言** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [繁體中文](./README_zh_TW.md) · **简体中文**
+**阅读语言** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [العربية](./README_ar.md) · [繁體中文](./README_zh_TW.md) · **简体中文**
 
 ## 快速开始
 
@@ -75,7 +75,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 分布式推理 | 支持单机运行、增加 Worker 和模型副本，也可以让支持的大模型跨 Worker 运行。符合条件的部署可进行异构 Prefill/Decode 分离。 [分布式推理](https://inference.readthedocs.io/zh-cn/latest/user_guide/distributed_inference.html) · [P/D 分离](https://inference.readthedocs.io/zh-cn/latest/user_guide/pd_separation.html) |
 | 接口与工具 | 提供兼容 OpenAI 和 Anthropic 的接口，支持的模型可使用流式输出和工具调用。可以通过 Web UI、CLI 或 Python SDK 部署和管理模型。 [客户端指南](https://inference.readthedocs.io/zh-cn/latest/user_guide/client_api.html) · [工具调用](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/tools.html) |
 | 性能与运维 | 可以在 Web UI 中对运行中的聊天模型做压测。符合条件的部署支持 Xavier 前缀缓存共享、运行时参数调整和逐副本重载。 [性能测试](https://inference.readthedocs.io/zh-cn/latest/user_guide/benchmarks.html) · [运行时配置](https://inference.readthedocs.io/zh-cn/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |
-| 多语言 | Web UI 支持英语、简体中文、繁体中文、日语和韩语，README 提供十种语言版本。 |
+| 多语言 | Web UI 支持英语、简体中文、繁体中文、日语和韩语，README 提供十一种语言版本。 |
 
 ## 选型对比
 
