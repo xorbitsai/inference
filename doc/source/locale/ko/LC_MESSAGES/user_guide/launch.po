@@ -401,7 +401,7 @@ msgid ""
 "``GET /v1/models/{model_uid}/reload/config`` for supported parameters, "
 "current values, engine version and Python executable. Invalid patches return"
 " HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` "
-"limits how long parser-only updates and KV handoffs wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
+"limits how long parser-only updates and sequential KV handoffs wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
 " never force existing requests to stop."
 msgstr ""
 "``POST /v1/models/{model_uid}/reload`` 는 부분 ``model_config`` 객체와 선택적 "
@@ -410,7 +410,7 @@ msgstr ""
 "/v1/models/{model_uid}/reload`` 를 조회합니다. 오류 시 ``restored=true`` 는 이전 엔진이 계속 "
 "서비스 중임을 뜻합니다. 지원 매개변수, 현재 값, 엔진 버전, Python 실행 파일은 ``GET "
 "/v1/models/{model_uid}/reload/config`` 에서 확인합니다. 잘못된 변경은 HTTP 400, 이미 재로드 "
-"중이면 HTTP 409를 반환합니다. ``drain_timeout`` 은 파서만 변경하거나 KV 캐시를 인계할 때 기존 요청이 완료될 때까지 기다리는 시간을 제한합니다(기본 300초, 최대"
+"중이면 HTTP 409를 반환합니다. ``drain_timeout`` 은 파서만 변경하거나 KV 캐시를 순차적으로 인계할 때 기존 요청이 완료될 때까지 기다리는 시간을 제한합니다(기본 300초, 최대"
 " 3600초). 엔진 교체는 기존 요청을 강제 중지하지 않습니다."
 
 #: ../../user_guide/launch.rst:423
@@ -922,5 +922,9 @@ msgid "To reuse one GPU KV pool across reloads, launch with ``enable_kv_cache_ha
 msgstr "다시 로드할 때 GPU KV 풀을 재사용하려면 시작 시 ``enable_kv_cache_handoff=True`` 를 지정하고 GPU별 ``kv_cache_memory_bytes`` 를 1024의 양의 배수로 설정합니다. 이 옵션을 사용하려면 가중치 보존, Linux, NVIDIA GPU, vLLM 0.34.0, eager 실행 및 전체 어텐션 그룹이 하나인 텍스트 모델이 필요합니다. 복제본당 Worker 하나, 순위당 GPU 하나를 사용하고 TP, PP, 모델, PyTorch 및 vLLM 버전을 유지하세요. 두 환경의 Xinference는 동일한 KV 캐시 인계 프로토콜을 지원해야 합니다. Xinference 패키지 버전은 달라도 됩니다. 배치 한도와 지원되는 파서 설정만 변경할 수 있습니다. P/D, 어댑터, 추측 디코딩 및 외부 KV 커넥터는 지원되지 않습니다."
 
 #: ../../source/user_guide/launch.rst:728
-msgid "In this mode new requests wait while existing requests drain and the replacement takes over the pool. If ``drain_timeout`` expires, the old engine keeps serving. If loading or validation fails after shutdown, Xinference tries to restart the previous configuration with a cold cache. Check ``restored`` on failure. On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
-msgstr "이 모드에서 새 요청은 기존 요청이 완료되고 새 엔진이 풀을 인계받을 때까지 기다립니다. ``drain_timeout`` 이 지나면 기존 엔진이 계속 서비스합니다. 종료 후 로드 또는 검증에 실패하면 Xinference는 빈 캐시와 이전 설정으로 재시작을 시도합니다. 실패 시 ``restored`` 를 확인하세요. 성공 시 다시 로드 상태의 ``kv_cache_reused_blocks`` 는 재사용된 전체 접두사 블록 수를, ``kv_cache_ranks`` 는 참여한 순위 수를 나타냅니다."
+msgid "By default, new requests wait while existing requests drain and the replacement takes over the pool. If ``drain_timeout`` expires, the old engine keeps serving. If loading or validation fails after shutdown, Xinference tries to restart the previous configuration with a cold cache. Check ``restored`` on failure. On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
+msgstr "기본적으로 새 요청은 기존 요청이 완료되고 새 엔진이 풀을 인계받을 때까지 기다립니다. ``drain_timeout`` 이 지나면 기존 엔진이 계속 서비스합니다. 종료 후 로드 또는 검증에 실패하면 Xinference는 빈 캐시와 이전 설정으로 재시작을 시도합니다. 실패 시 ``restored`` 를 확인하세요. 성공 시 다시 로드 상태의 ``kv_cache_reused_blocks`` 는 재사용된 전체 접두사 블록 수를, ``kv_cache_ranks`` 는 참여한 순위 수를 나타냅니다."
+
+#: ../../source/user_guide/launch.rst:730
+msgid "To keep serving during replacement, also set ``kv_cache_handoff_mode=\"overlap\"`` at launch. New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving."
+msgstr "교체 중에도 서비스를 유지하려면 시작할 때 ``kv_cache_handoff_mode=\"overlap\"`` 도 설정하세요. 예열이 끝난 새 엔진은 새 요청을 처리하고 기존 엔진은 진행 중인 요청을 마칩니다. 두 엔진은 완전한 접두사 블록을 읽기 전용으로 공유하고 별도의 블록에 씁니다. 두 번째 엔진을 위한 추가 GPU 메모리와 전체 컨텍스트 창 두 개 및 스케줄러 여유 공간을 수용할 만큼의 빈 KV 블록이 필요합니다. 용량 또는 호환성 검사에 실패하면 기존 엔진이 계속 서비스합니다."

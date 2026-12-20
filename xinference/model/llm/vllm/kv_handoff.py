@@ -1,12 +1,13 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
-"""Private, single-writer KV storage for sequential vLLM generations.
+"""Private KV storage with one writer per physical block.
 
 The stable model actor owns the allocations. A generation gets its own private
-directory under the weight daemon's directory. Only its direct successor can
-consume its closed rank records and scheduler index.
+directory under the weight daemon's directory. Sequential handoff uses a closed
+index. Overlap partitions a live pool between two adjacent generations.
 """
 import ctypes
+import hashlib
 import json
 import sys
 import uuid
@@ -123,13 +124,18 @@ class KVPool:
                 self._allocations.pop()
 
 
-def generation(root: Path, config: dict, previous: Optional[str]) -> Path:
+def generation(
+    root: Path, config: dict, previous: Optional[str], *, overlap: bool = False
+) -> Path:
     path = root / uuid.uuid4().hex
     path.mkdir(mode=0o700)
     if previous:
         source = root / uuid.UUID(hex=previous).hex
         # Never search for a "latest" index after a crash or a failed candidate.
         (path / "source").write_text(source.name)
+    if overlap:
+        slot = 1 - read_slot(source) if previous else 0
+        (path / "slot").write_text(str(slot))
     config["worker_cls"] = MODULE + ".HandoffWorker"
     config["scheduler_cls"] = MODULE + ".HandoffScheduler"
     config["additional_config"] = {
@@ -165,6 +171,16 @@ def snapshot(pool, block_size: int) -> list:
 def restore(pool, entries: list, block_size: int) -> None:
     if any(b.block_hash is not None for b in idle_blocks(pool)):
         raise RuntimeError("Destination prefix cache is not empty")
+    decoded = decode_entries(pool, entries, block_size)
+    # Restore the cache index and LRU order together.
+    blocks = [b for b, _, _ in decoded]
+    pool.touch(blocks)
+    for block, key, tokens in decoded:
+        pool._insert_block_hash(key, block, num_tokens=tokens)
+    pool.free_blocks(blocks)
+
+
+def decode_entries(pool, entries, block_size):
     decoded = []
     seen = set()
     for index, encoded, tokens in entries:
@@ -183,13 +199,7 @@ def restore(pool, entries: list, block_size: int) -> None:
             raise ValueError("Invalid prefix block")
         seen.add(index)
         decoded.append((pool.blocks[index], key, tokens))
-    # Restore the cache index and LRU order together. No caller can observe
-    # partial publication because this only runs in scheduler construction.
-    blocks = [b for b, _, _ in decoded]
-    pool.touch(blocks)
-    for block, key, tokens in decoded:
-        pool._insert_block_hash(key, block, num_tokens=tokens)
-    pool.free_blocks(blocks)
+    return decoded
 
 
 def validated_entries(path: Path, geometry: dict, tp: int, pp: int) -> list:
@@ -197,18 +207,181 @@ def validated_entries(path: Path, geometry: dict, tp: int, pp: int) -> list:
     saved = json.loads((source / "index.json").read_text())
     if saved["geometry"] != geometry:
         raise ValueError("Incompatible KV block geometry or prefix key configuration")
+    validate_ranks(source, path, tp, pp, "closed")
+    return saved["entries"]
+
+
+def validate_ranks(source, path, tp, pp, suffix):
     stages: set[str] = set()
     for stage in range(pp):
         layers = None
         for shard in range(tp):
             rank = stage * tp + shard
-            closed = json.loads((source / f"{rank}.closed").read_text())
+            previous = json.loads((source / f"{rank}.{suffix}").read_text())
             current = json.loads((path / f"{rank}.ready").read_text())
-            if closed != current or current["rank"] != [stage, shard, rank]:
+            if previous != current or current["rank"] != [stage, shard, rank]:
                 raise ValueError(f"KV layout or contents changed on rank {rank}")
             if layers is None:
                 layers = current["layers"]
             if not layers or layers != current["layers"] or stages.intersection(layers):
                 raise ValueError("Inconsistent TP/PP layer ownership")
         stages.update(layers or ())
-    return saved["entries"]
+
+
+def read_slot(path: Path) -> int:
+    slot = (path / "slot").read_text()
+    if slot not in ("0", "1"):
+        raise ValueError("Invalid KV writer slot")
+    return int(slot)
+
+
+def writer_lease(root: Path, slot: int, rank: int):
+    import fcntl
+
+    lock = (root / f"{slot}.{rank}.writer").open("a+b")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        lock.close()
+        raise
+    return lock
+
+
+class LivePartition:
+    """Run only on the EngineCore scheduler thread, between scheduling steps.
+
+    An extra BlockPool reference keeps a page off the allocator's free list.
+    Full prefix hits can take additional read references on both engines.
+    The two free lists are disjoint until all peer mappings are closed.
+    """
+
+    def __init__(self, path, pool, geometry, minimum):
+        self.path = path
+        self.pool = pool
+        self.geometry = geometry
+        self.minimum = minimum
+        self.peer = None
+        self.pinned = []
+        self.active = not (path / "source").exists()
+
+    def lend(self, candidate: str, readers=()) -> dict:
+        if not self.active or self.peer is not None:
+            raise RuntimeError("KV pool is already partitioned")
+        target = self.path.parent / uuid.UUID(hex=candidate).hex
+        if (target / "source").read_text() != self.path.name or read_slot(
+            target
+        ) == read_slot(self.path):
+            raise ValueError("Invalid KV successor")
+        ready = json.loads((target / "ready.json").read_text())
+        if ready["geometry"] != self.geometry or ready["minimum"] != self.minimum:
+            raise ValueError("Incompatible live KV geometry")
+        validate_ranks(
+            self.path, target, self.geometry["tp"], self.geometry["pp"], "ready"
+        )
+
+        # Only free blocks can change writers. The scheduler can also
+        # certify completed prefixes of active readers for read-only use.
+        free = self.pool.free_block_queue.get_all_free_blocks()
+        if len(free) < 2 * self.minimum:
+            raise ValueError("Insufficient idle KV blocks for two full context windows")
+        eligible = [
+            b
+            for b in free
+            if b.block_hash is not None
+            and b.block_hash_num_tokens
+            and b.block_hash_num_tokens % self.geometry["block_size"] == 0
+        ]
+        # Preserve the most recently used complete prefixes. Split the rest
+        # equally so both engines can still make progress under cache pressure.
+        keep = len(free) - 2 * self.minimum
+        shared = eligible[-keep:] if keep else []
+        shared_ids = {b.block_id for b in shared}
+        private = [b for b in free if b.block_id not in shared_ids]
+        donated = private[: len(private) // 2]
+        shared.extend(readers)
+        entries = [
+            [b.block_id, b.block_hash.hex(), b.block_hash_num_tokens] for b in shared
+        ]
+        writable = [b.block_id for b in donated]
+        # Keep the potentially large index local. Only the digest and count
+        # travel through EngineCore and the actors. Verify exactly the grant
+        # the source pinned, including every writable block ID.
+        manifest = json.dumps(
+            dict(
+                source=self.path.name,
+                target=target.name,
+                geometry=self.geometry,
+                writable=writable,
+                entries=entries,
+            ),
+            separators=(",", ":"),
+        ).encode()
+        (target / "partition.json").write_bytes(manifest)
+        # Donated pages may carry partial or duplicate hashes. Remove every
+        # alias on the source before granting write access to the successor.
+        self.pool.evict_blocks(set(writable))
+        self.pinned = donated + shared
+        self.pool.touch(self.pinned)
+        self.peer = target
+        return dict(digest=hashlib.sha256(manifest).hexdigest(), blocks=len(entries))
+
+    def accept(self, grant: dict) -> int:
+        if self.active or self.peer is not None:
+            raise RuntimeError("KV successor has already accepted a partition")
+        index = self.path / "partition.json"
+        manifest = index.read_bytes()
+        if (self.path / "revoked").exists() or hashlib.sha256(
+            manifest
+        ).hexdigest() != grant["digest"]:
+            raise ValueError("Invalid live KV offer")
+        source = (self.path / "source").read_text()
+        offer = json.loads(manifest)
+        if (
+            len(offer["entries"]) != grant["blocks"]
+            or offer["source"] != source
+            or offer["target"] != self.path.name
+            or offer["geometry"] != self.geometry
+        ):
+            raise ValueError("Invalid live KV offer")
+        blocks = idle_blocks(self.pool)
+        writable = set(offer["writable"])
+        entries = decode_entries(
+            self.pool, offer["entries"], self.geometry["block_size"]
+        )
+        if (
+            len(writable) < self.minimum
+            or len(writable) != len(offer["writable"])
+            or any(
+                type(i) is not int or not 0 < i < len(self.pool.blocks)
+                for i in writable
+            )
+            or any(b.block_id in writable for b, _, _ in entries)
+            or any(b.block_hash is not None for b in blocks)
+        ):
+            raise ValueError("Invalid live KV partition")
+        index.unlink()
+        # Preserve eviction order when the peer retires and pins drop.
+        hidden = writable | {b.block_id for b, _, _ in entries}
+        self.pinned = [b for b in blocks if b.block_id not in hidden]
+        self.pinned.extend(b for b, _, _ in entries)
+        self.pool.touch(self.pinned)
+        for block, key, tokens in entries:
+            self.pool._insert_block_hash(key, block, num_tokens=tokens)
+        self.peer = self.path.parent / uuid.UUID(hex=source).hex
+        self.active = True
+        return len(entries)
+
+    def reclaim(self) -> None:
+        if self.peer is None:
+            return
+        # Process exit, a lost reply or a missing directory alone cannot
+        # prove that every rank has stopped writing. Fence late openers too.
+        with ExitStack() as stack:
+            other = 1 - read_slot(self.path)
+            for rank in range(self.geometry["tp"] * self.geometry["pp"]):
+                stack.enter_context(writer_lease(self.path.parent, other, rank))
+            if self.peer.exists():
+                (self.peer / "revoked").touch()
+            self.pool.free_blocks(self.pinned)
+            self.pinned = []
+            self.peer = None

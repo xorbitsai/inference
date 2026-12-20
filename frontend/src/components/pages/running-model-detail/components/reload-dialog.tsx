@@ -29,6 +29,7 @@ import request from '@/lib/request';
 interface ReloadConfig {
   enabled: boolean;
   kv_cache_handoff?: boolean;
+  kv_cache_handoff_mode?: 'overlap' | 'sequential';
   model_config: Record<string, number | boolean | Record<string, number>>;
   parameters: Record<string, string>;
   hot_parameters?: string[];
@@ -339,9 +340,11 @@ export function ReloadDialog({
           </div>
           <DialogDescription className="text-sm leading-6">
             {t(
-              config?.kv_cache_handoff
-                ? 'runningModels.reload.handoffDescription'
-                : 'runningModels.reload.description'
+              config?.kv_cache_handoff_mode === 'overlap'
+                ? 'runningModels.reload.overlapDescription'
+                : config?.kv_cache_handoff
+                  ? 'runningModels.reload.handoffDescription'
+                  : 'runningModels.reload.description'
             )}
           </DialogDescription>
           {config && (

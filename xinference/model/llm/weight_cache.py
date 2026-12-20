@@ -31,7 +31,7 @@ import time
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Callable, Dict, Optional, Set
+from typing import IO, TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional, Set
 
 from packaging.version import Version
 
@@ -305,6 +305,19 @@ def parse_kv_handoff_option(value: Any) -> bool:
     if not isinstance(value, bool):
         raise ValueError("enable_kv_cache_handoff must be a boolean")
     return value
+
+
+def parse_kv_handoff_mode(config: Mapping[str, Any]) -> Optional[str]:
+    enabled = parse_kv_handoff_option(config.get("enable_kv_cache_handoff", False))
+    if "kv_cache_handoff_mode" not in config:
+        return "sequential" if enabled else None
+    mode = config["kv_cache_handoff_mode"]
+    if not enabled or mode not in ("sequential", "overlap"):
+        raise ValueError(
+            "kv_cache_handoff_mode requires enable_kv_cache_handoff=True "
+            "and must be sequential or overlap"
+        )
+    return mode
 
 
 def validate_reload_patch(engine: str, patch: Dict[str, Any]) -> None:
@@ -807,6 +820,11 @@ class WeightCachedModel:
             **(
                 {"kv_cache_handoff": True}
                 if getattr(self, "_kv_handoff", False)
+                else {}
+            ),
+            **(
+                {"kv_cache_handoff_mode": "overlap"}
+                if getattr(self, "_kv_overlap", False)
                 else {}
             ),
             "engine": self._weight_cache_engine,

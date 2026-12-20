@@ -392,7 +392,7 @@ msgid ""
 "``GET /v1/models/{model_uid}/reload/config`` for supported parameters, "
 "current values, engine version and Python executable. Invalid patches return"
 " HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` "
-"limits how long parser-only updates and KV handoffs wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
+"limits how long parser-only updates and sequential KV handoffs wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
 " never force existing requests to stop."
 msgstr ""
 "``POST /v1/models/{model_uid}/reload`` 接受部分 ``model_config``，以及選填的 "
@@ -400,7 +400,7 @@ msgstr ""
 "``operation_id``。輪詢 ``GET /v1/models/{model_uid}/reload``，直到 ``status`` 為 "
 "``ready`` 或 ``error``。發生錯誤時，``restored=true`` 表示原引擎仍在服務。透過 ``GET "
 "/v1/models/{model_uid}/reload/config`` 查詢支援的參數、目前值、引擎版本與 Python 執行檔。無效參數回傳 "
-"HTTP 400；已有重新載入作業時回傳 HTTP 409。``drain_timeout`` 限制僅修改解析器或交接 KV 快取時等待既有請求完成的時間（預設 300 秒，最多"
+"HTTP 400；已有重新載入作業時回傳 HTTP 409。``drain_timeout`` 限制僅修改解析器或依序交接 KV 快取時等待既有請求完成的時間（預設 300 秒，最多"
 " 3600 秒）；替換引擎不會強制停止既有請求。"
 
 #: ../../user_guide/launch.rst:423
@@ -898,5 +898,9 @@ msgid "To reuse one GPU KV pool across reloads, launch with ``enable_kv_cache_ha
 msgstr "若要在重新載入時重用同一個 GPU KV 快取池，請在啟動時設定 ``enable_kv_cache_handoff=True``，並將每張 GPU 的 ``kv_cache_memory_bytes`` 設為 1024 的正整數倍。此模式預設關閉，需保留權重，使用 Linux、NVIDIA GPU、vLLM 0.34.0 和 eager 執行模式，僅支援具有單一全注意力群組的文字模型。每個副本使用一個 Worker，每個 rank 使用一張 GPU，TP、PP、模型以及 PyTorch 和 vLLM 版本必須保持不變。兩個環境中的 Xinference 必須支援相同的 KV 快取交接協定，套件版本可以不同。僅能調整批次上限及支援的解析器設定。不支援 P/D、配接器、推測解碼及外部 KV 連接器。"
 
 #: ../../source/user_guide/launch.rst:728
-msgid "In this mode new requests wait while existing requests drain and the replacement takes over the pool. If ``drain_timeout`` expires, the old engine keeps serving. If loading or validation fails after shutdown, Xinference tries to restart the previous configuration with a cold cache. Check ``restored`` on failure. On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
-msgstr "此模式下，新請求須等待既有請求完成且新引擎接管快取池。若超過 ``drain_timeout``，原引擎會繼續服務。若原引擎停止後載入或驗證失敗，Xinference 會嘗試以原設定和冷快取重新啟動。失敗時請檢查 ``restored``。成功時，重新載入狀態中的 ``kv_cache_reused_blocks`` 表示重用的完整前綴區塊數，``kv_cache_ranks`` 表示參與的 rank 數。"
+msgid "By default, new requests wait while existing requests drain and the replacement takes over the pool. If ``drain_timeout`` expires, the old engine keeps serving. If loading or validation fails after shutdown, Xinference tries to restart the previous configuration with a cold cache. Check ``restored`` on failure. On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
+msgstr "預設情況下，新請求須等待既有請求完成且新引擎接管快取池。若超過 ``drain_timeout``，原引擎會繼續服務。若原引擎停止後載入或驗證失敗，Xinference 會嘗試以原設定和冷快取重新啟動。失敗時請檢查 ``restored``。成功時，重新載入狀態中的 ``kv_cache_reused_blocks`` 表示重用的完整前綴區塊數，``kv_cache_ranks`` 表示參與的 rank 數。"
+
+#: ../../source/user_guide/launch.rst:730
+msgid "To keep serving during replacement, also set ``kv_cache_handoff_mode=\"overlap\"`` at launch. New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving."
+msgstr "若要在切換期間持續提供服務，啟動時請另設 ``kv_cache_handoff_mode=\"overlap\"``。新引擎預熱完成後接收新請求，現有請求在原引擎上完成。兩個引擎以唯讀方式共用完整的前綴區塊，分別寫入各自的快取區塊。請為第二個引擎預留額外顯示記憶體，並確保閒置 KV 區塊足以容納兩個完整的上下文視窗及排程器所需的餘量。若容量或相容性檢查失敗，原引擎會繼續提供服務。"

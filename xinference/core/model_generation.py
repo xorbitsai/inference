@@ -101,6 +101,7 @@ def _check_generation_capacity(model, caches, config, reused):
         if owned.process is not None:
             engine_pids -= tree(owned.process.pid)
     original = model._reload_config
+    overlap = getattr(model, "_kv_overlap", False)
     engine = model._weight_cache_engine
     fraction_field = (
         "gpu_memory_utilization" if engine == "vllm" else "mem_fraction_static"
@@ -145,7 +146,13 @@ def _check_generation_capacity(model, caches, config, reused):
 
         reserve = max(0, budget(original) - current)
         candidate = budget(config)
-        if reused:
+        if overlap:
+            # Both engines map the same retained weights and KV allocation.
+            # Keep a separate execution/context budget for each engine.
+            shared = weights + int(config["kv_cache_memory_bytes"])
+            reserve = max(0, budget(original) - max(current, shared + margin))
+            candidate -= shared
+        elif reused:
             candidate -= weights
         else:
             # Preload can temporarily hold another copy while transferring
@@ -163,6 +170,8 @@ def _check_generation_capacity(model, caches, config, reused):
     ranks = int(
         cache.config.get("tensor_parallel_size", cache.config.get("tp_size", 1))
     )
+    if overlap:
+        ranks *= int(cache.config.get("pipeline_parallel_size", 1))
     if checked != ranks:
         raise ValueError(
             "Cannot safely account for every serving GPU. Expose driver process "
@@ -215,6 +224,7 @@ class ModelGenerationMixin:
                     pass
 
     kv_handoff_protocol = 1
+    kv_overlap_protocol = 1
 
     def model_generation_protocol(self) -> int:
         return 1
@@ -396,6 +406,8 @@ class ModelGenerationMixin:
         if handoff:
             cache = await asyncio.to_thread(model._weight_cache.export)
             config["enable_kv_cache_handoff"] = True
+            if getattr(model, "_kv_overlap", False):
+                config["kv_cache_handoff_mode"] = "overlap"
         else:
             cache = model._weight_cache.export()
         return {
@@ -529,6 +541,43 @@ class ModelGenerationMixin:
         path = self._get_weight_cached_model()._kv_generation
         return json.loads((path / "ready.json").read_text())
 
+    async def kv_overlap_operation(self, operation, payload=None):
+        model = self._get_weight_cached_model()
+        if not getattr(model, "_kv_overlap", False):
+            raise RuntimeError("KV overlap is disabled")
+        if operation == "identity":
+            return model._kv_generation.name
+        return await model._engine.engine_core.call_utility_async(
+            "xinference_kv_overlap", operation, payload
+        )
+
+    async def _publish_kv_overlap(
+        self, current, target, operation_id, cache_directory, expected_uid
+    ):
+        # The unpublished peer has already warmed up against the null block.
+        # Requests keep going to the original engine until the atomic commit.
+        await target.generation_ready()
+        successor = await target.kv_overlap_operation("identity")
+        try:
+            offer = await current.kv_overlap_operation("lend", successor)
+            count = await target.kv_overlap_operation("accept", offer)
+            if count != offer["blocks"]:
+                raise RuntimeError("Incomplete KV overlap import")
+            await self.commit_model_generation(
+                target, operation_id, True, cache_directory, expected_uid
+            )
+            self._reload_status.update(
+                kv_cache_reused_blocks=count, kv_cache_ranks=self._model._device_count
+            )
+        except BaseException:
+            if self.__dict__.get("_serving_generation") != target:
+                try:
+                    await target.retire_generation_engine()
+                    await current.kv_overlap_operation("reclaim")
+                except Exception:
+                    logger.exception("KV partition remains reserved until peer cleanup")
+            raise
+
     async def replace_kv_generation(
         self, target, operation_id, cache_directory, expected_uid, drain_timeout
     ):
@@ -536,7 +585,8 @@ class ModelGenerationMixin:
 
         previous = self.__dict__.get("_serving_generation")
         current = self if previous is None else previous
-        metadata = await current.kv_generation_metadata()
+        overlap = getattr(self._model, "_kv_overlap", False)
+        metadata = {} if overlap else await current.kv_generation_metadata()
         status = self._reload_status
         if (
             self.__dict__.get("_serving_generation") != previous
@@ -547,6 +597,11 @@ class ModelGenerationMixin:
             or not getattr(self._model, "_kv_handoff", False)
         ):
             raise RuntimeError("Serving generation changed before KV handoff")
+        if overlap:
+            await self._publish_kv_overlap(
+                current, target, operation_id, cache_directory, expected_uid
+            )
+            return
         self._kv_metadata = metadata
         gate = self._kv_gate = asyncio.Event()
         shutdown_attempted = False
@@ -797,6 +852,10 @@ class ModelGenerationMixin:
                     await self.retire_generation_engine()
                 else:
                     await previous.retire_generation_engine()
+            if getattr(self._model, "_kv_overlap", False):
+                serving = self.__dict__.get("_serving_generation")
+                survivor = self if serving is None else serving
+                await survivor.kv_overlap_operation("reclaim")
             leases = self.__dict__.get("_generation_cache_leases", {})
             directory = leases.get(key)
             if directory and directory not in [
@@ -910,6 +969,7 @@ async def probe_environment(executable: str, engine: str, env: Dict[str, str]):
         "from xinference.core.model_generation import ModelGenerationMixin as g; "
         f"v={{p:m.version(p) for p in ['xinference','xoscar','torch',{engine!r}]}}; "
         "v['kv_handoff_protocol']=getattr(g,'kv_handoff_protocol',0); "
+        "v['kv_overlap_protocol']=getattr(g,'kv_overlap_protocol',0); "
         "v['generation_protocol']=g.model_generation_protocol(None); print(json.dumps(v))"
     )
     process = await asyncio.create_subprocess_exec(
@@ -1051,6 +1111,9 @@ async def replace_model_generation(
             and versions["torch"] == snapshot["torch_version"]
         )
         handoff = "kv_source" in snapshot
+        overlap = (
+            handoff and snapshot["config"].get("kv_cache_handoff_mode") == "overlap"
+        )
         if handoff:
             if (
                 not reused
@@ -1060,7 +1123,18 @@ async def replace_model_generation(
                 raise ValueError(
                     "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions"
                 )
-        else:
+            if (
+                overlap
+                and versions.get("kv_overlap_protocol")
+                != ModelGenerationMixin.kv_overlap_protocol
+            ):
+                raise ValueError(
+                    "KV overlap requires matching Xinference overlap protocol versions"
+                )
+        if overlap:
+            # Retry reclaim after an unpublished peer lost its shutdown reply.
+            await anchor.kv_overlap_operation("reclaim")
+        if not handoff or overlap:
             await anchor.check_generation_capacity(snapshot["config"], reused)
         if not reused:
             # Upstream checks include engine/kernel versions. A different
@@ -1098,7 +1172,7 @@ async def replace_model_generation(
             supervisor_address=worker._supervisor_address,
             worker_address=worker.address,
         )
-        if not handoff:
+        if not handoff or overlap:
             await candidate.load()
             await candidate.wait_for_load()
         if worker._model_uid_to_model.get(model_uid) is not anchor:

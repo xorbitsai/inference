@@ -1610,7 +1610,9 @@ async def test_kv_abort_between_gate_release_and_dispatch():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["torch", "vllm", "kv_handoff_protocol"])
+@pytest.mark.parametrize(
+    "change", ["torch", "vllm", "kv_handoff_protocol", "kv_overlap_protocol"]
+)
 async def test_incompatible_target_rejected_before_handoff(monkeypatch, change):
     from .. import model_generation
 
@@ -1621,6 +1623,11 @@ async def test_incompatible_target_rejected_before_handoff(monkeypatch, change):
         torch_version=versions["torch"],
         generation_uid=b"source",
         kv_source="old",
+        config=(
+            {"kv_cache_handoff_mode": "overlap"}
+            if change == "kv_overlap_protocol"
+            else {}
+        ),
         env={},
         python_executable=sys.executable,
     )
@@ -1641,8 +1648,122 @@ async def test_incompatible_target_rejected_before_handoff(monkeypatch, change):
         _model_uid_to_launch_args={"model": {}},
         _append_sub_pool_protected=AsyncMock(),
     )
-    with pytest.raises(ValueError, match="matching vLLM"):
+    with pytest.raises(
+        ValueError,
+        match=(
+            "matching Xinference overlap"
+            if change == "kv_overlap_protocol"
+            else "matching vLLM"
+        ),
+    ):
         await replace_model_generation(worker, "model", {}, operation_id="job")
     worker._append_sub_pool_protected.assert_not_called()
     anchor.replace_kv_generation.assert_not_called()
     anchor.fail_generation_reload.assert_awaited_once()
+
+
+class OverlapGeneration(KVGeneration):
+    def __init__(self, name):
+        super().__init__(name)
+        self._model._kv_overlap = True
+        self.reclaims = 0
+
+    async def kv_overlap_operation(self, operation, payload=None):
+        if operation == "identity":
+            return self.name
+        if operation == "lend":
+            assert self._serve_count == 1
+            return {"blocks": 2, "target": payload}
+        if operation == "accept":
+            assert payload["target"] == self.name
+            if self.name == "reject":
+                raise ValueError("Invalid partition")
+            return payload["blocks"]
+        assert operation == "reclaim"
+        self.reclaims += 1
+
+    def get_reload_status(self):
+        return {**super().get_reload_status(), "reclaims": self.reclaims}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reject", [False, True])
+async def test_overlap_switches_before_old_stream_retires(reject):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        target_name = "reject" if reject else "new"
+        source, target = [
+            await xo.create_actor(
+                OverlapGeneration, name, uid=name, address=pool.external_address
+            )
+            for name in ("old", target_name)
+        ]
+        stream = await source.chat(stream=True)
+        try:
+            assert await anext(stream) == "old:0"
+            await source.begin_generation_reload("overlap")
+            switch = source.replace_kv_generation(
+                target, "overlap", "cache", source.uid, 0.02
+            )
+            if reject:
+                with pytest.raises(ValueError, match="Invalid partition"):
+                    await switch
+                assert (await target.get_reload_status())["engine_stopped"]
+                assert (await source.get_reload_status())["reclaims"] == 1
+                assert await source.chat() == "old"
+            else:
+                await asyncio.wait_for(switch, 2)
+                assert await source.chat() == "new"
+                assert (await target.get_reload_status())["reclaims"] == 0
+                status = await source.get_reload_status()
+                assert status["kv_cache_reused_blocks"] == 2
+                assert status["kv_cache_ranks"] == 4
+            assert not (await source.get_reload_status())["engine_stopped"]
+            assert [i async for i in stream] == [f"old:{i}" for i in range(1, 10)]
+        finally:
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(source, stream)
+        if not reject:
+            await _wait_for_retirement(source)
+            assert (await source.get_reload_status())["engine_stopped"]
+            assert (await target.get_reload_status())["reclaims"] == 1
+
+
+def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(monkeypatch):
+    import os
+
+    import psutil
+
+    from ...model.llm import weight_cache
+    from ..model_generation import _check_generation_capacity
+
+    gib = 1024**3
+    config = dict(
+        tensor_parallel_size=2,
+        pipeline_parallel_size=2,
+        gpu_memory_utilization=0.3,
+        kv_cache_memory_bytes=12 * gib,
+    )
+    model = SimpleNamespace(
+        _weight_cache=SimpleNamespace(
+            process=SimpleNamespace(pid=12345), config=config
+        ),
+        _weight_cache_engine="vllm",
+        _kv_overlap=True,
+        _reload_config=config,
+    )
+    monkeypatch.setattr(
+        psutil, "Process", lambda pid: SimpleNamespace(children=lambda recursive: [])
+    )
+    devices = {
+        i: (24 * gib, 6 * gib, {os.getpid(): 14 * gib, 12345: 2 * gib})
+        for i in range(4)
+    }
+    monkeypatch.setattr(weight_cache, "_gpu_memory_snapshot", lambda: devices)
+    _check_generation_capacity(model, [], config, True)
+    devices[3] = (24 * gib, gib, devices[3][2])
+    with pytest.raises(ValueError, match="Insufficient GPU memory"):
+        _check_generation_capacity(model, [], config, True)
+    del devices[3]
+    with pytest.raises(ValueError, match="every serving GPU"):
+        _check_generation_capacity(model, [], config, True)

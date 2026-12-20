@@ -2,18 +2,23 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 
+import hashlib
+import json
 import sys
 from types import SimpleNamespace
 
 import pytest
 
 from ..vllm.kv_handoff import (
+    LivePartition,
     configure,
     generation,
+    read_slot,
     restore,
     snapshot,
     validated_entries,
     write_record,
+    writer_lease,
 )
 
 KEY = b"x" * 32 + bytes(4)
@@ -32,8 +37,14 @@ class Pool:
 
     def touch(self, blocks):
         for block in blocks:
-            self.free.remove(block)
+            if not block.ref_cnt:
+                self.free.remove(block)
             block.ref_cnt += 1
+
+    def evict_blocks(self, ids):
+        for i in ids:
+            self.blocks[i].block_hash = None
+            self.blocks[i].block_hash_num_tokens = None
 
     def _insert_block_hash(self, key, block, num_tokens):
         block.block_hash = key
@@ -42,7 +53,8 @@ class Pool:
     def free_blocks(self, blocks):
         for block in blocks:
             block.ref_cnt -= 1
-            self.free.append(block)
+            if not block.ref_cnt:
+                self.free.append(block)
 
 
 def test_handoff_moves_only_full_blocks_in_eviction_order():
@@ -247,3 +259,164 @@ def test_flashinfer_warmup_preserves_all_pages(
         assert records == ["ready"]
     assert ids == [0, 0] and not tables.redirect_writes_to_null_block
     assert torch.equal(cache, original)
+
+
+def _live_pair(root, minimum=1):
+    old = generation(root, {}, None, overlap=True)
+    new = generation(root, {}, old.name, overlap=True)
+    geometry = dict(tp=2, pp=2, blocks=5, block_size=16)
+    write_record(new / "ready.json", dict(geometry=geometry, minimum=minimum))
+    for rank in range(4):
+        pp, tp = divmod(rank, 2)
+        record = dict(rank=[pp, tp, rank], layers=[str(pp)], layout="test")
+        for path in (old, new):
+            write_record(path / f"{rank}.ready", record)
+    return (
+        LivePartition(old, Pool(), geometry, minimum),
+        LivePartition(new, Pool(), geometry, minimum),
+    )
+
+
+def test_live_prefix_readers_and_disjoint_writers(tmp_path):
+    source, target = _live_pair(tmp_path)
+    old, new = source.pool, target.pool
+    old.touch([old.blocks[4]])
+    old._insert_block_hash(KEY, old.blocks[1], 8)
+    old._insert_block_hash(KEY, old.blocks[3], 16)
+    offer = source.lend(target.path.name)
+    assert target.accept(offer) == 1
+    assert not old.blocks[1].block_hash
+    assert [b.block_id for b in old.free] == [2]
+    assert [b.block_id for b in new.free] == [1]
+    for pool in (old, new):
+        prefix = pool.blocks[3]
+        assert prefix.block_hash == KEY and prefix.ref_cnt == 1
+        pool.touch([prefix])
+        assert prefix.ref_cnt == 2
+    # Releasing an old reader never returns its page to either writer.
+    old.free_blocks([old.blocks[3], old.blocks[4]])
+    assert old.blocks[3] not in old.free and new.blocks[3] not in new.free
+    with pytest.raises(RuntimeError, match="partitioned"):
+        source.lend(target.path.name)
+    with pytest.raises(RuntimeError, match="already accepted"):
+        target.accept(offer)
+    target.reclaim()
+    assert new.blocks[3].ref_cnt == 1
+    new.free_blocks([new.blocks[3]])
+    assert len(new.free) == 4 and new.blocks[3].block_hash == KEY
+    target.reclaim()
+    assert len(new.free) == 4
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux flock leases")
+@pytest.mark.parametrize("rollback", [True, False])
+def test_live_reclaim_waits_for_every_peer_rank(tmp_path, rollback):
+    source, target = _live_pair(tmp_path)
+    target.accept(source.lend(target.path.name))
+    survivor, retiring = (source, target) if rollback else (target, source)
+    slot = read_slot(retiring.path)
+    with writer_lease(tmp_path, slot, 3):
+        with pytest.raises(BlockingIOError):
+            survivor.reclaim()
+        assert len(survivor.pool.free) == 2
+        assert not (retiring.path / "revoked").exists()
+    survivor.reclaim()
+    assert len(survivor.pool.free) == 4
+    assert (retiring.path / "revoked").exists()
+
+
+@pytest.mark.parametrize(
+    "invalid", ["duplicate", "active", "shared", "source", "target", "geometry"]
+)
+def test_live_offer_validation_before_mutation(tmp_path, invalid):
+    source, target = _live_pair(tmp_path)
+    source.pool._insert_block_hash(KEY, source.pool.blocks[3], 16)
+    grant = source.lend(target.path.name)
+    index = target.path / "partition.json"
+    offer = json.loads(index.read_bytes())
+    if invalid == "duplicate":
+        offer["writable"] *= 2
+    elif invalid == "active":
+        offer["writable"] = [0]
+    elif invalid == "shared":
+        offer["writable"] = [3]
+    else:
+        offer[invalid] = None
+    write_record(index, offer)
+    grant["digest"] = hashlib.sha256(index.read_bytes()).hexdigest()
+    with pytest.raises(ValueError):
+        target.accept(grant)
+    assert not target.active and snapshot(target.pool, 16) == []
+    source.reclaim()
+    assert snapshot(source.pool, 16) == [[3, KEY.hex(), 16]]
+
+
+def test_live_lend_refuses_missing_capacity_or_rank(tmp_path):
+    source, target = _live_pair(tmp_path, minimum=2)
+    source.pool.touch([source.pool.blocks[4]])
+    with pytest.raises(ValueError, match="Insufficient idle"):
+        source.lend(target.path.name)
+    source.pool.free_blocks([source.pool.blocks[4]])
+    (target.path / "3.ready").unlink()
+    with pytest.raises(FileNotFoundError):
+        source.lend(target.path.name)
+    assert source.peer is None and len(source.pool.free) == 4
+
+
+@pytest.mark.parametrize("invalid", ["stale", "private", "count"])
+def test_live_grant_identifies_exact_source_reservation(tmp_path, invalid):
+    source, target = _live_pair(tmp_path)
+    source.pool.touch([source.pool.blocks[4]])
+    grant = source.lend(target.path.name)
+    if invalid == "stale":
+        source.reclaim()
+    elif invalid == "count":
+        grant["blocks"] += 1
+    else:
+        # An in-range block can still be in live use on the peer.
+        path = target.path / "partition.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["writable"] = [4]
+        write_record(path, manifest)
+    with pytest.raises(ValueError, match="Invalid live KV offer"):
+        target.accept(grant)
+    assert not target.active and len(target.pool.free) == 4
+
+
+def test_overlap_only_shares_acknowledged_active_blocks(handoff_engine, tmp_path):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path)
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    first, tail = old.get_new_blocks(2)
+    old._insert_block_hash(KEY, first, num_tokens=16)
+    old._insert_block_hash(b"y" * 32 + bytes(4), tail, num_tokens=32)
+    # Two requests share the first block. PP has scheduled the end of the
+    # second block but not yet returned its output.
+    old.touch([first])
+    requests = [
+        SimpleNamespace(request_id="a", num_computed_tokens=32, num_in_flight_tokens=1),
+        SimpleNamespace(request_id="b", num_computed_tokens=16, num_in_flight_tokens=0),
+    ]
+    blocks = {"a": [first, tail], "b": [first]}
+    scheduler = SimpleNamespace(
+        running=requests,
+        _block_size=16,
+        kv_cache_manager=SimpleNamespace(
+            get_blocks=lambda uid: SimpleNamespace(blocks=(blocks[uid],))
+        ),
+    )
+    readers = handoff_engine.HandoffScheduler.completed_prefixes(scheduler)
+    assert target.accept(source.lend(target.path.name, readers)) == 1
+    assert first.ref_cnt == 3 and tail.ref_cnt == 1
+    original = new.blocks[first.block_id]
+    assert original.block_hash == KEY and not new.is_block_writable(original)
+    assert new.blocks[tail.block_id].block_hash is None
+    old.free_blocks([first, tail])
+    old.free_blocks([first])
+    assert first.ref_cnt == 1
+    new_ids = {b.block_id for b in new.get_new_blocks(new.get_num_free_blocks())}
+    old_ids = {b.block_id for b in old.get_new_blocks(old.get_num_free_blocks())}
+    assert new_ids and old_ids and new_ids.isdisjoint(old_ids)
+    assert first.block_id not in new_ids | old_ids and tail.block_id in old_ids

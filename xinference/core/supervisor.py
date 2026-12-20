@@ -4485,15 +4485,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         validate_context_length_launch(model_type or "LLM", model_engine, kwargs)
         from ..model.llm.weight_cache import (
-            parse_kv_handoff_option,
+            parse_kv_handoff_mode,
             parse_weight_cache_option,
         )
 
         weight_cache_option = parse_weight_cache_option(
             kwargs.get("enable_weight_cache")
         )
-        if "enable_kv_cache_handoff" in kwargs:
-            handoff = parse_kv_handoff_option(kwargs["enable_kv_cache_handoff"])
+        if "enable_kv_cache_handoff" in kwargs or "kv_cache_handoff_mode" in kwargs:
+            handoff = parse_kv_handoff_mode(kwargs)
             if not handoff:
                 kwargs.pop("enable_kv_cache_handoff")
             elif (

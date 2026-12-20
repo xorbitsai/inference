@@ -890,6 +890,8 @@ const zhTW = {
     reload: {
       title: '重新設定 / 升級模型',
       description: '準備新設定期間模型持續提供服務，多個副本逐一更新。',
+      overlapDescription:
+        '新引擎啟動時，目前引擎繼續提供服務。新引擎就緒後接收新請求，現有請求在舊引擎上完成。兩套引擎同時執行需要額外顯示記憶體。',
       handoffDescription:
         '副本逐一更新。替換引擎時，新請求需等待既有請求完成且新引擎接管 KV 快取。',
       replicaProgress: '副本更新進度：{{completed}} / {{total}}',

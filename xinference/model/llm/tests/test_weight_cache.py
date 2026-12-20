@@ -910,15 +910,33 @@ def test_daemon_gpus_without_nvml_fall_back_to_counting(monkeypatch):
         daemon.stop()
 
 
-def test_handoff_enables_pp_and_restricts_reload_parameters(auto_cache_model):
+def test_kv_handoff_mode_is_opt_in():
+    from ..weight_cache import parse_kv_handoff_mode
+
+    assert parse_kv_handoff_mode({}) is None
+    enabled = {"enable_kv_cache_handoff": "true"}
+    assert parse_kv_handoff_mode(enabled) == "sequential"
+    for mode in ("sequential", "overlap"):
+        config = {"kv_cache_handoff_mode": mode}
+        assert parse_kv_handoff_mode({**enabled, **config}) == mode
+        with pytest.raises(ValueError, match="enable_kv_cache_handoff"):
+            parse_kv_handoff_mode(config)
+    with pytest.raises(ValueError, match="kv_cache_handoff_mode"):
+        parse_kv_handoff_mode({**enabled, "kv_cache_handoff_mode": "invalid"})
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+def test_handoff_enables_pp_and_restricts_reload_parameters(auto_cache_model, overlap):
     model, daemon = auto_cache_model
     model._kv_handoff = True
+    model._kv_overlap = overlap
     model._model_config.update(tensor_parallel_size=2, pipeline_parallel_size=2)
     model._init_weight_cache({"enable_weight_cache": True, **model._model_config})
     model._prepare_weight_cache()
     daemon.start.assert_called_once()
     info = model.get_reload_config()
     assert info["kv_cache_handoff"] is True
+    assert info.get("kv_cache_handoff_mode") == ("overlap" if overlap else None)
     assert set(info["parameters"]) == {"max_num_seqs", "max_num_batched_tokens"}
     for key, value in {
         "gpu_memory_utilization": 0.5,

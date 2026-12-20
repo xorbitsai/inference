@@ -7,13 +7,14 @@ Set XINFERENCE_TEST_GENERATION_MODEL_PATH to a local Qwen3-0.6B directory.
 Optionally select prepared target environments with
 XINFERENCE_TEST_GENERATION_VLLM_PYTHON / XINFERENCE_TEST_GENERATION_SGLANG_PYTHON.
 Both environments must contain this Xinference feature and a supported engine.
-Every scenario upgrades API, Supervisor, Worker and model twice, including
-local mode's first migration out of the shared startup processes.
+The general test upgrades API, Supervisor, Worker and model twice. The KV
+tests isolate model replacement, including recovery from an invalid handoff.
 Set XINFERENCE_TEST_GENERATION_TP=2 and XINFERENCE_TEST_GENERATION_GPU=0,1 for
 fixed two-GPU tensor parallelism, or XINFERENCE_TEST_GENERATION_CUDA_GRAPH=1
 for CUDA Graph capture. Leave enough free memory for two serving engines.
 To test KV handoff, set XINFERENCE_TEST_KV_HANDOFF=1 and select
-test_gpu_kv_handoff. XINFERENCE_TEST_GENERATION_PP defaults to 1. Expose
+test_gpu_kv_handoff or test_gpu_kv_overlap. The latter needs enough blocks
+for two full contexts. XINFERENCE_TEST_GENERATION_PP defaults to 1. Expose
 one GPU per TP x PP rank. To test larger caches, set XINFERENCE_TEST_KV_MIB
 and XINFERENCE_TEST_KV_UTILIZATION. Set XINFERENCE_TEST_KV_ATTENTION_BACKEND
 to FLASHINFER to exercise mixed-batch warmup. The test forces a bad handoff
@@ -66,12 +67,12 @@ try:
         from xinference.core.model import ModelActor
         from xinference.model.llm.vllm import kv_handoff
 
-        # Hold the second read of the real HTTP stream until the test has
+        # Only sequential handoff holds the second read until the test has
         # observed both the live iterator and the queued inference RPC.
         next_chunk = ModelActor.__xoscar_next__
 
         async def read_chunk(self, uid):
-            if self.__dict__.get("_held_uid") == uid:
+            if self.__dict__.get("_held_uid") == uid and not self._model._kv_overlap:
                 await asyncio.wait_for(self._resume_stream.wait(), 120)
                 self._held_uid = None
             chunk = await next_chunk(self, uid)
@@ -80,15 +81,35 @@ try:
                 self._resume_stream = asyncio.Event()
             return chunk
 
+        # On the first overlap switch, start decoding immediately before the
+        # source partitions its pool. The stream itself runs without a pause.
+        operation = ModelActor.kv_overlap_operation
+
+        async def synchronize_lend(self, action, payload=None):
+            if action == "lend" and self.__dict__.get("_arm_overlap"):
+                self._arm_overlap = False
+                self._cutover = asyncio.Event()
+                await asyncio.wait_for(self._cutover.wait(), 30)
+            result = await operation(self, action, payload)
+            if action == "lend" and (self._model._kv_generation / "inject-bad-offer").exists():
+                result["digest"] = "invalid"
+            return result
+
+        ModelActor.kv_overlap_operation = synchronize_lend
         get_status = ModelActor.get_reload_status
 
-        def test_handoff_state(self, probe=False, resume=False):
+        def test_handoff_state(self, probe=False, resume=False, arm=False, cutover=False):
             status = get_status(self)
             if not probe:
                 return status
             if resume:
                 self._resume_stream.set()
+            if arm:
+                self._arm_overlap = True
+            if cutover:
+                self._cutover.set()
             return {
+                "ready_to_lend": "_cutover" in self.__dict__,
                 "stage": status.get("stage"),
                 "live": self._get_request_stream(self.__dict__.get("_held_uid")) is not None,
                 "waiting": len(self.__dict__.get("_kv_waiters", {})),
@@ -101,13 +122,13 @@ try:
 
         # The source has finished exporting, and the new scheduler cannot
         # start until the candidate has constructed its generation directory.
-        def prepare_generation(root, config, previous):
+        def prepare_generation(root, config, previous, **options):
             if previous and (root / previous / "inject-bad-geometry").exists():
                 index = root / previous / "index.json"
                 invalid = json.loads(index.read_text())
                 invalid["geometry"]["blocks"] += 1
                 kv_handoff.write_record(index, invalid)
-            return generation(root, config, previous)
+            return generation(root, config, previous, **options)
 
         kv_handoff.generation = prepare_generation
 
@@ -175,7 +196,19 @@ async def test_gpu_kv_handoff(tmp_path, deployment):
     await _exercise_generation("vllm", deployment, tmp_path, handoff=True)
 
 
-async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.getenv("XINFERENCE_TEST_KV_HANDOFF") != "1",
+    reason="Requires vLLM 0.34 and dedicated GPUs",
+)
+@pytest.mark.parametrize("deployment", ["local", "distributed"])
+async def test_gpu_kv_overlap(tmp_path, deployment):
+    await _exercise_generation("vllm", deployment, tmp_path, handoff=True, overlap=True)
+
+
+async def _exercise_generation(
+    engine, deployment, tmp_path, handoff=False, overlap=False
+):
     pytest.importorskip(engine)
     pp = int(os.getenv("XINFERENCE_TEST_GENERATION_PP", "1")) if handoff else 1
     root = tmp_path
@@ -387,6 +420,11 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     max_model_len=4096,
                     max_num_batched_tokens=1024,
                 )
+            if overlap:
+                options["kv_cache_handoff_mode"] = "overlap"
+                if "XINFERENCE_TEST_KV_MIB" not in os.environ:
+                    options["kv_cache_memory_bytes"] = 1024**3
+                report["overlap"] = True
             launch = await http.post(
                 endpoint + "/v1/models",
                 json=dict(
@@ -412,17 +450,18 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
 
             async def stream():
                 done = finished = False
+                payload = body(
+                    3072 if handoff else (30000 if graph or target_python else 4096),
+                    True,
+                )
+                if overlap:
+                    # Keep the warm prefix in active use across cutover.
+                    payload.update(
+                        prompt="The capital of France is Paris. " * 40,
+                        cache_salt="tenant-a",
+                    )
                 async with http.stream(
-                    "POST",
-                    endpoint + "/v1/completions",
-                    json=body(
-                        (
-                            3072
-                            if handoff
-                            else (30000 if graph or target_python else 4096)
-                        ),
-                        True,
-                    ),
+                    "POST", endpoint + "/v1/completions", json=payload
                 ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
@@ -810,6 +849,9 @@ async def _verify_handoff(
         # waits. A duplicate POST must reach the rollout conflict check.
         config = await http.get(reload_url + "/config", timeout=3)
         config.raise_for_status()
+        assert config.json().get("kv_cache_handoff_mode", "sequential") == (
+            "overlap" if overlap else "sequential"
+        )
         assert (
             config.json()["model_config"]["max_num_seqs"]
             == before["config"]["max_num_seqs"]
@@ -821,10 +863,56 @@ async def _verify_handoff(
             == 4096
         )
 
+    overlap = report.get("overlap", False)
     cold, warm = await request("tenant-a"), await request("tenant-a")
     assert cold[0] == warm[0] and cold[1] == 0 and warm[1] > 0
     report.update(cold=cold, warm=warm, upgrades=[])
-    await start_stream()
+
+    async def reject_bad_handoff():
+        marker = "inject-bad-offer" if overlap else "inject-bad-geometry"
+        flag = root / before["kv_source"] / marker
+        flag.touch()
+        payload = {"model_config": {"max_num_seqs": 5}}
+        if target_python:
+            # Run the test launcher again even if the committed interpreter's
+            # environment dropped the original sitecustomize search path.
+            payload["python_executable"] = target_python
+        response = await http.post(reload_url, json=payload)
+        response.raise_for_status()
+
+        async def failed():
+            state = (await http.get(reload_url)).json()
+            assert state["status"] != "ready", state
+            return state if state["status"] == "error" else None
+
+        report["failed_upgrade"] = await until(failed)
+        flag.unlink(missing_ok=True)
+        assert report["failed_upgrade"]["restored"]
+        reason = (
+            "Invalid live KV offer"
+            if overlap
+            else "ValueError: Incompatible KV block geometry or prefix key configuration"
+        )
+        assert any(
+            reason in log.read_text(errors="replace")
+            for log in Path(report["folder"]).glob("*.log")
+        )
+        if overlap:
+            assert (await model.export_model_generation({}))[
+                "generation_uid"
+            ] == before["generation_uid"]
+        else:
+            assert await request("tenant-a") == cold
+        assert await request("tenant-a") == warm
+
+    if overlap:
+        # Inject from the original actor even when the replacement uses
+        # an interpreter without the test's sitecustomize. A subsequent
+        # successful cutover also proves rollback released the reservation.
+        await reject_bad_handoff()
+        await model.get_reload_status(probe=True, arm=True)
+    else:
+        await start_stream()
     for limit in (6, 4):
         payload = {"model_config": {"max_num_seqs": limit}}
         if limit == 6 and target_python:
@@ -861,19 +949,57 @@ async def _verify_handoff(
                 assert state["stage"] == "draining" and state["live"], state
             return state if state["waiting"] == 1 else None
 
-        await until(draining if limit == 6 else exporting, timeout=90)
-        queued = asyncio.create_task(queued_request())
-        try:
-            report.setdefault("queued", []).append(await until(waiting, timeout=15))
-            if limit == 6:
-                await model.get_reload_status(probe=True, resume=True)
-                await until(exporting)
+        if overlap:
             await check_preflight(payload)
-            state = await until(finished)
-            assert await queued == warm
-        finally:
-            queued.cancel()
-            await asyncio.gather(queued, return_exceptions=True)
+            assert await asyncio.wait_for(queued_request(), 8) == warm
+            assert (await model.export_model_generation({}))[
+                "generation_uid"
+            ] == before["generation_uid"]
+
+            async def serving():
+                # Probe throughout preparation, not only just after HTTP 202.
+                done = await finished()
+                if done:
+                    assert limit != 6
+                    return done
+                probe = await model.get_reload_status(probe=True)
+                if limit == 6 and probe["ready_to_lend"]:
+                    await start_stream()
+                    await model.get_reload_status(probe=True, cutover=True)
+                    # Issue a request during the transfer itself as well.
+                    assert await asyncio.wait_for(queued_request(), 8) == warm
+                    report["cutover_request_seconds"] = report["wait_seconds"][-1]
+                    return await until(finished, timeout=15)
+                assert await asyncio.wait_for(queued_request(), 8) == warm
+                return None
+
+            state = await until(serving, timeout=120)
+            # The new engine must serve a warm hit before the old stream ends.
+            generation = await model.export_model_generation({})
+            assert generation["generation_uid"] != before["generation_uid"]
+            assert await asyncio.wait_for(queued_request(), 8) == warm
+            if limit == 6:
+                probe = await model.get_reload_status(probe=True)
+                assert probe["live"] and not probe["waiting"], probe
+                assert not report.get("stream_completed")
+                report["old_stream_live_at_cutover"] = True
+            await asyncio.wait_for(
+                model.wait_for_generation_retirement(model.address, model.uid), 90
+            )
+        else:
+            await until(draining if limit == 6 else exporting, timeout=90)
+            queued = asyncio.create_task(queued_request())
+            try:
+                report.setdefault("queued", []).append(await until(waiting, timeout=15))
+                if limit == 6:
+                    await model.get_reload_status(probe=True, resume=True)
+                    await until(exporting)
+                await check_preflight(payload)
+                state = await until(finished)
+                assert await queued == warm
+            finally:
+                queued.cancel()
+                await asyncio.gather(queued, return_exceptions=True)
         print("UPGRADED", state, flush=True)
         report["upgrades"].append(state)
         assert state["weights_reused"] and state["kv_cache_ranks"] == ranks
@@ -886,29 +1012,6 @@ async def _verify_handoff(
         assert after["model_python_executable"] == target_python
         before = after
 
-    # Corrupt only this test's closed scheduler metadata. A candidate which
-    # cannot validate it must never publish these hashes against the GPU pool.
-    (root / before["kv_source"] / "inject-bad-geometry").touch()
-    payload = {"model_config": {"max_num_seqs": 5}}
-    if target_python:
-        # Run the test launcher again even if the committed interpreter's
-        # environment dropped the original sitecustomize search path.
-        payload["python_executable"] = target_python
-    response = await http.post(reload_url, json=payload)
-    response.raise_for_status()
-
-    async def failed():
-        state = (await http.get(reload_url)).json()
-        assert state["status"] != "ready", state
-        return state if state["status"] == "error" else None
-
-    report["failed_upgrade"] = await until(failed)
-    assert report["failed_upgrade"]["restored"]
-    assert any(
-        "ValueError: Incompatible KV block geometry or prefix key configuration"
-        in log.read_text(errors="replace")
-        for log in Path(report["folder"]).glob("*.log")
-    )
-    assert await request("tenant-a") == cold
-    assert await request("tenant-a") == warm
+    if not overlap:
+        await reject_bad_handoff()
     assert (await model.export_model_generation({}))["config"]["max_num_seqs"] == 4

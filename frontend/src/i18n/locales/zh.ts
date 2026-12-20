@@ -878,6 +878,8 @@ const zh = {
     reload: {
       title: '重新配置 / 升级模型',
       description: '准备新配置期间模型继续服务，多个副本逐个更新。',
+      overlapDescription:
+        '新引擎启动时，当前引擎继续服务。新引擎就绪后接收新请求，已有请求在旧引擎上完成。两套引擎同时运行需要额外显存。',
       handoffDescription:
         '副本逐个更新。替换引擎时，新请求需等待已有请求完成且新引擎接管 KV 缓存。',
       replicaProgress: '副本更新进度：{{completed}} / {{total}}',
