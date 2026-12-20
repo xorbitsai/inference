@@ -641,7 +641,11 @@ export function TextToImagePanel({ form, model }: CapabilityFormProps) {
   return (
     <>
       <PromptFields
-        negative={!/^(ming-image|iris-3b-turbo$|minimax-h3-image$)/i.test(model.model_name || '')}
+        negative={
+          !/^(ming-image|ideogram-?4[.]?6|iris-3b-turbo$|minimax-h3-image$)/i.test(
+            model.model_name || ''
+          )
+        }
       />
       <ImageGenerationFields form={form} model={model} />
     </>

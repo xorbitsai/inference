@@ -118,7 +118,7 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
   const { t } = useI18n();
 
   const [tasks, setTasks] = useState<GenerationTask[] | null>(null);
-  const [firstCursor, setFirstCursor] = useState<string>();
+  const [boundary, setBoundary] = useState<{ cursor: string; last: GenerationTask }>();
   const [unavailable, setUnavailable] = useState(false);
   const [drawer, setDrawer] = useState<string | null>(null);
   const watched = useRef('');
@@ -136,7 +136,7 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
       previous.current = null;
       deferred.current.clear();
       setTasks(null);
-      setFirstCursor(undefined);
+      setBoundary(undefined);
       setDrawer(null);
       setUnread(false);
       setUnavailable(false);
@@ -157,7 +157,9 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
     try {
       const { items, next_cursor } = await generationApi.list();
       if (current === revision.current) {
-        setFirstCursor(next_cursor);
+        // Capture the server's (finished_at, task_id) boundary before UI sorting.
+        const last = items[items.length - 1];
+        setBoundary(next_cursor && last ? { cursor: next_cursor, last } : undefined);
         setTasks([...items].sort((a, b) => b.created_at - a.created_at));
         setUnavailable(false);
       }
@@ -286,7 +288,8 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
       {enabled && drawer !== null && (
         <GenerationDrawer
           id={drawer}
-          firstCursor={firstCursor}
+          firstCursor={boundary?.cursor}
+          lastOnFirstPage={boundary?.last}
           close={() => setDrawer(null)}
           select={setDrawer}
           remove={remove}

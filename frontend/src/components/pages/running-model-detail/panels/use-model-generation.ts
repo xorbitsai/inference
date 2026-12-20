@@ -32,18 +32,28 @@ export function useModelGeneration(
   const update = ctx?.update;
   const restored = useRef('');
   const initialTask = useRef<string | null | undefined>(undefined);
+  const firstSnapshot = useRef(tasks);
+  const requested = useRef(false);
+  const edited = useRef(false);
+  const refreshList = ctx?.refresh;
   const retry = useRef<{ payload: string; id: string } | null>(null);
   const relevant = type
     ? tasks?.filter((t) => t.model_uid === uid && t.model_name === name && t.type === type)
     : undefined;
   const active = relevant?.find(isActive);
-  // Once this visit has an editable form, tasks discovered on focus or in
-  // another tab can take over the progress display but never the draft.
+  // An empty cached list may predate this visit. Wait for a fresh snapshot
+  // before deciding there is nothing to restore. Detail confirms active rows.
   useEffect(() => {
-    if (initialTask.current === undefined && (tasks || ctx?.unavailable)) {
-      initialTask.current = active?.task_id ?? null;
+    if (!type || !refreshList || initialTask.current !== undefined) return;
+    if (active) {
+      initialTask.current = active.task_id;
+    } else if (tasks && tasks !== firstSnapshot.current && !ctx?.unavailable) {
+      initialTask.current = null;
+    } else if (!requested.current && (tasks || ctx?.unavailable)) {
+      requested.current = true;
+      refreshList();
     }
-  }, [tasks, active?.task_id, ctx?.unavailable]);
+  }, [type, refreshList, tasks, active, ctx?.unavailable]);
   // Keep the result of a task followed on this visit. History requires explicit reuse.
   const candidate = active ?? relevant?.find((item) => item.task_id === shownId);
   const id = candidate?.task_id;
@@ -63,8 +73,8 @@ export function useModelGeneration(
   );
   const busy = submitting || !!active || filling;
   useEffect(() => {
-    if (!id) return;
-    if (shownId === id) return watch?.(id);
+    if (!id) setLoadError(false);
+    if (id && shownId === id) return watch?.(id);
   }, [id, shownId, watch]);
   // A list response is intentionally lightweight. Read the full form once per
   // selected task. Progress refreshes must not discard subsequent user edits.
@@ -76,20 +86,20 @@ export function useModelGeneration(
       try {
         const next = await generationApi.detail(id, true);
         if (!live) return;
+        setLoadError(false);
         if (restored.current !== id) {
           if (!isActive(next)) {
             update?.(next);
             return;
           }
           setShownId(id);
-          if (initialTask.current === id) {
+          if (initialTask.current === id && !edited.current) {
             form.resetFields();
             form.setFieldsValue(restoreGenerationValues(type, next.parameters));
           }
           restored.current = id;
         }
         setDetail(next);
-        setLoadError(false);
         if (isActive(next)) timer = setTimeout(read, 2000);
         else if (next.status !== candidate?.status) update?.(next);
       } catch {
@@ -125,6 +135,7 @@ export function useModelGeneration(
       return;
     applied.current = reuse;
     if (active) return;
+    edited.current = true;
     reset();
     form.resetFields();
     form.setFieldsValue(restoreGenerationValues(type, reuse.parameters));
@@ -161,6 +172,9 @@ export function useModelGeneration(
     }
   };
   return {
+    onUserChange: () => {
+      edited.current = true;
+    },
     enabled: Boolean(type && ctx),
     task,
     busy,

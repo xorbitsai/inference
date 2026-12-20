@@ -12,6 +12,7 @@ export interface GenerationTask {
   type: GenerationType;
   status: 'running' | 'cancelling' | 'cancelled' | 'failed' | 'succeeded' | 'interrupted';
   created_at: number;
+  finished_at?: number | null;
   expires_at: number | null;
   progress: number | null;
   elapsed_seconds: number;

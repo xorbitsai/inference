@@ -1530,6 +1530,12 @@ for (const [ability, type, mime] of [
             )
           );
         });
+      if (ability === 'text2image') {
+        model.model_name = 'Ideogram-4.6-dev';
+        await render('ideogram');
+        assert.equal(document.querySelectorAll('textarea').length, 1);
+        model.model_name = 'demo';
+      }
       await render('before');
       await act(async () =>
         form.setFieldsValue({ prompt: 'mountains', negative_prompt: 'blurry', seed: '31' })
@@ -1576,6 +1582,25 @@ for (const [ability, type, mime] of [
       await render('after');
       assert.equal(form.getFieldValue('prompt'), 'next prompt');
       assert.equal(document.querySelector('button[type=submit]').disabled, true);
+      let resolveDetail;
+      detail.mock.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveDetail = resolve;
+          })
+      );
+      await render('slow-restore');
+      const input = document.querySelector('textarea');
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(
+          input,
+          'typed during recovery'
+        );
+        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      });
+      assert.equal(form.getFieldValue('prompt'), 'typed during recovery');
+      await act(async () => resolveDetail(task));
+      assert.equal(form.getFieldValue('prompt'), 'typed during recovery');
       task = { ...completed, status: 'running', artifacts: [] };
       detail.mock.mockImplementation(async () => completed);
       await render('stale');
@@ -1782,7 +1807,6 @@ function mountGenerationDrawer(t) {
   const close = t.mock.fn();
   const update = t.mock.fn();
   const path = require.resolve('@/components/layout/generation-drawer');
-  const original = require.cache[path];
   const wrapper = ({ children }) => children;
   const mocks = {
     'next/navigation': { useRouter: () => ({ push }) },
@@ -1795,22 +1819,7 @@ function mountGenerationDrawer(t) {
       SheetDescription: wrapper,
     },
   };
-  const Module = require('node:module');
-  const previous = Module.prototype.require;
-  let Drawer;
-  try {
-    Module.prototype.require = function (id) {
-      return this.filename === path && Object.hasOwn(mocks, id)
-        ? mocks[id]
-        : previous.call(this, id);
-    };
-    delete require.cache[path];
-    Drawer = require(path).GenerationDrawer;
-  } finally {
-    Module.prototype.require = previous;
-    if (original) require.cache[path] = original;
-    else delete require.cache[path];
-  }
+  const { GenerationDrawer: Drawer } = withPageMocks(path, mocks);
   const row = {
     task_id: 'item',
     model_uid: 'uid',
@@ -1820,7 +1829,7 @@ function mountGenerationDrawer(t) {
     status: 'failed',
     artifacts: [],
   };
-  const render = (id, task = row) =>
+  const render = (id, task = row, lastOnFirstPage = task) =>
     act(async () =>
       root.render(
         id === null
@@ -1835,6 +1844,7 @@ function mountGenerationDrawer(t) {
                   id,
                   close,
                   firstCursor: 'older',
+                  lastOnFirstPage,
                   select: () => {},
                   remove: async () => true,
                 })
@@ -1895,4 +1905,151 @@ test('older generations stay accessible across first page refreshes', async (t) 
   assert.equal(document.querySelectorAll('section').length, 2);
   await render('', { ...row, task_id: 'new' });
   assert.equal(document.querySelectorAll('section').length, 3);
+});
+
+test('a deleted first-page row stays removed while displaced history remains available', async (t) => {
+  const { row, render } = mountGenerationDrawer(t);
+  const { generationApi } = require('@/lib/generation-tasks');
+  t.mock.method(generationApi, 'list', async () => ({
+    items: [{ ...row, task_id: 'older', finished_at: 5 }],
+  }));
+  const detail = t.mock.method(generationApi, 'detail');
+  await render('', { ...row, finished_at: 20 });
+  await act(async () => document.querySelector('button:not([aria-expanded])').click());
+  await render(
+    '',
+    { ...row, task_id: 'new', finished_at: 30 },
+    { task_id: 'boundary', finished_at: 10 }
+  );
+  assert.equal(document.querySelectorAll('section').length, 2);
+  await render('', { ...row, task_id: 'another', finished_at: 40 });
+  assert.equal(document.querySelectorAll('section').length, 2);
+  assert.equal(detail.mock.callCount(), 0);
+});
+
+for (const unavailable of [false, true]) {
+  test(
+    'first successful visit refresh restores an untouched form, unavailable=' + unavailable,
+    async (t) => {
+      const { root } = mountTestDom(t);
+      const { GenerationContext } = require('@/components/layout/generation-context');
+      const { useModelGeneration } = require('./use-model-generation.ts');
+      const { createForm } = require('@/hooks/use-form');
+      const { generationApi } = require('@/lib/generation-tasks');
+      const form = createForm();
+      let state;
+      const row = {
+        type: 'text_to_image',
+        task_id: 'running',
+        model_uid: 'uid',
+        model_name: 'demo',
+        status: 'running',
+        parameters: { prompt: 'restored' },
+      };
+      const detail = t.mock.method(generationApi, 'detail', async () => row);
+      const refresh = t.mock.fn();
+      function View() {
+        state = useModelGeneration(form, 'uid', 'demo', row.type);
+        return null;
+      }
+      const render = (tasks, failed = false, key = 'first') =>
+        act(async () =>
+          root.render(
+            React.createElement(
+              GenerationContext.Provider,
+              { value: { tasks, unavailable: failed, refresh } },
+              React.createElement(View, { key })
+            )
+          )
+        );
+      await render(unavailable ? null : [], unavailable);
+      assert.equal(refresh.mock.callCount(), 1);
+      await render([row]);
+      assert.equal(form.getFieldValue('prompt'), 'restored');
+      detail.mock.mockImplementation(async () => {
+        throw new Error('offline');
+      });
+      await render([row], false, 'retry');
+      assert.equal(state.loadError, true);
+      if (unavailable) {
+        detail.mock.mockImplementation(async () => ({ ...row, status: 'succeeded' }));
+        await act(async () => state.refresh());
+        assert.equal(state.loadError, false);
+      }
+      await render([{ ...row, status: 'succeeded' }], false, 'retry');
+      assert.equal(state.loadError, false);
+    }
+  );
+}
+
+function withPageMocks(path, mocks) {
+  const Module = require('node:module');
+  const previous = Module.prototype.require;
+  const original = require.cache[path];
+  try {
+    Module.prototype.require = function (id) {
+      return this.filename === path && Object.hasOwn(mocks, id)
+        ? mocks[id]
+        : previous.call(this, id);
+    };
+    delete require.cache[path];
+    return require(path);
+  } finally {
+    Module.prototype.require = previous;
+    if (original) require.cache[path] = original;
+    else delete require.cache[path];
+  }
+}
+
+test('query-only navigation mounts a fresh detail for each namespaced model', async (t) => {
+  const { root } = mountTestDom(t);
+  let uid = 'team/a';
+  function Detail({ modelUid }) {
+    const [loaded] = React.useState(modelUid);
+    return loaded;
+  }
+  const Page = withPageMocks(require.resolve('@/app/running-model/[modelUid]/page-client'), {
+    'next/navigation': {
+      usePathname: () => '/running-model/__shell__',
+      useSearchParams: () => new URLSearchParams({ model_uid: uid }),
+    },
+    '@/components/pages/running-model-detail': { __esModule: true, default: Detail },
+  }).default;
+  for (const name of ['team/a', 'team/b']) {
+    uid = name;
+    await act(async () => root.render(React.createElement(Page)));
+    assert.equal(document.body.textContent, name);
+  }
+});
+
+test('an unsaved preference survives header changes through the draft value', async (t) => {
+  const { root, dom } = mountTestDom(t);
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  let theme = 'light';
+  const save = t.mock.fn();
+  const { PreferenceForm } = withPageMocks(require.resolve('@/components/pages/preferences'), {
+    'next-themes': { useTheme: () => ({ theme }) },
+  });
+  const render = () =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(PreferenceForm, { onSave: save })
+        )
+      )
+    );
+  await render();
+  await act(async () => document.querySelectorAll('[role=radio]')[1].click());
+  theme = 'dark';
+  await render();
+  theme = 'light';
+  await render();
+  await act(async () =>
+    document
+      .querySelector('form')
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.equal(save.mock.calls[0].arguments[0].theme, 'dark');
 });

@@ -544,6 +544,7 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
                 ? { ...initialValues, use_lightning: true, num_inference_steps: '' }
                 : initialValues
             }
+            onUserChange={generation.onUserChange}
             onFinish={submit}
             className="flex-1 min-h-0 flex flex-col"
           >

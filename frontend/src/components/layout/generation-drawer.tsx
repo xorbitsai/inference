@@ -3,7 +3,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { getAuthSnapshot } from '@/lib/auth-storage';
 import { stageGeneration } from '@/lib/generation-tasks';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronDown, Download, Loader2, Trash2, ExternalLink, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -159,10 +159,18 @@ type Props = {
   select: (id: string) => void;
 
   firstCursor?: string;
+  lastOnFirstPage?: GenerationTask;
   remove: (id: string) => Promise<boolean>;
 };
 
-export function GenerationDrawer({ id, close, select, remove, firstCursor }: Props) {
+export function GenerationDrawer({
+  id,
+  close,
+  select,
+  remove,
+  firstCursor,
+  lastOnFirstPage,
+}: Props) {
   const router = useRouter();
   const reuseToken = useRef(0);
   useLayoutEffect(
@@ -203,13 +211,39 @@ export function GenerationDrawer({ id, close, select, remove, firstCursor }: Pro
   const [history, setHistory] = useState<{ items: GenerationTask[]; next_cursor?: string }>();
   const [loadingMore, setLoadingMore] = useState(false);
   const [pageError, setPageError] = useState(false);
-  const cursor = history ? history.next_cursor : firstCursor;
+  const cursor = firstCursor && history ? history.next_cursor : firstCursor;
   const removed = useRef(new Set<string>());
-  const rows = new Map(context.tasks?.map((task) => [task.task_id, task]));
-  for (const task of history?.items ?? []) {
-    if (!rows.has(task.task_id) && (!task.expires_at || task.expires_at * 1000 > Date.now()))
+  const { rows, missing } = useMemo(() => {
+    const rows = new Map(context.tasks?.map((task) => [task.task_id, task]));
+    // Missing rows inside the latest first page were deleted elsewhere. Keep
+    // only rows displaced beyond its boundary, without one GET per missing id.
+    const boundary = lastOnFirstPage;
+    const missing: string[] = [];
+    for (const task of history?.items ?? []) {
+      if (rows.has(task.task_id) || (task.expires_at && task.expires_at * 1000 <= Date.now()))
+        continue;
+      if (
+        !firstCursor ||
+        (boundary?.finished_at != null &&
+          task.finished_at != null &&
+          (task.finished_at > boundary.finished_at ||
+            (task.finished_at === boundary.finished_at && task.task_id >= boundary.task_id)))
+      ) {
+        missing.push(task.task_id);
+        continue;
+      }
       rows.set(task.task_id, task);
-  }
+    }
+    return { rows, missing };
+  }, [context.tasks, history, firstCursor, lastOnFirstPage]);
+  useEffect(() => {
+    if (!missing.length) return;
+    for (const key of missing) removed.current.add(key);
+    setHistory(
+      (old) =>
+        old && { ...old, items: old.items.filter((task) => !removed.current.has(task.task_id)) }
+    );
+  }, [missing]);
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
     setLoadingMore(true);

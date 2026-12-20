@@ -125,18 +125,17 @@ export function PreferenceForm({
   // Header controls can change while a draft is open. Sync only untouched fields.
   const liveLocale = initial?.locale || locale;
   const liveTheme = initial?.theme || theme || 'system';
-  const previous = useRef({ locale: liveLocale, theme: liveTheme });
+  const dirty = useRef(new Set<string>());
   useEffect(() => {
     const next = { locale: liveLocale, theme: liveTheme };
     for (const field of ['locale', 'theme'] as const) {
-      const old = previous.current[field];
-      if (next[field] !== old && form.getFieldValue(field) === old)
+      if (!dirty.current.has(field) && form.getFieldValue(field) !== next[field])
         form.setFieldValue(field, next[field]);
     }
-    previous.current = next;
   }, [form, liveLocale, liveTheme]);
   const submit = (values: Record<string, unknown>) => {
     if (onSave) return onSave(values);
+    dirty.current.clear();
     if (values.locale !== locale) setLocale(values.locale as Locale);
     if (values.theme !== theme) setTheme(String(values.theme));
     toast.success(text('saved'));
@@ -147,6 +146,10 @@ export function PreferenceForm({
       initialValues={{
         locale: liveLocale,
         theme: liveTheme,
+      }}
+      onUserChange={(name) => {
+        const field = Array.isArray(name) ? name[0] : name;
+        if (typeof field === 'string') dirty.current.add(field);
       }}
       onFinish={submit}
       className="w-full"
