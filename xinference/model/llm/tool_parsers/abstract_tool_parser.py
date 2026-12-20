@@ -1,3 +1,4 @@
+import ast
 import functools
 import hashlib
 import json
@@ -415,12 +416,31 @@ class ToolParser:
             return True
 
     @staticmethod
+    def _decode_python_literal(value: str) -> Any:
+        """
+        Decode a Python literal, or return the text itself if it is not one.
+
+        Chat templates that print values with Jinja's ``string`` filter, such
+        as Qwen3-Coder's and Seed-OSS's, write ``True``, ``None`` or
+        ``{'a': False}``. Python strings stay text, as do values that JSON
+        cannot hold unchanged, such as tuples or non-string keys.
+        """
+        try:
+            decoded = ast.literal_eval(value)
+            if decoded is None or isinstance(decoded, (bool, dict, list)):
+                if json.loads(json.dumps(decoded)) == decoded:
+                    return decoded
+        except Exception:
+            pass
+        return value
+
+    @staticmethod
     def _decode_argument(
         function_name: Optional[str], parameter_name: str, value: str
     ) -> Any:
         """
-        Decode a raw-text argument as JSON, unless the request's schema says
-        the text is a string.
+        Decode a raw-text argument as JSON or as a Python literal, unless the
+        request's schema says the text is a string.
 
         When the schema accepts strings as well as other types, such as
         ``Optional[str]`` or ``str | list[str]``, the decoded value is kept only
@@ -430,15 +450,24 @@ class ToolParser:
         ``pattern``, that one is kept, so ``"foo"`` decodes for
         ``{"enum": ["foo", null]}``.
 
+        A Python literal such as ``True`` is also plain text, so it is decoded
+        only with a schema, and never when the schema allows only the text.
+
         Callers pass the text as they decode it. Parsers that strip the
         whitespace around a value before decoding keep the stripped text, so
         only ``"type": "string"`` parameters, which skip decoding, keep it.
         """
+        schema = ToolParser._parameter_schema(function_name, parameter_name)
         try:
             decoded = json.loads(value)
         except Exception:
-            return value
-        schema = ToolParser._parameter_schema(function_name, parameter_name)
+            decoded = ToolParser._decode_python_literal(value)
+            if decoded is value or not isinstance(schema, dict):
+                return value
+            if ToolParser._schema_accepts(
+                schema, value
+            ) and not ToolParser._schema_accepts(schema, decoded):
+                return value
         types = ToolParser._schema_types(schema)
         if types is None or "string" not in types:
             return decoded

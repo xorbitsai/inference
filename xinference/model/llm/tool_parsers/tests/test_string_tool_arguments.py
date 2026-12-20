@@ -476,3 +476,127 @@ def test_decode_argument(schema, text, expected):
         assert ToolParser._decode_argument("save", "value", text) == expected
     finally:
         request_tools_var.reset(token)
+
+
+# Chat templates that print values with Jinja's string filter write Python
+# literals for values that are not strings.
+PYTHON_ARGS = [
+    ("enabled", "True"),
+    ("count", "None"),
+    ("options", "{'overwrite': False, 'mode': None}"),
+    ("tags", "['a', 'b']"),
+    ("point", "(1, 2)"),
+    ("pairs", "[(1, 2)]"),
+    ("nested", "[" * 30000),
+]
+
+PYTHON_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "save",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "enabled": {"type": "boolean"},
+                    "count": {"type": "integer"},
+                    "options": {"type": "object"},
+                    "tags": {"type": "array"},
+                    "point": {"type": "array"},
+                    "pairs": {"type": "array"},
+                    "nested": {"type": "array"},
+                },
+            },
+        },
+    }
+]
+
+PYTHON_DECODED = {
+    "enabled": True,
+    "count": None,
+    "options": {"overwrite": False, "mode": None},
+    "tags": ["a", "b"],
+    "point": "(1, 2)",
+    "pairs": "[(1, 2)]",
+    "nested": "[" * 30000,
+}
+
+
+NULL = {"type": "null"}
+STRING = {"type": "string"}
+
+
+@pytest.mark.parametrize(
+    "schema, text, expected",
+    [
+        ({"anyOf": [STRING, NULL]}, "True", "True"),
+        ({"anyOf": [STRING, NULL]}, "{'a': None}", "{'a': None}"),
+        ({"anyOf": [STRING, NULL]}, "None", None),
+        ({"type": ["string", "null"]}, "True", "True"),
+        ({"oneOf": [STRING, {"type": "integer"}]}, "None", "None"),
+        ({"allOf": [STRING]}, "True", "True"),
+        ({"enum": ["True", "False"]}, "True", "True"),
+        ({"anyOf": [STRING, {"type": "boolean"}]}, "True", True),
+        ({"anyOf": [STRING, {"$ref": "#/$defs/Options"}]}, "{'a': None}", {"a": None}),
+        ({"enum": ["True", False]}, "True", "True"),
+        (
+            {"anyOf": [STRING, {"type": "boolean", "const": False}]},
+            "True",
+            "True",
+        ),
+        ({"anyOf": [STRING, {"type": "boolean", "const": False}]}, "False", False),
+        ({"not": {"type": "boolean"}}, "True", "True"),
+        (None, "True", "True"),
+    ],
+)
+@pytest.mark.parametrize("parser_name", PARSERS)
+def test_python_literals_follow_the_schema(parser_name, schema, text, expected):
+    parser_cls, render = PARSERS[parser_name]
+    model = _model(parser_cls)
+    tools = _tools("save")
+    properties = tools[0]["function"]["parameters"]["properties"]
+    properties.pop("content")
+    if schema is not None:
+        properties["content"] = schema
+    output = render([("content", text)])
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(output), tools
+    )
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(tool_calls[0]["function"]["arguments"]) == {"content": expected}
+
+    chunks = model._to_tool_completion_chunks(_chunks(output), tools=tools)
+    assert _streamed_arguments(chunks) == [{"content": expected}]
+
+
+def test_minimax_m3_nested_python_literals_stay_text():
+    # The parser does not look up the schemas of nested elements.
+    output = _minimax([("options", "<mode>True</mode>")])
+
+    result = _model(MiniMaxM3ToolParser)._post_process_completion(
+        None, "test-model", _completion(output), TOOLS
+    )
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(tool_calls[0]["function"]["arguments"]) == {
+        "options": {"mode": "True"}
+    }
+
+
+@pytest.mark.parametrize("parser_name", PARSERS)
+def test_python_literals_are_decoded(parser_name):
+    parser_cls, render = PARSERS[parser_name]
+    model = _model(parser_cls)
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(render(PYTHON_ARGS)), PYTHON_TOOLS
+    )
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in tool_calls] == [
+        PYTHON_DECODED
+    ]
+
+    chunks = model._to_tool_completion_chunks(
+        _chunks(render(PYTHON_ARGS)), tools=PYTHON_TOOLS
+    )
+    assert _streamed_arguments(chunks) == [PYTHON_DECODED]
