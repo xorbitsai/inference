@@ -21,7 +21,7 @@
 [![Telegram 커뮤니티](https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white&style=flat-square)](https://t.me/+nCNpwmySwk9iYmI1)
 [![X에서 Xinference 팔로우](https://img.shields.io/badge/X-follow-171717?logo=x&logoColor=white&style=flat-square)](https://x.com/Xinference_ai)
 
-**언어** · [English](../README.md) · [日本語](./README_ja_JP.md) · **한국어** · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md) · [العربية](./README_ar.md)
+**언어** · [English](../README.md) · [日本語](./README_ja_JP.md) · **한국어** · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [العربية](./README_ar.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)
 
 ## 빠른 시작
 

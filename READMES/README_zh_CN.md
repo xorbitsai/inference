@@ -22,7 +22,7 @@
 [![微信社群](https://img.shields.io/badge/%E5%BE%AE%E4%BF%A1-%E5%8A%A0%E5%85%A5%E7%A4%BE%E7%BE%A4-07C160?logo=wechat&logoColor=white&style=flat-square)](https://xinference.cn/images/WeCom.jpg)
 [![知乎](https://img.shields.io/badge/%E7%9F%A5%E4%B9%8E-%E6%9C%AA%E6%9D%A5%E9%80%9F%E5%BA%A6-0084FF?logo=zhihu&logoColor=white&style=flat-square)](https://www.zhihu.com/org/xorbits)
 
-**阅读语言** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [繁體中文](./README_zh_TW.md) · **简体中文** · [العربية](./README_ar.md)
+**阅读语言** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [العربية](./README_ar.md) · [繁體中文](./README_zh_TW.md) · **简体中文**
 
 ## 快速开始
 
