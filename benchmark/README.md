@@ -224,17 +224,24 @@ are starting points to check against the actual model and traffic.
   one second without progress. The default step is one long threshold.
   With no pending short prompt and no slow-prompt penalty, a probe can
   grow by up to one second of recently measured uncached throughput.
-  The current fair head's uncached shortfall bounds the larger step.
-  The resulting budget persists and may admit multiple smaller requests
-  if the fair order changes. It remains subject to KV and sequence limits.
+  Extra credit can accumulate between probes while the current fair head
+  waits. Each admission check revalidates it against the current head.
+  Only the checked head can use extra credit in that scheduling pass.
+  A later pass can reuse the remaining room after a fresh capacity check.
+  If a check fails, the regular fixed-step budget still applies.
   Larger steps require a throughput sample within 30 seconds, no live
   decoder, and queue-free samples within the last second from every core
-  managed by this client. Each possible destination must have a spare
-  running slot (`max_num_active_seqs` when set, otherwise `max_num_seqs`)
-  and enough KV space for the head. A larger step also leaves room for
-  a short prompt under `max_num_queued_reqs` when configured. With multiple
-  ranks, the default step applies unless the per-rank block override
-  matches the aggregate capacity.
+  managed by this client. Running counts must match outstanding long
+  prefills. Each destination needs a spare running slot (`max_num_active_seqs`
+  when set, otherwise `max_num_seqs`) and KV room for the full input,
+  since a cache hit can pin free blocks. Only uncached tokens count
+  toward the work budget.
+  A larger step leaves one slot under `max_num_queued_reqs` when configured.
+  Recovery uses the fixed step when the head or an active prefill has
+  multiple samples or an unknown input footprint, or when the engine sets
+  `max_num_queued_tokens`. Multiple ranks require a per-rank block override
+  consistent with the aggregate. Older external-DP clients can report
+  fleet-wide blocks, so an unverified local capacity also uses the fixed step.
   An empty idle queue resets the limit.
 - Among queued prompts, prefer the scope with the fewest admitted tokens
   during its busy period. A trusted gateway supplies an organization cache

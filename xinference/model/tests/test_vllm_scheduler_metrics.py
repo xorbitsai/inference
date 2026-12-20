@@ -361,7 +361,7 @@ async def test_replica_prefill_gauges_are_not_duplicated_per_engine(monkeypatch)
     assert all(index == "replica" for index, _ in values)
 
 
-def test_prefill_recovery_requires_complete_recent_unblocked_samples():
+def test_prefill_recovery_requires_complete_recent_unblocked_samples(recovery_clock):
     from ..llm.vllm.prefill import RECOVERY_SECONDS
 
     model = VLLMModel.__new__(VLLMModel)
@@ -385,7 +385,8 @@ def test_prefill_recovery_requires_complete_recent_unblocked_samples():
     two.update(1, 2)
     assert model._prefill_pressure().peak_kv_usage is None
     two.update(0, 2)
-    two.updated_at -= RECOVERY_SECONDS + 1
+    recovery_clock.now += RECOVERY_SECONDS + 1
+    one.update(0, 1)
     assert model._prefill_pressure().peak_kv_usage is None
     assert model._prefill_pressure().kv_usage == 0.5
 

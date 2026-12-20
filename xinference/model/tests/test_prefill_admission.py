@@ -4,7 +4,7 @@
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -249,7 +249,216 @@ def _recovery_model(ranks=(0,), **scheduler_options):
     return model
 
 
-def test_fast_recovery_respects_native_running_limit():
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported,cap", [(False, 3), (True, 3), (False, 4), (True, 4)])
+async def test_fast_credit_cannot_fill_last_frontend_slot(
+    recovery_clock, reported, cap
+):
+    model = _recovery_model(max_num_queued_reqs=cap)
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"busy", 40000, 8)
+    gate._record_long(32768, 9)
+    gate._budget = 0
+    entered = []
+
+    async def hold(name):
+        entered.append(name)
+        yield output(())
+
+    # The initial head cannot use the entire 32,768-token probe yet.
+    big = gate.submit("big", 39000, [], lambda: hold("big"), scope=b"busy")
+    first = gate.submit("one", 16384, [], lambda: hold("one"), scope=b"one")
+    second = gate.submit("two", 16384, [], lambda: hold("two"), scope=b"two")
+    tasks = []
+    try:
+        for stream in (big, first, second):
+            tasks.append(asyncio.create_task(anext(stream)))
+            await asyncio.sleep(0)
+            if stream is first and reported:
+                model._scheduler_stats[0].update(0, 2)
+        await asyncio.wait_for(tasks[1], 1)
+        assert gate.snapshot()["prefill_budget_fast_recoveries"] == 1
+        # Reuse the remaining credit only after vLLM sees the first grant
+        # and confirms another long would still leave a frontend slot.
+        if reported and cap == 4:
+            await asyncio.wait_for(tasks[2], 1)
+            assert gate.active == 3
+        else:
+            assert gate.active == 2
+            assert not gate.waiting["two"].ready.done()
+        short = gate.submit("short", 128, [], lambda: hold("short"))
+        await anext(short)
+        await short.aclose()
+        assert entered[-1] == "short"
+        assert len(entered) == gate.active
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for stream in (big, first, second):
+            await stream.aclose()
+        gate._release(b"busy", 40000)
+
+
+@pytest.mark.asyncio
+async def test_fast_grant_does_not_spend_two_frontend_slots(
+    monkeypatch, recovery_clock
+):
+    import sys
+
+    from ..llm.vllm import core
+
+    def params(*, n, max_tokens):
+        return SimpleNamespace(n=n, max_tokens=max_tokens)
+
+    monkeypatch.setitem(
+        sys.modules, "vllm.sampling_params", SimpleNamespace(SamplingParams=params)
+    )
+    monkeypatch.setattr(core, "VLLM_INSTALLED", True)
+    monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.32.0"))
+    model = _recovery_model(max_num_queued_reqs=3, max_num_active_seqs=2)
+    model.model_uid = "test"
+    model.reasoning_parser = None
+    model._nixl_config = model._xavier_config = None
+    model._model_config = {}
+    model._active_request_ids = set()
+
+    async def hold(*args, **kwargs):
+        await asyncio.Event().wait()
+        yield output()
+
+    model._engine.generate = Mock(side_effect=hold)
+    gate = model._prefill = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 40000, 8)
+    gate._record_long(40000, 9)
+    gate._budget = 0
+    task = asyncio.create_task(
+        model.async_generate(
+            {"prompt_token_ids": [1] * 39415},
+            {"stream": False, "max_tokens": 8, "n": 2},
+            request_id="multi",
+        )
+    )
+    try:
+        await asyncio.sleep(0)
+        if task.done():
+            await task
+        model._engine.generate.assert_not_called()
+        assert "multi" in gate.waiting
+        assert gate.snapshot()["prefill_budget_fast_recoveries"] == 0
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        gate._release(b"a", 40000)
+    assert not gate._unverified
+
+
+@pytest.mark.asyncio
+async def test_unverified_waiter_does_not_disable_other_scopes(recovery_clock):
+    gate = PrefillAdmission(PrefillPolicy(), _clear_pressure)
+    gate._claim(b"a", 40000, 8)
+    gate._record_long(40000, 9)
+    gate._budget = 0
+
+    async def hold():
+        yield output(())
+
+    multi = gate.submit("multi", 39415, [], hold, scope=b"a", allow_fast=False)
+    single = gate.submit("single", 39415, [], hold, scope=b"b")
+    pending = asyncio.create_task(anext(multi))
+    await asyncio.sleep(0)
+    assert not gate.waiting["multi"].ready.done()
+    recovery_clock.now += 1
+    await asyncio.wait_for(anext(single), 1)
+    assert gate.snapshot()["prefill_budget_fast_recoveries"] == 1
+    assert not pending.done()
+    await single.aclose()
+    gate._release(b"a", 40000)
+    await asyncio.wait_for(pending, 1)
+    assert gate._unverified == 1
+    await multi.aclose()
+    assert gate._unverified == gate.active == gate.pending == 0
+
+
+def test_native_prompt_token_limit_keeps_fixed_probe(recovery_clock):
+    model = _recovery_model(max_num_queued_tokens=50000)
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 40000, 8)
+    gate._record_long(40000, 9)
+    gate._budget = 0
+    assert gate._window(10, head_cost=39415) == 40000 + 16384
+
+
+@pytest.mark.parametrize("full_input,reported", [(64000, 1), (30000, 2), (30000, 1)])
+def test_fast_credit_rechecks_the_replacement_head(
+    recovery_clock, full_input, reported
+):
+    model = _recovery_model(max_num_queued_reqs=3)
+    load = model._scheduler_stats[0]
+    load.kv_cache_usage = 0.4
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 40000, 8)
+    gate._record_long(32768, 9)
+    gate._budget = 0
+    assert gate._window(10, head_cost=39000) == 72768
+    load.update(0, reported)
+    # A different scope becomes the fair head before another timed probe.
+    # Credit only applies to this smaller request if both checks still pass.
+    window = gate._window(10, head_cost=30000, head_tokens=full_input)
+    assert window == (70000 if full_input == 30000 and reported == 1 else 56384)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True])
+async def test_fast_kv_guard_includes_unpinned_cached_prefix(recovery_clock, queued):
+    model = _recovery_model()
+    load = model._scheduler_stats[0]
+    load.kv_cache_usage = 0.54
+    gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
+    gate._claim(b"a", 40000, 8)
+    gate._record_long(40000, 9)
+    gate._budget = 0
+
+    async def hold():
+        yield output(())
+
+    if queued:
+        load.waiting = 1
+    stream = gate.submit("b", 75776, [], hold, resident=40960)
+    task = asyncio.create_task(anext(stream))
+    try:
+        await asyncio.sleep(0)
+        load.waiting = 0
+        gate._wake()
+        assert gate.active == 1
+        assert gate.waiting["b"].cost == 34816
+        assert gate.snapshot()["prefill_budget_fast_recoveries"] == 0
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await stream.aclose()
+        gate._release(b"a", 40000)
+
+
+def test_legacy_external_dp_does_not_treat_fleet_blocks_as_local(
+    monkeypatch, recovery_clock
+):
+    from ..llm.vllm import core
+
+    model = _recovery_model()
+    config = model._engine.vllm_config
+    config.parallel_config = SimpleNamespace(
+        data_parallel_size=4, data_parallel_rank=0, data_parallel_external_lb=True
+    )
+    config.cache_config.num_gpu_blocks = 4 * 6250
+    monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.10.2"))
+    assert model._prefill_pressure().rank_kv_tokens is None
+    monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.32.0"))
+    config.cache_config.num_gpu_blocks = 6250
+    assert model._prefill_pressure().rank_kv_tokens == 100000
+
+
+def test_fast_recovery_respects_native_running_limit(recovery_clock):
     model = _recovery_model(max_num_active_seqs=1, max_num_queued_reqs=2)
     gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
     gate._claim(b"a", 39415, 10)
@@ -271,7 +480,7 @@ def test_fast_recovery_respects_native_running_limit():
     assert gate.snapshot()["prefill_budget_fast_recoveries"] == 1
 
 
-def test_dp_recovery_needs_known_headroom_on_every_possible_rank():
+def test_dp_recovery_needs_known_headroom_on_every_possible_rank(recovery_clock):
     model = _recovery_model((2, 3), max_num_active_seqs=2)
     for load in model._scheduler_stats.values():
         load.kv_cache_usage = 0.7
@@ -307,7 +516,9 @@ def test_dp_recovery_needs_known_headroom_on_every_possible_rank():
 
 
 @pytest.mark.parametrize("ranks", [(2, 3), (3,)])
-def test_recovery_checks_client_managed_ranks_instead_of_global_dp(ranks):
+def test_recovery_checks_client_managed_ranks_instead_of_global_dp(
+    ranks, recovery_clock
+):
     model = _recovery_model(ranks)
     config = model._engine.vllm_config
     config.parallel_config.data_parallel_size = 4
@@ -320,11 +531,7 @@ def test_recovery_checks_client_managed_ranks_instead_of_global_dp(ranks):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("finish", [False, True])
-async def test_decoding_request_cannot_be_hidden_by_a_new_claim(monkeypatch, finish):
-    from ..llm.vllm import prefill
-
-    now = 10.0
-    monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: now))
+async def test_decoding_request_cannot_be_hidden_by_a_new_claim(recovery_clock, finish):
     model = _recovery_model()
     gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
 
@@ -338,17 +545,17 @@ async def test_decoding_request_cannot_be_hidden_by_a_new_claim(monkeypatch, fin
     first = gate.submit("a", 40000, [], engine)
     second = gate.submit("b", 40000, [], engine)
     await anext(first)
-    now += 1
+    recovery_clock.now += 1
     await anext(first)  # A releases prefill but is still decoding.
     await anext(second)  # B is claimed but not yet in the scheduler sample.
     assert gate.active == model._prefill_pressure().running == 1
     gate._budget = 0
-    assert gate._window(now + 1, head_cost=40000) == 40000 + 16384
+    assert gate._window(recovery_clock.now + 1, head_cost=40000) == 40000 + 16384
     if finish:
         await anext(first)
     else:
         await first.aclose()
-    assert gate._window(now + 2, head_cost=40000) == 80000
+    assert gate._window(recovery_clock.now + 2, head_cost=40000) == 80000
     await first.aclose()
     await second.aclose()
     assert gate._decoding == 0
@@ -364,8 +571,9 @@ def test_recovery_respects_measured_rate_and_existing_credit():
     assert gate._window(12, head_cost=55000) == 60000
     assert gate._window(12, head_cost=55000) == 60000
     assert gate._window(13, head_cost=55000) == 85000
-    # Do not borrow against a stale training sample.
-    assert gate._window(42, head_cost=100000) == 85000 + 16384
+    # Unspent acceleration expires with the sample. All three regular
+    # probe steps remain available, including the two that earned extra.
+    assert gate._window(42, head_cost=100000) == 30000 + 3 * 16384
     assert gate.snapshot()["prefill_budget_fast_recoveries"] == 2
 
 

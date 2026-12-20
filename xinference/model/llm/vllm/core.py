@@ -2331,17 +2331,19 @@ class VLLMModel(WeightCachedModel, LLM):
         loads = self.__dict__.get("_scheduler_stats", {})
         client = getattr(self._engine, "engine_core", None)
         managed = getattr(client, "engine_ranks_managed", None)
-        if managed is not None:
+        parallel = getattr(config, "parallel_config", None)
+        if isinstance(managed, (list, tuple, range, set, frozenset)):
             complete = set(managed) == loads.keys()
         else:
-            parallel = getattr(config, "parallel_config", None)
-            if getattr(parallel, "data_parallel_external_lb", False):
+            if getattr(parallel, "data_parallel_external_lb", False) is True:
                 expected: Optional[int] = 1
-            elif getattr(parallel, "data_parallel_hybrid_lb", False):
+            elif getattr(parallel, "data_parallel_hybrid_lb", False) is True:
                 expected = getattr(parallel, "data_parallel_size_local", None)
             else:
                 expected = getattr(parallel, "data_parallel_size", 1)
-            complete = cores == normalize_runtime_positive_int(expected)
+            complete = managed is None and cores == normalize_runtime_positive_int(
+                expected
+            )
         # The 30s metrics retention window is too long for increasing admission.
         cutoff = time.monotonic() - RECOVERY_SECONDS
         clear = (
@@ -2361,6 +2363,14 @@ class VLLMModel(WeightCachedModel, LLM):
         frontend_limit = normalize_runtime_positive_int(
             getattr(scheduler, "max_num_queued_reqs", None)
         )
+        # Older external-DP clients can sum remote READY blocks on rank zero.
+        # A local logger alone does not establish ownership of that total.
+        global_size = normalize_runtime_positive_int(
+            getattr(parallel, "data_parallel_size", 1)
+        )
+        local_blocks = global_size == cores or (
+            VLLM_VERSION is not None and VLLM_VERSION >= version.parse("0.32.0")
+        )
         # vLLM picks the destination after admission. Require a running slot
         # on every rank and leave the last frontend slot for a short prompt.
         rank_tokens = None
@@ -2369,12 +2379,17 @@ class VLLMModel(WeightCachedModel, LLM):
             and sequences
             and all(s["running"] < sequences for s in fresh)
             and (frontend_limit is None or running + 1 < frontend_limit)
+            # Native queued tokens count full prompts, independently of KV hits.
+            and getattr(scheduler, "max_num_queued_tokens", None) is None
         ):
             # Aggregate blocks alone cannot prove equal capacity across ranks.
             override = normalize_runtime_positive_int(
                 getattr(cache, "num_gpu_blocks_override", None)
             )
-            if kv_tokens and (cores == 1 or (override and blocks == override * cores)):
+            if kv_tokens and (
+                (local_blocks and cores == 1)
+                or (override and blocks == override * cores)
+            ):
                 rank_tokens = kv_tokens // cores
         return EnginePressure(
             waiting=waiting,
@@ -3801,6 +3816,14 @@ class VLLMModel(WeightCachedModel, LLM):
                 submit,
                 resident,
                 resident_probe=resident_probe,
+                # A multi-sample request can occupy several native slots. An
+                # estimated length cannot establish full KV reservation either.
+                allow_fast=(
+                    ids is not None
+                    and not prompt_dict.get("multi_modal_data")
+                    and getattr(sampling_params, "n", None) == 1
+                    and getattr(sampling_params, "best_of", None) in (None, 1)
+                ),
                 scope=(
                     hashlib.blake2b(cache_salt.encode(), digest_size=16).digest()
                     if cache_salt and count >= admission.policy.long_tokens
