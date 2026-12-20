@@ -1006,10 +1006,12 @@ class ChatModelMixin:
         text history per choice index, so that with n > 1 each sample's
         reasoning is parsed on its own text."""
 
-        def history(index: int) -> List[str]:
+        def history(index: int, finished: bool) -> List[str]:
             if texts_by_index is None:
                 assert previous_texts is not None
                 return previous_texts
+            if finished:
+                return texts_by_index.pop(index, [""])
             return texts_by_index.setdefault(index, [""])
 
         choices = chunk.get("choices")
@@ -1024,26 +1026,19 @@ class ChatModelMixin:
                 chat_choice = cast(ChatCompletionChunkChoice, raw_choice)
                 index = chat_choice.get("index", position)
                 delta = chat_choice["delta"]
-                if chat_choice["finish_reason"] is None:
-                    if reasoning_parser and reasoning_parser.check_content_parser():
-                        # process parsing reasoning content
-                        texts = history(index)
-                        if text := delta.get("content"):
-                            current_text = texts[-1] + text
-                            delta = (
-                                reasoning_parser.extract_reasoning_content_streaming(
-                                    previous_text=texts[-1],
-                                    current_text=current_text,
-                                    delta_text=text,
-                                )
-                            )
-                            texts[-1] = current_text
-                            chat_choice["delta"] = delta
-                else:
-                    if "content" not in delta:
-                        delta["content"] = ""
-                    if reasoning_parser and reasoning_parser.check_content_parser():
-                        delta["reasoning_content"] = None
+                finished = chat_choice["finish_reason"] is not None
+                if reasoning_parser and reasoning_parser.check_content_parser():
+                    text = delta.get("content") or ""
+                    if text or finished:
+                        parsed = reasoning_parser.extract_reasoning_content_for_stream(
+                            history(index, finished), text, finished=finished
+                        )
+                        delta.pop("content", None)
+                        delta.update(parsed)
+                    if finished:
+                        delta.setdefault("reasoning_content", None)
+                if finished:
+                    delta.setdefault("content", "")
                 if started_indices is not None:
                     needs_role = index not in started_indices
                     started_indices.add(index)
@@ -1062,22 +1057,18 @@ class ChatModelMixin:
         choices_list: List[ChatCompletionChunkChoice] = []
         for i, choice in enumerate(choices):  # type: ignore
             delta = ChatCompletionChunkDelta()
-            if "text" in choice and choice["finish_reason"] is None:
+            if "text" in choice:
                 if reasoning_parser and reasoning_parser.check_content_parser():
-                    texts = history(choice.get("index", i))
-                    current_text = texts[-1] + choice["text"]
-                    delta = reasoning_parser.extract_reasoning_content_streaming(
-                        previous_text=texts[-1],
-                        current_text=current_text,
-                        delta_text=choice["text"],
+                    finished = choice["finish_reason"] is not None
+                    delta = reasoning_parser.extract_reasoning_content_for_stream(
+                        history(choice.get("index", i), finished),
+                        choice["text"],
+                        finished=finished,
                     )
-                    texts[-1] = current_text
+                    if finished:
+                        delta.setdefault("reasoning_content", None)
                 else:
                     delta["content"] = choice["text"]
-            elif "text" in choice and choice["finish_reason"] is not None:
-                delta["content"] = choice["text"]
-                if reasoning_parser and reasoning_parser.check_content_parser():
-                    delta["reasoning_content"] = None
             elif "tool_calls" in choice:
                 # CompletionChoice keeps its non-streaming public type for
                 # compatibility, while engine-provided chunks contain deltas.
@@ -1200,6 +1191,39 @@ class ChatModelMixin:
         return cast(ChatCompletionChunk, chat_chunk)
 
     @classmethod
+    def _finalize_chat_stream(
+        cls,
+        chunk: CompletionChunk,
+        fallback_chunk: Optional[CompletionChunk],
+        reasoning_parser: Optional[ReasoningParser],
+        texts_by_index: Dict[int, List[str]],
+    ) -> Tuple[Optional[ChatCompletionChunk], ChatCompletionChunk]:
+        final = cls._get_final_chat_completion_chunk(chunk, fallback_chunk)
+        if not reasoning_parser or not texts_by_index:
+            return None, final
+
+        pending = final.copy()
+        pending["choices"] = []
+        final["choices"] = []
+        for index, texts in texts_by_index.items():
+            delta = reasoning_parser.extract_reasoning_content_for_stream(
+                texts, "", finished=True
+            )
+            if delta.get("reasoning_content") or delta.get("content"):
+                pending["choices"].append(
+                    ChatCompletionChunkChoice(
+                        index=index, delta=delta, finish_reason=None
+                    )
+                )
+            final["choices"].append(
+                ChatCompletionChunkChoice(
+                    index=index, delta=ChatCompletionChunkDelta(), finish_reason="stop"
+                )
+            )
+        texts_by_index.clear()
+        return pending if pending["choices"] else None, final
+
+    @classmethod
     def _get_usage_chat_completion_chunk(
         cls,
         chunk: CompletionChunk,
@@ -1246,6 +1270,7 @@ class ChatModelMixin:
                     chunk = next(chunks)
                 except StopIteration:
                     break
+                pending = None
                 choices = chunk.get("choices")
                 if not choices:
                     content = cast(Optional[str], chunk.get("content"))
@@ -1264,7 +1289,9 @@ class ChatModelMixin:
                     elif chunk.get("usage") is not None:
                         r = cls._get_usage_chat_completion_chunk(chunk, fallback_chunk)
                     else:
-                        r = cls._get_final_chat_completion_chunk(chunk, fallback_chunk)
+                        pending, r = cls._finalize_chat_stream(
+                            chunk, fallback_chunk, reasoning_parse, texts_by_index
+                        )
                 if choices:
                     r = cls._to_chat_completion_chunk(
                         chunk,
@@ -1281,6 +1308,8 @@ class ChatModelMixin:
             finally:
                 if token is not None:
                     chat_context_var.reset(token)
+            if pending is not None:
+                yield _stamp_usage(tracker, pending)
             yield _stamp_usage(tracker, r)
 
     @classmethod
@@ -1347,9 +1376,11 @@ class ChatModelMixin:
                             chunk, fallback_chunk
                         )
                     else:
-                        chat_chunk = cls._get_final_chat_completion_chunk(
-                            chunk, fallback_chunk
+                        pending, chat_chunk = cls._finalize_chat_stream(
+                            chunk, fallback_chunk, reasoning_parser, texts_by_index
                         )
+                        if pending is not None:
+                            yield _stamp_usage(tracker, pending)
                 else:
                     if choices[0].get("text"):
                         full_text += choices[0]["text"]  # type: ignore
