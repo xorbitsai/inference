@@ -96,6 +96,23 @@ class _FilesystemHandoffGuard:
     def __getattr__(self, name):
         return getattr(self._client, name)
 
+    def protect_eviction_selection(self, policy):
+        get_actions = policy.get_eviction_actions
+
+        def actions(ratio, key_eligible_filter=None, cache_salt=None):
+            def eligible(key):
+                with self._lock:
+                    pinned = self._key_string(key) in self._holds
+                return not pinned and (
+                    key_eligible_filter is None or key_eligible_filter(key)
+                )
+
+            return get_actions(
+                ratio, key_eligible_filter=eligible, cache_salt=cache_salt
+            )
+
+        policy.get_eviction_actions = actions
+
     @staticmethod
     def _drop(counts, keys):
         for key in keys:
@@ -265,6 +282,10 @@ class _LMCacheStorage:
         if self._disk_path is not None and config.get("_protect_scale_in"):
             ((_, filesystem),) = self.manager.l2_adapters()
             self._filesystem_guard = _FilesystemHandoffGuard(filesystem)
+            eviction = self.manager._l2_eviction_controller
+            with eviction._states_lock:
+                (state,) = eviction._adapter_states
+                self._filesystem_guard.protect_eviction_selection(state.eviction_policy)
         if self._remote_keys is not None:
             self._delete_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="xavier-mooncake-evict"

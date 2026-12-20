@@ -34,7 +34,15 @@ from ...tool_parsers.qwen_tool_parser import QwenToolParser
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcome",
-    ["success", "storage_error", "initial_pause", "copy", "unknown_copy", "resume"],
+    [
+        "success",
+        "storage_error",
+        "storage_budget",
+        "initial_pause",
+        "copy",
+        "unknown_copy",
+        "resume",
+    ],
 )
 async def test_replica_cache_handoff_settles_before_return(
     monkeypatch, tmp_path, outcome
@@ -51,7 +59,8 @@ async def test_replica_cache_handoff_settles_before_return(
     model = VLLMModel.__new__(VLLMModel)
     model._xavier_config = {"scale_in_path": str(marker)}
     monkeypatch.setattr(model, "_CACHE_HANDOFF_TIMEOUT", 0.2)
-    monkeypatch.setattr(model, "_CACHE_HANDOFF_RESUME_GRACE", 0.1)
+    monkeypatch.setattr(model, "_CACHE_HANDOFF_RESUME_GRACE", 0.04)
+    monkeypatch.setattr(model, "_CACHE_HANDOFF_REPLY_GRACE", 0.05)
     monkeypatch.setattr(model, "_exit_unsettled_cache_handoff", restart)
 
     async def pause(**kwargs):
@@ -59,14 +68,18 @@ async def test_replica_cache_handoff_settles_before_return(
             if outcome == "initial_pause":
                 await asyncio.Event().wait()
             return
-        lease, _ = json.loads(marker.read_text())
+        lease, deadline = json.loads(marker.read_text())
         assert lease == "lease"
         if outcome == "copy":
             await asyncio.Event().wait()
         if outcome == "unknown_copy":
             raise RuntimeError("rank RPC failed")
+        if outcome == "storage_budget":
+            from time import monotonic
+
+            await asyncio.sleep(max(0, deadline - monotonic()))
         marker.unlink()
-        if outcome == "storage_error":
+        if outcome in {"storage_error", "storage_budget"}:
             raise RuntimeError("storage full")
 
     async def resume():
@@ -79,7 +92,7 @@ async def test_replica_cache_handoff_settles_before_return(
     )
     if outcome == "success":
         await model.preserve_replica_prefix_cache("lease")
-    elif outcome == "storage_error":
+    elif outcome in {"storage_error", "storage_budget"}:
         with pytest.raises(RuntimeError, match="storage full"):
             await model.preserve_replica_prefix_cache("lease")
     else:

@@ -4899,6 +4899,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "vLLM replicas and the LMCache backend"
             )
         if autoscaling_lmcache:
+            if cache_backend_config.get("l2_backend", "filesystem") != "filesystem":
+                raise ValueError("Autoscaled LMCache requires filesystem L2 storage")
             if getattr(provider, "SUPPORTS_XAVIER_SCALE_IN", False) is not True:
                 raise ValueError(
                     "Autoscaled LMCache requires a replica policy provider "
@@ -8588,16 +8590,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         worker = self._replica_model_uid_to_worker.get(replica_uid)
         if worker is None or isinstance(worker, (list, tuple)):
             raise RuntimeError("The source replica changed during scale-in")
-        launch_args = await worker.get_launch_args(replica_uid)
+        launch_args = await xo.wait_for(worker.get_launch_args(replica_uid), 5)
         if not launch_args:
             raise RuntimeError("The source replica changed during scale-in")
         if not (launch_args.get("xavier_config") or {}).get("autoscaling_lmcache"):
             return None
-        tokens = await worker.get_drain_replica_tokens({replica_uid: model})
+        tokens = await xo.wait_for(
+            worker.get_drain_replica_tokens({replica_uid: model}), 5
+        )
         lease = uuid.uuid4().hex
         handoff = ReplicaCacheHandoff(cache, lease, worker, tokens[replica_uid])
         try:
-            await model.preserve_replica_prefix_cache(lease)
+            await xo.wait_for(model.preserve_replica_prefix_cache(lease), 125)
         except (Exception, asyncio.CancelledError):
             await self._release_replica_cache_scale_in(handoff)
             raise
@@ -8615,6 +8619,33 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             logger.warning(
                 "Could not release the replica KV handoff lease", exc_info=True
             )
+
+    async def _reconcile_replica_cache_scale_in(
+        self, model_uid: str, replica_id: int, model, handoff: ReplicaCacheHandoff
+    ) -> bool:
+        replica_uid = build_replica_model_uid(model_uid, replica_id)
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if (
+            self._replica_model_uid_to_worker.get(replica_uid) != handoff.worker
+            or self._xavier_cache_mapping.get(model_uid) != handoff.cache
+        ):
+            return True
+        state = await xo.wait_for(
+            handoff.worker.reconcile_scaled_in_model(replica_uid, handoff.token), 5
+        )
+        if (
+            self._model_uid_to_replica_info.get(model_uid) is not info
+            or self._replica_model_uid_to_worker.get(replica_uid) != handoff.worker
+            or self._xavier_cache_mapping.get(model_uid) != handoff.cache
+        ):
+            return True
+        if state == "retiring":
+            return False
+        if state == "retired":
+            await self._finalize_replica_termination(model_uid, replica_id)
+        elif state == "ready":
+            await xo.wait_for(model.cancel_replica_drain(), 5)
+        return True
 
     async def _terminate_model_replica(
         self,
@@ -8679,11 +8710,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             "The source replica changed during KV handoff"
                         )
                     cache_handoff.termination_dispatched = True
-                    await worker_ref.terminate_scaled_in_model(
-                        replica_model_uid,
-                        cache_handoff.token,
-                        cache_handoff.cache,
-                        cache_handoff.lease,
+                    await xo.wait_for(
+                        worker_ref.terminate_scaled_in_model(
+                            replica_model_uid,
+                            cache_handoff.token,
+                            cache_handoff.cache.address,
+                            cache_handoff.cache.uid,
+                            cache_handoff.lease,
+                        ),
+                        75,
                     )
                 elif drain is not None and drain.worker_replica_tokens is not None:
                     await worker_ref.terminate_drained_model(

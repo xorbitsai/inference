@@ -1274,6 +1274,7 @@ class ModelStatus:
     last_error: str = ""
     model_state: str = ""
     drain_instance: str = ""
+    cancelled_scale_in_token: str = ""
 
 
 @dataclass
@@ -8159,11 +8160,40 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @management_operation
     async def terminate_scaled_in_model(
-        self, model_uid: str, token: str, cache: xo.ActorRefType, lease: str
+        self,
+        model_uid: str,
+        token: str,
+        cache_address: str,
+        cache_uid: bytes,
+        lease: str,
     ) -> None:
+        cache = await xo.wait_for(xo.actor_ref(address=cache_address, uid=cache_uid), 5)
         await self._terminate_confirmed_replica(
             model_uid, {model_uid: token}, cache_handoff=(cache, lease)
         )
+
+    @management_operation
+    async def reconcile_scaled_in_model(self, model_uid: str, token: str) -> str:
+        if self._drained_model_terminations.get(model_uid, {}).get(model_uid) == token:
+            return "retiring"
+        state = self.controller_resource_state(model_uid)
+        if state["empty"]:
+            return "retired"
+        status = self._model_uid_to_model_status.get(model_uid)
+        if state["ready"] and status is not None and status.drain_instance == token:
+            # A delayed termination RPC must fail its token check before we
+            # let the Supervisor return the original replica to admission.
+            status.drain_instance = ""
+            status.cancelled_scale_in_token = token
+            return "ready"
+        if (
+            state["ready"]
+            and status is not None
+            and not status.drain_instance
+            and status.cancelled_scale_in_token == token
+        ):
+            return "ready"
+        return "changed"
 
     async def _terminate_confirmed_replica(
         self,
@@ -8172,15 +8202,36 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         *,
         cache_handoff: Optional[Tuple[xo.ActorRefType, str]] = None,
     ):
+        async def renew(cache, lease):
+            while True:
+                try:
+                    await xo.wait_for(cache.renew_scale_in(lease), 5)
+                except Exception:
+                    logger.warning(
+                        "Could not renew the replica KV handoff lease", exc_info=True
+                    )
+                await asyncio.sleep(45)
+
         async def terminate() -> None:
             # The shielded task must have its own lifecycle admission for
             # the control-session teardown checkpoints.
+            renewal = (
+                asyncio.create_task(renew(*cache_handoff))
+                if cache_handoff is not None
+                else None
+            )
             try:
                 async with self._lifecycle.operation():
-                    await self._terminate_model(model_uid, drain_replica_tokens=tokens)
+                    await self._terminate_model(
+                        model_uid,
+                        drain_replica_tokens=tokens,
+                        stop_timeout=30 if cache_handoff is not None else None,
+                    )
             finally:
                 if cache_handoff is not None:
                     cache, lease = cache_handoff
+                    if renewal is not None:
+                        renewal.cancel()
                     try:
                         await xo.wait_for(cache.release_scale_in(lease), timeout=5)
                     except Exception:
@@ -8202,6 +8253,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         *,
         failed_launch_ref=None,
         drain_replica_tokens: Optional[Dict[str, str]] = None,
+        stop_timeout: Optional[float] = None,
     ):
         fence = getattr(self, "_control_fence", None)
         cleanup_ref = failed_launch_ref
@@ -8383,7 +8435,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             logger.debug("Start to destroy model actor: %s", model_ref)
             if model_ref is not None and not was_reloading:
                 try:
-                    await model_ref.stop()
+                    if stop_timeout is None:
+                        await model_ref.stop()
+                    else:
+                        await xo.wait_for(model_ref.stop(), stop_timeout)
                 except Exception as e:
                     logger.debug(
                         "Stop model actor failed, model uid: %s, error: %s",

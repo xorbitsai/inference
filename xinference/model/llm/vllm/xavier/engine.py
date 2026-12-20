@@ -115,6 +115,9 @@ class XavierEngine:
             tier["model_hash"] = get_vllm_config_hash(model_config)
         else:
             tier["checkpoint_identity"], tier["model_hash"] = checkpoint_hashes
+            tier["prefix_hash_algorithm"] = getattr(
+                engine_args, "prefix_caching_hash_algo", "sha256"
+            )
         return dict(
             kv_connector="OffloadingConnector",
             kv_connector_module_path=None,
@@ -132,6 +135,13 @@ class XavierEngine:
     ) -> None:
         from vllm.config import KVTransferConfig
 
+        if getattr(engine_args, "prefix_caching_hash_algo", "sha256") not in {
+            "sha256",
+            "sha256_cbor",
+        }:
+            raise ValueError(
+                "Autoscaled LMCache requires sha256 or sha256_cbor prefix keys"
+            )
         if (
             getattr(engine_args, "enable_prefix_caching", None) is False
             or getattr(engine_args, "speculative_config", None) is not None

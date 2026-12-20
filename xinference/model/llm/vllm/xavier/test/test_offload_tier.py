@@ -2,13 +2,14 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 import asyncio
+import time
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 
-def _make_tier(rows, address, uid):
+def _make_tier(rows, address, uid, **options):
     from ..offload_tier import XavierOffloadTier
 
     config = SimpleNamespace(
@@ -31,6 +32,7 @@ def _make_tier(rows, address, uid):
         uid,
         "model",
         ["auto", "auto"],
+        **options,
     )
 
 
@@ -90,6 +92,58 @@ def test_eviction_during_promotion_does_not_publish_rows(offload_runtime):
     result = transfer([2, 3], promote=True)
     assert not result.success
     np.testing.assert_array_equal(rows[2:], before)
+
+
+def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime):
+    tier, _, keys, _, _ = offload_runtime
+    calls = []
+
+    def reject(method, hashes, pages, *, deadline):
+        calls.append((method, hashes, deadline))
+        return [False] * len(pages)
+
+    tier._rpc = reject
+    deadline = time.monotonic() + 0.12
+    with pytest.raises(TimeoutError, match="Shared LMCache could not store"):
+        tier.scale_in_publish(keys, [0, 1], deadline)
+    assert len(calls) >= 2
+    assert all(method == "put" and end == deadline for method, _, end in calls)
+
+
+def test_scale_in_namespace_uses_algorithm_and_seed_before_serving(monkeypatch):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from ..offload_tier import XavierOffloadTier
+
+    namespace = None
+
+    def register(tier, method, keys):
+        nonlocal namespace
+        assert (method, keys) == ("contains", [])
+        if namespace is None:
+            namespace = tier._namespace
+        if tier._namespace != namespace:
+            raise ValueError("Xavier cache namespace differs between replicas")
+
+    monkeypatch.setattr(XavierOffloadTier, "_rpc", register)
+    monkeypatch.delenv("PYTHONHASHSEED", raising=False)
+    rows = np.zeros((4, 8), dtype=np.uint8)
+
+    def replica(algorithm):
+        return _make_tier(
+            rows,
+            "unused",
+            b"cache",
+            checkpoint_identity="verified",
+            prefix_hash_algorithm=algorithm,
+        )
+
+    replica("sha256").shutdown()
+    replica("sha256").shutdown()
+    with pytest.raises(ValueError, match="namespace differs"):
+        replica("sha256_cbor")
+    monkeypatch.setenv("PYTHONHASHSEED", "7")
+    with pytest.raises(ValueError, match="namespace differs"):
+        replica("sha256")
 
 
 @pytest.mark.asyncio
@@ -200,6 +254,13 @@ async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
         await actor.force_disk_reads()
         assert not await actor.reserve_scale_in(namespace, [keys[0], "f" * 64], lease)
         assert await actor.reserve_scale_in(namespace, keys[:1], lease)
+
+        storage = actor._store._storage
+        (state,) = storage.manager._l2_eviction_controller._adapter_states
+        actions = state.eviction_policy.get_eviction_actions(1.0)
+        assert [key for action in actions for key in action.keys] == [
+            storage._key(actor._keys(namespace, keys[1:])[0])
+        ]
 
         # Exercise the same native adapter deletion that the LRU calls.
         await actor.evict_l2_pages(namespace, keys)

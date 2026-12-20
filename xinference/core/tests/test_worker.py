@@ -6375,9 +6375,13 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     monkeypatch.setattr(xo, "destroy_actor", destroy_actor)
 
     tokens = worker.get_drain_replica_tokens(replicas)
-    cache = SimpleNamespace(release_scale_in=AsyncMock())
+    cache = SimpleNamespace(release_scale_in=AsyncMock(), renew_scale_in=AsyncMock())
+    if scale_in:
+        monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=cache))
     delete = asyncio.create_task(
-        worker.terminate_scaled_in_model(uid, tokens[uid], cache, "lease")
+        worker.terminate_scaled_in_model(
+            uid, tokens[uid], "cache:9979", b"cache", "lease"
+        )
         if scale_in
         else worker.terminate_drained_model(uid, tokens)
     )
@@ -6390,6 +6394,11 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
         assert worker._model_uid_to_model[uid] is target
         recover_model.assert_not_awaited()
         cache.release_scale_in.assert_not_awaited()
+        if scale_in:
+            assert (
+                await worker.reconcile_scaled_in_model(uid, tokens[uid]) == "retiring"
+            )
+            cache.renew_scale_in.assert_awaited_once_with("lease")
     finally:
         resume.set()
     with pytest.raises(asyncio.CancelledError):
@@ -6400,6 +6409,25 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     assert not worker._drained_model_terminations
     if scale_in:
         cache.release_scale_in.assert_awaited_once_with("lease")
+        assert await worker.reconcile_scaled_in_model(uid, tokens[uid]) == "retired"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_scale_in_fences_a_delayed_termination():
+    worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    uid = "demo-rep1"
+    original = object()
+    worker._model_uid_to_model[uid] = original
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    tokens = worker.get_drain_replica_tokens({uid: original})
+    token = tokens[uid]
+    assert await worker.reconcile_scaled_in_model(uid, token) == "ready"
+    with pytest.raises(DrainReplicaChanged):
+        worker._check_drain_replica_tokens(tokens)
+    assert await worker.reconcile_scaled_in_model(uid, token) == "ready"
+    replacement = worker.get_drain_replica_tokens({uid: original})
+    assert replacement[uid] != token
+    assert await worker.reconcile_scaled_in_model(uid, token) == "changed"
 
 
 @pytest.mark.asyncio

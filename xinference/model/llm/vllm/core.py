@@ -1442,6 +1442,7 @@ class VLLMModel(WeightCachedModel, LLM):
 
     _CACHE_HANDOFF_TIMEOUT = 120.0
     _CACHE_HANDOFF_RESUME_GRACE = 5.0
+    _CACHE_HANDOFF_REPLY_GRACE = 5.0
 
     def _exit_unsettled_cache_handoff(self) -> NoReturn:
         import psutil
@@ -1469,12 +1470,13 @@ class VLLMModel(WeightCachedModel, LLM):
             raise RuntimeError("Replica has no running Xavier LMCache engine")
         marker = Path(marker_path)
         deadline = time.monotonic() + self._CACHE_HANDOFF_TIMEOUT
-        copy_deadline = deadline - self._CACHE_HANDOFF_RESUME_GRACE
+        pause_deadline = deadline - self._CACHE_HANDOFF_RESUME_GRACE
+        copy_deadline = pause_deadline - self._CACHE_HANDOFF_REPLY_GRACE
 
         async def pause():
             await asyncio.wait_for(
                 engine.pause_generation(mode="wait", clear_cache=False),
-                timeout=max(0.0, copy_deadline - time.monotonic()),
+                timeout=max(0.0, pause_deadline - time.monotonic()),
             )
 
         async def handoff():

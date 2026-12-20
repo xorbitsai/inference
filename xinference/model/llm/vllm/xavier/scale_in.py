@@ -145,7 +145,7 @@ class ScaleInScheduler(Scheduler):
                     if time.monotonic() >= deadline:
                         raise TimeoutError("Replica KV handoff timed out")
                     batch = keys[offset : offset + batch_size]
-                    missing = tier.scale_in_missing(batch)
+                    missing = tier.scale_in_missing(batch, deadline)
                     if missing:
                         self._publish(
                             primary, tier, context, missing, entries, deadline

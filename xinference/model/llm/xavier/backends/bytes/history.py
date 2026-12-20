@@ -192,29 +192,48 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
             release = await reserve(storage_keys)
             if release is None:
                 return False
-            releases, timer = self._scale_in_leases.pop(lease, ([], None))
-            if timer is not None:
-                timer.cancel()
-            loop = asyncio.get_running_loop()
-            timer = loop.call_later(
-                180, lambda: loop.create_task(self.release_scale_in(lease))
-            )
-            self._scale_in_leases[lease] = (releases + [release], timer)
+            current = self._scale_in_leases.get(lease)
+            releases = current[0] if current is not None else []
+            self._renew_scale_in(lease, releases + [release])
             return True
+
+    def _renew_scale_in(self, lease, releases):
+        current = self._scale_in_leases.get(lease)
+        if current is not None:
+            current[1].cancel()
+        loop = asyncio.get_running_loop()
+
+        async def expire():
+            async with self._scale_in_lock:
+                active = self._scale_in_leases.get(lease)
+                if active is not None and active[1] is timer:
+                    self._release_scale_in(lease)
+
+        timer = loop.call_later(180, lambda: loop.create_task(expire()))
+        self._scale_in_leases[lease] = (releases, timer)
+
+    async def renew_scale_in(self, lease: str) -> None:
+        async with self._scale_in_lock:
+            current = self._scale_in_leases.get(lease)
+            if current is not None:
+                self._renew_scale_in(lease, current[0])
 
     async def release_scale_in(self, lease: str) -> None:
         async with self._scale_in_lock:
-            held = self._scale_in_leases.pop(lease, None)
-            if held is not None:
-                releases, timer = held
-                timer.cancel()
-                for release in releases:
-                    try:
-                        release()
-                    except Exception:
-                        logger.warning(
-                            "Failed to release a scale-in cache batch", exc_info=True
-                        )
+            self._release_scale_in(lease)
+
+    def _release_scale_in(self, lease: str) -> None:
+        held = self._scale_in_leases.pop(lease, None)
+        if held is not None:
+            releases, timer = held
+            timer.cancel()
+            for release in releases:
+                try:
+                    release()
+                except Exception:
+                    logger.warning(
+                        "Failed to release a scale-in cache batch", exc_info=True
+                    )
 
     async def __pre_destroy__(self):
         for lease in list(self._scale_in_leases):
