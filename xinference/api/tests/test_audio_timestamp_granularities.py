@@ -64,7 +64,9 @@ def audio_client(monkeypatch):
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     )
-    return SimpleNamespace(client=client, model=model)
+    return SimpleNamespace(
+        client=client, model=model, report_error=api._report_error_event
+    )
 
 
 async def _post(client, method, granularities, response_format):
@@ -139,5 +141,27 @@ async def test_unsupported_whisper_granularities_are_rejected(
 ):
     response = await _post(audio_client.client, method, sent, "verbose_json")
 
-    assert response.status_code == 500
+    assert response.status_code == 400
     assert response.json() == {"detail": f"Unsupported timestamp_granularities: {sent}"}
+    audio_client.report_error.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", PATHS)
+async def test_unsupported_whisper_response_format_is_rejected(audio_client, method):
+    response = await _post(audio_client.client, method, None, "srt")
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Unsupported response format: srt"}
+    audio_client.report_error.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", PATHS)
+async def test_whisper_backend_errors_are_still_reported(audio_client, method):
+    getattr(audio_client.model, method).side_effect = ValueError("backend failed")
+
+    response = await _post(audio_client.client, method, None, "json")
+
+    assert response.status_code == 500
+    audio_client.report_error.assert_awaited_once_with("whisper", "backend failed")

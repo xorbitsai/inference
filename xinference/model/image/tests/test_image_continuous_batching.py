@@ -214,6 +214,159 @@ def test_coordinator_fuses_concurrent_forward_calls():
 
 
 # ---------------------------------------------------------------------------
+# Coalescer: a failed collection settles its callers
+# ---------------------------------------------------------------------------
+# Bound caller waits well below the 600 s timeout in submit().
+_PROMPT = 5.0
+_FUSION_WINDOW_OPTIONS = ("batching_fusion_window_ms", "batching_text_fusion_window_ms")
+
+
+class _Unmatchable(int):
+    """Call argument whose comparison raises: the collector's matching step fails."""
+
+    def __eq__(self, other):
+        raise RuntimeError("cannot compare calls")
+
+
+def _fail_window_wait(coordinator):
+    """Fail one wait with both callers queued, keeping the real lock and events."""
+    wait = coordinator._cv.wait
+    error = OverflowError("injected fusion window failure")
+
+    def fail_once(timeout=None):
+        if len(coordinator._pending) >= 2:
+            coordinator._cv.wait = wait
+            raise error
+        return wait(timeout)
+
+    coordinator._cv.wait = fail_once
+    return error
+
+
+def _forward(sample, tag=None):
+    return (sample * 2.0,)
+
+
+def _submit_together(coordinator, tags):
+    outcomes = [None] * len(tags)
+
+    def submit(index, tag):
+        try:
+            outcomes[index] = coordinator.submit((torch.ones(1, 2),), {"tag": tag})
+        except BaseException as exc:  # noqa: BLE001 - the outcome under test
+            outcomes[index] = exc
+
+    # A regression must not hold up interpreter exit for 600 s.
+    callers = [
+        threading.Thread(target=submit, args=(i, tag), daemon=True)
+        for i, tag in enumerate(tags)
+    ]
+    for caller in callers:
+        caller.start()
+    deadline = time.monotonic() + _PROMPT
+    for caller in callers:
+        caller.join(max(0.0, deadline - time.monotonic()))
+        assert not caller.is_alive(), "submit() did not return"
+    return outcomes
+
+
+def _check_later_call_and_shutdown(coordinator):
+    coordinator._thread.join(_PROMPT)
+    assert not coordinator._thread.is_alive()
+    # The collector is gone: a call made now must not queue behind it.
+    (later,) = _submit_together(coordinator, [None])
+    assert isinstance(later, tuple), f"later call: {later!r}"
+    assert torch.equal(later[0], torch.full((1, 2), 2.0))
+    coordinator.close()
+    assert coordinator._pending == []
+
+
+@pytest.mark.timeout(60)
+def test_coordinator_failed_window_wait_fails_every_queued_call():
+    coordinator = BatchCoordinator(_forward, window_ms=2000.0, max_batch=8, max_rows=16)
+    error = _fail_window_wait(coordinator)
+    # Both calls are queued when the wait raises; each gets the collector's exception.
+    assert _submit_together(coordinator, [None, None]) == [error, error]
+    _check_later_call_and_shutdown(coordinator)
+
+
+@pytest.mark.timeout(60)
+def test_coordinator_failed_matching_fails_the_call_it_took_first():
+    # The second call ends the window and the collector compares the two calls,
+    # after it has chosen the first one: that call must not be lost.
+    coordinator = BatchCoordinator(_forward, window_ms=2000.0, max_batch=2, max_rows=16)
+    outcomes = _submit_together(coordinator, [_Unmatchable(0), _Unmatchable(0)])
+    assert isinstance(outcomes[0], RuntimeError) and outcomes[0] is outcomes[1]
+    assert str(outcomes[0]) == "cannot compare calls"
+    _check_later_call_and_shutdown(coordinator)
+
+
+class _TinyPipeline:
+    _execution_device = "cpu"
+
+    def __init__(self):
+        self.unet = _FakeDenoiser()
+        self.text_encoder = torch.nn.Identity()
+        self.scheduler = object()
+
+    def __call__(self, prompt, **kwargs):
+        hidden = self.text_encoder(torch.ones(1, 2, 3))
+        (sample,) = self.unet(torch.zeros(1, 4, 2, 2), torch.tensor(0.0), hidden)
+        assert torch.all(sample == 1)
+        return SimpleNamespace(images=[f"image-{prompt}"])
+
+
+class _TinyBackend(DiffusersBatchBackend):
+    def format(self, request, images):
+        return {"data": images}
+
+
+async def _task_outcomes(tasks):
+    await asyncio.wait(tasks, timeout=_PROMPT)
+    return [
+        "hang" if not task.done() else task.exception() or task.result()
+        for task in tasks
+    ]
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize("option", _FUSION_WINDOW_OPTIONS)
+def test_failed_collection_fails_queued_requests_and_batching_stays_usable(option):
+    windows = {key: 2000.0 if key == option else 0.0 for key in _FUSION_WINDOW_OPTIONS}
+    model = _diffusion_model(batching_max_size=4, **windows)
+    model._model = _TinyPipeline()
+    backend = _TinyBackend(model, model._batching_config)
+    scheduler = _make_scheduler(backend, model._batching_config)
+    scheduler.start()
+    coordinator, other = backend._coordinator, backend._text_coordinators[0]
+    if option == "batching_text_fusion_window_ms":
+        coordinator, other = other, coordinator
+    # More requests "active" than are queued: the collector always waits in its window.
+    coordinator._active_provider = lambda: 4
+    error = _fail_window_wait(coordinator)
+
+    async def main():
+        try:
+            requests = [_submit_request(scheduler, name) for name in ("one", "two")]
+            assert await _task_outcomes(requests) == [error, error]
+            # A request after the failure is served; the other coalescer is unaffected.
+            later = _submit_request(scheduler, "later")
+            assert await _task_outcomes([later]) == [{"data": ["image-p"]}]
+            coordinator._thread.join(_PROMPT)
+            assert coordinator._closed and not coordinator._thread.is_alive()
+            assert other._thread.is_alive() and not other._closed
+        finally:
+            await asyncio.to_thread(scheduler.shutdown, 2)
+
+    asyncio.run(main())
+    # Shutdown joined the workers and closed the backend.
+    assert backend._coordinator is None and not other._thread.is_alive()
+    assert not scheduler._control_thread.is_alive()
+    assert all(not thread.is_alive() for thread in scheduler._worker_threads)
+    assert scheduler.stats["errors"] == 2 and scheduler.stats["completed"] == 1
+
+
+# ---------------------------------------------------------------------------
 # Capability / eligibility
 # ---------------------------------------------------------------------------
 def _fake_model(pipeline, config=None, **attributes):
@@ -1755,3 +1908,201 @@ def test_scheduler_releases_slot_when_running_request_cancels():
     assert scheduler.stats["completed"] == 1
     assert isinstance(results[0], asyncio.CancelledError)
     assert results[1] == {"data": ["image-second"]}
+
+
+# ---------------------------------------------------------------------------
+# Control-loop failure: a scheduler whose loop died must stop admitting work
+# ---------------------------------------------------------------------------
+class _HeldBackend(_FakeBackend):
+    """Backend whose ``run`` blocks until the test releases it."""
+
+    def __init__(self):
+        super().__init__(delay=0.0)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def run(self, request):
+        self.entered.set()
+        assert self.release.wait(10)
+        return super().run(request)
+
+
+@pytest.mark.timeout(30)
+def test_loop_failure_settles_pending_refuses_later_and_shuts_down():
+    model = _diffusion_model(enable_image_batching=True)
+    backend = _FakeBackend(fail_ids={"bad"})
+    scheduler = _make_scheduler(backend, execution_gate=model._execution_gate)
+    model._batching_scheduler = scheduler
+    model._call_model_locked = Mock(return_value={"data": ["serial"]})
+    resolve = scheduler._resolve
+    availability = []
+
+    def record(request, **kwargs):
+        availability.append(scheduler.started)
+        resolve(request, **kwargs)
+
+    async def main():
+        scheduler.start()
+        try:
+            with pytest.raises(RuntimeError, match="boom"):
+                await asyncio.wait_for(_submit_request(scheduler, "bad"), 5)
+            batched = await asyncio.wait_for(model.text_to_image("cat"), 5)
+            assert batched["data"][0].startswith("image-")
+            scheduler._resolve = record
+            scheduler._next_admission_index_locked = Mock(side_effect=RuntimeError())
+            with pytest.raises(RuntimeError, match="control loop failed"):
+                await asyncio.wait_for(_submit_request(scheduler, "pending"), 5)
+            with pytest.raises(BatchingUnavailableError):
+                await asyncio.wait_for(_submit_request(scheduler, "pending"), 2)
+            assert availability == [False]
+            control = scheduler._control_thread
+            scheduler.start()
+            assert scheduler._control_thread is control
+            assert not scheduler.started
+            assert await asyncio.wait_for(model.text_to_image("cat"), 2) == {
+                "data": ["serial"]
+            }
+            model._call_model_locked.assert_called_once()
+        finally:
+            await asyncio.wait_for(asyncio.to_thread(scheduler.shutdown, 2), 5)
+
+    asyncio.run(main())
+    backend.prepare = Mock(side_effect=AssertionError("restarted after shutdown"))
+    scheduler.start()
+    assert not scheduler._control_thread.is_alive()
+    assert all(not thread.is_alive() for thread in scheduler._worker_threads)
+    assert backend.closed
+
+
+@pytest.mark.timeout(30)
+def test_loop_failure_during_submit_rechecks_admission(monkeypatch):
+    from ..batching import scheduler as batching
+
+    scheduler = _make_scheduler(_FakeBackend())
+
+    def parse(size):
+        # Fail after submit's fast check but before it takes the queue lock.
+        with scheduler._cv:
+            scheduler._finalize_locked = Mock(side_effect=RuntimeError())
+            scheduler._cv.notify_all()
+        scheduler._control_thread.join(5)
+        return 64, 64
+
+    monkeypatch.setattr(batching, "parse_image_size", parse)
+
+    async def main():
+        scheduler.start()
+        try:
+            with pytest.raises(BatchingUnavailableError):
+                await asyncio.wait_for(_submit_request(scheduler, "late"), 2)
+        finally:
+            scheduler.shutdown()
+
+    asyncio.run(main())
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize("step", ["finalize", "dispatch"])
+def test_loop_failure_preserves_finished_result(step):
+    backend = _HeldBackend()
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=1, delay_ms=0.0))
+
+    async def main():
+        scheduler.start()
+        try:
+            first = _submit_request(scheduler, "first")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            if step == "finalize":
+                finalize = scheduler._finalize_locked
+
+                def fail_on_result():
+                    if scheduler._finished:
+                        raise RuntimeError()
+                    return finalize()
+
+                scheduler._finalize_locked = fail_on_result
+            else:
+                # The second request is popped just after the first is finalized.
+                scheduler._dispatch_locked = Mock(side_effect=RuntimeError())
+            second = _submit_request(scheduler, "second")
+            await asyncio.sleep(0)
+            backend.release.set()
+            result, error = await asyncio.wait_for(
+                asyncio.gather(first, second, return_exceptions=True), 5
+            )
+            assert result == {"data": ["image-first"]}
+            assert isinstance(error, RuntimeError)
+            assert "control loop failed" in str(error)
+        finally:
+            backend.release.set()
+            scheduler.shutdown()
+
+    asyncio.run(main())
+
+
+@pytest.mark.timeout(30)
+def test_loop_failure_preserves_running_cancellation():
+    backend = _HeldBackend()
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=2, delay_ms=0.0))
+
+    async def main():
+        scheduler.start()
+        try:
+            running = _submit_request(scheduler, "running")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            backend.entered.clear()
+            other = _submit_request(scheduler, "other")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            with scheduler._cv:
+                assert scheduler.cancel("running") == "DONE"
+                scheduler._finalize_locked = Mock(side_effect=RuntimeError())
+            cancelled, error = await asyncio.wait_for(
+                asyncio.gather(running, other, return_exceptions=True), 5
+            )
+            assert isinstance(error, RuntimeError)
+            assert str(error) == "image batching control loop failed"
+            assert isinstance(cancelled, asyncio.CancelledError)
+        finally:
+            backend.release.set()
+            scheduler.shutdown()
+
+    asyncio.run(main())
+
+
+@pytest.mark.timeout(30)
+def test_loop_failure_preserves_cancellation_and_drains_before_gate_release():
+    backend = _HeldBackend()
+    gate = threading.RLock()
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=1), execution_gate=gate)
+
+    async def main():
+        scheduler.start()
+        try:
+            running = _submit_request(scheduler, "running")
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            with scheduler._cv:
+                waiting = _submit_request(scheduler, "retry")
+                await asyncio.sleep(0)
+                assert scheduler.cancel("retry") == "DONE"
+                retry = _submit_request(scheduler, "retry")
+                await asyncio.sleep(0)
+                scheduler._finalize_locked = Mock(side_effect=RuntimeError())
+            cancelled, *errors = await asyncio.wait_for(
+                asyncio.gather(waiting, running, retry, return_exceptions=True), 5
+            )
+            assert isinstance(cancelled, asyncio.CancelledError)
+            for error in errors:
+                assert isinstance(error, RuntimeError)
+                assert "control loop failed" in str(error)
+            # The worker still uses the pipeline shared with serial fallback.
+            assert not gate.acquire(timeout=0.1)
+            backend.release.set()
+            assert gate.acquire(timeout=5)
+            gate.release()
+        finally:
+            backend.release.set()
+            scheduler.shutdown()
+
+    asyncio.run(main())
+    assert all(not thread.is_alive() for thread in scheduler._worker_threads)
+    assert backend.closed

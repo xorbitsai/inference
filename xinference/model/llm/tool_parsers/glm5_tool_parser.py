@@ -1,4 +1,3 @@
-import json
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -54,11 +53,7 @@ class Glm5ToolParser(ToolParser):
             key = key.strip()
             # A string value sits inline between the tags, so its whitespace is data.
             if not self._is_string_parameter(function_name, key):
-                value = value.strip()
-                try:
-                    value = json.loads(value)
-                except Exception:
-                    pass
+                value = self._decode_argument(function_name, key, value.strip())
             arguments[key] = value
 
         return None, function_name, arguments

@@ -187,7 +187,7 @@ async def test_stop_strings(
         assert "".join(choice["text"] for choice in choices) == expected
         if matched:
             assert choices[-1]["finish_reason"] == "stop"
-        elif stream:
+        else:
             assert choices[-1]["finish_reason"] == (
                 "length" if count >= maximum else "stop"
             )

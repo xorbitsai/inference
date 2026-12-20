@@ -1011,6 +1011,60 @@ async def test_completion_disconnect_aborts_propagated_request_id(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind,method", [("chat", "chat"), ("completion", "generate")])
+async def test_queued_sse_disconnect_preserves_live_stream(monkeypatch, kind, method):
+    from ...core.tests.test_request_priority import _close, _wait_for
+    from ...core.tests.test_request_tracking import _start, _streaming_actor
+
+    actor, closed, _ = _streaming_actor(method, native=True)
+    stream = await _start(actor, method)
+    await anext(stream)
+    actor._kv_gate = asyncio.Event()
+    actor._kv_metadata = {}
+
+    async def infer(*args, **kwargs):
+        return await actor.__on_receive__((method, 0, args, kwargs))
+
+    async def disconnect():
+        await _wait_for(lambda: "r" in actor.__dict__.get("_kv_waiters", {}))
+        assert await actor.abort_request("r", pending_stream_id="stale") == "NO_OP"
+        assert "r" in actor._kv_waiters
+        return {"type": "http.disconnect"}
+
+    try:
+        response, model, _ = await _create_streaming_response(
+            monkeypatch, kind, None, extra_body={"request_id": "r"}
+        )
+        getattr(model, method).side_effect = infer
+        model.abort_request.side_effect = actor.abort_request
+        await asyncio.wait_for(
+            response({"type": "http", "method": "POST"}, disconnect, AsyncMock()), 5
+        )
+        model.abort_request.assert_awaited_once()
+        assert not actor._kv_waiters and not actor.__dict__.get("_kv_blocked")
+        assert not closed.is_set()
+        actor._model.abort_request.assert_not_awaited()
+    finally:
+        await _close(stream)
+        await actor.decrease_serve_count()
+
+
+@pytest.mark.asyncio
+async def test_pending_sse_disconnect_supports_older_actors():
+    aborted = []
+
+    async def abort_request(request_id):
+        aborted.append(request_id)
+
+    controller = restful_api._SSERequestAbortController(
+        SimpleNamespace(abort_request=abort_request), "r", _Request({}), "chat"
+    )
+    controller.bind_pending_stream({})
+    await controller.abort()
+    assert aborted == ["r"]
+
+
+@pytest.mark.asyncio
 async def test_sse_disconnect_precedes_deferred_close_handler():
     # sse-starlette 4 cancels the stream as soon as its listener returns.
     abort = AsyncMock()
@@ -1083,6 +1137,12 @@ async def test_pd_sse_disconnect_destroys_router_stream(
 
     released = asyncio.Event()
     original_release = PDModelActor.decrease_serve_count
+    original_abort = PDModelActor.abort_request
+    aborts = []
+
+    async def abort_router(self, request_id, **kwargs):
+        aborts.append((request_id, kwargs.get("stream_uid")))
+        return await original_abort(self, request_id, **kwargs)
 
     async def release_router(self):
         await original_release(self)
@@ -1095,6 +1155,7 @@ async def test_pd_sse_disconnect_destroys_router_stream(
         released.set()
 
     monkeypatch.setattr(PDModelActor, "decrease_serve_count", release_router)
+    monkeypatch.setattr(PDModelActor, "abort_request", abort_router)
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     async with pool:
         prefill = await xo.create_actor(
@@ -1121,12 +1182,8 @@ async def test_pd_sse_disconnect_destroys_router_stream(
             streams.append(stream)
             return stream
 
-        async def abort(request_id):
-            return await router.abort_request(request_id)
-
         def configure(model):
             getattr(model, method).side_effect = infer
-            model.abort_request.side_effect = abort
 
         response, model, decreased = await _create_streaming_response(
             monkeypatch,
@@ -1137,7 +1194,8 @@ async def test_pd_sse_disconnect_destroys_router_stream(
         )
         await _run_asgi_disconnect(response, phase, None)
         assert await decode.get_stream_counts() == (0, 1)
-        model.abort_request.assert_awaited_once_with(f"{kind}-request")
+        assert aborts == [(f"{kind}-request", streams[0]._uid)]
+        model.abort_request.assert_not_awaited()
         assert released.is_set()
         assert not decreased.is_set()
         model.decrease_serve_count.assert_not_called()
@@ -1216,12 +1274,8 @@ async def test_responses_disconnect_releases_decode_while_prefill_abort_is_block
             streams.append(stream)
             return stream
 
-        async def abort(request_id):
-            return await router.abort_request(request_id)
-
         def configure(model):
             model.chat.side_effect = infer
-            model.abort_request.side_effect = abort
 
         response, model, _ = await _create_streaming_response(
             monkeypatch, "responses", None, configure_model=configure
@@ -1244,7 +1298,8 @@ async def test_responses_disconnect_releases_decode_while_prefill_abort_is_block
             await response.background()
             await response.background()
             streams[0].destroy.assert_awaited_once()
-            model.abort_request.assert_awaited_once_with("responses-request")
+            assert controllers[0]._model_iterator is streams[0]
+            model.abort_request.assert_not_awaited()
             model.decrease_serve_count.assert_not_called()
 
             release.set()

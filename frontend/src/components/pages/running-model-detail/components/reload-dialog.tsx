@@ -28,6 +28,7 @@ import request from '@/lib/request';
 
 interface ReloadConfig {
   enabled: boolean;
+  kv_cache_handoff?: boolean;
   model_config: Record<string, number | boolean | Record<string, number>>;
   parameters: Record<string, string>;
   hot_parameters?: string[];
@@ -337,7 +338,11 @@ export function ReloadDialog({
             </div>
           </div>
           <DialogDescription className="text-sm leading-6">
-            {t('runningModels.reload.description')}
+            {t(
+              config?.kv_cache_handoff
+                ? 'runningModels.reload.handoffDescription'
+                : 'runningModels.reload.description'
+            )}
           </DialogDescription>
           {config && (
             <div className="flex flex-wrap items-center gap-2">
@@ -424,7 +429,11 @@ export function ReloadDialog({
                   placeholder={config.python_executable || '/opt/xinference/bin/python'}
                 />
                 <p className="text-xs leading-5 text-muted-foreground">
-                  {t('runningModels.reload.environmentHint')}
+                  {t(
+                    config.kv_cache_handoff
+                      ? 'runningModels.reload.handoffEnvironmentHint'
+                      : 'runningModels.reload.environmentHint'
+                  )}
                 </p>
               </div>
             </details>

@@ -21,7 +21,7 @@ Distribuisci ed esegui modelli su hardware eterogeneo, da una macchina locale a 
 [![Comunità Telegram](https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white&style=flat-square)](https://t.me/+nCNpwmySwk9iYmI1)
 [![Segui Xinference su X](https://img.shields.io/badge/X-follow-171717?logo=x&logoColor=white&style=flat-square)](https://x.com/Xinference_ai)
 
-**Lingue** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · **Italiano** · [Português](./README_pt_BR.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)
+**Lingue** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · **Italiano** · [Português](./README_pt_BR.md) · [العربية](./README_ar.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)
 
 ## Avvio rapido
 
@@ -70,11 +70,11 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | Area | Funzionalità di Xinference |
 | --- | --- |
 | Catalogo dei modelli | Più di 400 modelli integrati per linguaggio, visione, embedding, reranking, immagini, audio, video, modelli decisionali (sperimentali), generazione 3D (sperimentale) e generazione di mondi (sperimentale). Registra modelli personalizzati, anche di machine learning tradizionale tramite il tipo Flexible. [Catalogo dei modelli](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
-| Motori e hardware | A seconda del modello, scegli vLLM, SGLang, TRT-LLM, Transformers, llama.cpp o MLX. Il supporto per CPU, GPU, Apple Silicon e alcune configurazioni MLU dipende dal motore. [Backend di inferenza](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [Supporto MLU](https://github.com/xorbitsai/inference/pull/3693) |
+| Motori e hardware | A seconda del modello, scegli vLLM, SGLang, TRT-LLM, Transformers, llama.cpp, MLX o [Strata](https://inference.readthedocs.io/en/latest/user_guide/backends.html#strata). Il supporto per CPU, GPU, Apple Silicon e alcune configurazioni MLU dipende dal motore. Strata può trasferire parte dei pesi degli esperti di Qwen4-35B-A3B nella RAM di sistema. [Backend di inferenza](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [Supporto MLU](https://github.com/xorbitsai/inference/pull/3693) |
 | Inferenza distribuita | Usa una sola macchina, aggiungi worker e repliche oppure esegui un modello di grandi dimensioni su più worker con un motore compatibile. Le configurazioni compatibili separano prefill e decodifica su hardware eterogeneo. [Inferenza distribuita](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [Separazione P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API e strumenti | Endpoint compatibili con OpenAI e Anthropic, con streaming e chiamate a strumenti dove supportati. Distribuisci e gestisci i modelli tramite interfaccia web, CLI o SDK Python. [Guida al client](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [Chiamate a strumenti](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
 | Prestazioni e gestione | Esegui benchmark dei modelli di chat attivi nell’interfaccia web. Le configurazioni compatibili consentono di condividere la cache dei prefissi con Xavier, modificare alcuni parametri in esecuzione e ricaricare le repliche una alla volta. [Test delle prestazioni](https://inference.readthedocs.io/en/latest/user_guide/benchmarks.html) · [Configurazione in esecuzione](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |
-| Lingue | L’interfaccia web è disponibile in inglese, cinese semplificato, cinese tradizionale, giapponese e coreano. Il README è disponibile in dieci lingue. |
+| Lingue | L’interfaccia web è disponibile in inglese, cinese semplificato, cinese tradizionale, giapponese e coreano. Il README è disponibile in undici lingue. |
 
 ## Confronto tra piattaforme
 
@@ -117,11 +117,28 @@ Xinference può servire in parallelo repliche con motori diversi sotto lo stesso
 
 ## Novità
 
-[Note della versione v5.0.0](https://github.com/xorbitsai/inference/releases/tag/v5.0.0)
+[Note della versione v5.1.0](https://github.com/xorbitsai/inference/releases/tag/v5.1.0)
 
 <details>
-<summary>Modelli integrati nelle ultime due versioni (v4.3 e v5.0)</summary>
+<summary>Modelli integrati nelle ultime due versioni (v5.0 e v5.1)</summary>
 
+- [Kimi-K3.1-Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) · [#6531](https://github.com/xorbitsai/inference/pull/6531)
+- [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) · [#6499](https://github.com/xorbitsai/inference/pull/6499)
+- [MinerU2.5 Pro 2605](https://huggingface.co/opendatalab/MinerU2.5-Pro-2605-1.2B) · [#6493](https://github.com/xorbitsai/inference/pull/6493)
+- [ACE-Music-V1-Flash](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash) · [#6483](https://github.com/xorbitsai/inference/pull/6483)
+- [OmniEVIE-4B](https://huggingface.co/tencent/OmniEVIE-4B) · [#6468](https://github.com/xorbitsai/inference/pull/6468)
+- [Mistral-Multimodal-Embed-1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) · [#6446](https://github.com/xorbitsai/inference/pull/6446)
+- Confucius4-R2T2 ([Safetensors](https://huggingface.co/netease-youdao/Confucius4-R2T2), [GGUF](https://huggingface.co/netease-youdao/Confucius4-R2T2-GGUF)) · [#6437](https://github.com/xorbitsai/inference/pull/6437)
+- VibeVoice-ASR-Streaming ([1.5B](https://huggingface.co/microsoft/VibeVoice-ASR-Streaming-1.5B), [7B](https://huggingface.co/microsoft/VibeVoice-ASR-Streaming-7B)) · [#6435](https://github.com/xorbitsai/inference/pull/6435)
+- WeMM-Embedding-Omni ([0.9B](https://huggingface.co/tencent/WeMM-Embedding-Omni-0.9B), [3B](https://huggingface.co/tencent/WeMM-Embedding-Omni-3B), [5B](https://huggingface.co/tencent/WeMM-Embedding-Omni-5B), [9B](https://huggingface.co/tencent/WeMM-Embedding-Omni-9B), [35B-A3B](https://huggingface.co/tencent/WeMM-Embedding-Omni-35B-A3B)) · [#6432](https://github.com/xorbitsai/inference/pull/6432)
+- [Ideogram-4.6-dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev) · [#6429](https://github.com/xorbitsai/inference/pull/6429)
+- Cohere Transcribe 2 ([2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0), [2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)) · [#6411](https://github.com/xorbitsai/inference/pull/6411)
+- ZooWork Instinct Reranker ([0.8B](https://huggingface.co/srpone/zoowork-instinct-reranker-0.8b), [2B](https://huggingface.co/srpone/zoowork-instinct-reranker-2b), [4B](https://huggingface.co/srpone/zoowork-instinct-reranker-4b)) · [#6373](https://github.com/xorbitsai/inference/pull/6373)
+- Tencent Yuanbao Reranker v1.5 ([0.4B](https://huggingface.co/tencent/Tencent-Yuanbao-Reranker-v1.5-0.4B), [2B](https://huggingface.co/tencent/Tencent-Yuanbao-Reranker-v1.5-2B)) · [#6372](https://github.com/xorbitsai/inference/pull/6372)
+- Ovis Embedding ([Omni 3B](https://huggingface.co/ATH-MaaS/Ovis-Omni-Embedding-3B), [VL 2B](https://huggingface.co/ATH-MaaS/Ovis-VL-Embedding-2B), [VL 9B](https://huggingface.co/ATH-MaaS/Ovis-VL-Embedding-9B)) · [#6371](https://github.com/xorbitsai/inference/pull/6371)
+- Nemotron 3.5 Rerank ([1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-1B-BF16), [1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-1B-NVFP4), [8B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-NVFP4)) · [#6369](https://github.com/xorbitsai/inference/pull/6369)
+- OpenEmbed ([0.8B](https://huggingface.co/UCSC-VLAA/OpenEmbed-0.8B), [2B](https://huggingface.co/UCSC-VLAA/OpenEmbed-2B), [4B](https://huggingface.co/UCSC-VLAA/OpenEmbed-4B), [9B](https://huggingface.co/UCSC-VLAA/OpenEmbed-9B)) · [#6362](https://github.com/xorbitsai/inference/pull/6362)
+- [MiniCPM5-15B-A2.5B](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) · [#6344](https://github.com/xorbitsai/inference/pull/6344)
 - [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [#6323](https://github.com/xorbitsai/inference/pull/6323)
 - [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) · [#6306](https://github.com/xorbitsai/inference/pull/6306)
 - [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) · [#6288](https://github.com/xorbitsai/inference/pull/6288)
@@ -141,12 +158,7 @@ Xinference può servire in parallelo repliche con motori diversi sotto lo stesso
 - SenseNova-U1.6-8B-MoT ([Base](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), [Native](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-Native), [GGUF](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-GGUF)) · [#6209](https://github.com/xorbitsai/inference/pull/6209)
 - LTX-2.5 ([Distilled](https://huggingface.co/Lightricks/LTX-2.5-Diffusers), [Dev](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)) · [#6202](https://github.com/xorbitsai/inference/pull/6202)
 - [Oruk-Fourier-2B](https://huggingface.co/oruk/oruk-fourier-2b) · [#6177](https://github.com/xorbitsai/inference/pull/6177)
-- Nemotron 3.5 Embed ([1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16), [1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4), [8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)) · [#6148](https://github.com/xorbitsai/inference/pull/6148)
-- [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) · [#6172](https://github.com/xorbitsai/inference/pull/6172)
-- [Nemotron-3.5-Rerank-8B](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16) · [#6143](https://github.com/xorbitsai/inference/pull/6143)
-- Yuanbao-Reranker ([0.6B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-0.6B), [4B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-4B), [8B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-8B)) · [#6137](https://github.com/xorbitsai/inference/pull/6137)
-- [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) · [#6125](https://github.com/xorbitsai/inference/pull/6125)
-- [dots.tts.edit-v1.1](https://huggingface.co/dots-studio/dots.tts.edit) · [#6117](https://github.com/xorbitsai/inference/pull/6117)
+- Nemotron 3.5 Embed ([1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16), [1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4), [8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16), [8B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-NVFP4)) · [#6148](https://github.com/xorbitsai/inference/pull/6148), [#6368](https://github.com/xorbitsai/inference/pull/6368)
 
 </details>
 

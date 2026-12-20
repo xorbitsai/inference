@@ -17,7 +17,7 @@ import os
 from importlib.metadata import PackageNotFoundError, version
 from subprocess import SubprocessError, TimeoutExpired, run
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Type
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Type
 
 import numpy as np
 import torch
@@ -205,9 +205,17 @@ class WeMMOmniAdapter(SentenceTransformerAdapter):
         try:
             with media_workspace() as workspace, torch.inference_mode():
                 inputs = normalize_wemm_omni_inputs(sentences, workspace)
-                outputs = self.engine._model.encode(
-                    inputs, convert_to_numpy=True, **encode_kwargs
-                )
+                try:
+                    outputs = self.engine._model.encode(
+                        inputs, convert_to_numpy=True, **encode_kwargs
+                    )
+                except ModuleNotFoundError as exc:
+                    if not _undecodable_video(exc, inputs):
+                        raise
+                    raise InvalidModelRequestError(
+                        "WeMM-Embedding-Omni could not process the input: "
+                        "video could not be decoded: invalid data"
+                    ) from exc
         except InvalidModelRequestError:
             raise
         except (
@@ -341,3 +349,39 @@ def _check_fp8_matmul(device: torch.device) -> None:
             f"WeMM-Embedding-Omni FP8 requires E4M3FN CUDA matrix "
             f"multiplication with BF16 output on {device}: {exc}"
         ) from exc
+
+
+def _undecodable_video(
+    error: ModuleNotFoundError, inputs: List[Dict[str, Any]]
+) -> bool:
+    """Check whether the missing fallback decoder masked invalid video data."""
+    if error.name not in ("torchcodec", "torchcodec.decoders"):
+        return False
+    paths = [
+        item["path"]
+        for sample in inputs
+        for item in sample["media"]
+        if item["type"] == "video" and "path" in item
+    ]
+    if not paths:
+        return False
+
+    # The checkpoint records the first decoder failure on the last exception.
+    for note in getattr(error, "__notes__", ()):
+        if note.startswith("PyAV:"):
+            return note.startswith("PyAV: InvalidDataError:")
+
+    # Without a decoder note (e.g. Python 3.10), check only the container.
+    # A failed diagnostic must leave the original server error intact.
+    try:
+        import av
+
+        for path in paths:
+            try:
+                container = av.open(path)
+            except av.error.InvalidDataError:
+                return True
+            container.close()
+    except Exception:
+        return False
+    return False

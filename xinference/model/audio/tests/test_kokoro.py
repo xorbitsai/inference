@@ -24,8 +24,10 @@ from packaging.requirements import Requirement
 
 from xinference._model_catalog import load_model_catalog
 
+from ....core.exceptions import InvalidModelRequestError
 from ....core.utils import filter_virtualenv_packages_by_markers
 from ..kokoro import KokoroModel
+from ..kokoro_zh import KokoroZHModel
 
 
 @pytest.mark.parametrize(
@@ -77,6 +79,21 @@ def test_kokoro_dependencies_exclude_broken_preshed(dependency_source, engine):
     assert preshed
     assert all("3.0.13" in req.specifier for req in preshed)
     assert all("3.0.14" not in req.specifier for req in preshed)
+
+
+@pytest.mark.parametrize("model_cls", [KokoroModel, KokoroZHModel])
+@pytest.mark.parametrize(
+    "speed", [0, 0.0, -1.0, float("nan"), float("inf"), "fast", True]
+)
+def test_kokoro_rejects_invalid_speed_before_synthesis(tmp_path, model_cls, speed):
+    model = model_cls("kokoro", str(tmp_path), SimpleNamespace(model_ability=[]))
+    calls = []
+    model._model = lambda **kwargs: calls.append(kwargs) or iter(())
+
+    with pytest.raises(InvalidModelRequestError, match="speed must be a positive"):
+        model.speech("hello", voice="voice.pt", speed=speed)
+
+    assert calls == []
 
 
 def test_kokoro_resolves_bundled_voice(tmp_path):

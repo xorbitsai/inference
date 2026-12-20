@@ -878,6 +878,8 @@ const zh = {
     reload: {
       title: '重新配置 / 升级模型',
       description: '准备新配置期间模型继续服务，多个副本逐个更新。',
+      handoffDescription:
+        '副本逐个更新。替换引擎时，新请求需等待已有请求完成且新引擎接管 KV 缓存。',
       replicaProgress: '副本更新进度：{{completed}} / {{total}}',
       mixed: '各副本的值不同',
       partial: '{{completed}}/{{total}} 个副本已完成并保留新配置。请检查失败的副本后重试。',
@@ -893,11 +895,14 @@ const zh = {
       reapply: '重新应用当前显示的配置',
       queued: '重载已排队',
       draining: '等待当前请求完成',
+      exporting: '正在导出 KV 缓存元数据',
       loading: '正在重建引擎',
       restoring: '正在恢复原配置',
       restored: '已恢复原配置。',
       python: 'Python 可执行文件（可选）',
       environmentHint: '目标环境需预先安装 Xinference 和模型引擎。切换引擎版本可能需要额外显存。',
+      handoffEnvironmentHint:
+        '目标环境需预装 Xinference，版本可以不同，但必须支持相同的 KV 缓存交接协议。vLLM 和 PyTorch 版本须与当前环境一致。',
       weightsRetained: 'GPU 权重已保留',
       engineSettings: '引擎参数',
       responseSettings: '响应选项',

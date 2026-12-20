@@ -1431,7 +1431,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                     c,
                     None if tool_reasoning_parser else self.reasoning_parser,
                     req.previous_texts,
-                    ensure_role=not results,
+                    ensure_role=not (results or req.stream_started),
                 )
                 if not parse_tools:
                     results.append(chunk)

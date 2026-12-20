@@ -1,4 +1,3 @@
-import json
 import logging
 import re
 import xml.etree.ElementTree as ET
@@ -63,22 +62,21 @@ class MiniMaxM3ToolParser(ToolParser):
             re.DOTALL,
         )
 
-    def _parse_param_value(self, value: str, is_string: bool = False) -> Any:
+    def _parse_param_value(self, value: str, name: Optional[str], key: str) -> Any:
         # A string value sits inline between the tags, so its whitespace is data.
-        if is_string:
+        if self._is_string_parameter(name, key):
             return value
         value = value.strip()
         if not value:
             return value
-        try:
-            return json.loads(value)
-        except Exception:
-            return value
+        return self._decode_argument(name, key, value)
 
-    def _parse_xml_element(self, element: ET.Element) -> Any:
+    def _parse_xml_element(
+        self, element: ET.Element, name: Optional[str] = None, key: str = ""
+    ) -> Any:
         children = list(element)
         if not children:
-            return self._parse_param_value(element.text or "")
+            return self._parse_param_value(element.text or "", name, key)
 
         if all(child.tag == "item" for child in children):
             return [self._parse_xml_element(child) for child in children]
@@ -197,9 +195,7 @@ class MiniMaxM3ToolParser(ToolParser):
             # Keep compatibility with the legacy MiniMax parameter format if
             # the model emits text that is not valid nested XML.
             return {
-                key: self._parse_param_value(
-                    value, self._is_string_parameter(name, key)
-                )
+                key: self._parse_param_value(value, name, key)
                 for key, value in self.param_regex.findall(body)
             }
 
@@ -210,10 +206,7 @@ class MiniMaxM3ToolParser(ToolParser):
                 key = element.attrib["name"]
             else:
                 key = element.tag
-            if len(element) == 0 and self._is_string_parameter(name, key):
-                value = self._parse_param_value(element.text or "", is_string=True)
-            else:
-                value = self._parse_xml_element(element)
+            value = self._parse_xml_element(element, name, key)
             if key not in args:
                 args[key] = value
             elif key in duplicate_keys:

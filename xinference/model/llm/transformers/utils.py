@@ -16,7 +16,7 @@
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union
 
 import torch
 from transformers.cache_utils import DynamicCache
@@ -179,6 +179,35 @@ def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
     """Return the earliest stop string present in decoded output."""
     matches = [(text.find(stop), stop) for stop in stop_strings if text.find(stop) >= 0]
     return min(matches)[1] if matches else None
+
+
+def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
+    """Drop the end of streamed text that could still grow into a stop string.
+
+    The held characters are sent with a later chunk once the next tokens show
+    they are not a stop string, or dropped with the stop string itself.
+
+    Tokenization space cleanup can still rewrite the end of the text when the
+    next token arrives. It can remove a space among the last four characters
+    (" n '" becomes "n't" with a " t") or bring back the one before a final
+    apostrophe (" ' " is cleaned to "'", but " ' !" to " '!"). The text before
+    the first space or apostrophe among those characters no longer changes,
+    so a stop string can only start in it if the rest of it is a prefix of
+    that stop string.
+    """
+    stops = [stop_strings] if isinstance(stop_strings, str) else stop_strings
+    stable = len(text)
+    for index in range(max(0, len(text) - 4), len(text)):
+        if text[index] in " '":
+            stable = index
+            break
+    keep = stable
+    for stop in stops:
+        for size in range(min(len(stop), stable), 0, -1):
+            if text.endswith(stop[:size], 0, stable):
+                keep = min(keep, stable - size)
+                break
+    return text[:keep]
 
 
 class _IncrementalDecoder:
@@ -559,11 +588,14 @@ def _batch_inference_one_step_internal(
                     elif output is None:
                         output = _decode_visible_tokens(r, tokenizer)
 
-                    if r.last_output_length == 0:
+                    if not r.stream_started:
+                        r.stream_started = True
                         r.completion.append(bos_flag)
 
                     # this special character is mainly for qwen
                     output = output.strip("�")
+                    if stop_str and not r.stopped:
+                        output = _hold_stop_prefix(output, stop_str)
                     output = output[r.last_output_length :]
                     r.last_output_length += len(output)
                     r.outputs.append(output)

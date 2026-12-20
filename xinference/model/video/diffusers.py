@@ -18,6 +18,7 @@ import importlib
 import inspect
 import json
 import logging
+import math
 import operator
 import os
 import tempfile
@@ -881,6 +882,7 @@ class DiffusersVideoModel:
         assert self._model is not None
         assert callable(self._model)
         self._check_response_format(response_format)
+        self._check_n(n)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -892,6 +894,7 @@ class DiffusersVideoModel:
         generate_kwargs = self._base_generate_kwargs(kwargs)
         generate_kwargs["num_videos_per_prompt"] = n
         fps = generate_kwargs.pop("fps", 10)
+        self._check_fps(fps, from_request="fps" in kwargs)
         if num_inference_steps is None:
             num_inference_steps = 50
         logger.debug(
@@ -918,6 +921,7 @@ class DiffusersVideoModel:
         assert self._model is not None
         assert callable(self._model)
         self._check_response_format(response_format)
+        self._check_n(n)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -933,15 +937,16 @@ class DiffusersVideoModel:
 
         if self.model_spec.model_family == "WanAnimate2":
             if n != 1:
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "Wan-Animate-2 only supports generating one video per request"
                 )
 
             video = generate_kwargs.pop("video", None)
             if video is None:
-                raise ValueError("`video` is required for Wan-Animate-2")
+                raise InvalidModelRequestError("`video` is required for Wan-Animate-2")
 
             fps = generate_kwargs.get("fps", 24)
+            self._check_fps(fps, from_request="fps" in kwargs)
             temp_video_path = None
             output: Any
             try:
@@ -973,6 +978,7 @@ class DiffusersVideoModel:
 
         generate_kwargs["num_videos_per_prompt"] = n
         fps = generate_kwargs.pop("fps", 10)
+        self._check_fps(fps, from_request="fps" in kwargs)
 
         # process image
         max_area = self._pop_max_area(generate_kwargs)
@@ -998,6 +1004,7 @@ class DiffusersVideoModel:
         assert self._model is not None
         assert callable(self._model)
         self._check_response_format(response_format)
+        self._check_n(n)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -1013,6 +1020,7 @@ class DiffusersVideoModel:
         if num_inference_steps:
             generate_kwargs["num_inference_steps"] = num_inference_steps
         fps = generate_kwargs.pop("fps", 10)
+        self._check_fps(fps, from_request="fps" in kwargs)
 
         # process first and last frame
         max_area = self._pop_max_area(generate_kwargs)
@@ -1042,8 +1050,7 @@ class DiffusersVideoModel:
         last_image: Optional[PIL.Image.Image] = None,
         **kwargs,
     ) -> VideoList:
-        if n < 1:
-            raise InvalidModelRequestError("n must be at least 1")
+        self._check_n(n)
 
         use_lightning = resolve_request_lightning(
             kwargs.pop("use_lightning", None),
@@ -1318,6 +1325,32 @@ class DiffusersVideoModel:
             p = export(f, path, fps=fps)
             urls.append(p)
         return self._video_urls_to_response(urls, response_format)
+
+    @staticmethod
+    def _check_n(n: int) -> None:
+        """Reject a non-positive or non-integer ``n`` as a client error."""
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be at least 1")
+
+    @staticmethod
+    def _check_fps(fps: Any, from_request: bool) -> None:
+        """Reject an fps the video writer cannot use before generation.
+
+        It is only read after generation, where 0 is silently replaced and a
+        negative, non-finite or non-numeric value fails the export with a 500.
+        An fps the client sent is a request error; an invalid default fps in
+        the model spec stays a server error.
+        """
+        valid = not isinstance(fps, bool) and isinstance(fps, (int, float))
+        if valid:
+            try:
+                valid = math.isfinite(fps) and fps > 0
+            except OverflowError:
+                # An int too large for a float cannot be written either.
+                valid = False
+        if not valid:
+            error_type = InvalidModelRequestError if from_request else ValueError
+            raise error_type(f"fps must be a positive number, got {fps!r}")
 
     @staticmethod
     def _check_response_format(response_format: str) -> None:

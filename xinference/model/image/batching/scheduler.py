@@ -123,6 +123,8 @@ class DiffusionBatchScheduler:
         self._serial_waiting_provider = serial_waiting_provider
         self._started = False
         self._closed = False
+        self._failed = False
+        self._running_workers = 0
         self._cv = threading.Condition()
         self._waiting: List[BatchingRequest] = []
         self._waiting_ids: set[str] = set()
@@ -155,10 +157,10 @@ class DiffusionBatchScheduler:
     # ------------------------------------------------------------------
     @property
     def started(self) -> bool:
-        return self._started and not self._closed
+        return self._started and not self._closed and not self._failed
 
     def start(self) -> None:
-        if self._started:
+        if self._started or self._closed:
             return
         self._backend.prepare()
         # Backends may need fewer concurrent pipelines than requested (for
@@ -284,7 +286,7 @@ class DiffusionBatchScheduler:
             height=height,
         )
         with self._cv:
-            if self._closed or not self._started:
+            if not self.started:
                 raise BatchingUnavailableError(
                     "image batching scheduler is not running"
                 )
@@ -385,8 +387,7 @@ class DiffusionBatchScheduler:
 
     def _finalize_locked(self) -> List[Any]:
         to_resolve = []
-        while self._finished:
-            request, images, error, cancelled = self._finished.pop(0)
+        for request, images, error, cancelled in self._finished:
             if self._active.pop(request.request_id, None) is not None:
                 self._active_images = max(0, self._active_images - request.n)
                 self._active_pixels = max(0, self._active_pixels - request.pixels)
@@ -416,6 +417,7 @@ class DiffusionBatchScheduler:
             else:
                 self.stats["completed"] += 1
                 to_resolve.append((request, images, None, False))
+        self._finished = []
         return to_resolve
 
     def _resolve_all(self, to_resolve: List[Any]) -> None:
@@ -428,6 +430,10 @@ class DiffusionBatchScheduler:
         except BaseException:  # noqa: BLE001 - never leave callers waiting
             logger.exception("Image batching control loop failed")
             self._fail_pending(RuntimeError("image batching control loop failed"))
+            # Serial fallback shares the pipeline with workers already inside run().
+            if self._gate_held:
+                with self._cv:
+                    self._cv.wait_for(lambda: not self._running_workers)
         finally:
             if self._gate_held and self._execution_gate is not None:
                 self._execution_gate.release()
@@ -435,23 +441,37 @@ class DiffusionBatchScheduler:
 
     def _fail_pending(self, error: BaseException) -> None:
         with self._cv:
-            pending = list(self._waiting) + list(self._active.values())
+            # Close admission under submit's lock. Leave shutdown responsible
+            # for joining workers and closing the backend.
+            self._failed = True
+            # _ids also covers a request between dequeue and dispatch.
+            pending = self._ids
+            finished = self._finished
             self._waiting = []
             self._waiting_ids = set()
             self._active = {}
             self._ids = {}
             self._finished = []
-        for request in pending:
-            self._resolve(request, error=error)
+        for request, images, exc, cancelled in finished:
+            # A cancelled waiter may already have a retry with the same ID.
+            if pending.get(request.request_id) is request:
+                del pending[request.request_id]
+            if images is None and exc is None and request.cancelled:
+                cancelled = True
+            self._resolve(request, result=images, error=exc, cancelled=cancelled)
+        for request in pending.values():
+            cancelled = request.cancelled
+            request.cancel_event.set()
+            self._resolve(request, error=error, cancelled=cancelled)
 
     def _control_loop_inner(self) -> None:
         while True:
             dispatch: List[BatchingRequest] = []
             acquire_gate = False
             release_gate = False
-            to_resolve: List[Any] = []
             with self._cv:
-                to_resolve = self._finalize_locked()
+                # Deliver finished outcomes before a later step can fail.
+                self._resolve_all(self._finalize_locked())
                 self._update_backend_activity()
                 if self._closed:
                     # Shutdown must stop admission.  Settle anything that raced
@@ -461,10 +481,9 @@ class DiffusionBatchScheduler:
                         while self._waiting:
                             request = self._pop_waiting_locked(0)
                             self._finished.append((request, None, None, True))
-                        to_resolve.extend(self._finalize_locked())
+                        self._resolve_all(self._finalize_locked())
                     if not self._active:
                         break
-                    self._resolve_all(to_resolve)
                     self._cv.wait(timeout=0.05)
                     continue
                 if self._waiting:
@@ -483,7 +502,6 @@ class DiffusionBatchScheduler:
                         and len(self._waiting) < self._max_seqs_current
                     ):
                         self._cv.wait(self._admission_deadline - now)
-                        self._resolve_all(to_resolve)
                         continue
                     self._admission_deadline = None
                     if any(req.cancel_event.is_set() for req in self._waiting):
@@ -514,10 +532,8 @@ class DiffusionBatchScheduler:
                 elif not dispatch and not self._active and self._gate_held:
                     release_gate = True
                 if not dispatch and not release_gate:
-                    self._resolve_all(to_resolve)
                     self._cv.wait(timeout=0.1)
                     continue
-            self._resolve_all(to_resolve)
             if acquire_gate and self._execution_gate is not None:
                 self._execution_gate.acquire()
                 with self._cv:
@@ -528,7 +544,6 @@ class DiffusionBatchScheduler:
                 self._execution_gate.release()
                 with self._cv:
                     self._gate_held = False
-        self._resolve_all(to_resolve)
         self._update_backend_activity()
         if self._gate_held and self._execution_gate is not None:
             self._execution_gate.release()
@@ -542,11 +557,14 @@ class DiffusionBatchScheduler:
             request = self._tasks.get()
             if request is None:
                 return
-            if request.cancel_event.is_set():
-                with self._cv:
+            with self._cv:
+                if self._failed:
+                    continue
+                if request.cancel_event.is_set():
                     self._finished.append((request, None, None, True))
                     self._cv.notify_all()
-                continue
+                    continue
+                self._running_workers += 1
             images = None
             error: Optional[BaseException] = None
             try:
@@ -564,14 +582,18 @@ class DiffusionBatchScheduler:
                     logger.exception(
                         "Image batching request %s failed", request.request_id
                     )
-            if error is None and images is not None:
-                try:
-                    images = self._backend.format(request, images)
-                except BaseException as exc:  # noqa: BLE001
-                    error = exc
-            with self._cv:
-                self._finished.append((request, images, error, False))
-                self._cv.notify_all()
+            else:
+                if images is not None:
+                    try:
+                        images = self._backend.format(request, images)
+                    except BaseException as exc:  # noqa: BLE001
+                        error = exc
+            finally:
+                with self._cv:
+                    self._running_workers -= 1
+                    if not self._failed:
+                        self._finished.append((request, images, error, False))
+                    self._cv.notify_all()
 
     def _handle_oom(self, exc: BaseException) -> None:
         with self._cv:

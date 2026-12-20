@@ -180,7 +180,7 @@ class SentenceTransformerAdapter:
         kwargs.pop("task", None)
         kwargs.setdefault("normalize_embeddings", True)
         if kwargs.get("return_sparse", False):
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "`return_sparse` is not supported for `sentence_transformers` backend, "
                 "please use `flag` instead"
             )

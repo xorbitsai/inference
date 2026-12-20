@@ -226,6 +226,12 @@ _MULTIMODAL_PREFLIGHT_DIAGNOSTIC_CODES = frozenset(
 _ENGINE_ERROR_TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
 
 
+def _check_media_count(n: Optional[int], *, video: bool = False) -> None:
+    if n is None or n < 1:
+        detail = "n must be at least 1" if video else "n must be a positive integer"
+        raise HTTPException(status_code=400, detail=detail)
+
+
 def _check_image_response_format(response_format: Optional[str]) -> None:
     """Reject an image response_format before the model is asked to generate.
 
@@ -390,13 +396,19 @@ class _SSERequestAbortController:
         self._stream_task: Optional[asyncio.Task] = None
         self._completed = False
         self._model_iterator: Any = None
+        self._pending_stream_id: Optional[str] = None
         self.disconnect_cleanup_deadline: asyncio.Future[float] = (
             asyncio.get_running_loop().create_future()
         )
 
+    def bind_pending_stream(self, raw_params: Dict[str, Any]) -> None:
+        # A caller-supplied request ID can also belong to a live stream.
+        # Older actors discard raw_params before invoking the engine.
+        self._pending_stream_id = raw_params["_pending_stream_id"] = uuid.uuid4().hex
+
     def bind_model_iterator(self, iterator: Any) -> None:
-        # Only ModelActor's tracked streams advertise this marker. Other
-        # streams retain their existing request-ID cancellation path.
+        self._pending_stream_id = None
+        # ModelActor and PDModelActor advertise the streams they can cancel by UID.
         from xoscar.api import IteratorWrapper
 
         if (
@@ -432,6 +444,19 @@ class _SSERequestAbortController:
                             address=iterator._actor_addr, uid=iterator._actor_uid
                         )
                     kwargs["stream_uid"] = iterator._uid
+                elif self._pending_stream_id is not None:
+                    try:
+                        await model.abort_request(
+                            self._request_id, pending_stream_id=self._pending_stream_id
+                        )
+                        return
+                    except TypeError as exc:
+                        # Retained actors predating the handoff queue.
+                        if (
+                            "unexpected keyword argument 'pending_stream_id'"
+                            not in str(exc)
+                        ):
+                            raise
                 await model.abort_request(self._request_id, **kwargs)
 
             def observe_abort(task: asyncio.Task) -> None:
@@ -1346,7 +1371,7 @@ def _normalize_token_router_chat_payload(
     return normalized
 
 
-_SUPPORTED_ANTHROPIC_VERSIONS = {"2023-06-01"}
+_SUPPORTED_ANTHROPIC_VERSIONS = {"2023-06-01", "2026-10-21"}
 
 
 _AUDIO_RESPONSE_MEDIA_TYPES = {
@@ -3736,6 +3761,8 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "generate"
             )
+            if is_vllm_backend and raw_body.get("request_id"):
+                abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 
             async def stream_results():
@@ -5531,6 +5558,7 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        _check_media_count(body.n)
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -5731,6 +5759,7 @@ class RESTfulAPI(CancelMixin):
         size: Optional[str] = Form(None),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -5795,6 +5824,7 @@ class RESTfulAPI(CancelMixin):
         size: Optional[str] = Form(None),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -6070,6 +6100,8 @@ class RESTfulAPI(CancelMixin):
         """
         import io
 
+        _check_media_count(n)
+
         # If FastAPI didn't bind any files (e.g. client used "image[]" key),
         # fall back to manual form parsing.
         image_files: List[UploadFile] = images or []
@@ -6194,7 +6226,7 @@ class RESTfulAPI(CancelMixin):
                 "negative_prompt": " ",
                 **extra_options,
                 "prompt": prompt,
-                "n": n or 1,
+                "n": n,
                 "size": model_size,
                 "response_format": response_format,
             }
@@ -6399,6 +6431,7 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        _check_media_count(body.n, video=True)
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
@@ -6448,6 +6481,7 @@ class RESTfulAPI(CancelMixin):
         n: Optional[int] = Form(1),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n, video=True)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
@@ -6501,6 +6535,7 @@ class RESTfulAPI(CancelMixin):
         n: Optional[int] = Form(1),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n, video=True)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
@@ -7294,6 +7329,8 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "chat"
             )
+            if is_vllm_backend and raw_body.get("request_id"):
+                abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 
             async def release_stream_reservation() -> None:

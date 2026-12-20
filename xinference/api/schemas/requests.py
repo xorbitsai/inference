@@ -6,6 +6,7 @@ FastAPI layer.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional, Union
 
 from ..._compat import BaseModel, Field, StrictInt, validator
@@ -65,7 +66,7 @@ class RerankRequest(BaseModel):
 class TextToImageRequest(BaseModel):
     model: str
     prompt: Union[str, List[str]] = Field(description="The input to embed.")
-    n: Optional[int] = 1
+    n: StrictInt = 1
     response_format: Optional[str] = "url"
     size: Optional[str] = "1024*1024"
     kwargs: Optional[str] = None
@@ -139,7 +140,7 @@ class SDAPIInterrupt(BaseModel):
 class TextToVideoRequest(BaseModel):
     model: str
     prompt: Union[str, List[str]] = Field(description="The input to embed.")
-    n: Optional[int] = 1
+    n: StrictInt = 1
     kwargs: Optional[str] = None
     user: Optional[str] = None
 
@@ -162,9 +163,27 @@ class SpeechRequest(BaseModel):
     input: str
     voice: Optional[str]
     response_format: Optional[str] = "mp3"
-    speed: Optional[float] = 1.0
+    speed: float = 1.0
     stream: Optional[bool] = False
     kwargs: Optional[str] = None
+
+    @validator("speed", pre=True)
+    def validate_speed(cls, value: Any) -> float:
+        # Older clients may send JSON null to request the default speed.
+        if value is None:
+            return 1.0
+        # Multipart forms supply numbers as strings. Check booleans before
+        # conversion so that true cannot silently become 1.0.
+        message = "speed must be a finite positive number"
+        if isinstance(value, bool):
+            raise ValueError(message)
+        try:
+            speed = float(value)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(message) from None
+        if not math.isfinite(speed) or speed <= 0:
+            raise ValueError(message)
+        return speed
 
 
 class RegisterModelRequest(BaseModel):

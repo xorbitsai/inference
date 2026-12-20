@@ -4484,11 +4484,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.llm.context_length import validate_context_length_launch
 
         validate_context_length_launch(model_type or "LLM", model_engine, kwargs)
-        from ..model.llm.weight_cache import parse_weight_cache_option
+        from ..model.llm.weight_cache import (
+            parse_kv_handoff_option,
+            parse_weight_cache_option,
+        )
 
         weight_cache_option = parse_weight_cache_option(
             kwargs.get("enable_weight_cache")
         )
+        if "enable_kv_cache_handoff" in kwargs:
+            handoff = parse_kv_handoff_option(kwargs["enable_kv_cache_handoff"])
+            if not handoff:
+                kwargs.pop("enable_kv_cache_handoff")
+            elif (
+                (model_engine or "").lower() != "vllm"
+                or (model_type or "LLM").lower() != "llm"
+                or n_worker != 1
+                or weight_cache_option is False
+            ):
+                raise ValueError(
+                    "KV handoff requires single-worker vLLM with weight caching"
+                )
         if weight_cache_option is True:
             if (model_type or "LLM").lower() != "llm":
                 raise ValueError("enable_weight_cache requires an LLM model")
@@ -12738,13 +12754,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         collective_manager_ref = self._collective_manager_mapping[model_uid]
         await getattr(collective_manager_ref, func_name)(*args, **kwargs)
 
-    async def register_pd_replica(self, model_uid: str, replica_uid: str, model_ref):
+    async def register_pd_replica(
+        self,
+        model_uid: str,
+        replica_uid: str,
+        model_ref,
+        model_engine: Optional[str] = None,
+    ) -> None:
         """Refresh the router after a worker recreates a replica's actor."""
         pd_ref = self._pd_model_mapping.get(model_uid)
         _, replica_idx = parse_replica_model_uid(replica_uid)
         role = self._pd_roles.get(model_uid, {}).get(replica_idx)
         if pd_ref is not None and role in ("prefill", "decode"):
-            await getattr(pd_ref, f"add_{role}_actor")(replica_uid, model_ref)
+            kwargs = {}
+            if role == "prefill" and model_engine:
+                kwargs["model_engine"] = model_engine
+            await getattr(pd_ref, f"add_{role}_actor")(replica_uid, model_ref, **kwargs)
 
     async def unregister_pd_replica(self, model_uid: str, replica_uid: str):
         pd_ref = self._pd_model_mapping.get(model_uid)

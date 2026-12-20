@@ -21,6 +21,7 @@ from typing import Any, List, Optional, Tuple
 from PIL import Image
 
 from ...constants import XINFERENCE_VIDEO_DIR
+from ...core.exceptions import InvalidModelRequestError
 from ...types import VideoList
 from ..image.sglang.core import SGLangDiffusionModel
 from ..image.vllm.core import VLLMDiffusionModel
@@ -102,8 +103,8 @@ class _NativeVideoModel:
         **kwargs: Any,
     ) -> VideoList:
         DiffusersVideoModel._check_response_format(response_format)
-        if n < 1:
-            raise ValueError("n must be at least 1")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be at least 1")
         config = (self._model_spec.default_generate_config or {}).copy()
         config.update({k: v for k, v in kwargs.items() if v is not None})
         config.pop("progressor", None)
@@ -112,6 +113,8 @@ class _NativeVideoModel:
             config["num_inference_steps"] = num_inference_steps
         width, height = config.pop("width", 832), config.pop("height", 480)
         fps = config.pop("fps", 16)
+        # fps is only read by the exporter, so check it before generating.
+        DiffusersVideoModel._check_fps(fps, from_request=kwargs.get("fps") is not None)
         videos = await self._generate_videos(prompt, n, width, height, config)
         if len(videos) != n:
             raise RuntimeError(f"Expected {n} videos, received {len(videos)}")

@@ -890,6 +890,8 @@ const zhTW = {
     reload: {
       title: '重新設定 / 升級模型',
       description: '準備新設定期間模型持續提供服務，多個副本逐一更新。',
+      handoffDescription:
+        '副本逐一更新。替換引擎時，新請求需等待既有請求完成且新引擎接管 KV 快取。',
       replicaProgress: '副本更新進度：{{completed}} / {{total}}',
       mixed: '各副本的值不同',
       partial: '{{completed}}/{{total}} 個副本已完成並保留新設定。請檢查失敗的副本後重試。',
@@ -905,12 +907,15 @@ const zhTW = {
       reapply: '重新套用目前顯示的設定',
       queued: '重載已排入佇列',
       draining: '等待目前請求完成',
+      exporting: '正在匯出 KV 快取中繼資料',
       loading: '正在重建引擎',
       restoring: '正在還原原始設定',
       restored: '已還原原始設定。',
       python: 'Python 執行檔（選填）',
       environmentHint:
         '目標環境需預先安裝 Xinference 與模型引擎。切換引擎版本可能需要額外顯示記憶體。',
+      handoffEnvironmentHint:
+        '目標環境需預裝 Xinference，版本可以不同，但必須支援相同的 KV 快取交接協定。vLLM 和 PyTorch 版本須與目前環境一致。',
       weightsRetained: 'GPU 權重已保留',
       engineSettings: '引擎參數',
       responseSettings: '回應選項',

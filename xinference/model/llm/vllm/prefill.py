@@ -12,6 +12,10 @@ from dataclasses import dataclass, fields
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from ....core.exceptions import RequestQueueFullError
+from ....inference_diagnostics import engine_timings
+
+RECOVERY_SECONDS = 1.0
+_RATE_MAX_AGE = 30.0
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,12 @@ class EnginePressure:
     kv_usage: float = 0.0
     kv_tokens: Optional[int] = None
     max_sequences: Optional[int] = None
+    # Only populated for a complete, queue-free sample from this probe interval.
+    peak_kv_usage: Optional[float] = None
+    running: int = 0
+    # Verified capacity per destination, only with a spare native running slot.
+    rank_kv_tokens: Optional[int] = None
+    kv_watermark: float = 0.0
 
 
 @dataclass
@@ -74,9 +84,10 @@ class _Waiter:
     since: float
     cost: int
     scope: bytes
-    ready: asyncio.Future[None]
+    ready: asyncio.Future[int]
     tokens: int
     keys: list[bytes]
+    allow_fast: bool
 
 
 class PrefillAdmission:
@@ -100,15 +111,36 @@ class PrefillAdmission:
         self._max_sequences: Optional[int] = None
         self.active = 0
         self.active_tokens = 0
+        self._fixed_active_tokens = 0
+        self._submitted: set[str] = set()
+        self._last_submission = 0.0
         self.pending = 0
         self.short_pending = 0
+        self._decoding = 0
         # A busy scope pays for admitted tokens until its backlog has drained.
         # With no competitor it can borrow all available capacity.
         self._service: dict[bytes, int] = {}
         self._running: dict[bytes, int] = {}
         self._budget: Optional[int] = None
+        # Recovery can raise this ceiling above the regular window. It
+        # never changes the regular budget or bypasses a per-head check.
+        self._fast_budget = 0
+        self._unverified = 0
         self._effective_budget: Optional[int] = None
         self._rate = 0.0
+        self._rate_updated = 0.0
+        # Cumulative per replica. Export through the existing scheduler gauges.
+        self._stats: dict[str, float] = {
+            "prefill_budget_backlog_cuts": 0,
+            "prefill_budget_kv_cuts": 0,
+            "prefill_budget_short_cuts": 0,
+            "prefill_budget_recoveries": 0,
+            "prefill_budget_fast_recoveries": 0,
+            "long_prefill_admissions": 0,
+            "long_prefill_admission_wait_seconds": 0,
+            "long_prefill_engine_queue_samples": 0,
+            "long_prefill_engine_queue_seconds": 0,
+        }
         self._sample_seconds = self._sample_tokens = 0.0
         self._busy_since: Optional[float] = None
         self._busy_tokens = 0
@@ -152,12 +184,66 @@ class PrefillAdmission:
             self._sample_tokens = 0.8 * self._sample_tokens + self._busy_tokens
             self._sample_seconds = 0.8 * self._sample_seconds + duration
             self._rate = self._sample_tokens / self._sample_seconds
+            self._rate_updated = now
             self._busy_since = now
             self._busy_tokens = 0
         self._last_progress = now
 
-    def _window(self, now: float, *, progress: bool = False) -> Optional[int]:
+    def matches_scheduler(self, active_ids: set[str], sampled_at: float) -> bool:
+        # A cancellation can leave the same running count with different
+        # requests. Also exclude native calls that bypass this gate.
+        return (
+            sampled_at > self._last_submission
+            and len(self._submitted) == self.active
+            and self._submitted == active_ids
+        )
+
+    def _can_accelerate(
+        self,
+        now: float,
+        load: EnginePressure,
+        head_cost: int,
+        head_tokens: int,
+        capacity: Optional[int],
+    ) -> bool:
+        # A claim is visible to the gate before the next engine sample. Count
+        # mismatches, multi-sample requests and live decode rule out a boost.
+        if (
+            not head_cost
+            or not self.active
+            or self.short_pending
+            or self._unverified
+            or self._decoding
+            or load.running != self.active
+            or capacity is None
+            or not self._fits(head_cost, capacity)
+            or load.peak_kv_usage is None
+            or load.rank_kv_tokens is None
+            or now - self._rate_updated > _RATE_MAX_AGE
+            # A newly cached waiter may be awake but not yet in short_pending.
+            or any(
+                item.cost < self.policy.long_tokens for item in self.waiting.values()
+            )
+        ):
+            return False
+        # Reusing a prefix can pin previously free cache blocks. Only charge
+        # uncached work to the scheduler, but check KV for the full input.
+        limit = min(
+            load.rank_kv_tokens * self.policy.kv_high_percent // 100,
+            load.rank_kv_tokens * (1 - load.kv_watermark),
+        )
+        return load.rank_kv_tokens * load.peak_kv_usage <= limit - head_tokens
+
+    def _window(
+        self,
+        now: float,
+        *,
+        progress: bool = False,
+        head_cost: int = 0,
+        head_tokens: Optional[int] = None,
+    ) -> Optional[int]:
         load = self.pressure()
+        previous = self._budget
         self._max_sequences = load.max_sequences
         high = self.policy.kv_high_percent / 100
         # Reserve headroom for decode even before the first scheduler update.
@@ -167,6 +253,25 @@ class PrefillAdmission:
         if load.kv_tokens:
             used = max(0, int(load.kv_tokens * load.kv_usage) - self.active_tokens)
             capacity = max(0, int(load.kv_tokens * high) - used)
+        # Keep fixed-step credit separate. Revalidate any extra at the point
+        # of use, including arrivals or fair-head changes between probes.
+        probe = progress or now - self._last_progress >= RECOVERY_SECONDS
+        accelerate = (
+            self._budget is not None
+            and (probe or self._fast_budget > self._budget)
+            and not load.waiting
+            and load.kv_usage < high
+            and now >= self._slow_until
+            and self._can_accelerate(
+                now,
+                load,
+                head_cost,
+                head_tokens if head_tokens is not None else head_cost,
+                capacity,
+            )
+        )
+        if not accelerate:
+            self._fast_budget = 0
         if load.waiting or load.kv_usage >= high:
             # Do not inject more long work behind a congested scheduler.
             self._budget = 0
@@ -186,22 +291,45 @@ class PrefillAdmission:
             elif self._budget is not None:
                 if not self.active and not self.waiting and not self.short_pending:
                     self._budget = None
-                elif progress or now - self._last_progress >= 1:
-                    # Probe one more threshold per completion or second.
-                    # Even under continuous short traffic, a previous stall
-                    # must not permanently reduce this window to zero.
-                    self._budget = (
-                        max(self.active_tokens, self._budget) + self.policy.long_tokens
-                    )
+                elif probe:
+                    base = max(self._fixed_active_tokens, self._budget)
+                    self._budget = base + self.policy.long_tokens
+                    if accelerate:
+                        fast_base = max(base, self.active_tokens, self._fast_budget)
+                        gap = self.active_tokens + head_cost - fast_base
+                        step = min(gap, int(self._rate * RECOVERY_SECONDS))
+                        self._fast_budget = fast_base + max(
+                            self.policy.long_tokens, step
+                        )
+                        if step > self.policy.long_tokens:
+                            self._stats["prefill_budget_fast_recoveries"] += 1
                     self._last_progress = now
                     if self.short_pending:
                         self._budget = min(self._budget, target)
                     elif capacity is not None and self._budget >= capacity:
                         self._budget = None
+                    self._stats["prefill_budget_recoveries"] += 1
+        if self._budget is not None and (previous is None or self._budget < previous):
+            if load.waiting:
+                self._stats["prefill_budget_backlog_cuts"] += 1
+            elif load.kv_usage >= high:
+                self._stats["prefill_budget_kv_cuts"] += 1
+            else:
+                self._stats["prefill_budget_short_cuts"] += 1
         self._effective_budget = self._budget
+        if self._budget is None:
+            self._fast_budget = 0
+        elif self._fast_budget > self._budget:
+            # The loop may admit several waiters. Expose only enough extra
+            # for this head, so the next one can spend fixed credit only.
+            self._effective_budget = max(
+                self._budget, min(self._fast_budget, self.active_tokens + head_cost)
+            )
         if capacity is not None:
             self._effective_budget = (
-                min(capacity, self._budget) if self._budget is not None else capacity
+                min(capacity, self._effective_budget)
+                if self._effective_budget is not None
+                else capacity
             )
         return self._effective_budget
 
@@ -225,7 +353,7 @@ class PrefillAdmission:
         if cost < self.policy.long_tokens:
             # No capacity was claimed. The resumed caller takes the
             # same path as a small input arriving with a warm prefix.
-            item.ready.set_result(None)
+            item.ready.set_result(0)
 
     async def _refresh_resident(
         self, item: _Waiter, probe: Callable[[], Awaitable[int]]
@@ -254,18 +382,40 @@ class PrefillAdmission:
         ):
             self._service.pop(scope, None)
 
-    def _claim(self, scope: bytes, cost: int, now: float) -> None:
+    def _claim(
+        self, scope: bytes, cost: int, now: float, *, allow_fast: bool = True
+    ) -> int:
+        if not allow_fast:
+            self._unverified += 1
         if not self.active:
             self._busy_since = self._last_progress = now
             self._busy_tokens = 0
         self.active += 1
         self.active_tokens += cost
+        # Keep this claim's extra charge until its own release. Prefills can
+        # finish out of order, including after a later cut to the budget.
+        extra = 0
+        if self.active > 1 and self._budget is not None:
+            extra = min(cost, max(0, self.active_tokens - self._budget))
+        self._fixed_active_tokens += cost - extra
         self._running[scope] = self._running.get(scope, 0) + 1
         self._service[scope] = self._service.get(scope, 0) + cost
+        return extra
 
-    def _release(self, scope: bytes, cost: int, *, progress: bool = False) -> None:
+    def _release(
+        self,
+        scope: bytes,
+        cost: int,
+        *,
+        extra: int = 0,
+        progress: bool = False,
+        allow_fast: bool = True,
+    ) -> None:
+        if not allow_fast:
+            self._unverified -= 1
         self.active -= 1
         self.active_tokens -= cost
+        self._fixed_active_tokens -= cost - extra
         self._running[scope] -= 1
         if not self._running[scope]:
             del self._running[scope]
@@ -279,36 +429,42 @@ class PrefillAdmission:
             return False
         return not self.active or window is None or self.active_tokens + cost <= window
 
+    def _head(self, now: float) -> Optional[_Waiter]:
+        # Choose the least-served scope. Stable iteration preserves FIFO
+        # within a scope. Old waiters take precedence to avoid starvation.
+        head = None
+        for item in self.waiting.values():
+            if item.ready.done():
+                continue
+            if now - item.since >= self.policy.timeout_ms / 2000:
+                return item
+            if head is None or self._service.get(item.scope, 0) < self._service.get(
+                head.scope, 0
+            ):
+                head = item
+        return head
+
     def _wake(self, *, progress: bool = False) -> None:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
         now = time.monotonic()
-        window = self._window(now, progress=progress)
-        # Choose the least-served scope. Stable iteration preserves FIFO
-        # within a scope. Old waiters take precedence to avoid starvation.
-        while self.waiting:
-            candidates = (
-                item for item in self.waiting.values() if not item.ready.done()
-            )
-            head = min(
-                candidates,
-                key=lambda item: (
-                    -1
-                    if now - item.since >= self.policy.timeout_ms / 2000
-                    else self._service.get(item.scope, 0)
-                ),
-                default=None,
-            )
-            if head is None:
-                break
+        head = self._head(now)
+        window = self._window(
+            now,
+            progress=progress,
+            head_cost=head.cost if head and head.allow_fast else 0,
+            head_tokens=head.tokens if head else 0,
+        )
+        while head is not None:
             if not self._fits(head.cost, window):
                 # Telemetry may recover without a new arrival or completion.
                 if self.max_long is None or self.active < self.max_long:
                     self._timer = asyncio.get_running_loop().call_later(0.1, self._wake)
                 break
-            self._claim(head.scope, head.cost, now)
-            head.ready.set_result(None)
+            extra = self._claim(head.scope, head.cost, now, allow_fast=head.allow_fast)
+            head.ready.set_result(extra)
+            head = self._head(now)
 
     async def _acquire(
         self,
@@ -319,19 +475,22 @@ class PrefillAdmission:
         tokens: int,
         keys: list[bytes],
         resident_probe: Optional[Callable[[], Awaitable[int]]],
-    ) -> int:
+        allow_fast: bool,
+    ) -> tuple[int, int]:
         if request_id in self.waiting:
             raise ValueError("Duplicate queued request ID")
         queued = sum(not w.ready.done() for w in self.waiting.values())
         if self._actor_limit is not None and self.active + queued >= self._actor_limit:
             raise RequestQueueFullError("Long prefill queue full")
-        if not queued and self._fits(cost, self._window(now)):
-            self._claim(scope, cost, now)
-            return cost
+        if not queued and self._fits(
+            cost,
+            self._window(now, head_cost=cost if allow_fast else 0, head_tokens=tokens),
+        ):
+            return cost, self._claim(scope, cost, now, allow_fast=allow_fast)
         if queued >= self.policy.queue_capacity:
             raise RequestQueueFullError("Long prefill queue full")
         future = asyncio.get_running_loop().create_future()
-        waiter = _Waiter(now, cost, scope, future, tokens, keys)
+        waiter = _Waiter(now, cost, scope, future, tokens, keys, allow_fast)
         self.waiting[request_id] = waiter
         self._wake()
         refresh = None
@@ -348,7 +507,7 @@ class PrefillAdmission:
             )
             if not done:
                 raise asyncio.TimeoutError
-            future.result()
+            extra = future.result()
             if self.waiting.get(request_id) is not waiter:
                 raise asyncio.CancelledError
         except BaseException as exc:
@@ -361,7 +520,9 @@ class PrefillAdmission:
                 and not future.cancelled()
                 and waiter.cost >= self.policy.long_tokens
             ):
-                self._release(scope, waiter.cost)
+                self._release(
+                    scope, waiter.cost, extra=future.result(), allow_fast=allow_fast
+                )
             else:
                 future.cancel()
                 self._forget(scope)
@@ -373,7 +534,7 @@ class PrefillAdmission:
             del self.waiting[request_id]
             if waiter.cost < self.policy.long_tokens:
                 self._forget(scope)
-            return waiter.cost
+            return waiter.cost, extra
         finally:
             if refresh is not None:
                 refresh.cancel()
@@ -385,12 +546,28 @@ class PrefillAdmission:
         queued.ready.cancel()
         return True
 
+    def _record_engine_queue(self, output: Any) -> bool:
+        # Use vLLM's own timestamps. Missing timings are not zero-duration samples.
+        try:
+            metrics = getattr(output, "metrics", None)
+            if metrics is None:
+                return False
+            queue_ms = engine_timings(metrics).get("queue_ms")
+        except Exception:
+            return False
+        if queue_ms is None:
+            return False
+        self._stats["long_prefill_engine_queue_samples"] += 1
+        self._stats["long_prefill_engine_queue_seconds"] += queue_ms / 1000
+        return True
+
     def snapshot(self) -> dict[str, float]:
         now = time.monotonic()
         while self.completed and self.completed[0][0] <= now - 30:
             self.completed.popleft()
         waiting = [w for w in self.waiting.values() if not w.ready.done()]
         return {
+            **self._stats,
             "pending_prefill_tokens": self.pending,
             "active_long_prefill_tokens": self.active_tokens,
             "prefill_budget_tokens": (
@@ -413,6 +590,7 @@ class PrefillAdmission:
         resident: int = 0,
         scope: bytes = b"",
         resident_probe: Optional[Callable[[], Awaitable[int]]] = None,
+        allow_fast: bool = True,
     ) -> AsyncIterator[Any]:
         started = time.monotonic()
         # Tracker hits and estimated prefix matches overlap. Never
@@ -426,7 +604,9 @@ class PrefillAdmission:
         if not heavy:
             self.short_pending += 1
         held = False
+        extra = 0
         released = False
+        decoding = False
         iterator: Optional[AsyncIterator[Any]] = None
 
         def release(*, progress: bool = False) -> None:
@@ -436,7 +616,10 @@ class PrefillAdmission:
             released = True
             self.pending -= cost
             if held:
-                self._release(scope, cost, progress=progress)
+                self._submitted.discard(request_id)
+                self._release(
+                    scope, cost, extra=extra, progress=progress, allow_fast=allow_fast
+                )
             elif not heavy:
                 self.short_pending -= 1
                 if self.waiting:
@@ -444,15 +627,35 @@ class PrefillAdmission:
 
         try:
             if heavy:
-                cost = await self._acquire(
-                    request_id, started, cost, scope, tokens, keys, resident_probe
+                cost, extra = await self._acquire(
+                    request_id,
+                    started,
+                    cost,
+                    scope,
+                    tokens,
+                    keys,
+                    resident_probe,
+                    allow_fast,
                 )
                 heavy = held = cost >= self.policy.long_tokens
                 if not heavy:
                     self.short_pending += 1
             submitted = time.monotonic()
+            if held:
+                self._submitted.add(request_id)
+                self._last_submission = submitted
+                self._stats["long_prefill_admissions"] += 1
+                self._stats["long_prefill_admission_wait_seconds"] += (
+                    submitted - started
+                )
+            need_queue_sample = held
             iterator = generate()
             async for output in iterator:
+                # Some engines only attach queue timings to the final output.
+                if need_queue_sample and (
+                    not released or getattr(output, "finished", False)
+                ):
+                    need_queue_sample = not self._record_engine_queue(output)
                 if not released and (
                     getattr(output, "finished", False)
                     or any(
@@ -501,9 +704,19 @@ class PrefillAdmission:
                         self.recent.popitem(last=False)
                     if keys and self.waiting:
                         self._refresh_waiting(now)
+                    # A new claim can mask this decoder in the scheduler's
+                    # running count. Mark it before release wakes the queue.
+                    if not getattr(output, "finished", False):
+                        decoding = True
+                        self._decoding += 1
                     release(progress=True)
+                elif decoding and getattr(output, "finished", False):
+                    decoding = False
+                    self._decoding -= 1
                 yield output
         finally:
+            if decoding:
+                self._decoding -= 1
             release()
             close = getattr(iterator, "aclose", None)
             if close is not None:

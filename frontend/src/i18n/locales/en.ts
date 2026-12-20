@@ -920,6 +920,8 @@ const en = {
       title: 'Reconfigure / upgrade model',
       description:
         'Your model keeps serving while the new configuration is prepared. Replicas update one at a time.',
+      handoffDescription:
+        'Replicas update one at a time. During engine replacement, new requests wait for active requests to finish and the new engine to take over the KV cache.',
       replicaProgress: 'Replicas updated: {{completed}} / {{total}}',
       mixed: 'Values differ between replicas',
       partial:
@@ -936,12 +938,15 @@ const en = {
       reapply: 'Reapply displayed settings',
       queued: 'Reload queued',
       draining: 'Waiting for current requests to finish',
+      exporting: 'Exporting KV cache metadata',
       loading: 'Rebuilding engine',
       restoring: 'Restoring previous configuration',
       restored: 'Previous configuration restored.',
       python: 'Python executable (optional)',
       environmentHint:
         'Use a prepared environment with Xinference and the engine installed. Different engine versions may need extra GPU memory.',
+      handoffEnvironmentHint:
+        'Install Xinference in the target environment. Its version may differ if it supports the same KV handoff protocol. Match the current vLLM and PyTorch versions.',
       weightsRetained: 'GPU weights retained',
       engineSettings: 'Engine settings',
       responseSettings: 'Response options',

@@ -800,7 +800,9 @@ async def test_fallback_decode_and_close_do_not_block_actor_loop(stream):
     from unittest.mock import AsyncMock
 
     model = control_model()
-    model._batch_model = SimpleNamespace(generate=AsyncMock(return_value=("batch", {})))
+    model._batch_model = SimpleNamespace(
+        generate=AsyncMock(return_value=("batch", {}, "stop"))
+    )
     owner = threading.get_ident()
     workers = []
     ticks = []

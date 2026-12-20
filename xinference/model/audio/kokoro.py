@@ -12,18 +12,37 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import math
 import os
 from io import BytesIO
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
+from ...core.exceptions import InvalidModelRequestError
 from ...device_utils import get_available_device, is_device_available
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
 
 logger = logging.getLogger(__name__)
+
+
+def check_kokoro_speed(speed) -> float:
+    """Reject a speed Kokoro cannot use as a client error.
+
+    Kokoro divides the predicted durations by ``speed``: 0 fails inside the
+    model and a negative value collapses every phoneme to one frame.
+    """
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)):
+        raise InvalidModelRequestError(
+            f"speed must be a positive number, got {speed!r}"
+        )
+    if not math.isfinite(speed) or speed <= 0:
+        raise InvalidModelRequestError(
+            f"speed must be a positive number, got {speed!r}"
+        )
+    return float(speed)
 
 
 class KokoroModel:
@@ -102,6 +121,8 @@ class KokoroModel:
         stream: bool = False,
         **kwargs,
     ):
+        speed = check_kokoro_speed(speed)
+
         import soundfile
 
         from .utils import apply_audio_seed
