@@ -147,6 +147,13 @@ class Wheel(NamedTuple):
     index_url: str
 
 
+class Plan(NamedTuple):
+    spec: str
+    indexes: List[str]
+    wheels: Set[Wheel]
+    unconstrained: bool
+
+
 def _parse_lock(output: str, origins: Dict[str, str]) -> Set[Wheel]:
     # The annotation identifies which of several CUDA indexes won. A plain
     # name/version pair cannot distinguish republished builds across indexes.
@@ -173,6 +180,8 @@ def resolve_pin(
     cached: Dict[str, str],
     python_version: str,
     python_platform: str,
+    *,
+    allow_unconstrained: bool = True,
 ) -> Tuple[Set[Wheel], bool]:
     """Resolve one pin, retaining the existing pip path for source packages."""
     root_name = canonicalize_name(Requirement(spec).name)
@@ -219,9 +228,79 @@ def resolve_pin(
             if any(w.name == root_name for w in wheels):
                 return wheels, not options
             break
-        if proc.returncode != 1 or "No solution found" not in proc.stderr:
+        if (
+            not allow_unconstrained
+            or proc.returncode != 1
+            or "No solution found" not in proc.stderr
+        ):
             break
     return set(), False
+
+
+def torch_versions(dest: Path) -> Set[Version]:
+    """Read actual builds, including CUDA local versions, from the wheelhouse."""
+    return {parse_wheel_filename(p.name)[1] for p in dest.glob("torch-*.whl")}
+
+
+def reuse_torch(
+    plans: List[Plan],
+    dest: Path,
+    work: Path,
+    index_url: str,
+    cached: Dict[str, str],
+    python_version: str,
+    python_platform: str,
+) -> List[Plan]:
+    """Avoid a new Torch stack pulled in only by relaxed model resolutions."""
+    existing = torch_versions(dest)
+    pool = {w for plan in plans for w in plan.wheels}
+    versions = sorted(
+        existing | {Version(w.version) for w in pool if w.name == "torch"}
+    )
+    if len(versions) < 2 or versions[-1] in existing:
+        return plans
+    previous, newest = versions[-2:]
+    if previous.public == newest.public:
+        return plans
+
+    # A single hard requirement makes the whole stack necessary. Try only the
+    # next available version and keep the original plans on any uncertainty.
+    result = []
+    constraints = work / "constraints-reuse-torch.txt"
+    for plan in plans:
+        if not any(
+            w.name == "torch" and Version(w.version) == newest for w in plan.wheels
+        ):
+            result.append(plan)
+            continue
+        name = canonicalize_name(Requirement(plan.spec).name)
+        if not plan.unconstrained or name == "torch":
+            return plans
+        root = next(w for w in plan.wheels if w.name == name)
+        constraints.write_text(f"torch=={previous}\n{name}=={root.version}\n")
+        wheels, _ = resolve_pin(
+            plan.spec,
+            constraints,
+            [index_url, *plan.indexes],
+            cached,
+            python_version,
+            python_platform,
+            allow_unconstrained=False,
+        )
+        if (
+            root not in wheels
+            or not wheels <= pool
+            or not any(
+                w.name == "torch" and Version(w.version) == previous for w in wheels
+            )
+        ):
+            return plans
+        result.append(plan._replace(wheels=wheels, unconstrained=False))
+    print(
+        f"Reusing torch=={previous} instead of torch=={newest} for model pins",
+        flush=True,
+    )
+    return result
 
 
 def _batches(wheels: Set[Wheel]) -> List[List[Wheel]]:

@@ -205,34 +205,14 @@ def test_conflicting_wheels_cannot_overwrite_engine(mirror, tmp_path):
     assert engine.read_bytes() == b"engine"
 
 
-@pytest.mark.skipif(
-    not shutil.which("uv"), reason="uv required for local wheel resolution"
-)
-def test_real_local_index_with_conflicting_pins_and_extras(
-    mirror, tmp_path, monkeypatch
-):
-    import download_packages as downloader
-
-    # No network or external packages. The two models require distinct
-    # releases of the same package, with an extra on only one of them.
+def _local_index(index, monkeypatch, packages):
     for key in list(os.environ):
         if key.startswith(("UV_", "PIP_")):
             monkeypatch.delenv(key)
     monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
     monkeypatch.setenv("PIP_DISABLE_PIP_VERSION_CHECK", "1")
     monkeypatch.setenv("UV_NO_CONFIG", "1")
-    index = tmp_path / "simple"
-    dest = tmp_path / "wheelhouse"
-    dest.mkdir()
-    for name, ver, extra in [
-        (
-            "modelpkg",
-            "1",
-            'Provides-Extra: audio\nRequires-Dist: audio; extra == "audio"\n',
-        ),
-        ("modelpkg", "2", ""),
-        ("audio", "1", ""),
-    ]:
+    for name, ver, extra in packages:
         folder = index / name
         folder.mkdir(parents=True, exist_ok=True)
         filename = f"{name}-{ver}-py3-none-any.whl"
@@ -247,6 +227,34 @@ def test_real_local_index_with_conflicting_pins_and_extras(
             )
         with (folder / "index.html").open("a") as page:
             page.write(f'<a href="{filename}">{filename}</a>\n')
+
+
+@pytest.mark.skipif(
+    not shutil.which("uv"), reason="uv required for local wheel resolution"
+)
+def test_real_local_index_with_conflicting_pins_and_extras(
+    mirror, tmp_path, monkeypatch
+):
+    import download_packages as downloader
+
+    # No network or external packages. The two models require distinct
+    # releases of the same package, with an extra on only one of them.
+    index = tmp_path / "simple"
+    dest = tmp_path / "wheelhouse"
+    dest.mkdir()
+    _local_index(
+        index,
+        monkeypatch,
+        [
+            (
+                "modelpkg",
+                "1",
+                'Provides-Extra: audio\nRequires-Dist: audio; extra == "audio"\n',
+            ),
+            ("modelpkg", "2", ""),
+            ("audio", "1", ""),
+        ],
+    )
     constraints = tmp_path / "constraints.txt"
     constraints.write_text("audio==2\n")
 
@@ -267,3 +275,84 @@ def test_real_local_index_with_conflicting_pins_and_extras(
         "modelpkg-2-py3-none-any.whl",
         "audio-1-py3-none-any.whl",
     }
+
+
+@pytest.mark.skipif(not shutil.which("uv"), reason="uv required for local resolution")
+@pytest.mark.parametrize("needs_newest", [False, True])
+def test_reuse_torch_keeps_roots_and_extras(
+    mirror, tmp_path, monkeypatch, needs_newest
+):
+    index = tmp_path / "simple"
+    _local_index(
+        index,
+        monkeypatch,
+        [
+            ("torch", "2.9+cu130", "Requires-Dist: cuda==1\n"),
+            ("torch", "2.10", "Requires-Dist: cuda==2\n"),
+            ("cuda", "1", ""),
+            ("cuda", "2", ""),
+            (
+                "speech",
+                "1",
+                'Provides-Extra: gpu\nRequires-Dist: torch; extra == "gpu"\n',
+            ),
+            ("plugin", "1", "Requires-Dist: torch\n"),
+            ("plugin", "2", "Requires-Dist: torch>=2.10\n"),
+        ],
+    )
+    constraints = tmp_path / "constraints"
+    constraints.write_text("cuda==3\n")
+    args = ({}, "3.12", "x86_64-manylinux_2_35")
+    specs = ["speech[gpu]", "torch==2.9+cu130"]
+    if needs_newest:
+        specs.append("plugin>=1")
+    plans = [
+        mirror.Plan(
+            spec, [], *mirror.resolve_pin(spec, constraints, [index.as_uri()], *args)
+        )
+        for spec in specs
+    ]
+    assert all(p.unconstrained for p in plans)
+    assert mirror.Wheel("torch", "2.10", index.as_uri()) in plans[0].wheels
+    result = mirror.reuse_torch(plans, tmp_path, tmp_path, index.as_uri(), *args)
+    if needs_newest:
+        # Downgrading plugin would fit the old stack but change the root release.
+        assert result == plans
+        assert mirror.Wheel("plugin", "2", index.as_uri()) in result[-1].wheels
+    else:
+        assert not result[0].unconstrained
+        assert result[0].wheels == plans[1].wheels | {
+            mirror.Wheel("speech", "1", index.as_uri())
+        }
+        assert {w.version for p in result for w in p.wheels if w.name == "cuda"} == {
+            "1"
+        }
+
+
+@pytest.mark.parametrize("different", ["index", "dependency", "existing", "locked"])
+def test_reuse_torch_rejects_unsafe_changes(mirror, tmp_path, monkeypatch, different):
+    root = mirror.Wheel("pkg", "1", PYPI)
+    old = mirror.Wheel("torch", "2.9", INDEX)
+    new = mirror.Wheel("torch", "2.10", PYPI)
+    plans = [
+        mirror.Plan("pkg", [INDEX], {root, new}, different != "locked"),
+        mirror.Plan("torch==2.9", [INDEX], {old}, False),
+    ]
+    if different == "existing":
+        (tmp_path / "torch-2.10-py3-none-any.whl").touch()
+
+    def resolve(*args, **kwargs):
+        assert not kwargs["allow_unconstrained"]
+        assert args[2] == [PYPI, INDEX]
+        assert different not in ("existing", "locked")
+        if different == "index":
+            return {root._replace(index_url=INDEX), old}, False
+        return {root, old, mirror.Wheel("extra", "1", PYPI)}, False
+
+    monkeypatch.setattr(mirror, "resolve_pin", resolve)
+    assert (
+        mirror.reuse_torch(
+            plans, tmp_path, tmp_path, PYPI, {}, "3.12", "aarch64-manylinux_2_35"
+        )
+        == plans
+    )

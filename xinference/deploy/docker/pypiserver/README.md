@@ -51,7 +51,11 @@ needs a GitHub source ZIP. Both recipes require online virtualenv installation.
    `pip download --no-deps` — one coherent resolution per engine, so unpinned
    specs cannot fan out into many versions. Each model pin gets a separate
    wheel-only resolution against the shared constraints. Conflicts retry
-   without those constraints. The resolver reuses build-local copies of the
+   without those constraints. If only these retries introduce the newest
+   Torch version, the downloader tries the next highest version already
+   selected. It keeps the smaller plan only when every affected pin resolves
+   with the same root wheel and all replacement wheels are already planned
+   from the same indexes. The resolver reuses build-local copies of the
    small CUDA index directories and falls back to live indexes if copying
    fails. When multiple PyTorch CUDA indexes offer the same version, the
    image's CUDA channel takes priority. This keeps ARM64 wheels with identical
@@ -59,7 +63,11 @@ needs a GitHub source ZIP. Both recipes require online virtualenv installation.
    indexes. Up to four workers fetch
    batches of unique wheels, keeping distinct versions and sources separate.
    Pins without a complete wheel plan go through the original pip resolver
-   with their own extras and indexes. Direct wheel URLs are downloaded with
+   with their own extras and indexes. When the shared constraints fail, pip
+   retries with only an upper bound on Torch based on the highest downloaded
+   version, then without constraints if needed. The build report lists
+   successful Torch-constrained retries in `torch_constrained_fallbacks`.
+   Direct wheel URLs are downloaded with
    their dependencies, and source archives are built into wheels. Unsupported
    direct references are recorded and skipped by the downloader.
    Hash mismatches are retried with pip's cache disabled, up to three attempts

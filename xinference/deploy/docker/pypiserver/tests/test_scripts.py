@@ -1033,7 +1033,7 @@ def test_model_plan_only_retries_affected_pins(tmp_path, monkeypatch):
     ],
 )
 @pytest.mark.parametrize(
-    "download_mode", ["direct", "retry", "sdist", "sdist-existing"]
+    "download_mode", ["direct", "retry", "torch-ceiling", "sdist", "sdist-existing"]
 )
 def test_download_packages_main_orchestration_skips_git(
     monkeypatch, tmp_path, platform, model_indexes, download_mode
@@ -1088,9 +1088,16 @@ def test_download_packages_main_orchestration_skips_git(
     def fake_pip_download(args, target, **kwargs):
         nonlocal pin_attempts
         download_calls.append((list(args), kwargs))
+        if args[0] == "-r" and download_mode != "direct":
+            (target / "torch-2.9-py3-none-any.whl").touch()
+            (target / "torch-2.12.3+cu130-py3-none-any.whl").touch()
         if args == [pin_spec]:
             pin_attempts += 1
-            if raw_fallback or (download_mode == "retry" and pin_attempts == 1):
+            if (
+                raw_fallback
+                or (download_mode == "retry" and pin_attempts <= 2)
+                or (download_mode == "torch-ceiling" and pin_attempts == 1)
+            ):
                 return subprocess.CompletedProcess([], 1)
             (target / "source-1.0.tar.gz").write_text("sdist")
         # The wheel built from the sdist declares a dependency that the
@@ -1195,20 +1202,27 @@ def test_download_packages_main_orchestration_skips_git(
         for args, kwargs in download_calls
         if args[0] == "-r" or args[0].startswith("https://")
     )
-    assert pin_attempts == (1 if download_mode == "direct" else 2)
+    assert pin_attempts == {"direct": 1, "torch-ceiling": 2}.get(download_mode, 3)
     if download_mode != "direct":
         pin_downloads = [
             kwargs for args, kwargs in download_calls if args == [pin["spec"]]
         ]
         assert pin_downloads[0]["constraints"] is not None
-        assert pin_downloads[1].get("constraints") is None
+        assert pin_downloads[1]["constraints"].read_text() == "torch<=2.12.3\n"
+        if download_mode != "torch-ceiling":
+            assert pin_downloads[2]["constraints"] is None
     if raw_fallback:
         assert sdist_calls[-1][1]["index_url"] == (
             model_indexes[0] if model_indexes else "https://pypi.org/simple"
         )
     report = json.loads((manifest / "report.json").read_text())
     assert "transformers==5.13.1" in report["runtime_constraints"]
-    expected_fallbacks = [] if download_mode == "direct" else [pin_spec]
+    assert report["torch_constrained_fallbacks"] == (
+        [pin_spec] if download_mode == "torch-ceiling" else []
+    )
+    expected_fallbacks = (
+        [] if download_mode in ("direct", "torch-ceiling") else [pin_spec]
+    )
     if raw_fallback:
         expected_fallbacks.append("source-1.0-py3-none-any.whl")
     assert report["unconstrained_fallbacks"] == expected_fallbacks
