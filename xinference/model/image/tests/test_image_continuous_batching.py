@@ -214,6 +214,159 @@ def test_coordinator_fuses_concurrent_forward_calls():
 
 
 # ---------------------------------------------------------------------------
+# Coalescer: a failed collection settles its callers
+# ---------------------------------------------------------------------------
+# Bound caller waits well below the 600 s timeout in submit().
+_PROMPT = 5.0
+_FUSION_WINDOW_OPTIONS = ("batching_fusion_window_ms", "batching_text_fusion_window_ms")
+
+
+class _Unmatchable(int):
+    """Call argument whose comparison raises: the collector's matching step fails."""
+
+    def __eq__(self, other):
+        raise RuntimeError("cannot compare calls")
+
+
+def _fail_window_wait(coordinator):
+    """Fail one wait with both callers queued, keeping the real lock and events."""
+    wait = coordinator._cv.wait
+    error = OverflowError("injected fusion window failure")
+
+    def fail_once(timeout=None):
+        if len(coordinator._pending) >= 2:
+            coordinator._cv.wait = wait
+            raise error
+        return wait(timeout)
+
+    coordinator._cv.wait = fail_once
+    return error
+
+
+def _forward(sample, tag=None):
+    return (sample * 2.0,)
+
+
+def _submit_together(coordinator, tags):
+    outcomes = [None] * len(tags)
+
+    def submit(index, tag):
+        try:
+            outcomes[index] = coordinator.submit((torch.ones(1, 2),), {"tag": tag})
+        except BaseException as exc:  # noqa: BLE001 - the outcome under test
+            outcomes[index] = exc
+
+    # A regression must not hold up interpreter exit for 600 s.
+    callers = [
+        threading.Thread(target=submit, args=(i, tag), daemon=True)
+        for i, tag in enumerate(tags)
+    ]
+    for caller in callers:
+        caller.start()
+    deadline = time.monotonic() + _PROMPT
+    for caller in callers:
+        caller.join(max(0.0, deadline - time.monotonic()))
+        assert not caller.is_alive(), "submit() did not return"
+    return outcomes
+
+
+def _check_later_call_and_shutdown(coordinator):
+    coordinator._thread.join(_PROMPT)
+    assert not coordinator._thread.is_alive()
+    # The collector is gone: a call made now must not queue behind it.
+    (later,) = _submit_together(coordinator, [None])
+    assert isinstance(later, tuple), f"later call: {later!r}"
+    assert torch.equal(later[0], torch.full((1, 2), 2.0))
+    coordinator.close()
+    assert coordinator._pending == []
+
+
+@pytest.mark.timeout(60)
+def test_coordinator_failed_window_wait_fails_every_queued_call():
+    coordinator = BatchCoordinator(_forward, window_ms=2000.0, max_batch=8, max_rows=16)
+    error = _fail_window_wait(coordinator)
+    # Both calls are queued when the wait raises; each gets the collector's exception.
+    assert _submit_together(coordinator, [None, None]) == [error, error]
+    _check_later_call_and_shutdown(coordinator)
+
+
+@pytest.mark.timeout(60)
+def test_coordinator_failed_matching_fails_the_call_it_took_first():
+    # The second call ends the window and the collector compares the two calls,
+    # after it has chosen the first one: that call must not be lost.
+    coordinator = BatchCoordinator(_forward, window_ms=2000.0, max_batch=2, max_rows=16)
+    outcomes = _submit_together(coordinator, [_Unmatchable(0), _Unmatchable(0)])
+    assert isinstance(outcomes[0], RuntimeError) and outcomes[0] is outcomes[1]
+    assert str(outcomes[0]) == "cannot compare calls"
+    _check_later_call_and_shutdown(coordinator)
+
+
+class _TinyPipeline:
+    _execution_device = "cpu"
+
+    def __init__(self):
+        self.unet = _FakeDenoiser()
+        self.text_encoder = torch.nn.Identity()
+        self.scheduler = object()
+
+    def __call__(self, prompt, **kwargs):
+        hidden = self.text_encoder(torch.ones(1, 2, 3))
+        (sample,) = self.unet(torch.zeros(1, 4, 2, 2), torch.tensor(0.0), hidden)
+        assert torch.all(sample == 1)
+        return SimpleNamespace(images=[f"image-{prompt}"])
+
+
+class _TinyBackend(DiffusersBatchBackend):
+    def format(self, request, images):
+        return {"data": images}
+
+
+async def _task_outcomes(tasks):
+    await asyncio.wait(tasks, timeout=_PROMPT)
+    return [
+        "hang" if not task.done() else task.exception() or task.result()
+        for task in tasks
+    ]
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize("option", _FUSION_WINDOW_OPTIONS)
+def test_failed_collection_fails_queued_requests_and_batching_stays_usable(option):
+    windows = {key: 2000.0 if key == option else 0.0 for key in _FUSION_WINDOW_OPTIONS}
+    model = _diffusion_model(batching_max_size=4, **windows)
+    model._model = _TinyPipeline()
+    backend = _TinyBackend(model, model._batching_config)
+    scheduler = _make_scheduler(backend, model._batching_config)
+    scheduler.start()
+    coordinator, other = backend._coordinator, backend._text_coordinators[0]
+    if option == "batching_text_fusion_window_ms":
+        coordinator, other = other, coordinator
+    # More requests "active" than are queued: the collector always waits in its window.
+    coordinator._active_provider = lambda: 4
+    error = _fail_window_wait(coordinator)
+
+    async def main():
+        try:
+            requests = [_submit_request(scheduler, name) for name in ("one", "two")]
+            assert await _task_outcomes(requests) == [error, error]
+            # A request after the failure is served; the other coalescer is unaffected.
+            later = _submit_request(scheduler, "later")
+            assert await _task_outcomes([later]) == [{"data": ["image-p"]}]
+            coordinator._thread.join(_PROMPT)
+            assert coordinator._closed and not coordinator._thread.is_alive()
+            assert other._thread.is_alive() and not other._closed
+        finally:
+            await asyncio.to_thread(scheduler.shutdown, 2)
+
+    asyncio.run(main())
+    # Shutdown joined the workers and closed the backend.
+    assert backend._coordinator is None and not other._thread.is_alive()
+    assert not scheduler._control_thread.is_alive()
+    assert all(not thread.is_alive() for thread in scheduler._worker_threads)
+    assert scheduler.stats["errors"] == 2 and scheduler.stats["completed"] == 1
+
+
+# ---------------------------------------------------------------------------
 # Capability / eligibility
 # ---------------------------------------------------------------------------
 def _fake_model(pipeline, config=None, **attributes):
