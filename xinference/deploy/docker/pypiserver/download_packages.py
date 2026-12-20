@@ -117,6 +117,39 @@ def spec_name(spec: str) -> Optional[str]:
         return None
 
 
+def shared_model_constraints(specs: Set[str], runtime_torch: str) -> Dict[str, str]:
+    """Prefer existing wheels for model stacks that conflict with the full lock."""
+    preferred = {}
+    sglang_ranges = {}
+    pinned = set()
+    for spec in specs:
+        req = Requirement(spec)
+        name = canonicalize_name(req.name)
+        if name == "deepdoc-lib" and "gpu" in req.extras:
+            # DeepDoc needs older pandas but can share the runtime Torch build.
+            preferred[spec] = runtime_torch
+        elif name == "sglang" and not req.url:
+            # Keep each exact pin. Only unconditional pins guarantee that a
+            # wheel is needed on both architectures.
+            parts = list(req.specifier)
+            if (
+                len(parts) == 1
+                and parts[0].operator == "=="
+                and "*" not in parts[0].version
+            ):
+                if not req.marker:
+                    pinned.add(Version(parts[0].version))
+            else:
+                sglang_ranges[spec] = req.specifier
+
+    if pinned:
+        latest = max(pinned)
+        for spec, allowed in sglang_ranges.items():
+            if latest in allowed:
+                preferred[spec] = f"sglang=={latest}"
+    return preferred
+
+
 def wheel_name_version(filename: str) -> Optional[Tuple[str, str]]:
     """Return a normalized ``(name, version)`` pair for a wheel filename."""
     if not filename.endswith(".whl"):
@@ -505,6 +538,9 @@ def main() -> None:
         return proc
 
     pins = json.loads((manifest_dir / "pins.json").read_text())
+    preferred = shared_model_constraints(
+        {entry["spec"] for entry in pins}, runtime_pins["torch"]
+    )
     cached = model_wheels.cache_indexes(
         {args.pytorch_index}
         | {url for pin in pins for url in pin.get("extra_index_urls", [])},
@@ -513,8 +549,12 @@ def main() -> None:
     plans = []
 
     def model_constraints(spec: str) -> Path:
-        pin_name = spec_name(spec)
         pruned = work / "constraints-pruned.txt"
+        if spec in preferred:
+            print(f"Trying {preferred[spec]} for {spec}", flush=True)
+            pruned.write_text(preferred[spec] + "\n")
+            return pruned
+        pin_name = spec_name(spec)
         pruned.write_text(
             "".join(f"{line}\n" for n, line in merged.items() if n != pin_name)
         )

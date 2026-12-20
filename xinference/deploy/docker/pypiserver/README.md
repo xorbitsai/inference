@@ -50,8 +50,13 @@ needs a GitHub source ZIP. Both recipes require online virtualenv installation.
    set with `uv pip compile`, and fetches the fully-pinned locks with
    `pip download --no-deps` — one coherent resolution per engine, so unpinned
    specs cannot fan out into many versions. Each model pin gets a separate
-   wheel-only resolution against the shared constraints. Conflicts retry
-   without those constraints. If only these retries introduce the newest
+   wheel-only resolution against the shared constraints. Two model stacks
+   use narrower constraints to avoid pulling in extra Torch builds. SGLang
+   ranges that allow the highest version explicitly pinned by a model on
+   all platforms try that version first. DeepDoc's GPU extra tries the
+   runtime Torch pin alone so it can resolve its older dependencies.
+   Both uv and pip keep the original requirement, including its extras,
+   and retry on conflicts. If only unconstrained retries introduce the newest
    Torch version, the downloader tries the next highest version already
    selected. It keeps the smaller plan only when every affected pin resolves
    with the same root wheel and all replacement wheels are already planned

@@ -988,13 +988,44 @@ def test_default_cuda_manifest_marks_minicpm5_online_only_engines(
     assert ".zip#subdirectory=python" in archive
 
 
+def test_shared_model_constraints_only_prefer_compatible_pins():
+    downloader = _load_script("download_packages")
+    specs = {
+        "sglang==0.5.23",
+        'sglang==1.0.2 ; platform_machine == "x86_64"',
+        "sglang>=0.5.12",
+        "sglang[diffusion]>=1.0.0,<2",
+        "sglang[diffusion]>=0.5.20,<0.6",
+        "sglang>=1.0.1",
+        "sglang-kernel",
+        "deepdoc-lib~=0.2.6",
+        "deepdoc-lib[gpu]~=0.2.6",
+    }
+    assert downloader.shared_model_constraints(
+        specs | {"sglang==1.0.0"}, "torch==2.12.3"
+    ) == {
+        "sglang>=0.5.12": "sglang==1.0.0",
+        "sglang[diffusion]>=1.0.0,<2": "sglang==1.0.0",
+        "deepdoc-lib[gpu]~=0.2.6": "torch==2.12.3",
+    }
+    assert (
+        downloader.shared_model_constraints(
+            {"sglang==1.*", "sglang>=0.5.12"}, "torch==2.11.0"
+        )
+        == {}
+    )
+
+
 def test_model_plan_only_retries_affected_pins(tmp_path, monkeypatch):
     downloader = _load_script("download_packages")
     mirror = downloader.model_wheels
     constraints = tmp_path / "runtime.txt"
     _write_runtime_constraints(constraints)
     dest = tmp_path / "packages"
-    specs = ["one", "two[gpu]", "three"]
+    deepdoc = "deepdoc-lib[gpu]~=0.2.6"
+    diffusion = "sglang[diffusion]>=1.0.0,<2"
+    specs = ["one", "two[gpu]", "three", "sglang==1.0.0", diffusion, deepdoc]
+    preferred = {diffusion: "sglang==1.0.0", deepdoc: "torch==2.11.0"}
     (tmp_path / "pins.json").write_text(json.dumps([{"spec": s} for s in specs]))
     (tmp_path / "urls.txt").write_text("")
     common = mirror.Wheel("shared", "1", "https://pypi.org/simple")
@@ -1006,6 +1037,9 @@ def test_model_plan_only_retries_affected_pins(tmp_path, monkeypatch):
         return subprocess.CompletedProcess([], 0)
 
     def resolve(spec, pruned, indexes, *args):
+        if spec in preferred:
+            assert pruned.read_text().splitlines() == [preferred[spec]]
+            return set(), False
         assert "torch==2.11.0" in pruned.read_text()
         return ({common, missing} if spec == specs[1] else {common}), spec == specs[0]
 
@@ -1016,6 +1050,9 @@ def test_model_plan_only_retries_affected_pins(tmp_path, monkeypatch):
     def download(args, *a, **kwargs):
         if args[0] != "-r":
             calls.append(args)
+            if args[0] in preferred:
+                path = kwargs["constraints"]
+                assert path.read_text().splitlines() == [preferred[args[0]]]
         return subprocess.CompletedProcess([], 0)
 
     monkeypatch.setattr(downloader, "uv_compile", compile_engine)
@@ -1039,10 +1076,10 @@ def test_model_plan_only_retries_affected_pins(tmp_path, monkeypatch):
         ],
     )
     downloader.main()
-    assert calls == [["two[gpu]"]]
+    assert calls == [["two[gpu]"], [diffusion], [deepdoc]]
     report = json.loads((tmp_path / "report.json").read_text())
     assert report["unconstrained_fallbacks"] == ["one"]
-    assert report["model_pip_fallbacks"] == ["two[gpu]"]
+    assert report["model_pip_fallbacks"] == ["two[gpu]", diffusion, deepdoc]
     assert report["model_wheel_count"] == 2
 
 
