@@ -71,6 +71,73 @@ def test_mlx_vision_generation_redacts_salt_only_in_logs(monkeypatch, caplog, st
         model.stop()
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "text,max_tokens,expected",
+    [
+        (" Paris is", 100, " Paris is"),
+        (" Paris is", 1, " P"),
+        ("    return x\n", 100, "    return x\n"),
+        (" 你好", 100, " 你好"),
+        ("Paris is", 100, "Paris is"),
+    ],
+)
+def test_mlx_serial_generation_keeps_leading_space(
+    monkeypatch, text, max_tokens, expected, stream
+):
+    mx = pytest.importorskip("mlx.core")
+    pytest.importorskip("mlx_lm")
+    from mlx_lm import sample_utils
+    from mlx_lm.models.qwen2 import Model, ModelArgs
+    from mlx_lm.tokenizer_utils import BPEStreamingDetokenizer, TokenizerWrapper
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    from ..core import MLXModel, PromptCache
+
+    vocab = {
+        value: index
+        for index, value in enumerate(sorted(pre_tokenizers.ByteLevel.alphabet()))
+    }
+    vocab["<eos>"] = len(vocab)
+    # "ĠP" is how byte-level BPE vocabularies spell a token with a leading space.
+    vocab["ĠP"] = len(vocab)
+    raw = Tokenizer(models.BPE(vocab=vocab, merges=[("Ġ", "P")]))
+    raw.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    raw.decoder = decoders.ByteLevel()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=raw, eos_token="<eos>")
+    samples = iter(tokenizer.encode(text) + [tokenizer.eos_token_id] * 2)
+    monkeypatch.setattr(
+        sample_utils,
+        "make_sampler",
+        lambda **kwargs: lambda logits: mx.array([next(samples)]),
+    )
+    model = object.__new__(MLXModel)
+    model.model_uid = model.model_path = "leading-space"
+    model._model = Model(
+        ModelArgs(
+            model_type="qwen2",
+            hidden_size=32,
+            num_hidden_layers=1,
+            intermediate_size=64,
+            num_attention_heads=4,
+            rms_norm_eps=1e-6,
+            vocab_size=len(vocab),
+            num_key_value_heads=2,
+        )
+    )
+    model._tokenizer = TokenizerWrapper(tokenizer, BPEStreamingDetokenizer)
+    model._prompt_cache = PromptCache()
+    model._max_kv_size = None
+    model._context_length_limit = None
+    model._model_generation_config = {}
+    config = model._sanitize_generate_config(
+        {"max_tokens": max_tokens, "stream": stream}
+    )
+    chunks = list(model._generate_stream("prompt", config))
+    assert "".join(chunk["choices"][0]["text"] for chunk, _ in chunks) == expected
+
+
 def test_mlx_model_uses_model_sampling_defaults():
     from ..core import MLXModel
 
