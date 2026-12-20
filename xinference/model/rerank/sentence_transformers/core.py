@@ -779,6 +779,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
         return_len: Optional[bool] = False,
         **kwargs,
     ) -> Rerank:
+        documents, query = self._unwrap_text_inputs(documents, query)
         documents_size = len(documents)
         query_list = [query] * documents_size
 
@@ -875,6 +876,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
         for i, (args, kwargs) in enumerate(zip(args_list, kwargs_list)):
 
             documents, query, extra_kwargs = self._extract_rerank_kwargs(args, kwargs)
+            documents, query = self._unwrap_text_inputs(documents, query)
             if is_nemotron:
                 try:
                     validate_nemotron_rerank_options(
