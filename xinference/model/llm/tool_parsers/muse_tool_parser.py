@@ -121,6 +121,16 @@ def muse_vllm_stop_boundary(sample: Any) -> str:
     return muse_stop_boundary(sample.finish_reason, matched)
 
 
+def muse_sglang_stop_boundary(reason: Any, output_ids: Any) -> str:
+    # A default string stop may mask the native EOS. Require token evidence
+    # even when the matched text itself looks like a protocol delimiter.
+    matched = reason.get("matched") if isinstance(reason, dict) else None
+    if matched in (None, "<|eot|>", "<|end_of_text|>") and output_ids:
+        kind = reason.get("type") if isinstance(reason, dict) else reason
+        return muse_stop_boundary(kind, output_ids[-1])
+    return muse_stop_boundary(reason)
+
+
 def muse_stop_boundary(reason: Any, matched: Any = None) -> str:
     """Restore a stripped checkpoint stop, never infer closure from stop alone."""
     if isinstance(reason, dict):
@@ -239,6 +249,14 @@ def _schema_includes_string(root: Dict[str, Any], schema: Any) -> bool:
                 continue
             seen.add(id(layer))
             kind = layer.get("type")
+            if kind is None:
+                enum = layer.get("enum")
+                if isinstance(layer.get("const"), str) or (
+                    isinstance(enum, list)
+                    and enum
+                    and all(isinstance(v, str) for v in enum)
+                ):
+                    return True
             if kind == "string" or (isinstance(kind, list) and "string" in kind):
                 return True
             for key in ("anyOf", "oneOf", "allOf"):

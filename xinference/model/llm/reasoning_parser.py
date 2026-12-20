@@ -831,13 +831,20 @@ class MuseReasoningParser(ReasoningParser):
     def visible_logprobs(self, logprobs, raw: str, visible, history: str = ""):
         """Keep only whole tokens inside visible Muse channel bodies."""
         from .tool_parsers.abstract_tool_parser import ToolParser
-        from .tool_parsers.muse_tool_parser import _BOUNDARIES, _BOUNDARY, _HEADER
+        from .tool_parsers.muse_tool_parser import _BOUNDARIES, _BOUNDARY, _EOM, _HEADER
 
         if not logprobs or not raw or not visible:
             return None
         entries = logprobs.get("content") or []
-        if "".join(item["token"] for item in entries) != raw:
-            return None
+        sampled = "".join(item["token"] for item in entries)
+        if sampled != raw:
+            # Engines may trim a native stop from text only. Tool conversion
+            # may also append an unsampled EOM. Never align arbitrary suffixes.
+            if entries and entries[-1]["token"] in ("<|eot|>", "<|end_of_text|>"):
+                sampled = sampled[: -len(entries[-1]["token"])]
+                entries = entries[:-1]
+            if sampled != raw and not (self._preserve_tools and sampled + _EOM == raw):
+                return None
         # Use protocol positions, not a substring search: the same words
         # can occur in private reasoning and in the visible answer.
         text = history or raw

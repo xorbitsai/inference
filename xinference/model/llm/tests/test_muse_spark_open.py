@@ -29,6 +29,21 @@ def test_muse_registration(hub, fmt, q, suffix, monkeypatch):
             f"https://modelscope.cn/models/{spec.model_id}/resolve/master/config.json"
         )
         assert metadata.config_sha256 and len(metadata.config_sha256) == 64
+        from ..memory import (
+            ModelLayersInfo,
+            estimate_llm_gpu_memory_details,
+            unsupported_memory_reason,
+        )
+
+        assert not unsupported_memory_reason(metadata)
+        assert len(metadata.attention_layers()) == 62
+        assert metadata.num_experts == 256 and metadata.num_experts_per_tok == 8
+        assert metadata.weights_bytes == (533010718720 if suffix else 1644333137920)
+        info = ModelLayersInfo.from_metadata(metadata)
+        estimate = estimate_llm_gpu_memory_details(
+            info, 816, q, 4096, fmt, engine="vllm"
+        )
+        assert abs(estimate.model_mem - metadata.weights_bytes / 1024**2) < 1
     assert spec.model_id == "meta-models/Muse-Spark-Open-816B-A42B" + suffix
     assert spec.activated_size_in_billions == 42
     assert family.chat_tool_parser_group == "muse"
@@ -1315,7 +1330,8 @@ def test_muse_stop_boundary(cause):
 
 @pytest.mark.parametrize("separate_stop", [False, True])
 @pytest.mark.parametrize("tool_reply", [False, True])
-def test_muse_sglang_single_terminal_chunk(separate_stop, tool_reply):
+@pytest.mark.parametrize("matched", [200008, "<|eot|>"])
+def test_muse_sglang_single_terminal_chunk(separate_stop, tool_reply, matched):
     import asyncio
 
     model = _muse_engine(SGLANGVisionModel)
@@ -1335,13 +1351,17 @@ def test_muse_sglang_single_terminal_chunk(separate_stop, tool_reply):
         yield meta, raw[:-1]
         if separate_stop:
             yield meta, raw[-1]
-        yield {**meta, "finish_reason": {"type": "stop", "matched": 200008}}, (
-            "" if separate_stop else raw[-1]
-        )
+        yield {
+            **meta,
+            "finish_reason": {"type": "stop", "matched": matched},
+            "_muse_output_ids": [200008],
+        }, ("" if separate_stop else raw[-1])
 
     async def collect():
         model._stream_generate = feed
-        stream = await model.async_generate("prompt", {"stream": True}, tools=tools)
+        config = model._sanitize_chat_config({"stream": True})
+        assert "<|eot|>" in config["stop"]
+        stream = await model.async_generate("prompt", config, tools=tools)
         return [
             choice
             async for chunk in model._async_to_tool_completion_chunks(
@@ -2052,3 +2072,148 @@ def test_muse_pending_marker_logprobs(prefix, complete_marker):
     if not complete_marker:
         expected.append((prefix + "y", []))
     assert rows == expected + [("answer", [-4.0])]
+
+
+@pytest.mark.parametrize("engine", [SGLANGVisionModel, VLLMMultiModel])
+@pytest.mark.parametrize("terminal", ["<|eot|>", "<|end_of_text|>"])
+@pytest.mark.parametrize("tools_enabled", [True, False])
+def test_muse_engine_terminal_logprobs(engine, terminal, tools_enabled):
+    from types import SimpleNamespace
+
+    from ..utils import ChatModelMixin
+
+    model = _muse_engine(engine)
+    model.tool_parser = MuseToolParser()
+    tools = [{"type": "function", "function": {"name": "a"}}] if tools_enabled else None
+    tokens = [
+        " to=self<|message|>",
+        "private",
+        _SEP + " to=user<|message|>",
+        "answer",
+        terminal,
+    ]
+    raw = "".join(tokens[:-1]) + ("<|eom|>" if tools else "")
+
+    def chunk(reason):
+        c = _chunk((0, raw, reason))
+        if engine is SGLANGVisionModel:
+            lp = engine._build_logprobs(
+                {"output_token_logprobs": [(-1.0, i, t) for i, t in enumerate(tokens)]}
+            )
+        else:
+            lp = engine._build_logprobs(
+                SimpleNamespace(
+                    token_ids=list(range(len(tokens))),
+                    logprobs=[
+                        {i: SimpleNamespace(decoded_token=t, logprob=-1.0)}
+                        for i, t in enumerate(tokens)
+                    ],
+                )
+            )
+        c["choices"][0]["logprobs"] = lp
+        c["usage"] = {}
+        return c
+
+    parser = model.reasoning_parser.for_request(tools)
+    c = chunk("stop")
+    full = (
+        model._post_process_completion(model.model_family, "muse", c, tools=tools)
+        if tools
+        else ChatModelMixin._to_chat_completion(c, parser)
+    )
+    chunks = iter([chunk(None), _chunk((0, "", "stop"))])
+    stream = (
+        model._to_tool_completion_chunks(chunks, tools=tools)
+        if tools
+        else model._to_chat_completion_chunks(chunks, parser)
+    )
+    for results in ([full], stream):
+        assert [
+            entry["token"]
+            for result in results
+            for choice in result["choices"]
+            for entry in (choice.get("logprobs") or {}).get("content", [])
+        ] == ["answer"]
+
+
+@pytest.mark.parametrize(
+    "schema,value,expected",
+    [
+        ({"enum": ["true", "false"]}, "true", "true"),
+        ({"enum": ["1", "2"]}, "1", "1"),
+        ({"const": "null"}, "null", "null"),
+        ({"enum": [1, 2]}, "1", 1),
+        ({"const": 2}, "2", 2),
+        ({"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]}, "1", "1"),
+    ],
+)
+def test_muse_scalar_constraints(schema, value, expected):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    root = {"properties": {"x": schema}, "$defs": {"id": {"enum": ["1", "2"]}}}
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": root}}])
+    try:
+        text = "<|start|>assistant" + _CALL.replace(
+            "</atem:invoke>",
+            f'<atem:parameter name="x">{value}</atem:parameter></atem:invoke>',
+        )
+        parser = MuseToolParser()
+        assert parser.extract_tool_calls(text) == [(None, "a", {"x": expected})]
+        assert parser.extract_tool_calls_streaming([], text, text) == (
+            None,
+            "a",
+            {"x": expected},
+            0,
+        )
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize(
+    "matched,ids,recover",
+    [
+        ("<|eot|>", [200008], True),
+        ("<|end_of_text|>", [200001], True),
+        ("<|eot|>", [10], False),
+        ("<|eot|>", [], False),
+        ("custom", [200008], False),
+    ],
+)
+def test_muse_sglang_output_ids(matched, ids, recover):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    model = _muse_engine(SGLANGVisionModel)
+    model._active_request_ids = set()
+    model.tool_parser = MuseToolParser()
+    model._non_stream_generate = AsyncMock(
+        return_value={
+            "text": " to=tool<|message|>",
+            "output_ids": ids,
+            "meta_info": {
+                "finish_reason": {"type": "stop", "matched": matched},
+                "prompt_tokens": 1,
+                "completion_tokens": 2,
+            },
+        }
+    )
+    c = asyncio.run(
+        model.async_generate(
+            "prompt",
+            model._sanitize_chat_config({}),
+            tools=[{"function": {"name": "a"}}],
+        )
+    )
+    assert c["choices"][0]["text"].endswith("<|eom|>") == recover
+
+
+def test_muse_unsampled_eom_logprobs():
+    parser = MuseReasoningParser()
+    tokens = [" to=user<|message|>", "answer"]
+    lp = {"content": [{"token": token, "logprob": -1.0} for token in tokens]}
+    raw = "".join(tokens)
+    assert parser.visible_logprobs(lp, raw + "<|eom|>", "answer") == {
+        "content": [lp["content"][1]]
+    }
+    assert parser.visible_logprobs(lp, raw + "unexpected", "answer") is None
+    assert parser.visible_logprobs(lp, raw + "<|eot|>", "answer") is None

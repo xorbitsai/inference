@@ -73,7 +73,7 @@ from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
     muse_anthropic_config,
     muse_python_error,
-    muse_stop_boundary,
+    muse_sglang_stop_boundary,
     validate_muse_tools,
 )
 from ..utils import (
@@ -1258,6 +1258,17 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                                 ) = SGLANGModel._slice_stream_logprobs(
                                     data["meta_info"], logprob_consumed
                                 )
+                                if (
+                                    finish_reason == "stop"
+                                    and data.get("output_ids")
+                                    and is_muse_family(
+                                        getattr(self, "model_family", None)
+                                    )
+                                ):
+                                    meta_info = {
+                                        **meta_info,
+                                        "_muse_output_ids": data["output_ids"][-1:],
+                                    }
                                 yield meta_info, cur
                             pos += len(cur)
                     if stream_done:
@@ -1832,7 +1843,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     model=self.model_uid,
                     output_text=state["text"]
                     + (
-                        muse_stop_boundary(state["meta_info"].get("finish_reason"))
+                        muse_sglang_stop_boundary(
+                            state["meta_info"].get("finish_reason"),
+                            state.get("output_ids"),
+                        )
                         if tools and is_muse_family(getattr(self, "model_family", None))
                         else ""
                     ),
@@ -1879,6 +1893,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 is_match_tool_call = False
                 chunk = None
                 finish_reason = None
+                terminal_ids = None
                 handoff_checked = False
                 saw_usage = False
                 muse = is_muse_family(getattr(self, "model_family", None))
@@ -1903,6 +1918,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     )
                     complete_response += out
                     finish_reason = meta_info["finish_reason"]
+                    terminal_ids = meta_info.get("_muse_output_ids")
                     prompt_tokens = meta_info["prompt_tokens"]
                     completion_tokens = meta_info["completion_tokens"]
                     total_tokens = prompt_tokens + completion_tokens
@@ -1965,7 +1981,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     assert chunk is not None
                     yield chunk
 
-                boundary = muse_stop_boundary(finish_reason) if tools and muse else ""
+                boundary = (
+                    muse_sglang_stop_boundary(finish_reason, terminal_ids)
+                    if tools and muse
+                    else ""
+                )
                 if isinstance(finish_reason, dict):
                     finish_reason = finish_reason.get("type")
                 finish_reason = (
