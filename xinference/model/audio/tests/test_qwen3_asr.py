@@ -219,3 +219,54 @@ async def test_qwen3_asr_rejects_unknown_language_as_invalid_input():
     finally:
         await _shutdown_batch_processor(model)
     assert model._model.calls == []
+
+
+class _DecodeFailingQwenASR(_FakeQwenASR):
+    """Like qwen_asr, decode every upload of a batch before inference."""
+
+    def transcribe(self, audio, language, **kwargs):
+        for path in audio:
+            if Path(path).read_bytes() == b"corrupt":
+                raise RuntimeError("Error opening audio file")
+        return super().transcribe(audio, language, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_qwen3_asr_bad_upload_does_not_fail_batched_requests():
+    model = _new_model()
+    model._model = _DecodeFailingQwenASR()
+    try:
+        results = await asyncio.gather(
+            model.transcriptions(b"first"),
+            model.transcriptions(b"corrupt"),
+            model.transcriptions(b"third", response_format="verbose_json"),
+            return_exceptions=True,
+        )
+    finally:
+        await _shutdown_batch_processor(model)
+
+    assert results[0] == {"text": "first"}
+    assert isinstance(results[1], RuntimeError)
+    assert "Error opening audio file" in str(results[1])
+    assert results[2] == {
+        "task": "transcribe",
+        "language": "Detected",
+        "text": "third",
+    }
+
+
+@pytest.mark.asyncio
+async def test_qwen3_asr_failed_group_does_not_fail_other_groups():
+    model = _new_model()
+    model._model = _DecodeFailingQwenASR()
+    try:
+        results = await asyncio.gather(
+            model.transcriptions(b"corrupt", beam_size=1),
+            model.transcriptions(b"other", beam_size=2),
+            return_exceptions=True,
+        )
+    finally:
+        await _shutdown_batch_processor(model)
+
+    assert isinstance(results[0], RuntimeError)
+    assert results[1] == {"text": "other"}

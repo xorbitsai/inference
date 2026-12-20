@@ -16,7 +16,7 @@ import asyncio
 import logging
 import os
 import tempfile
-from collections import defaultdict
+from collections import defaultdict, deque
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from xoscar import extensible
@@ -28,7 +28,7 @@ from ...device_utils import (
     is_device_available,
 )
 from ...utils import dependency_import_guard, make_hashable
-from ..batch import BatchMixin
+from ..batch import BatchMixin, BatchRequestError
 from .vllm import transcription_language
 
 if TYPE_CHECKING:
@@ -243,14 +243,41 @@ class Qwen3ASRModel(BatchMixin):
             group["indices"].append(index)
 
         results_with_indices = []
-        for group in grouped.values():
-            results = await asyncio.to_thread(
-                self._run_transcription_batch,
-                group["audios"],
-                group["languages"],
-                group["response_formats"],
-                group["transcription_kwargs"],
-            )
+        pending_groups = deque(grouped.values())
+        while pending_groups:
+            group = pending_groups.popleft()
+            try:
+                results = await asyncio.to_thread(
+                    self._run_transcription_batch,
+                    group["audios"],
+                    group["languages"],
+                    group["response_formats"],
+                    group["transcription_kwargs"],
+                )
+            except Exception as error:
+                if len(group["indices"]) == 1:
+                    results_with_indices.append(
+                        (group["indices"][0], BatchRequestError(error))
+                    )
+                    continue
+                # qwen_asr decodes every upload of a batch before inference, so
+                # one bad upload aborts its peers. Retry each request alone.
+                pending_groups.extend(
+                    {
+                        "audios": [audio],
+                        "languages": [language],
+                        "response_formats": [response_format],
+                        "transcription_kwargs": group["transcription_kwargs"],
+                        "indices": [index],
+                    }
+                    for audio, language, response_format, index in zip(
+                        group["audios"],
+                        group["languages"],
+                        group["response_formats"],
+                        group["indices"],
+                    )
+                )
+                continue
             results_with_indices.extend(zip(group["indices"], results))
 
         results_with_indices.sort(key=lambda item: item[0])
