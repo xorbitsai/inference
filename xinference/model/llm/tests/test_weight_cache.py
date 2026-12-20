@@ -1004,6 +1004,21 @@ def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, leg
         model.validate_reload({"max_num_seqs": 16})
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_sliding_hf_override_preserves_native_defaults(monkeypatch, tmp_path, nested):
+    text = {"architectures": ["LlamaForCausalLM"], "layer_types": ["full_attention"]}
+    override = {"layer_types": ["sliding_attention"], "sliding_window": 4096}
+    saved = {"text_config": text} if nested else text
+    overrides = {"text_config": override} if nested else override
+    (tmp_path / "config.json").write_text(json.dumps(saved))
+    model = _vllm_cache_model(monkeypatch, tmp_path, {"hf_overrides": overrides})
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+    config = model._sanitize_model_config(model._model_config)
+    assert config["hf_overrides"] == overrides
+    assert "enforce_eager" not in config and "async_scheduling" not in config
+
+
 @pytest.mark.parametrize("local", [False, True])
 def test_unreadable_hf_override_preserves_native_defaults(monkeypatch, tmp_path, local):
     override = tmp_path / "override"

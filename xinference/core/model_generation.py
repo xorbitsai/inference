@@ -364,19 +364,31 @@ class ModelGenerationMixin:
                     result = await self._call_generation(
                         target, method, args, kwargs, request
                     )
-                # A disconnected stream no longer holds the HTTP drain open.
-                # Do not report idle until its generation has also reclaimed KV.
-                if (
-                    method == "get_chat_routing_load"
-                    and result == 0
-                    and handoff
-                    and (
+                if handoff and method in (
+                    "get_chat_routing_load",
+                    "get_chat_routing_cost",
+                    "get_chat_prefill_load",
+                ):
+                    # Keep the serving engine's timings and prefill metrics.
+                    # Each forwarded slot is already charged at the anchor.
+                    load = result[0] if isinstance(result, tuple) else result
+                    if target is not None and load is not None:
+                        from .model import _count_replica_work
+
+                        if limited and not self._can_accept_chat_request():
+                            load = None
+                        else:
+                            forwarded = self.__dict__.get("_kv_forwarded", {})
+                            current = len(forwarded.get(key, {}))
+                            load = _count_replica_work(self) + max(0, load - current)
+                    # A disconnected stream can still be reclaiming KV.
+                    if load == 0 and (
                         self.__dict__.get("_retiring_generations")
                         or self.__dict__.get("_kv_forwarded")
                         or self.__dict__.get("_kv_releasing")
-                    )
-                ):
-                    return 1
+                    ):
+                        load = 1
+                    return (load, *result[1:]) if isinstance(result, tuple) else load
                 return result
             finally:
                 if request is not None:

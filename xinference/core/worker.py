@@ -8555,10 +8555,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 )
 
     async def get_model_reload_config(self, model_uid: str) -> Dict[str, Any]:
+        from .model_generation import ModelGenerationMixin
         from .model_reload import normalize_reload_config
 
         config = await self._model_uid_to_model[model_uid].get_reload_config()
-        return normalize_reload_config(config)
+        return normalize_reload_config(
+            config, worker_protocol=ModelGenerationMixin.kv_handoff_protocol
+        )
 
     async def _restore_model_generation_config(self, model_uid, ref):
         snapshot = await ref.export_model_generation({})

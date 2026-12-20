@@ -1064,6 +1064,37 @@ async def test_kv_transport_failure_without_matching_abort_is_not_eof():
 
 
 @pytest.mark.asyncio
+async def test_aborted_kv_stream_destroys_live_iterator_after_read_fault(monkeypatch):
+    import xoscar as xo
+
+    from ...core.tests.test_model_generation import TrackedKVGeneration
+
+    class Owner(TrackedKVGeneration):
+        def has_iterator(self, uid):
+            return uid in self._generators
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, owner = [
+            await xo.create_actor(Owner, name, uid=name, address=pool.external_address)
+            for name in ("anchor", "owner")
+        ]
+        await anchor.commit_model_generation(owner, "first", True, "cache")
+        stream = await anchor.chat(stream=True, request_id="chat-request")
+        response, _, _ = await _create_streaming_response(monkeypatch, "chat", stream)
+        assert await anext(response.body_iterator) == "owner:0"
+        assert await anchor.abort_request("chat-request", block_duration=0) == "DONE"
+        assert await owner.has_iterator(stream._uid)
+        # Only the resumed read fails before dispatch. The owner still serves.
+        stream._actor_ref = SimpleNamespace(
+            __xoscar_next__=AsyncMock(side_effect=OSError("lost channel")),
+            __xoscar_destroy_generator__=owner.__xoscar_destroy_generator__,
+        )
+        assert [item async for item in response.body_iterator] == ["[DONE]"]
+        assert not await owner.has_iterator(stream._uid)
+        assert not await anchor.kv_stream_aborted(stream._uid)
+
+
+@pytest.mark.asyncio
 async def test_paused_sse_after_aborted_kv_generation_retires(monkeypatch):
     import xoscar as xo
 

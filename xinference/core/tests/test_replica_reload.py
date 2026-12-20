@@ -649,6 +649,31 @@ async def test_supervisor_hides_incompatible_worker_reload(count, protocol):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("protocol", [None, 1])
+async def test_old_worker_with_current_actor_blocks_rollout(count, protocol):
+    owner, workers, actors, uids = make_replicas(count)
+    # The old Worker returns the retained actor's current metadata unchanged.
+    config = await workers[-1]._model_uid_to_model[uids[-1]].get_reload_config()
+    assert config["kv_handoff_protocol"] == actors[-1].kv_handoff_protocol
+    if protocol is not None:
+        config["worker_kv_handoff_protocol"] = protocol
+    workers[-1].get_model_reload_config = AsyncMock(
+        side_effect=lambda uid: config.copy()
+    )
+    metadata = await owner.get_model_reload_config("test")
+    assert not metadata["enabled"]
+    assert "kv_cache_handoff" not in metadata
+    assert "worker_kv_handoff_protocol" not in metadata
+    if count > 1:
+        assert [item["enabled"] for item in metadata["replicas"]] == [True, False]
+    with pytest.raises(ValueError, match="compatible shared GPU KV pool"):
+        await owner.reload_model("test", {"max_num_seqs": 32})
+    assert not owner._model_reload_tasks
+    assert all(actor._model.stops == 0 for actor in actors)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("python_only", [False, True])
 @pytest.mark.parametrize("legacy", ["weights", "old_protocol", "no_protocol"])
 async def test_retained_actor_blocks_rollout_before_any_replica_changes(

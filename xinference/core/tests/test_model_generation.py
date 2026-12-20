@@ -1368,6 +1368,7 @@ class KVGeneration(ServingGeneration, CancelMixin):
         self._model._engine = SimpleNamespace(check_health=AsyncMock())
         self._model.get_max_concurrent_requests = lambda: capacity
         self._model._device_count = 4
+        self._routing_timings = SimpleNamespace(snapshot=lambda: (0.5, 1.0))
         self.reclaims = 0
 
     async def kv_overlap_operation(self, operation, payload=None):
@@ -1394,6 +1395,12 @@ class KVGeneration(ServingGeneration, CancelMixin):
     abort_request = ModelActor.abort_request
     _can_accept_chat_request = ModelActor._can_accept_chat_request
     get_chat_routing_load = ModelActor.get_chat_routing_load
+    get_chat_routing_cost = ModelActor.get_chat_routing_cost
+    get_chat_prefill_load = ModelActor.get_chat_prefill_load
+
+    def get_prefill_metrics(self):
+        return {"pending_prefill_tokens": len(self.name)}
+
     reserve_chat_request = ModelActor.reserve_chat_request
     release_chat_reservation = ModelActor.release_chat_reservation
     get_assistant_runtime_context_length = (
@@ -2313,6 +2320,48 @@ async def test_kv_drain_waits_for_aborted_stream_and_unconfirmed_release():
             await old.reconnect()
         await _wait_for_retirement(anchor)
         assert (await new.get_reload_status())["reclaims"] == 1
+        assert await anchor.get_chat_routing_load() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [3, float("inf")])
+async def test_kv_routing_probes_count_both_generations(limit):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, old, new = [
+            await xo.create_actor(
+                KVGeneration, name, limit=limit, uid=name, address=pool.external_address
+            )
+            for name in ("anchor", "old", "next")
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        streams = []
+        try:
+            for i in range(2):
+                streams.append(await anchor.chat(stream=True, request_id=f"old-{i}"))
+            await anchor.commit_model_generation(new, "second", True, "cache")
+            assert await new.get_chat_routing_load() == 0
+            assert await anchor.get_chat_routing_cost() == (2, (0.5, 1.0))
+            assert await anchor.get_chat_prefill_load() == (
+                2,
+                {"pending_prefill_tokens": 4},
+                None,
+            )
+            assert await anchor.get_chat_routing_load() == 2
+            streams.append(await anchor.chat(stream=True, request_id="live"))
+            load = None if limit == 3 else 3
+            assert await anchor.get_chat_routing_load() == load
+            assert await anchor.get_chat_prefill_load(include_timings=True) == (
+                load,
+                {"pending_prefill_tokens": 4},
+                (0.5, 1.0),
+            )
+        finally:
+            for stream in streams:
+                stream._gc_destroy = False
+                await stream.destroy()
+                await _release_model_stream(anchor, stream)
+        await _wait_for_retirement(anchor)
         assert await anchor.get_chat_routing_load() == 0
 
 

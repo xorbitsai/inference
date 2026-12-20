@@ -1692,9 +1692,15 @@ class VLLMModel(WeightCachedModel, LLM):
         # here. Do not override native scheduling on an unknown layout.
         if not isinstance(saved, dict) or (config.get("hf_config_path") and not saved):
             return True
+        overrides = self.parse_str_field_to_dict(
+            config.get("hf_overrides"), "hf_overrides"
+        )
         text = saved.get("text_config") or saved
-        if not isinstance(text, dict):
+        nested = overrides.get("text_config", {})
+        if not isinstance(text, dict) or not isinstance(nested, dict):
             return True
+        # vLLM applies HF overrides before it selects each layer's attention.
+        text = {**text, **overrides, **nested}
         architectures = (
             text.get("architectures")
             or saved.get("architectures")
@@ -1721,9 +1727,8 @@ class VLLMModel(WeightCachedModel, LLM):
         if self._weight_cache is not None:
             return
         self._kv_handoff = False
-        if self._weight_cache_option is not False and not isinstance(
-            self, VLLMMultiModel
-        ):
+        option = getattr(self, "_weight_cache_option", self._enable_weight_cache)
+        if option is not False and not isinstance(self, VLLMMultiModel):
             import torch
 
             from .kv_handoff import configure

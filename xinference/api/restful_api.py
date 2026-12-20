@@ -735,7 +735,6 @@ def _model_stream_source(iterator):
             # The request ID may already be in use by the replacement engine.
             if not await anchor.kv_stream_aborted(iterator._uid):
                 raise
-            iterator._xinference_kv_eof = True
 
     return read()
 
@@ -748,8 +747,7 @@ async def _close_async_iterator(iterator: Any) -> None:
         # This await owns cleanup; __del__ would synchronously join a thread
         # on the API event loop and retry even after an explicit destroy.
         iterator._gc_destroy = False
-        if getattr(iterator, "_xinference_kv_eof", False):
-            return
+        # Even after a confirmed abort a read fault can leave the owner live.
         close = iterator.destroy
     if close is None:
         return

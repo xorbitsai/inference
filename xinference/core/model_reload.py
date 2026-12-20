@@ -23,15 +23,28 @@ logger = logging.getLogger(__name__)
 UNKNOWN_PLACEMENT_RETIREMENT_TIMEOUT = 300
 
 
-def normalize_reload_config(config: Dict[str, Any]) -> Dict[str, Any]:
+def normalize_reload_config(
+    config: Dict[str, Any], *, worker_protocol: Optional[int] = None
+) -> Dict[str, Any]:
     """Retained actors and Workers can predate the current KV protocol."""
     from .model_generation import ModelGenerationMixin
 
-    if config.get("engine") == "vllm" and (
+    if config.get("engine") != "vllm":
+        return config
+    # A downgraded Worker can forward a newer actor's protocol unchanged.
+    # Stamp the executor's own version at the Worker and consume it only
+    # at the Supervisor, before exposing capabilities or starting a rollout.
+    config = config.copy()
+    if worker_protocol is None:
+        worker_protocol = config.pop("worker_kv_handoff_protocol", None)
+    else:
+        config["worker_kv_handoff_protocol"] = worker_protocol
+    if (
         not config.get("kv_cache_handoff")
-        or config.get("kv_handoff_protocol") != ModelGenerationMixin.kv_handoff_protocol
+        or worker_protocol != ModelGenerationMixin.kv_handoff_protocol
+        or config.get("kv_handoff_protocol") != worker_protocol
     ):
-        config = dict(config, enabled=False)
+        config["enabled"] = False
         config.pop("kv_cache_handoff", None)
     return config
 
@@ -380,7 +393,7 @@ class ModelReloadMixin:
                     if metadata.get("engine") == "vllm" and not metadata["enabled"]:
                         raise ValueError(
                             f"Replica {uid} has no retained GPU weights or compatible shared GPU KV pool. "
-                            "Relaunch the model before replacing its engine."
+                            "Check the Worker version and relaunch the model if needed."
                         )
                     if python_executable is not None and not metadata["enabled"]:
                         raise ValueError(f"Replica {uid} has no retained GPU weights")
