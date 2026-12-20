@@ -467,7 +467,9 @@ class ChatglmPytorchChatModel(PytorchChatModel):
         super(PytorchChatModel, self).prepare_batch_inference(req_list)
         for r in req_list:
             try:
-                if not r.stopped and r.is_prefill:
+                # A generate (completions) request carries a plain prompt
+                # string, which must not go through the chat template.
+                if not r.stopped and r.is_prefill and r.call_ability != "generate":
                     tools = r.generate_config.get("tools", None)
                     tools = list(tools) if tools is not None else None
                     tool_choice = r.generate_config.get("tool_choice", "none")
@@ -554,7 +556,8 @@ class ChatglmPytorchChatModel(PytorchChatModel):
                             else:
                                 results.append(
                                     self._to_chat_completion_chunk(
-                                        c, ensure_role=not results
+                                        c,
+                                        ensure_role=not (results or req.stream_started),
                                     )
                                 )
             else:
@@ -565,7 +568,9 @@ class ChatglmPytorchChatModel(PytorchChatModel):
                         break
                     else:
                         results.append(
-                            self._to_chat_completion_chunk(c, ensure_role=not results)
+                            self._to_chat_completion_chunk(
+                                c, ensure_role=not (results or req.stream_started)
+                            )
                         )
         else:
             if response and response[-1] != "�":
@@ -577,7 +582,9 @@ class ChatglmPytorchChatModel(PytorchChatModel):
                         if c == "<bos_stream>":
                             continue
                         results.append(
-                            self._to_chat_completion_chunk(c, ensure_role=not results)
+                            self._to_chat_completion_chunk(
+                                c, ensure_role=not (results or req.stream_started)
+                            )
                         )
 
         if req.stopped and req.include_usage:

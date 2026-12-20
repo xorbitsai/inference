@@ -154,13 +154,38 @@ async def test_invalid_wait_does_not_reach_supervisor(control_client, phase, wai
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [0, 10])
+async def test_zero_width_window_does_not_reach_supervisor(control_client, wait):
+    client, get_supervisor = control_client
+    response = await client.post(
+        "/v1/models/model/cache_sessions",
+        json={
+            "id": "agent",
+            "revision": 1,
+            "phase": "waiting",
+            "expected_wait_ms": wait,
+            "wait_window_ms": [wait, wait],
+        },
+    )
+    assert response.status_code == 400
+    assert "wait_window_ms" in response.json()["detail"]
+    get_supervisor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_control_authorizes_model_and_reports_stale_revision():
     api = object.__new__(RESTfulAPI)
     api._check_model_access = Mock()
     supervisor = SimpleNamespace(update_cache_session=AsyncMock(return_value=False))
     api._get_supervisor_ref = AsyncMock(return_value=supervisor)
     request = _Request(
-        {"id": "agent", "revision": 1, "phase": "waiting", "expected_wait_ms": 800}
+        {
+            "id": "agent",
+            "revision": 1,
+            "phase": "waiting",
+            "expected_wait_ms": 800,
+            "wait_window_ms": [250, 1100],
+        }
     )
     response = await api.update_cache_session("model", request)
     assert json.loads(response.body) == {"accepted": False}
@@ -169,6 +194,7 @@ async def test_control_authorizes_model_and_reports_stale_revision():
     assert sent[0] == "model" and sent[1]["id"] != "agent"
     assert sent[1]["phase"] == "waiting"
     assert sent[1]["expected_wait_ms"] == 800
+    assert sent[1]["wait_window_ms"] == [250, 1100]
 
 
 @pytest.mark.asyncio

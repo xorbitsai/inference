@@ -415,7 +415,7 @@ msgstr ""
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:496
 msgid ""
-"With retained weights enabled, Xinference prepares a replacement model "
+"With weight retention enabled and KV handoff disabled, Xinference prepares a replacement model "
 "process while the current engine keeps serving. The replacement shares "
 "compatible cached weights and builds its own KV cache and CUDA graphs. New "
 "requests switch only after loading and a health check succeed; existing "
@@ -424,7 +424,7 @@ msgid ""
 "reservation stay the same. Terminating the model releases its processes and "
 "cached weights."
 msgstr ""
-"启用权重保留后，Xinference 会在原引擎继续服务的同时准备新的模型进程。新进程共享兼容的缓存权重，并创建自己的 KV 缓存和 CUDA "
+"保留权重且未启用 KV 缓存交接时，Xinference 会在原引擎继续服务的同时准备新的模型进程。新进程共享兼容的缓存权重，并创建自己的 KV 缓存和 CUDA "
 "Graph。只有加载和健康检查成功后，新请求才切换过去；已有请求（包括流式请求）仍由原引擎完成。准备失败时，原引擎继续服务。模型 UID 和 GPU "
 "预留保持不变。终止模型会释放相关进程和缓存权重。"
 
@@ -438,20 +438,20 @@ msgid ""
 "``GET /v1/models/{model_uid}/reload/config`` for supported parameters, "
 "current values, engine version and Python executable. Invalid patches return"
 " HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` "
-"controls the wait for parser-only updates (default 300 seconds, maximum "
-"3600); engine replacements never force existing requests to stop."
+"limits how long parser-only updates and KV handoffs wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
+" never force existing requests to stop."
 msgstr ""
 "``POST /v1/models/{model_uid}/reload`` 接受部分 ``model_config``，以及可选的 "
 "``python_executable`` 和 ``drain_timeout`` 字段，返回 HTTP 202 和 "
 "``operation_id``。轮询 ``GET /v1/models/{model_uid}/reload``，直到 ``status`` 为 "
 "``ready`` 或 ``error``。发生错误时，``restored=true`` 表示原引擎仍在服务。通过 ``GET "
 "/v1/models/{model_uid}/reload/config`` 查询支持的参数、当前值、引擎版本和 Python 可执行文件。无效参数返回"
-" HTTP 400；已有重新加载操作时返回 HTTP 409。``drain_timeout`` 控制仅修改解析器时的请求等待时间（默认 300 "
+" HTTP 400；已有重新加载操作时返回 HTTP 409。``drain_timeout`` 限制仅修改解析器或交接 KV 缓存时等待已有请求完成的时间（默认 300 "
 "秒，最大 3600 秒）；替换引擎不会强制停止已有请求。"
 
 #: ../../user_guide/launch.rst:423
-msgid "vLLM supports changing ``max_num_seqs``, ``max_num_batched_tokens``, ``max_model_len``, ``gpu_memory_utilization`` and ``enforce_eager``."
-msgstr "vLLM 支持修改 ``max_num_seqs``、``max_num_batched_tokens``、``max_model_len``、``gpu_memory_utilization`` 和 ``enforce_eager``。"
+msgid "Without KV handoff, vLLM supports changing ``max_num_seqs``, ``max_num_batched_tokens``, ``max_model_len``, ``gpu_memory_utilization`` and ``enforce_eager``."
+msgstr "未启用 KV 缓存交接时，vLLM 支持修改 ``max_num_seqs``、``max_num_batched_tokens``、``max_model_len``、``gpu_memory_utilization`` 和 ``enforce_eager``。"
 
 #: ../../user_guide/launch.rst:425
 msgid "SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
@@ -460,7 +460,7 @@ msgstr "SGLang 支持修改 ``max_running_requests``、``max_prefill_tokens``、
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:528
 msgid ""
 "Parallelism, GPU placement, model path, precision, quantization and weight-"
-"layout options cannot change through reload. Pipeline/data parallelism, "
+"layout options cannot change through reload. Only KV handoff supports fixed pipeline parallelism. Data parallelism, "
 "replicas sharded across Workers, LoRA, speculative decoding, weight "
 "offloading and PD deployments are not supported by this integration yet. "
 "Quantized models must pass the upstream IPC compatibility checks. For vLLM, "
@@ -468,7 +468,7 @@ msgid ""
 "model detail page, choose **Reconfigure / upgrade model** to edit the "
 "supported values and follow progress."
 msgstr ""
-"并行度、GPU 放置、模型路径、精度、量化和权重布局选项不能通过重新加载修改。此集成尚不支持流水线/数据并行、单个副本跨 Worker "
+"并行度、GPU 放置、模型路径、精度、量化和权重布局选项不能通过重新加载修改。仅 KV 缓存交接模式支持固定的流水线并行度。此集成尚不支持数据并行、单个副本跨 Worker "
 "切分、LoRA、推测解码、权重卸载和 PD 部署。量化模型必须通过上游 IPC 兼容性检查。vLLM 的多 GPU "
 "缓存使用其原生多进程执行器。在运行中模型的详情页，选择 **重新配置 / 升级模型** 来修改支持的值并查看进度。"
 
@@ -598,15 +598,15 @@ msgstr "``GET /v1/model_favorites`` 返回当前认证账号收藏的模型名�
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:500
 msgid ""
-"Both engines need runtime memory during the switch: shared weights do not "
-"share KV cache or CUDA graphs. Reserve enough GPU memory for both engines. "
+"Without KV handoff, each engine needs its own KV cache and CUDA graphs during the switch."
+" Reserve enough GPU memory for both engines. "
 "Before starting a replacement, Xinference checks free memory while "
 "preserving the current engine's configured budget, and rejects insufficient "
 "memory or unavailable driver process accounting. Both Xinference "
 "environments, and the version that originally launched the model, must "
 "support seamless model replacement."
 msgstr ""
-"切换期间，两个引擎都需要运行显存：共享权重不会共享 KV 缓存或 CUDA Graph。请为两个引擎预留足够的 GPU 显存。两个 Xinference"
+"未启用 KV 缓存交接时，切换期间两个引擎各自需要独立的 KV 缓存和 CUDA Graph。请为两个引擎预留足够的 GPU 显存。两个 Xinference"
 " 环境以及最初启动模型的版本，都必须支持模型无中断替换。 启动替代引擎前，Xinference "
 "会检查空闲显存，并为原引擎保留配置的显存预算；显存不足或无法获取驱动进程显存信息时会拒绝操作。"
 
@@ -615,18 +615,17 @@ msgid ""
 "To change the model environment, set ``python_executable`` to an installed "
 "absolute Python path on the Worker machine. The target must already contain "
 "Xinference and the model engine; packages are not installed by reload. "
-"Compatible engine and PyTorch versions reuse the retained weights. Different"
-" versions use a separate weight cache and need additional GPU memory; "
-"upstream compatibility checks remain enabled. In the Web UI, use "
+"Compatible engine and PyTorch versions reuse the retained weights. Without KV handoff, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With KV handoff, Xinference rejects version mismatches before stopping the current engine."
+" In the Web UI, use "
 "**Reconfigure / upgrade model** in the running model's detail view."
 msgstr ""
 "要更换模型环境，将 ``python_executable`` 设置为 Worker 机器上已安装的 Python 绝对路径。目标环境必须预先安装 "
-"Xinference 和模型引擎；重新加载不会安装软件包。兼容的引擎和 PyTorch 版本会复用保留的权重。不同版本使用独立的权重缓存，需要额外的 "
-"GPU 显存；上游兼容性检查仍然启用。在 Web 界面中，进入运行中模型的详情页，使用 **重新配置 / 升级模型**。"
+"Xinference 和模型引擎；重新加载不会安装软件包。兼容的引擎和 PyTorch 版本会复用保留的权重。未启用 KV 缓存交接时，不同版本使用独立的权重缓存，需要额外的 GPU 显存。上游兼容性检查仍然启用。启用交接后，若版本不一致，Xinference 会在停止原引擎前拒绝升级。"
+"在 Web 界面中，进入运行中模型的详情页，使用 **重新配置 / 升级模型**。"
 
 #: ../source/user_guide/launch.rst:502
-msgid "Insufficient memory never triggers an in-place rebuild. Even models launched with the default 0.9 memory fraction need enough spare memory for replacement; otherwise reload fails while inference continues on the current engine."
-msgstr "显存不足时不会自动退回原地重建。即使模型以默认的 0.9 显存比例启动，也需要为替换预留足够空间；否则重新加载失败，当前引擎继续处理推理。"
+msgid "In this two-engine mode, insufficient memory never triggers an in-place rebuild. Even models launched with the default 0.9 memory fraction need enough spare memory for replacement; otherwise reload fails while inference continues on the current engine."
+msgstr "在这种双引擎模式下，显存不足时不会自动退回原地重建。即使模型以默认的 0.9 显存比例启动，也需要为替换预留足够空间；否则重新加载失败，当前引擎继续处理推理。"
 
 #: ../source/user_guide/launch.rst:504
 msgid "For consecutive upgrades, ``drain_timeout`` also bounds waiting for previous engine retirement. A timeout leaves current requests running; a later upgrade retries failed retirement."
@@ -940,10 +939,18 @@ msgstr "可用 ``max_long`` 限制同时执行的长请求预填充数，默认�
 msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
 msgstr "短请求可绕过队列。将 ``prefill_admission`` 设为 ``false`` 可关闭准入控制。在 Supervisor 上设置 ``XINFERENCE_PREFILL_ROUTING=0`` 可关闭负载路由。以下示例手动指定批次预算。"
 
-#: ../../user_guide/launch.rst:842
+#: ../../source/user_guide/launch.rst:726
+msgid "To reuse one GPU KV pool across reloads, launch with ``enable_kv_cache_handoff=True`` and set ``kv_cache_memory_bytes`` per GPU to a positive multiple of 1024. This opt-in mode requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0, eager execution and a text model with one full-attention group. Keep one Worker per replica, one GPU per rank, fixed TP and PP, and identical model, PyTorch and vLLM versions. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. Only batch limits and supported parser settings can change. P/D, adapters, speculative decoding and external KV connectors are unsupported."
+msgstr "如需在重载时复用同一块 GPU KV 缓存池，请在启动时设置 ``enable_kv_cache_handoff=True``，并将每张卡的 ``kv_cache_memory_bytes`` 设为 1024 的正整数倍。此模式默认关闭，需要保留权重，使用 Linux、NVIDIA GPU、vLLM 0.34.0 和 eager 执行模式，仅支持具有单个全注意力组的文本模型。每个副本使用一个 Worker，每个 rank 使用一张卡，TP、PP、模型以及 PyTorch 和 vLLM 版本必须保持不变。两个环境中的 Xinference 必须支持相同的 KV 缓存交接协议，软件包版本可以不同。只可调整批处理上限和受支持的解析器设置。不支持 P/D、适配器、推测解码和外部 KV 连接器。"
+
+#: ../../source/user_guide/launch.rst:728
+msgid "In this mode new requests wait while existing requests drain and the replacement takes over the pool. If ``drain_timeout`` expires, the old engine keeps serving. If loading or validation fails after shutdown, Xinference tries to restart the previous configuration with a cold cache. Check ``restored`` on failure. On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
+msgstr "此模式下，新请求需等待已有请求完成且新引擎接管缓存池。若超过 ``drain_timeout``，原引擎继续服务。如果原引擎停止后加载或校验失败，Xinference 会尝试按原配置重启并使用冷缓存。失败时请检查 ``restored``。成功时，重载状态中的 ``kv_cache_reused_blocks`` 表示复用的完整前缀块数，``kv_cache_ranks`` 表示参与的 rank 数。"
+
+#: ../../user_guide/launch.rst:846
 msgid "Recent generations"
 msgstr "最近生成"
 
-#: ../../user_guide/launch.rst:845
+#: ../../user_guide/launch.rst:849
 msgid "For text-to-image and text-to-video tasks in the Web UI, refreshing the page restores active tasks. Restarting the API process interrupts them. Each API host stores prompts and media locally in ``$XINFERENCE_HOME/generations`` for 24 hours after completion. Route users to the same host. When replacing or restoring the authentication database, preserve the account ID mappings or clear generation history first."
 msgstr "在网页中使用文生图或文生视频时，刷新页面会恢复进行中的任务。重启 API 进程会中断任务。各 API 主机将提示词和媒体文件保存在本机的 ``$XINFERENCE_HOME/generations`` 目录，任务结束后保留 24 小时。请将同一用户的请求路由到同一主机。替换或恢复认证数据库时，请保留账号 ID 映射，或先清除生成历史。"

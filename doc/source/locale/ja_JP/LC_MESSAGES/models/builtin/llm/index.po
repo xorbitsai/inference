@@ -69,3 +69,23 @@ msgid ""
 msgstr ""
 "DeepSeek-V4.1-Flash-1214 は、5,520 "
 "億パラメータのマルチモーダルな混合エキスパート（MoE）モデルです。テキストと画像を入力でき、ツールの並列呼び出しと推論強度の調整に対応します。"
+
+#: models/builtin/llm/index.rst:379
+msgid ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+
+#: models/builtin/llm/index.rst:380
+msgid "chat, vision, reasoning, tools"
+msgstr "チャット、視覚、推論、ツール呼び出し"
+
+#: models/builtin/llm/index.rst:381
+msgid "1048576"
+msgstr "1048576"
+
+#: models/builtin/llm/index.rst:382
+msgid ""
+"Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi"
+" K3 with a one-million-token context window."
+msgstr ""
+"Kimi K3.1 Pro は Kimi K3 に事後学習を施したマルチモーダルな混合エキスパートモデルで、100 "
+"万トークンのコンテキストウィンドウを備えています。"

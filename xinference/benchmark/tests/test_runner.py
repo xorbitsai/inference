@@ -1,0 +1,51 @@
+# CI: linux
+"""Check the standalone serving benchmark's streaming summary."""
+
+import pytest
+
+from xinference.benchmark.runner import BenchmarkRunner, RequestOutput
+
+
+@pytest.mark.parametrize(
+    "usage_received, completion_tokens, expected_tpot",
+    [(True, 4, 100.0), (False, 2, 300.0)],
+)
+def test_streaming_stats_use_only_observed_token_times(
+    capsys, usage_received, completion_tokens, expected_tpot
+):
+    runner = BenchmarkRunner("http://localhost", "test", [], stream=True)
+    runner.benchmark_time = 2.0
+    runner.outputs = [
+        # Two content chunks, followed by a delayed usage frame or [DONE].
+        RequestOutput(
+            success=True,
+            usage_received=usage_received,
+            completion_tokens=completion_tokens,
+            ttft=0.1,
+            last_token_latency=0.4,
+            itl=[0.3],
+            latency=1.0,
+        ),
+        # A single chunk can contain multiple tokens but has no timing gap.
+        RequestOutput(
+            success=True,
+            usage_received=True,
+            completion_tokens=2,
+            ttft=0.3,
+            last_token_latency=0.3,
+            latency=0.8,
+        ),
+        # A metadata-only stream contributes to throughput but has no TTFT.
+        RequestOutput(success=True, usage_received=True, latency=0.2),
+    ]
+
+    runner.print_stats()
+    stats = dict(
+        line.split(":", 1)
+        for line in capsys.readouterr().out.splitlines()
+        if ":" in line
+    )
+    assert int(stats["Successful requests"]) == 3
+    assert float(stats["Mean TPOT (ms)"]) == pytest.approx(expected_tpot)
+    assert float(stats["Mean TTFT (ms)"]) == pytest.approx(200.0)
+    assert float(stats["Mean ITL (ms)"]) == pytest.approx(300.0)

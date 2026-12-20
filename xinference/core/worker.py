@@ -145,6 +145,7 @@ from .lifecycle import (
     spawn_management_task,
 )
 from .metrics import (
+    clear_replica_request_gauges,
     clear_vllm_scheduler_gauges,
     launch_metrics_export_server,
     record_metrics,
@@ -8416,6 +8417,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             self._model_uid_to_addr.pop(model_uid, None)
             base_uid, replica_index = parse_replica_model_uid(model_uid)
             clear_vllm_scheduler_gauges(base_uid, replica_index, self.address)
+            clear_replica_request_gauges(base_uid, replica_index, self.address)
             self._model_uid_to_recover_count.pop(model_uid, None)
             self._model_uid_to_launch_args.pop(model_uid, None)
             self._model_uid_to_pid.pop(model_uid, None)
@@ -8614,7 +8616,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         drain_timeout: float,
         python_executable: Optional[str] = None,
         operation_id: Optional[str] = None,
-    ) -> bool:
+    ) -> Union[bool, Dict[str, Any]]:
         from ..model.llm.weight_cache import HOT_RELOAD_FIELDS, ModelReloadError
 
         model_ref = self._model_uid_to_model[model_uid]
@@ -8653,6 +8655,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 raise ModelReloadError(
                     "Model was terminated or recovered during reload"
                 )
+            result: Union[bool, Dict[str, Any]] = weights_reused
             if replacing:
                 observed = await model_ref.get_reload_status()
                 if (
@@ -8664,13 +8667,26 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         observed.get("error", "Replacement engine exited"),
                         restored=True,
                     )
+                # Recovery can replace this actor before the first status poll.
+                # Keep the boolean reply for ordinary reloads and older actors.
+                if (
+                    observed.get("operation_id") == operation_id
+                    and observed.get("status") == "ready"
+                    and "kv_cache_reused_blocks" in observed
+                    and "kv_cache_ranks" in observed
+                ):
+                    result = {
+                        "weights_reused": weights_reused,
+                        "kv_cache_reused_blocks": observed["kv_cache_reused_blocks"],
+                        "kv_cache_ranks": observed["kv_cache_ranks"],
+                    }
             self._model_uid_to_launch_args[model_uid].update(config)
             if python_executable is not None:
                 self._model_uid_to_launch_args[model_uid][
                     "model_python_executable"
                 ] = python_executable
             self._persist_launch_args()
-            return weights_reused
+            return result
         except ModelReloadError as exc:
             if (
                 not exc.restored
@@ -9998,21 +10014,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             not xavier_config.get("cpu_prefix_cache")
             or xavier_config.get("gpu_cache_bytes") is not None
         )
+        cache_config = launch_args.get("_xavier_cache_config") or {}
+        cache_role = cache_config.get("role")
+        is_cache_pd = cache_role in ("prefill", "decode")
         supervisor_ref = await self.get_supervisor_ref(add_worker=False)
         if uses_xavier_collective:
             rank = xavier_config.get("rank")
             await supervisor_ref.call_collective_manager(
                 origin_uid, "unregister_rank", rank
             )
-        elif launch_args.get("_nixl_config") or launch_args.get(
-            "_xavier_cache_config", {}
-        ).get("role") in ("prefill", "decode"):
+        elif launch_args.get("_nixl_config") or is_cache_pd:
             await supervisor_ref.unregister_pd_replica(origin_uid, rep_model_uid)
-            cache_config = launch_args.get("_xavier_cache_config", {})
-            if (
-                cache_config.get("role") in ("prefill", "decode")
-                and "rank" in cache_config
-            ):
+            if is_cache_pd and "rank" in cache_config:
                 directory = await xo.actor_ref(
                     address=cache_config["address"], uid=cache_config["uid"]
                 )
@@ -10038,9 +10051,25 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 and xavier_config.get("role") in ("prefill", "decode")
             )
             or launch_args.get("_nixl_config")
-            or launch_args.get("_xavier_cache_config", {}).get("role")
-            in ("prefill", "decode")
+            or is_cache_pd
         ):
+            model_ref = self._model_uid_to_model[rep_model_uid]
+            model_engine = launch_args.get("model_engine")
+            # Mixed routers need the source engine to release TRT-LLM requests.
+            if (
+                cache_config.get("heterogeneous")
+                and cache_role == "prefill"
+                and model_engine
+            ):
+                try:
+                    await supervisor_ref.register_pd_replica(
+                        origin_uid, rep_model_uid, model_ref, model_engine=model_engine
+                    )
+                    return
+                except TypeError as exc:
+                    # Workers upgrade before the supervisor.
+                    if "unexpected keyword argument 'model_engine'" not in str(exc):
+                        raise
             await supervisor_ref.register_pd_replica(
-                origin_uid, rep_model_uid, self._model_uid_to_model[rep_model_uid]
+                origin_uid, rep_model_uid, model_ref
             )

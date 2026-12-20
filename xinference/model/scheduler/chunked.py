@@ -80,6 +80,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
         self._uniform_prefill_chunks = bool(
             capabilities.get("uniform_prefill_chunks", False)
         )
+        self._min_sliding_window: Optional[int] = capabilities.get("min_sliding_window")
         # Upper bound of ``batch * padded_cache_len`` per physical batch,
         # derived from the memory budget of a gathered cache.  One sequence
         # alone is always allowed (a long context must fit).
@@ -289,6 +290,21 @@ class ChunkedPrefillScheduler(BatchScheduler):
     def _decode_padded_len(spec: Tuple[InferenceRequest, int]) -> int:
         req, _tokens = spec
         return req.extra_kwargs.get("chunked_cache_len", 0) + 1
+
+    def _prefill_needs_uniform_chunks(
+        self, specs: Sequence[Tuple[InferenceRequest, int]]
+    ) -> bool:
+        if self._uniform_prefill_chunks:
+            return True
+        if self._min_sliding_window is None or len(specs) < 2:
+            return False
+        # The cache and the chunk are padded separately, so their combined
+        # width can exceed the window even when every row fits on its own.
+        cache_len = max(
+            req.extra_kwargs.get("chunked_cache_len", 0) for req, _ in specs
+        )
+        chunk_len = max(tokens for _, tokens in specs)
+        return cache_len + chunk_len > self._min_sliding_window
 
     def _plan_prefill_chunks(
         self, prefill_reqs: List[InferenceRequest], budget: int
@@ -522,7 +538,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
             self._decode_padded_len,
             max_padded_tokens=max(self._max_padded_cache_tokens, budget),
         )
-        if self._uniform_prefill_chunks:
+        if self._prefill_needs_uniform_chunks(prefill_specs):
             prefill_batches = self._bucket(
                 prefill_specs,
                 self._prefill_padded_len,

@@ -59,6 +59,35 @@ def test_base_diffusers_video_rejects_lightning_and_strips_false(ability, image_
     assert "use_lightning" not in model._model.call_args.kwargs
 
 
+@pytest.mark.parametrize(
+    ("ability", "image_args"),
+    [
+        ("text_to_video", ()),
+        ("image_to_video", ("image",)),
+        ("firstlastframe_to_video", ("first_frame", "last_frame")),
+    ],
+)
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+def test_base_diffusers_video_rejects_invalid_n(ability, image_args, n):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+    generate = getattr(model, ability)
+    options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+
+    with pytest.raises(InvalidModelRequestError, match="n must be at least 1"):
+        generate(prompt="test", n=n, **options)
+    model._model.assert_not_called()
+
+
 def test_process_seed_builds_generator_or_ignores_it(monkeypatch):
     import torch
 
@@ -188,6 +217,31 @@ def test_firstlastframe_to_video_without_max_area(monkeypatch):
 
     assert output["image"].size == (832, 480)
     assert output["last_image"].size == (832, 480)
+
+
+@pytest.mark.parametrize(
+    "kwargs, detail",
+    [
+        ({"n": 2, "video": b"mp4"}, "one video per request"),
+        ({}, "`video` is required"),
+    ],
+)
+def test_wan_animate_request_errors_are_client_errors(kwargs, detail):
+    model = DiffusersVideoModel(
+        "mock",
+        "/tmp/mock",
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="WanAnimate2",
+            model_ability=["image2video"],
+            default_generate_config={},
+        ),
+    )
+    model._model = MagicMock()
+    # /v1/video/generations/image answers 400 only for InvalidModelRequestError;
+    # a plain ValueError becomes a 500.
+    with pytest.raises(InvalidModelRequestError, match=detail):
+        model.image_to_video(Image.new("RGB", (64, 64)), "a dancer", **kwargs)
+    model._model.assert_not_called()
 
 
 @pytest.mark.parametrize("has_image_encoder", [True, False])

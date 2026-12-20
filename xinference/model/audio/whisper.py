@@ -27,6 +27,7 @@ from ...device_utils import (
 )
 from ...utils import make_hashable
 from .batch import AudioRequestBatcher
+from .utils import resolve_whisper_timestamps
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -156,17 +157,13 @@ class WhisperModel:
         if temperature != 0:
             generate_kwargs.update(temperature=temperature, do_sample=True)
         pipeline_kwargs: dict = {"generate_kwargs": generate_kwargs}
-        if response_format == "verbose_json":
-            if not timestamp_granularities or timestamp_granularities == ["segment"]:
-                pipeline_kwargs["return_timestamps"] = True
-            elif timestamp_granularities == ["word"]:
-                pipeline_kwargs["return_timestamps"] = "word"
-            else:
-                raise Exception(
-                    f"Unsupported timestamp_granularities: {timestamp_granularities}"
-                )
-        elif response_format != "json":
-            raise ValueError(f"Unsupported response format: {response_format}")
+        granularity = resolve_whisper_timestamps(
+            response_format, timestamp_granularities
+        )
+        if granularity is not None:
+            pipeline_kwargs["return_timestamps"] = (
+                "word" if granularity == "word" else True
+            )
         return pipeline_kwargs
 
     def _call_model(

@@ -65,6 +65,78 @@ def engine(monkeypatch):
     return module, factory
 
 
+@pytest.mark.parametrize("disable_log_stats", [False, True])
+@pytest.mark.parametrize(
+    "xavier_config",
+    [
+        {"world_size": 3},
+        {"world_size": 2, "cache_backend": {"name": "lmcache"}},
+    ],
+)
+def test_xavier_load_registers_scheduler_logger(
+    engine, monkeypatch, disable_log_stats, xavier_config
+):
+    from xinference.model.llm.llm_family import match_llm
+    from xinference.model.llm.vllm import core
+
+    module, factory = engine
+    module.VLLM_VERSION = "0.34.0"
+    monkeypatch.setattr(sys.modules["vllm"], "__version__", module.VLLM_VERSION)
+    monkeypatch.setitem(sys.modules, "xinference.model.llm.vllm.xavier.engine", module)
+    monkeypatch.setitem(
+        sys.modules, "vllm.lora.request", SimpleNamespace(LoRARequest=object)
+    )
+    monkeypatch.setattr(sys.modules["vllm"], "envs", SimpleNamespace(), raising=False)
+    monkeypatch.setattr(core, "VLLM_INSTALLED", core.VLLM_INSTALLED)
+    monkeypatch.setattr(core, "VLLM_VERSION", core.VLLM_VERSION)
+    monkeypatch.setattr(core, "_init_guided_decoding_classes", lambda: None)
+    monkeypatch.setattr(core, "_update_vllm_supported_lists", lambda: None)
+
+    def engine_args(**kwargs):
+        return SimpleNamespace(
+            create_model_config=lambda: SimpleNamespace(is_hybrid=False), **kwargs
+        )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.engine.arg_utils",
+        SimpleNamespace(AsyncEngineArgs=engine_args),
+    )
+    model = core.VLLMChatModel(
+        "test",
+        match_llm("qwen3", "pytorch", "0_6", "none", "huggingface"),
+        "/models/test",
+        {
+            "_xavier_cache_config": {"role": "hybrid", "rank": 1, **xavier_config},
+            "disable_log_stats": disable_log_stats,
+            "enable_weight_cache": False,
+        },
+    )
+    monkeypatch.setattr(model, "_get_cuda_count", lambda: 4)
+    monkeypatch.setattr(model, "prepare_parse_tool_calls", lambda: None)
+    model.load()
+
+    # Xavier forwards stat_loggers as the fourth argument to vLLM.
+    loggers = factory.call_args.args[3]
+    if disable_log_stats:
+        assert loggers is None
+        return
+    assert loggers is not None
+    (logger_factory,) = loggers
+    logger_factory(None, 0).record(
+        SimpleNamespace(num_waiting_reqs=2, num_running_reqs=7, kv_cache_usage=0.45),
+        None,
+    )
+    (sample,) = model.scheduler_metrics()
+    assert (sample["waiting"], sample["running"], sample["kv_cache_usage"]) == (
+        2,
+        7,
+        0.45,
+    )
+    pressure = model._prefill_pressure()
+    assert (pressure.waiting, pressure.kv_usage) == (2, 0.45)
+
+
 @pytest.mark.parametrize(
     "role,kv_role,kv_rank",
     [

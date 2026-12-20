@@ -113,7 +113,7 @@ from ..utils import (
     generate_completion_chunk,
     with_continuous_usage,
 )
-from ..weight_cache import WeightCachedModel
+from ..weight_cache import WeightCachedModel, parse_kv_handoff_option
 from .utils import vllm_check
 from .xavier.transport import XAVIER_V0_VERSION_CUTOFF
 
@@ -144,6 +144,8 @@ VLLMMultimodalLimit = Union[int, Dict[str, Any]]
 
 
 class VLLMModelConfig(TypedDict, total=False):
+    enable_kv_cache_handoff: bool
+    kv_cache_memory_bytes: int
     prefill_admission: Union[bool, Dict[str, int]]
     xinference_vllm_executor_backend: str
     tokenizer_mode: Optional[str]
@@ -266,6 +268,7 @@ def _get_transformers_version() -> Optional[version.Version]:
 
 
 DEFAULT_VLLM_VERSION = version.parse("0.21.0")
+KIMI_K31_MIN_VLLM_VERSION = version.parse("0.35.0")
 HY_MT3_MIN_VLLM_VERSION = version.parse("0.21.0")
 MIN_VLLM_REQUEST_PRIORITY_VERSION = version.parse("0.6.3")
 MINICPM5_MOE_MIN_VLLM_VERSION = version.parse("0.35.0rc1.dev304")
@@ -619,6 +622,10 @@ def _update_vllm_supported_lists() -> None:
         _append_unique(
             VLLM_SUPPORTED_MULTI_MODEL_LIST, "KimiK3ForConditionalGeneration"
         )
+    if effective_version >= KIMI_K31_MIN_VLLM_VERSION:
+        _append_unique(
+            VLLM_SUPPORTED_MULTI_MODEL_LIST, "KimiK31ForConditionalGeneration"
+        )
 
     if effective_version >= version.parse("0.28.0"):
         _append_unique(VLLM_SUPPORTED_CHAT_MODELS, "BailingMoeV3ForCausalLM")
@@ -789,32 +796,31 @@ class VLLMModel(WeightCachedModel, LLM):
             raise ValueError(
                 "Forced tool choice cannot be combined with " + ", ".join(conflicts)
             )
+        # Keep implicit thinking off for forced calls. An explicit effort follows
+        # the launch mode, just as it does for a regular JSON Schema request.
         context = (
-            ChatModelMixin._get_chat_template_kwargs_from_generate_config(
-                config, getattr(self, "reasoning_parser", None)
-            )
-            or {}
-        )
-        # A forced tool call overrides the launch default for this request.
-        # Read the template arguments without the parser to detect caller intent.
-        requested_context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
         )
-        if (
-            context.get("enable_thinking")
-            and context.get("reasoning_effort") != "none"
-            and {"enable_thinking", "thinking", "reasoning_effort", "thinking_budget"}
-            & requested_context.keys()
+        parser = getattr(self, "reasoning_parser", None)
+        effort = context.get("reasoning_effort")
+        thinking = context.get("enable_thinking", context.get("thinking"))
+        if thinking is None and effort is not None:
+            thinking = getattr(parser, "enable_thinking", False)
+        enabled = thinking is True and effort != "none"
+        # The tool-call schema is applied after reasoning ends. Reject missing
+        # markers before opening a stream instead of silently dropping thinking.
+        if enabled and (
+            not parser or not parser.reasoning_start_tag or not parser.reasoning_end_tag
         ):
-            raise ValueError(
-                "Forced tool choice requires disabling thinking for DeepSeek V4.1"
+            raise NotImplementedError(
+                "Forced tool choice with thinking requires reasoning boundary markers"
             )
         config = {
             **config,
             "chat_template_kwargs": {
                 **context,
-                "enable_thinking": False,
-                "thinking": False,
+                "enable_thinking": enabled,
+                "thinking": enabled,
             },
         }
         validate_forced_tool_choice(config)
@@ -1348,6 +1354,12 @@ class VLLMModel(WeightCachedModel, LLM):
 
         model_config = model_config.copy() if model_config else VLLMModelConfig()
         self._model_config = model_config
+        self._kv_handoff = parse_kv_handoff_option(
+            model_config.pop("enable_kv_cache_handoff", False)
+        )
+        self._kv_pool = None
+        self._kv_source = None
+        self._kv_generation = None
         raw_policy = cast(dict, model_config).pop("prefill_admission", None)
         if isinstance(raw_policy, str):
             raw_policy = json.loads(raw_policy)
@@ -1396,6 +1408,12 @@ class VLLMModel(WeightCachedModel, LLM):
         # used to call async
         self._loop = None
         self._init_weight_cache(model_config or {})
+        if self._kv_handoff:
+            if self._weight_cache_option is False or isinstance(self, VLLMMultiModel):
+                raise ValueError(
+                    "KV handoff requires a text model and retained weights"
+                )
+            self._weight_cache_option = self._enable_weight_cache = True
         if raw_policy is not None:
             # Replacement generations reconstruct the wrapper from this snapshot.
             self._reload_config["prefill_admission"] = copy.deepcopy(raw_policy)
@@ -1795,7 +1813,27 @@ class VLLMModel(WeightCachedModel, LLM):
                 self._model_config, parser, XINFERENCE_CACHE_DIR
             )
         self.prepare_parse_tool_calls()
+        if getattr(self, "_kv_handoff", False):
+            self._get_native_mp_parallelism()
         self._prepare_weight_cache()
+        if getattr(self, "_kv_handoff", False):
+            from ..weight_cache import BorrowedWeightCache
+            from .kv_handoff import KVPool, generation
+
+            assert self._weight_cache is not None
+            root = self._weight_cache.directory / "kv"
+            if self._kv_pool is None and not isinstance(
+                self._weight_cache, BorrowedWeightCache
+            ):
+                self._kv_pool = KVPool(
+                    root,
+                    self._device_count,
+                    self._model_config["kv_cache_memory_bytes"],
+                )
+            self._kv_generation = generation(
+                root, cast(dict, self._model_config), self._kv_source
+            )
+            self._kv_source = None
 
         if (
             isinstance(self.model_spec, LlamaCppLLMSpecV2)
@@ -1866,7 +1904,9 @@ class VLLMModel(WeightCachedModel, LLM):
 
             logger.debug(f"Start xavier for vllm with config: {self._xavier_config}")
             self._engine = XavierEngine.from_engine_args(
-                engine_args, xavier_config=self._xavier_config
+                engine_args,
+                xavier_config=self._xavier_config,
+                **self._scheduler_stat_logger_options(engine_args),
             )
         elif use_native_mp:
             (
@@ -2366,6 +2406,9 @@ class VLLMModel(WeightCachedModel, LLM):
         try:
             self._stop_engine()
         finally:
+            if getattr(self, "_kv_pool", None) is not None:
+                self._kv_pool.close()
+                self._kv_pool = None
             if self._weight_cache is not None:
                 self._weight_cache.stop()
                 self._weight_cache = None
@@ -2409,6 +2452,11 @@ class VLLMModel(WeightCachedModel, LLM):
             try:
                 await self._engine.check_health()
             except RuntimeError:
+                if (
+                    getattr(self, "_kv_handoff", False)
+                    and self._check_health_task is None
+                ):
+                    return
                 logger.info("Detecting vLLM is not health, prepare to quit the process")
                 try:
                     self.stop()
@@ -2691,6 +2739,10 @@ class VLLMModel(WeightCachedModel, LLM):
             model_config = VLLMModelConfig()
         # Reload validation also sanitizes a copy of the wrapper snapshot.
         model_config.pop("prefill_admission", None)
+        if getattr(self, "_kv_handoff", False):
+            from .kv_handoff import configure
+
+            configure(cast(dict, model_config), vllm.__version__)
 
         architectures = getattr(self.model_family, "architectures", []) or []
         if QWEN4_MOE_ARCHITECTURE in architectures:
@@ -4461,6 +4513,17 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
 
     def load(self):
+        if self.model_family.has_architecture("KimiK31ForConditionalGeneration"):
+            # A reused virtualenv can differ from the version declared by the family.
+            with dependency_import_guard("vllm"):
+                import vllm
+
+            installed = _get_vllm_runtime_version(vllm.__version__)
+            if installed < KIMI_K31_MIN_VLLM_VERSION:
+                raise ValueError(
+                    f"{self.model_family.model_name} requires vLLM >= "
+                    f"{KIMI_K31_MIN_VLLM_VERSION}; found {installed}"
+                )
         if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             # The worker constructs the model before installing its runtime.
             # Check the installed registry in the model subprocess.
@@ -4564,6 +4627,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
         if effective_version >= version.parse("0.27.0"):
             _append_unique(supported_architectures, "KimiK3ForConditionalGeneration")
+        if effective_version >= KIMI_K31_MIN_VLLM_VERSION:
+            _append_unique(supported_architectures, "KimiK31ForConditionalGeneration")
         if not llm_family.matches_supported_architectures(supported_architectures):
             return (
                 False,

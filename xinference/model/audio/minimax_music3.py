@@ -17,6 +17,7 @@ import logging
 import struct
 from typing import TYPE_CHECKING, Any, Optional
 
+from ...core.exceptions import InvalidModelRequestError
 from ...device_utils import get_available_device
 
 if TYPE_CHECKING:
@@ -160,41 +161,49 @@ class MiniMaxMusic3Model:
         kwargs: dict,
     ) -> str:
         if not isinstance(input, str) or not input.strip():
-            raise ValueError("MiniMax-Music3 requires non-empty lyrics in `input`.")
+            raise InvalidModelRequestError(
+                "MiniMax-Music3 requires non-empty lyrics in `input`."
+            )
         if not isinstance(instruct, str) or not instruct.strip():
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "MiniMax-Music3 requires a non-empty music description in "
                 "`instruct`."
             )
         if voice not in (None, "", "default"):
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "MiniMax-Music3 only accepts `voice` as null, an empty string, "
                 "or 'default'."
             )
         if response_format is not None and not isinstance(response_format, str):
-            raise ValueError("MiniMax-Music3 `response_format` must be a string.")
+            raise InvalidModelRequestError(
+                "MiniMax-Music3 `response_format` must be a string."
+            )
         audio_format = (response_format or "wav").lower()
         if audio_format not in MiniMaxMusic3Model._response_formats:
             formats = ", ".join(sorted(MiniMaxMusic3Model._response_formats))
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"MiniMax-Music3 supports these response formats: {formats}."
             )
         if speed != 1.0:
-            raise ValueError("MiniMax-Music3 only supports `speed=1.0`.")
+            raise InvalidModelRequestError("MiniMax-Music3 only supports `speed=1.0`.")
         if stream is not False:
-            raise ValueError("MiniMax-Music3 only supports non-streaming generation.")
+            raise InvalidModelRequestError(
+                "MiniMax-Music3 only supports non-streaming generation."
+            )
         if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
-            raise ValueError("MiniMax-Music3 `seed` must be a non-negative integer.")
+            raise InvalidModelRequestError(
+                "MiniMax-Music3 `seed` must be a non-negative integer."
+            )
         if (
             isinstance(duration, bool)
             or not isinstance(duration, (int, float))
             or not 0.04 <= duration <= 360
         ):
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "MiniMax-Music3 `duration` must be a number from 0.04 to 360 seconds."
             )
         if kwargs:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "MiniMax-Music3 does not support speech parameter(s): "
                 + ", ".join(sorted(kwargs))
             )

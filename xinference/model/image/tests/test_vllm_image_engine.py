@@ -1329,3 +1329,16 @@ async def test_minimax_multiple_outputs_use_single_image_requests(
     assert len(result["data"]) == len(calls) == 2
     if expected is not None:
         assert [call.seed for call in calls] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+async def test_invalid_n_is_rejected_before_generation(n):
+    model = VLLMDiffusionModel("uid", "/path", model_spec=_get_spec("Z-Image"))
+
+    def generate(*args, **kwargs):
+        raise AssertionError("generation must not start")
+
+    model._model = types.SimpleNamespace(generate=generate)
+    with pytest.raises(InvalidModelRequestError, match="n must be a positive integer"):
+        await model.text_to_image("a cat", n=n)

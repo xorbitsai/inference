@@ -55,6 +55,7 @@ let imageLimits: Record<string, number> | undefined;
 let hotParameters: string[];
 let imageField: string;
 let canUpgradeEnvironment: boolean;
+let kvHandoff: boolean;
 interface TestReloadStatus {
   status: string;
   stage?: string;
@@ -75,6 +76,7 @@ const originalGet = request.get,
 beforeEach(() => {
   enabled = true;
   canUpgradeEnvironment = true;
+  kvHandoff = false;
   polls = 0;
   closed = 0;
   refreshed = 0;
@@ -91,6 +93,7 @@ beforeEach(() => {
       return {
         enabled,
         can_upgrade_environment: canUpgradeEnvironment,
+        ...(kvHandoff ? { kv_cache_handoff: true } : {}),
         mixed_parameters: mixedParameters,
         model_config: Object.fromEntries(
           Object.entries({
@@ -175,8 +178,22 @@ it('submits typed changed fields and follows the asynchronous reload', async () 
   assert.equal(refreshed, 1);
   assert.equal(closed, 1);
 });
+it('shows KV handoff constraints and keeps the parser-only hint', async () => {
+  kvHandoff = true;
+  await render();
+  assert.match(document.body.textContent || '', /runningModels.reload.handoffDescription/);
+  assert.match(document.body.textContent || '', /runningModels.reload.handoffEnvironmentHint/);
+  assert.doesNotMatch(document.body.textContent || '', /runningModels.reload.environmentHint/);
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="reasoning_content"]')!.click();
+  });
+  assert.match(document.body.textContent || '', /runningModels.reload.reasoningHint/);
+});
+
 it('can upgrade the model environment without changing engine parameters', async () => {
   await render();
+  assert.match(document.body.textContent || '', /runningModels.reload.description/);
+  assert.match(document.body.textContent || '', /runningModels.reload.environmentHint/);
   const environment = document.querySelector('details')!;
   assert.equal(environment.open, false);
   await act(async () => environment.querySelector('summary')!.click());

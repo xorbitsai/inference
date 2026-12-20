@@ -70,13 +70,29 @@ jobs:
 
       - name: Free disk space
         shell: bash
-        # The mirror holds ~10 GiB of wheels and the build keeps two
-        # copies across stages; the default runner disk is not enough.
+        # The downloader and runtime each hold over 30 GiB of wheels. The
+        # image exporter also needs room for a compressed copy of the layer.
+        # All compilation runs inside Docker on these disposable hosted VMs.
         run: |
+          df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android \
-            /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+            /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/local/share/boost \
+            /usr/share/swift /usr/lib/jvm /usr/lib/llvm-* /usr/share/miniconda \
+            /opt/az /usr/local/aws-cli /usr/lib/google-cloud-sdk \
+            "$HOME/.rustup" "$HOME/.cargo"
           sudo docker system prune -af
           df -h /
+          # Keep samples off the root filesystem. If the runner itself runs
+          # out of space, the final report step may never start.
+          space_log=$(mktemp /dev/shm/mirror-space.XXXXXX)
+          sample_space() {
+            df -BM --output=avail / | awk 'NR == 2 {print $1}'
+          }
+          sample_space | tee "$space_log"
+          echo "SPACE_LOG=$space_log" >> "$GITHUB_ENV"
+          (while sleep 15; do sample_space; done) \
+            </dev/null >>"$space_log" 2>/dev/null &
+          echo "SPACE_MONITOR_PID=$!" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -118,10 +134,24 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           build-args: |
             PLATFORM=${{ matrix.arch }}
-          push: ${{ github.repository == 'xorbitsai/inference' && (startsWith(github.ref, 'refs/tags/') || inputs.push_to_dockerhub) }}
+          # Exercise layer compression and disk usage even in no-push builds.
+          outputs: type=image,push=${{ github.repository == 'xorbitsai/inference' && (startsWith(github.ref, 'refs/tags/') || inputs.push_to_dockerhub) }}
           provenance: false
           tags: |
             ${{ env.PYPISERVER_IMAGE }}:${{ env.IMAGE_TAG }}-${{ matrix.arch }}
+
+      - name: Report disk usage
+        if: always() && env.SPACE_MONITOR_PID != ''
+        shell: bash
+        run: |
+          kill "$SPACE_MONITOR_PID" || true
+          df -h /
+          minimum=""
+          if [[ -s "$SPACE_LOG" ]]; then
+            minimum=$(sort -n "$SPACE_LOG" | head -1)
+          fi
+          echo "Minimum free space sampled during build: ${minimum:-no samples recorded}"
+          rm -f "$SPACE_LOG"
 
   # ------------------------------------------------------------------
   # Merge architecture-specific images into multi-arch manifest lists.

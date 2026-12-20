@@ -68,6 +68,9 @@ class InferenceRequest:
         self.padding_len = 0
         # Use in stream mode
         self.last_output_length = 0
+        # Whether the stream opening marker was sent. Stop string prefixes can
+        # be held back, so no text may have been sent yet after it.
+        self.stream_started = False
         # Decodes the generated tokens step by step, set by the engine.
         self.decoder: Optional[Any] = None
         # For tool call

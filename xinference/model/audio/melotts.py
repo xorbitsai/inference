@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import math
 from io import BytesIO
 from typing import TYPE_CHECKING, Optional
 
@@ -83,6 +84,16 @@ class MeloTTSModel:
         stream: bool = False,
         **kwargs,
     ):
+        # MeloTTS stretches the audio by 1 / speed, so zero divides by zero
+        # and a negative speed produces a negative length scale.
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or speed <= 0
+        ):
+            raise InvalidModelRequestError("speed must be a positive number")
+
         import soundfile
 
         from .utils import apply_audio_seed

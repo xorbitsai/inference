@@ -226,6 +226,12 @@ _MULTIMODAL_PREFLIGHT_DIAGNOSTIC_CODES = frozenset(
 _ENGINE_ERROR_TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
 
 
+def _check_media_count(n: Optional[int], *, video: bool = False) -> None:
+    if n is None or n < 1:
+        detail = "n must be at least 1" if video else "n must be a positive integer"
+        raise HTTPException(status_code=400, detail=detail)
+
+
 def _check_image_response_format(response_format: Optional[str]) -> None:
     """Reject an image response_format before the model is asked to generate.
 
@@ -244,7 +250,8 @@ def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
         return {}
     try:
         parsed_kwargs = json.loads(kwargs)
-    except (TypeError, ValueError) as e:
+    # A value nested past the decoder's depth limit raises RecursionError.
+    except (TypeError, ValueError, RecursionError) as e:
         raise HTTPException(
             status_code=400, detail="kwargs must be a valid JSON object"
         ) from e
@@ -389,13 +396,19 @@ class _SSERequestAbortController:
         self._stream_task: Optional[asyncio.Task] = None
         self._completed = False
         self._model_iterator: Any = None
+        self._pending_stream_id: Optional[str] = None
         self.disconnect_cleanup_deadline: asyncio.Future[float] = (
             asyncio.get_running_loop().create_future()
         )
 
+    def bind_pending_stream(self, raw_params: Dict[str, Any]) -> None:
+        # A caller-supplied request ID can also belong to a live stream.
+        # Older actors discard raw_params before invoking the engine.
+        self._pending_stream_id = raw_params["_pending_stream_id"] = uuid.uuid4().hex
+
     def bind_model_iterator(self, iterator: Any) -> None:
-        # Only ModelActor's tracked streams advertise this marker. Other
-        # streams retain their existing request-ID cancellation path.
+        self._pending_stream_id = None
+        # ModelActor and PDModelActor advertise the streams they can cancel by UID.
         from xoscar.api import IteratorWrapper
 
         if (
@@ -431,6 +444,19 @@ class _SSERequestAbortController:
                             address=iterator._actor_addr, uid=iterator._actor_uid
                         )
                     kwargs["stream_uid"] = iterator._uid
+                elif self._pending_stream_id is not None:
+                    try:
+                        await model.abort_request(
+                            self._request_id, pending_stream_id=self._pending_stream_id
+                        )
+                        return
+                    except TypeError as exc:
+                        # Retained actors predating the handoff queue.
+                        if (
+                            "unexpected keyword argument 'pending_stream_id'"
+                            not in str(exc)
+                        ):
+                            raise
                 await model.abort_request(self._request_id, **kwargs)
 
             def observe_abort(task: asyncio.Task) -> None:
@@ -3743,6 +3769,8 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "generate"
             )
+            if is_vllm_backend and raw_body.get("request_id"):
+                abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 
             async def stream_results():
@@ -5200,6 +5228,12 @@ class RESTfulAPI(CancelMixin):
             )
         except HTTPException:
             raise
+        except ModelNotReadyError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Model is loading, please retry later: {exc}",
+                headers={"Retry-After": "30"},
+            ) from exc
         except InvalidModelRequestError as exc:
             raise HTTPException(status_code=400, detail=exc.client_message) from exc
         except Exception as exc:
@@ -5240,6 +5274,12 @@ class RESTfulAPI(CancelMixin):
             )
         except HTTPException:
             raise
+        except ModelNotReadyError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Model is loading, please retry later: {exc}",
+                headers={"Retry-After": "30"},
+            ) from exc
         except RequestIdConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except NotImplementedError as exc:
@@ -5526,6 +5566,7 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        _check_media_count(body.n)
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -5642,6 +5683,7 @@ class RESTfulAPI(CancelMixin):
 
     async def sdapi_txt2img(self, request: Request) -> Response:
         body = await self._parse_sdapi_request(SDAPITxt2imgRequst, request)
+        extra_kwargs = _parse_kwargs(body.kwargs or None)
         model_uid = body.model or body.override_settings.get("sd_model_checkpoint")
         self._check_model_access(request, model_uid, "image")
         self._set_trace_model(model_uid)
@@ -5653,7 +5695,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             kwargs = body.dict(exclude_none=True)
-            kwargs.update(json.loads(body.kwargs) if body.kwargs else {})
+            kwargs.update(extra_kwargs)
             image_list = await model.txt2img(
                 **kwargs,
             )
@@ -5678,6 +5720,7 @@ class RESTfulAPI(CancelMixin):
 
     async def sdapi_img2img(self, request: Request) -> Response:
         body = await self._parse_sdapi_request(SDAPIImg2imgRequst, request)
+        extra_kwargs = _parse_kwargs(body.kwargs or None)
         model_uid = body.model or body.override_settings.get("sd_model_checkpoint")
         self._check_model_access(request, model_uid, "image")
         self._set_trace_model(model_uid)
@@ -5689,7 +5732,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             kwargs = body.dict(exclude_none=True)
-            kwargs.update(json.loads(body.kwargs) if body.kwargs else {})
+            kwargs.update(extra_kwargs)
             image_list = await model.img2img(
                 **kwargs,
             )
@@ -5724,6 +5767,7 @@ class RESTfulAPI(CancelMixin):
         size: Optional[str] = Form(None),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -5788,6 +5832,7 @@ class RESTfulAPI(CancelMixin):
         size: Optional[str] = Form(None),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
@@ -6063,6 +6108,8 @@ class RESTfulAPI(CancelMixin):
         """
         import io
 
+        _check_media_count(n)
+
         # If FastAPI didn't bind any files (e.g. client used "image[]" key),
         # fall back to manual form parsing.
         image_files: List[UploadFile] = images or []
@@ -6087,18 +6134,20 @@ class RESTfulAPI(CancelMixin):
         if not model:
             try:
                 models = await (await self._get_supervisor_ref()).list_models()
+                required_ability = "inpainting" if mask is not None else "image2image"
                 image_models = [
                     name
                     for name, info in models.items()
                     if info.get("model_type") == "image"
-                    and (
-                        "image2image" in info.get("model_ability", [])
-                        or "inpainting" in info.get("model_ability", [])
-                    )
+                    and required_ability in (info.get("model_ability") or [])
                 ]
                 if not image_models:
                     raise HTTPException(
-                        status_code=400, detail="No available image models found"
+                        status_code=400,
+                        detail=(
+                            "No available image models found that support "
+                            f"{required_ability}"
+                        ),
                     )
                 model = image_models[0]
             except HTTPException:
@@ -6185,7 +6234,7 @@ class RESTfulAPI(CancelMixin):
                 "negative_prompt": " ",
                 **extra_options,
                 "prompt": prompt,
-                "n": n or 1,
+                "n": n,
                 "size": model_size,
                 "response_format": response_format,
             }
@@ -6357,7 +6406,11 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model(model_uid)
         self._set_trace_model_type("flexible")
         self._check_model_access(request, model_uid, None)
+        # Launchers such as YOLO take keyword arguments only, so "args" may be
+        # omitted or null.
         args = payload.get("args")
+        if args is None:
+            args = []
 
         exclude = {"model", "args"}
         kwargs = {key: value for key, value in payload.items() if key not in exclude}
@@ -6386,6 +6439,7 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        _check_media_count(body.n, video=True)
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
@@ -6435,6 +6489,7 @@ class RESTfulAPI(CancelMixin):
         n: Optional[int] = Form(1),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n, video=True)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
@@ -6488,6 +6543,7 @@ class RESTfulAPI(CancelMixin):
         n: Optional[int] = Form(1),
         kwargs: Optional[str] = Form(None),
     ) -> Response:
+        _check_media_count(n, video=True)
         model_uid = model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("video")
@@ -6608,6 +6664,11 @@ class RESTfulAPI(CancelMixin):
                     )
                 raw_body.extend(chunk)
             body = WorldGenerationRequest.parse_obj(json.loads(raw_body))
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=f"Invalid request body: {e}")
         model_uid = body.model
@@ -7102,7 +7163,7 @@ class RESTfulAPI(CancelMixin):
 
         # Reject misplaced ``system`` messages before entering the worker for
         # models whose chat template requires system-first ordering (Qwen3
-        # family: Ornith-1.0-35B / qwen3.5 / qwen3.6 / Nex-N2). Placed before
+        # family: Ornith-1.0-35B / qwen3.5 / qwen3.6). Placed before
         # the stream/non-stream split so BOTH paths return a clean 400 instead
         # of the worker raising mid-render (non-stream 500 / stream 200+SSE).
         if desc.get("strict_system_first"):
@@ -7276,6 +7337,8 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "chat"
             )
+            if is_vllm_backend and raw_body.get("request_id"):
+                abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 
             async def release_stream_reservation() -> None:

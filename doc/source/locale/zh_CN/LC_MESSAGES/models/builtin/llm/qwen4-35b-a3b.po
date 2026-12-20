@@ -65,8 +65,8 @@ msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen
 msgstr "使用 SGLang 时，Xinference 的模型虚拟环境从上游源码安装支持 Qwen4 的构建，要求 Python 3.11 或更高版本。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:28
-msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs. Set the download hub to ``modelscope`` when launching the model."
-msgstr "使用 llama.cpp 时，Xinference 会安装 ``xllamacpp>=2026.12.13007``，并从 ModelScope 上的 ``ggml-org/Qwen4-35B-A3B-GGUF`` 下载 GGUF 分片。处理图片输入时，请选择 ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` 作为多模态投影器。启动模型时，请将下载源设为 ``modelscope``。"
+msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on Hugging Face or ModelScope, whichever download hub is selected. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs."
+msgstr "使用 llama.cpp 时，Xinference 会安装 ``xllamacpp>=2026.12.13007``，并根据所选下载源从 Hugging Face 或 ModelScope 上的 ``ggml-org/Qwen4-35B-A3B-GGUF`` 下载 GGUF 分片。处理图片输入时，请选择 ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` 作为多模态投影器。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:29
 msgid ""
@@ -147,8 +147,8 @@ msgstr ""
 "`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:33
-msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual environment for text and image inputs with the ``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint."
-msgstr "在 Apple Silicon 上，Xinference 会在模型虚拟环境中安装 ``mlx-vlm>=0.8.3``，使用 ``oQ4e`` 权重处理文本和图像输入。在 worker 上设置 ``XINFERENCE_MODEL_SRC=modelscope`` 以下载权重。"
+msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual environment for text and image inputs with the ``oQ4e`` checkpoint, downloaded from Hugging Face or ModelScope."
+msgstr "在 Apple Silicon 上，Xinference 会在模型虚拟环境中安装 ``mlx-vlm>=0.8.3``，使用 ``oQ4e`` 权重处理文本和图像输入。权重可从 Hugging Face 或 ModelScope 下载。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:76
 msgid "Model Spec 3 (mlx, 35 Billion)"
@@ -171,8 +171,8 @@ msgid "**Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 msgstr "**模型 ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:84
-msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
-msgstr "**模型仓库**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgstr "**模型仓库**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:95
 msgid "Model Spec 4 (ggufv2, 35 Billion)"
@@ -195,8 +195,8 @@ msgid "**Model ID:** ggml-org/Qwen4-35B-A3B-GGUF"
 msgstr "**模型 ID:** ggml-org/Qwen4-35B-A3B-GGUF"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:102
-msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
-msgstr "**模型仓库**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF>`__, `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+msgstr "**模型仓库**:  `Hugging Face <https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF>`__, `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:43
 msgid "Strata"

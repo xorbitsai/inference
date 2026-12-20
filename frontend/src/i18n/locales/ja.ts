@@ -951,6 +951,8 @@ const ja = {
       title: 'モデルの再設定 / 更新',
       description:
         '新しい設定の準備中もモデルはサービスを継続します。レプリカは一つずつ更新されます。',
+      handoffDescription:
+        'レプリカは 1 つずつ更新されます。エンジンの置換時、新しいリクエストは、処理中のリクエストが完了して新しいエンジンが KV キャッシュを引き継ぐまで待機します。',
       replicaProgress: '更新済みレプリカ：{{completed}} / {{total}}',
       mixed: 'レプリカごとに値が異なります',
       partial:
@@ -967,12 +969,15 @@ const ja = {
       reapply: '表示中の設定を再適用',
       queued: '再読み込み待機中',
       draining: '現在のリクエストの完了を待機中',
+      exporting: 'KV キャッシュのメタデータをエクスポート中',
       loading: 'エンジンを再構築中',
       restoring: '以前の設定を復元中',
       restored: '以前の設定を復元しました。',
       python: 'Python 実行ファイル（省略可）',
       environmentHint:
         '対象環境に Xinference とモデルエンジンを事前にインストールしてください。エンジンのバージョン変更には追加の GPU メモリが必要な場合があります。',
+      handoffEnvironmentHint:
+        '移行先に Xinference をインストールしてください。同じ KV キャッシュ引き継ぎプロトコルに対応していれば、Xinference のバージョンは異なっていてもかまいません。vLLM と PyTorch は現在の環境と同じバージョンが必要です。',
       weightsRetained: 'GPU の重みを保持',
       engineSettings: 'エンジン設定',
       responseSettings: '応答オプション',

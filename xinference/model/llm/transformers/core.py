@@ -1265,10 +1265,12 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 False,
                 "Qwen3.8-Flash-Next requires a dedicated multimodal Transformers adapter; use vLLM",
             )
-        if llm_family.has_architecture("KimiK3ForConditionalGeneration"):
+        if llm_family.has_architecture(
+            "KimiK3ForConditionalGeneration", "KimiK31ForConditionalGeneration"
+        ):
             return (
                 False,
-                "Kimi-K3 requires a dedicated multimodal Transformers adapter",
+                f"{llm_family.model_name} requires a dedicated multimodal Transformers adapter",
             )
         if llm_family.matches_supported_architectures(NON_DEFAULT_MODEL_LIST):
             return (
@@ -1363,7 +1365,9 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         super().prepare_batch_inference(req_list)
         for r in req_list:
             try:
-                if not r.stopped and r.is_prefill:
+                # A generate (completions) request carries a plain prompt
+                # string, which must not go through the chat template.
+                if not r.stopped and r.is_prefill and r.call_ability != "generate":
                     config = r.generate_config
                     tools = config.get("tools")
                     r.full_prompt = self._get_full_prompt(r.prompt, tools, config)
@@ -1425,7 +1429,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                     c,
                     None if tool_reasoning_parser else self.reasoning_parser,
                     req.previous_texts,
-                    ensure_role=not results,
+                    ensure_role=not (results or req.stream_started),
                 )
                 if not parse_tools:
                     results.append(chunk)

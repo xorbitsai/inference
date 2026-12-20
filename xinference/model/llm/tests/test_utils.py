@@ -1808,6 +1808,7 @@ def test_qwen2_vl_forwards_chat_template_kwargs(monkeypatch, template_kwargs):
     model._processor = processor
     model._device = "cpu"
     model.reasoning_parser = None
+    model.model_family = SimpleNamespace(model_name="qwen3.5", chat_template=None)
     generate_config = (
         {"chat_template_kwargs": template_kwargs} if template_kwargs else {}
     )
@@ -3317,6 +3318,60 @@ def test_post_process_completion_preserves_deepseek_content():
     call = message["tool_calls"][0]
     assert call["type"] == "function"
     assert call["function"] == {"name": "weather", "arguments": '{"city": "上海"}'}
+
+
+def test_post_process_completion_keeps_every_choice():
+    # With n > 1 a tool request must return one parsed choice per sample.
+    mixin = ChatModelMixin()
+    mixin.tool_parser = QwenToolParser()
+    mixin.reasoning_parser = ReasoningParser(
+        reasoning_content=True,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        enable_thinking=True,
+    )
+    completion = {
+        "id": "n2",
+        "object": "text_completion",
+        "created": 0,
+        "model": "qwen3",
+        "choices": [
+            {
+                "index": 0,
+                "text": "<think>use the tool</think>"
+                '<tool_call>\n{"name": "get_current_weather", '
+                '"arguments": {"location": "上海"}}\n</tool_call>',
+                "logprobs": None,
+                "finish_reason": "stop",
+            },
+            {
+                "index": 1,
+                "text": "<think>answer directly</think>It is sunny.",
+                "logprobs": None,
+                "finish_reason": "length",
+                "stop_sequence": None,
+            },
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 30, "total_tokens": 40},
+    }
+
+    result = mixin._post_process_completion(None, "qwen3", completion)
+
+    choices = result["choices"]
+    assert [choice["index"] for choice in choices] == [0, 1]
+    first, second = (choice["message"] for choice in choices)
+    assert first["reasoning_content"] == "use the tool"
+    assert [call["function"] for call in first["tool_calls"]] == [
+        {"name": "get_current_weather", "arguments": '{"location": "上海"}'}
+    ]
+    assert choices[0]["finish_reason"] == "tool_calls"
+    assert second["reasoning_content"] == "answer directly"
+    assert second["content"] == "It is sunny."
+    assert second["tool_calls"] == []
+    assert choices[1]["finish_reason"] == "length"
+    assert choices[1]["stop_sequence"] is None
+    assert "stop_sequence" not in choices[0]
+    assert result["usage"] == completion["usage"]
 
 
 def test_post_process_completion_without_thinking():

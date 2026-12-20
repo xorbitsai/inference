@@ -21,6 +21,7 @@ the same model and sampling code.
 
 import asyncio
 import json
+import random
 import types
 from concurrent.futures import Future
 from typing import List
@@ -67,6 +68,34 @@ class _WordTokenizer:
 
     def decode(self, tokens, **kwargs):
         return " ".join(str(token) for token in tokens)
+
+
+class _PiecesTokenizer(_WordTokenizer):
+    """Decode the n-th generated token to the n-th piece, whatever its id,
+    and clean up tokenization spaces like Hugging Face tokenizers do."""
+
+    def __init__(self, pieces):
+        self._pieces = pieces
+
+    def decode(self, tokens, **kwargs):
+        text = "".join(self._pieces[: len(tokens)])
+        if kwargs["clean_up_tokenization_spaces"]:
+            # Same replacements, in the same order, as
+            # PreTrainedTokenizerBase.clean_up_tokenization.
+            for old, new in (
+                (" .", "."),
+                (" ?", "?"),
+                (" !", "!"),
+                (" ,", ","),
+                (" ' ", "'"),
+                (" n't", "n't"),
+                (" 'm", "'m"),
+                (" 's", "'s"),
+                (" 've", "'ve"),
+                (" 're", "'re"),
+            ):
+                text = text.replace(old, new)
+        return text
 
 
 def _family():
@@ -160,7 +189,16 @@ def _mistral_config():
     )
 
 
-def _make_model(monkeypatch, tmp_path, model_config, hybrid=False, sliding=False):
+def _make_model(
+    monkeypatch,
+    tmp_path,
+    model_config,
+    hybrid=False,
+    sliding=False,
+    tokenizer=None,
+    *,
+    mistral_config=None,
+):
     from ..core import PytorchChatModel
 
     model = PytorchChatModel("test-0", _family(), str(tmp_path), model_config)
@@ -168,7 +206,7 @@ def _make_model(monkeypatch, tmp_path, model_config, hybrid=False, sliding=False
     if sliding:
         from transformers import MistralForCausalLM
 
-        inner = MistralForCausalLM(_mistral_config()).eval()
+        inner = MistralForCausalLM(mistral_config or _mistral_config()).eval()
     elif hybrid:
         from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
         from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5TextModel
@@ -197,7 +235,7 @@ def _make_model(monkeypatch, tmp_path, model_config, hybrid=False, sliding=False
 
         inner = LlamaForCausalLM(_llama_config()).eval()
 
-    tokenizer = _WordTokenizer()
+    tokenizer = tokenizer or _WordTokenizer()
 
     def _load(**kwargs):
         return inner, tokenizer
@@ -458,6 +496,35 @@ async def test_chunked_stop_sequence(monkeypatch, tmp_path):
         legacy_result["choices"][0]["finish_reason"]
         == chunked_result["choices"][0]["finish_reason"]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_stream_leaves_out_stop_token(monkeypatch, tmp_path, chunked):
+    """A stop token is left out of the streamed text, as in the
+    non-streaming result."""
+    torch.manual_seed(2)
+    overrides = {"enable_chunked_prefill": chunked}
+    if chunked:
+        overrides["prefill_chunk_size"] = 2
+    model = _make_model(monkeypatch, tmp_path, _config(**overrides))
+    assert isinstance(model._batch_scheduler, ChunkedPrefillScheduler) is chunked
+    config = {"max_tokens": 8, "temperature": 0.0, "stream_interval": 1}
+    tokens = (await _chat(model, "stop test", config))["choices"][0]["message"][
+        "content"
+    ].split()
+    # Stop on the first token that does not appear earlier in the output.
+    index = next(i for i in range(2, len(tokens)) if tokens[i] not in tokens[:i])
+    config["stop_token_ids"] = [int(tokens[index])]
+
+    result = await _chat(model, "stop test", config)
+    text, finish_reason = await _stream_text_and_reason(model, "stop test", config)
+
+    expected = " ".join(tokens[:index])
+    assert result["choices"][0]["message"]["content"] == expected
+    assert result["choices"][0]["finish_reason"] == "stop"
+    assert text == expected
+    assert finish_reason == "stop"
 
 
 @pytest.mark.asyncio
@@ -764,6 +831,140 @@ async def test_chunked_sliding_window_model(monkeypatch, tmp_path):
             == chunked_result["choices"][0]["message"]["content"]
         )
     await chunked.stop_scheduler()
+
+
+def _prompt_ids(prompt: str) -> List[int]:
+    length, seed = map(int, prompt.split(":"))
+    rng = random.Random(seed * 7919 + length)
+    return [rng.randrange(3, 64) for _ in range(length)]
+
+
+def _sized_prompt_call(self, prompts, padding=False, **kwargs):
+    if isinstance(prompts, str):
+        prompts = [prompts]
+    return types.SimpleNamespace(input_ids=[_prompt_ids(prompt) for prompt in prompts])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sliding, force_uniform",
+    [(True, False), (True, True), (False, False)],
+    ids=["sliding", "forced_uniform_control", "full_attention"],
+)
+async def test_mixed_length_prefill_keeps_first_token(
+    monkeypatch, tmp_path, sliding, force_uniform
+):
+    """The short row has three tokens left while its neighbor still has five."""
+    torch.manual_seed(0)
+    monkeypatch.setattr(_WordTokenizer, "__call__", _sized_prompt_call)
+    config = _config(prefill_chunk_size=5, max_num_batched_tokens=64)
+    model = _make_model(monkeypatch, tmp_path, config, sliding=sliding)
+    monkeypatch.setattr(
+        model, "_get_full_prompt", lambda messages, tools, gen: messages[-1]["content"]
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+    if force_uniform:
+        scheduler._uniform_prefill_chunks = True
+
+    original_step = scheduler.step
+    original_launch = model._chunked_engine.launch_batch
+    prefill_chunks = []
+
+    async def gated_step():
+        if len(scheduler._waiting_queue) < 2:
+            return False
+        scheduler.step = original_step
+        return await original_step()
+
+    def launch(group):
+        prefill_chunks.append([n for req, n in group if req.is_prefill])
+        return original_launch(group)
+
+    long_prompt, short_prompt = "20:31", "13:32"
+    generation = {"max_tokens": 1, "temperature": 0.0, "repetition_penalty": 1.0}
+    with torch.inference_mode():
+        ids = torch.tensor([_prompt_ids(short_prompt)])
+        logits = model._model(input_ids=ids, use_cache=False).logits
+        token = int(logits[0, -1].argmax())
+    expected = "" if token == _WordTokenizer.eos_token_id else str(token)
+
+    try:
+        alone = await _chat(model, short_prompt, generation)
+        monkeypatch.setattr(model._chunked_engine, "launch_batch", launch)
+        scheduler.step = gated_step
+        _, shared = await asyncio.wait_for(
+            asyncio.gather(
+                _chat(model, long_prompt, generation),
+                _chat(model, short_prompt, generation),
+            ),
+            timeout=120,
+        )
+    finally:
+        scheduler.step = original_step
+        await model.stop_scheduler()
+
+    assert alone["choices"][0]["message"]["content"] == expected
+    assert shared["choices"][0]["message"]["content"] == expected
+    assert [5, 5] in prefill_chunks
+    assert any(len(set(chunks)) > 1 for chunks in prefill_chunks) == (not sliding)
+    if not force_uniform:
+        assert model.chunked_prefill_capabilities()["uniform_prefill_chunks"] is sliding
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", [32, 33], ids=["at_context", "above_context"])
+async def test_sliding_window_covers_context(monkeypatch, mocker, tmp_path, window):
+    from ..chunked_prefill import ChunkedPrefillEngine
+
+    probe = mocker.spy(ChunkedPrefillEngine, "_assert_close")
+    torch.manual_seed(0)
+    config = _mistral_config()
+    config.max_position_embeddings = 32
+    config.sliding_window = window
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(
+            prefill_chunk_size=20, max_num_batched_tokens=22, enable_prefix_cache=True
+        ),
+        sliding=True,
+        mistral_config=config,
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+    capabilities = model.chunked_prefill_capabilities()
+    assert capabilities["uniform_prefill_chunks"] is False
+    assert model._chunked_engine.traits.has_sliding
+    assert capabilities["decode_cache"] is False
+    assert capabilities["prefix_cache"] is False
+
+    assert all(
+        not call.args[1].startswith("equal-chunk") for call in probe.call_args_list
+    )
+
+    monkeypatch.setattr(_WordTokenizer, "__call__", _sized_prompt_call)
+    monkeypatch.setattr(model, "_get_full_prompt", lambda prompt, *_: prompt)
+
+    async def submit(prompt):
+        result = asyncio.get_running_loop().create_future()
+        await scheduler.add_request(
+            prompt, result, "generate", {"max_tokens": 1, "temperature": 0.0}
+        )
+        return result
+
+    try:
+        cached = await submit("23:31")
+        assert await scheduler.step()
+        assert not cached.done()
+        # (22 cached, 1 new) and (0 cached, 11 new) would occupy 33 columns.
+        fresh = await submit("11:32")
+        launch = mocker.spy(model._chunked_engine, "launch_batch")
+        assert await scheduler.step()
+        assert cached.result() and fresh.result()
+        assert launch.call_count == (2 if window == 32 else 1)
+    finally:
+        await scheduler.stop()
 
 
 @pytest.mark.asyncio
@@ -1351,6 +1552,121 @@ async def test_stop_string_at_max_tokens_parity(monkeypatch, tmp_path):
     await chunked.stop_scheduler()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+async def test_stream_does_not_send_partial_stop_string(
+    monkeypatch, tmp_path, enable_chunked_prefill
+):
+    """A stop string that spans tokens must not leak its start into the
+    stream before the later tokens complete it."""
+    torch.manual_seed(63)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+    )
+    prompt = "partial stop prompt"
+    config = {"max_tokens": 6, "temperature": 0.0, "stream_interval": 1}
+    text = (await _chat(model, prompt, config))["choices"][0]["message"]["content"]
+    # The word tokenizer decodes one number per token, so the last two words
+    # come from two tokens.
+    words = text.split(" ")
+    stop_str = " ".join(words[-2:])
+    assert text.find(stop_str) == len(text) - len(stop_str), text
+
+    stream = await _stream_text_and_reason(model, prompt, dict(config, stop=[stop_str]))
+    assert stream == (text[: -len(stop_str)], "stop")
+    await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+async def test_stream_sends_role_once_while_stop_prefix_is_held(
+    monkeypatch, tmp_path, enable_chunked_prefill
+):
+    """Holding a stop prefix from the first token on must not repeat the
+    opening role delta."""
+    torch.manual_seed(63)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+        tokenizer=_PiecesTokenizer(["5", "2", "2", "2", "2", "2"]),
+    )
+    config = {"max_tokens": 6, "temperature": 0.0, "stream_interval": 1}
+    text, chunks = await _stream_text(model, "role prompt", dict(config, stop=["522"]))
+    roles = [
+        chunk["choices"][0]["delta"]["role"]
+        for chunk in chunks
+        if chunk["choices"] and "role" in chunk["choices"][0]["delta"]
+    ]
+    assert roles == ["assistant"]
+    assert text == ""
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+@pytest.mark.parametrize(
+    "pieces,stop,expected",
+    [
+        # "Hello world", "Hello world " and then "Hello world!": cleanup drops
+        # the space before "!".
+        (["Hello", " world", " ", "!", " Bye", "."], " world!", ("Hello", "stop")),
+        # GPT-2 ids [15496, 995, 705, 220, 0] decode to "Hello world '", then
+        # "Hello world'" (" ' " collapses) and then "Hello world '!" (" !" takes
+        # the space first, so the one before "'" comes back).
+        (["Hello", " world", " '", " ", "!", " Bye"], " world '!", ("Hello", "stop")),
+        # The apostrophe sent at "Hello world'" would be repeated once the
+        # space before it comes back.
+        (
+            ["Hello", " world", " '", " ", "!", " Bye"],
+            "xyz",
+            ("Hello world '! Bye", "length"),
+        ),
+        # GPT-2 ids [15496, 995, 705, 85, 68] decode to "Hello world '", then
+        # "Hello world 'v" and then "Hello world've": the stop appears before
+        # the last character once the "e" lets cleanup remove the space.
+        (["Hello", " world", " '", "v", "e", " Bye"], "world'", ("Hello ", "stop")),
+        # The same with the stop further from the end.
+        (["Hello", " world", " '", "v", "e", " Bye"], "rld'", ("Hello wo", "stop")),
+        # Cleanup leaves two spaces before the apostrophe until the "!" brings
+        # back the third, which completes a stop that ends in spaces.
+        (
+            ["Hello", " world", "   ' ", "!", " Bye", "."],
+            "world   ",
+            ("Hello ", "stop"),
+        ),
+        # "Hello n '" becomes "Hellon't": " ' " collapses and leaves " n't", so
+        # the space four characters from the end goes too.
+        (["Hello", " n", " '", " t", " Bye", "."], "xyz", ("Hellon't Bye.", "length")),
+    ],
+)
+async def test_stream_holds_stop_prefix_through_space_cleanup(
+    monkeypatch, tmp_path, enable_chunked_prefill, pieces, stop, expected
+):
+    """Space cleanup changes the end of the text when the next token arrives,
+    so the start of the stop string must stay held until it completes."""
+    torch.manual_seed(63)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+        tokenizer=_PiecesTokenizer(pieces),
+    )
+    config = {"max_tokens": 6, "temperature": 0.0, "stop": [stop]}
+    content = (await _chat(model, "cleanup prompt", config))["choices"][0]["message"][
+        "content"
+    ]
+    assert content == expected[0]
+    stream = await _stream_text_and_reason(
+        model, "cleanup prompt", dict(config, stream_interval=1)
+    )
+    assert stream == expected
+    await model.stop_scheduler()
+
+
 def test_qwen2_vl_chunked_prompt_keeps_template_kwargs():
     """The chunked tokenizer hook must forward per-request chat template kwargs
     (e.g. enable_thinking) to the processor, like direct chat does."""
@@ -1378,6 +1694,7 @@ def test_qwen2_vl_chunked_prompt_keeps_template_kwargs():
 
     model._processor = _RecordingProcessor()
     model.reasoning_parser = None
+    model.model_family = types.SimpleNamespace(model_name="qwen3.5", chat_template=None)
     reqs = [
         types.SimpleNamespace(
             generate_config={"chat_template_kwargs": {"enable_thinking": True}}
