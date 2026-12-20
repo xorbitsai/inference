@@ -57,6 +57,10 @@ class RequestIdConflictError(Exception):
         return "Request ID conflicts with an active request or abort block."
 
 
+class RequestIdAbortedError(RequestIdConflictError):
+    """An abort arrived before registration of this request ID."""
+
+
 class InvalidAudioInputError(ValueError):
     """Raised when client-provided audio cannot be used by a model."""
 

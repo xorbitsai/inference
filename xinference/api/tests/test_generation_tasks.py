@@ -438,7 +438,15 @@ async def test_retry_terminal_write_and_reconcile(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name", ["Ming-Image-0.2-Design", "iris-3b-turbo", "MiniMax-H3-Image", "Qwen-Image"]
+    "name",
+    [
+        "Ming-Image-0.2-Design",
+        "iris-3b-turbo",
+        "MiniMax-H3-Image",
+        "Ideogram-4.6-dev",
+        "ideogram46",
+        "Qwen-Image",
+    ],
 )
 async def test_negative_prompt_support(name):
     body = _payload()
@@ -607,7 +615,10 @@ async def test_model_lookup_correlation_without_logging(tmp_path, monkeypatch):
         assert utils.get_current_model_request_id() is None
 
 
-async def test_sync_image_stop_retains_slot_until_thread_returns(tmp_path, monkeypatch):
+@pytest.mark.parametrize("async_adapter", [False, True])
+async def test_image_stop_retains_slot_until_thread_returns(
+    tmp_path, monkeypatch, async_adapter
+):
     import inspect
     import threading
     from contextlib import nullcontext
@@ -623,7 +634,7 @@ async def test_sync_image_stop_retains_slot_until_thread_returns(tmp_path, monke
         actor._realtime_file_streams = []
         actor._get_progressor = AsyncMock(return_value=nullcontext())
         actor._realtime_runtime = None
-        actor._lock = None
+        actor._lock = asyncio.Lock()
         actor._running_tasks = {}
         loop = asyncio.get_running_loop()
         release = threading.Event()
@@ -635,7 +646,11 @@ async def test_sync_image_stop_retains_slot_until_thread_returns(tmp_path, monke
 
         async def generate(request):
             key = json.loads((await request.json())["kwargs"])["request_id"]
-            actor._model.text_to_image = sample
+
+            async def threaded(*args, **kwargs):
+                return await asyncio.to_thread(sample, *args, **kwargs)
+
+            actor._model.text_to_image = threaded if async_adapter else sample
             # Exercise the real image entry and thread wrapper without metrics.
             result = await inspect.unwrap(ModelActor.text_to_image)(
                 actor, "sunset", request_id=key
@@ -660,8 +675,71 @@ async def test_sync_image_stop_retains_slot_until_thread_returns(tmp_path, monke
                 and result["error"] == "abort_unsupported"
             )
             api._cancel_running_task.assert_not_called()
+            assert actor._lock.locked()
             assert (await client.post(BASE, json=_payload())).status_code == 409
         finally:
             release.set()
         await _wait_for_status(client, url, "succeeded")
-        assert not actor._sync_media_requests
+        assert not actor._fixed_media_requests
+        assert not actor._lock.locked()
+
+
+async def test_media_delete_is_retried_after_restart(tmp_path, monkeypatch):
+    from xinference.api import generation_store
+
+    store = routes.GenerationStore(tmp_path)
+    row, _ = store.create(
+        "owner", uuid4().hex, "text_to_image", "demo", {"model": "uid"}
+    )
+    key = row["task_id"]
+    (tmp_path / key).mkdir()
+    store.finish(key, "succeeded", 3600)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            generation_store.shutil, "rmtree", Mock(side_effect=PermissionError())
+        )
+        store.delete("owner", key)
+    assert store.recent("owner")["items"] == []
+    assert (tmp_path / key).exists()
+    reopened = routes.GenerationStore(tmp_path)
+    reopened.cleanup(3600)
+    assert not (tmp_path / key).exists()
+    with reopened.connect() as conn:
+        assert not conn.execute("SELECT * FROM pending_removals").fetchall()
+
+
+@pytest.mark.parametrize("kind", ["text_to_image", "text_to_video"])
+async def test_abort_before_registration(tmp_path, monkeypatch, kind):
+    from xinference.core.exceptions import RequestIdAbortedError
+    from xinference.core.utils import CancelMixin
+
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        api._advanced_auth_service = True
+        api._record_admin_audit = Mock()
+        api.abort_request.return_value = JSONResponse({"msg": "NO_OP"})
+
+        async def generate(request):
+            key = json.loads((await request.json())["kwargs"])["request_id"]
+            started.set()
+            await release.wait()
+            actor = CancelMixin()
+            actor._running_tasks = {
+                key: Mock(done=lambda: False, get_name=lambda: actor._CANCEL_TASK_NAME)
+            }
+            try:
+                actor._add_running_task(key)
+            except RequestIdAbortedError as exc:
+                raise routes.request_log.InferenceRequestRejected(
+                    409, exc.client_message, reason="request_id_conflict"
+                ) from exc
+            raise AssertionError("admission should reject a stopped request")
+
+        api.create_images = api.create_videos = generate
+        task = (await client.post(BASE, json=_payload(kind))).json()
+        url = BASE + "/" + task["task_id"]
+        await asyncio.wait_for(started.wait(), 5)
+        assert (await client.post(url + "/cancel")).json()["status"] == "cancelling"
+        release.set()
+        result = await _wait_for_status(client, url, "cancelled")
+        assert not result["error"]
+        assert api._record_admin_audit.call_args.kwargs["status_code"] == 499

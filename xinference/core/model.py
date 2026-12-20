@@ -498,17 +498,14 @@ def oom_check(fn):
 
 
 @contextmanager
-def _track_sync_media(actor, request_id, fn):
-    # Cancelling the asyncio waiter cannot stop a sampler running in a thread.
-    # Keep fixed replicas observable until the adapter returns its real outcome.
-    if (
-        request_id is None
-        or inspect.iscoroutinefunction(fn)
-        or actor.__dict__.get("_replica_concurrency") is not None
-    ):
+def _track_fixed_media(actor, request_id):
+    # Even async media adapters can delegate to a thread. The current abort
+    # hooks signal cancellation but do not guarantee drain. Keep the request
+    # registered until the adapter returns. Autoscaled replicas own their drain.
+    if request_id is None or actor.__dict__.get("_replica_concurrency") is not None:
         yield
         return
-    active = actor.__dict__.setdefault("_sync_media_requests", {})
+    active = actor.__dict__.setdefault("_fixed_media_requests", {})
     active[request_id] = active.get(request_id, 0) + 1
     try:
         yield
@@ -2490,7 +2487,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             await stream.abort(self._model, request_id)
             return AbortRequestMessage.DONE.name
 
-        if request_id in self.__dict__.get("_sync_media_requests", ()):
+        if request_id in self.__dict__.get("_fixed_media_requests", ()):
             return AbortRequestMessage.NO_OP.name
 
         # Always cancel the running task first
@@ -2857,7 +2854,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             progressor = kwargs["progressor"] = await self._get_progressor(request_id)  # type: ignore
             with (
                 progressor,
-                _track_sync_media(self, request_id, self._model.text_to_image),
+                _track_fixed_media(self, request_id),
             ):
                 return await self._call_wrapper_json(
                     self._model.text_to_image,
@@ -3101,7 +3098,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if hasattr(self._model, "text_to_video"):
             with (
                 progressor,
-                _track_sync_media(self, request_id, self._model.text_to_video),
+                _track_fixed_media(self, request_id),
             ):
                 return await self._call_wrapper_json(
                     self._model.text_to_video,

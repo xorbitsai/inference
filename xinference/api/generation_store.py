@@ -41,6 +41,7 @@ class GenerationStore:
                     error TEXT, trace_id TEXT, pid INTEGER NOT NULL,
                     UNIQUE (owner, client_id)
                 );
+                CREATE TABLE IF NOT EXISTS pending_removals (task_id TEXT PRIMARY KEY);
                 CREATE INDEX IF NOT EXISTS recent ON tasks(owner, created_at DESC);
                 CREATE INDEX IF NOT EXISTS history ON tasks(owner, finished_at DESC, task_id DESC);
                 CREATE INDEX IF NOT EXISTS expiry ON tasks(expires_at);
@@ -164,7 +165,7 @@ class GenerationStore:
             t["parameters"] = json.loads(t["parameters"])
         t["artifacts"] = json.loads(t["artifacts"])
         t["elapsed_seconds"] = max(
-            0, (t.pop("finished_at") or time.time()) - t["created_at"]
+            0, (t["finished_at"] or time.time()) - t["created_at"]
         )
         t["progress"] = 1.0 if t["status"] == "succeeded" else None
         t["eta_seconds"] = None
@@ -211,7 +212,14 @@ class GenerationStore:
     def _remove(self, task_id: str):
         # Do not destroy downloads while a rollback could leave the row visible.
         with self.connect() as db:
-            db.execute("DELETE FROM tasks WHERE task_id=?", (task_id,))
+            if db.execute("DELETE FROM tasks WHERE task_id=?", (task_id,)).rowcount:
+                db.execute(
+                    "INSERT OR IGNORE INTO pending_removals VALUES (?)", (task_id,)
+                )
+        self._remove_files(task_id)
+
+    def _remove_files(self, task_id: str):
+        # The deletion marker survives both an OS error and a process restart.
         try:
             shutil.rmtree(self.root / task_id)
         except FileNotFoundError:
@@ -220,13 +228,19 @@ class GenerationStore:
             logger.warning(
                 "Could not remove generation directory %s", task_id, exc_info=True
             )
+            return
+        with self.connect() as db:
+            db.execute("DELETE FROM pending_removals WHERE task_id=?", (task_id,))
 
     def cleanup(self, ttl: int, owned: Optional[set[str]] = None):
         with self.connect() as db:
+            pending = db.execute("SELECT task_id FROM pending_removals").fetchall()
             rows = db.execute(
                 "SELECT task_id,pid,created_at,expires_at FROM tasks WHERE expires_at IS NULL OR expires_at<=?",
                 (time.time(),),
             ).fetchall()
+        for marker in pending:
+            self._remove_files(marker["task_id"])
         for row in rows:
             if row["expires_at"] is not None:
                 self._remove(row["task_id"])

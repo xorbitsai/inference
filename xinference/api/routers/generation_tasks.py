@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from ...constants import XINFERENCE_HOME
+from ...core.exceptions import RequestIdAbortedError
 from .. import model_request_logging as request_log
 from ..generation_store import ACTIVE, GenerationStore
 from ..schemas.requests import TextToImageRequest, TextToVideoRequest
@@ -74,13 +75,13 @@ def _parameters(body: Submission) -> dict:
             kwargs.pop(key, None)
         # The UI sends negative_prompt at the top level, while the model
         # accepts it through kwargs. Keep the form field for restoration.
-        negative = body.parameters.get("negative_prompt")
+        negative = body.parameters.get("negative_prompt", kwargs.get("negative_prompt"))
         if negative is not None:
             if not isinstance(negative, str):
                 raise ValueError()
             name = body.model_name.casefold()
             if image and (
-                name.startswith("ming-image")
+                name.startswith(("ming-image", "ideogram-4.6", "ideogram46"))
                 or name in {"iris-3b-turbo", "minimax-h3-image"}
             ):
                 data.pop("negative_prompt", None)
@@ -296,7 +297,11 @@ class GenerationTasks:
                     response = await self.invocations[task_id]
                 except HTTPException as exc:
                     # Existing synchronous media routes translate cancellation to 409.
-                    if exc.status_code == 409 and "cancel" in str(exc.detail).lower():
+                    if exc.status_code == 409 and (
+                        isinstance(exc.__cause__, RequestIdAbortedError)
+                        or exc.detail
+                        == f"The request has been cancelled: {item['request_id']}"
+                    ):
                         raise asyncio.CancelledError() from exc
                     raise
                 finally:
