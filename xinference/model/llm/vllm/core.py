@@ -113,7 +113,7 @@ from ..utils import (
     generate_completion_chunk,
     with_continuous_usage,
 )
-from ..weight_cache import WeightCachedModel
+from ..weight_cache import WeightCachedModel, parse_kv_handoff_option
 from .utils import vllm_check
 from .xavier.transport import XAVIER_V0_VERSION_CUTOFF
 
@@ -144,6 +144,8 @@ VLLMMultimodalLimit = Union[int, Dict[str, Any]]
 
 
 class VLLMModelConfig(TypedDict, total=False):
+    enable_kv_cache_handoff: bool
+    kv_cache_memory_bytes: int
     prefill_admission: Union[bool, Dict[str, int]]
     xinference_vllm_executor_backend: str
     tokenizer_mode: Optional[str]
@@ -1352,6 +1354,12 @@ class VLLMModel(WeightCachedModel, LLM):
 
         model_config = model_config.copy() if model_config else VLLMModelConfig()
         self._model_config = model_config
+        self._kv_handoff = parse_kv_handoff_option(
+            model_config.pop("enable_kv_cache_handoff", False)
+        )
+        self._kv_pool = None
+        self._kv_source = None
+        self._kv_generation = None
         raw_policy = cast(dict, model_config).pop("prefill_admission", None)
         if isinstance(raw_policy, str):
             raw_policy = json.loads(raw_policy)
@@ -1400,6 +1408,12 @@ class VLLMModel(WeightCachedModel, LLM):
         # used to call async
         self._loop = None
         self._init_weight_cache(model_config or {})
+        if self._kv_handoff:
+            if self._weight_cache_option is False or isinstance(self, VLLMMultiModel):
+                raise ValueError(
+                    "KV handoff requires a text model and retained weights"
+                )
+            self._weight_cache_option = self._enable_weight_cache = True
         if raw_policy is not None:
             # Replacement generations reconstruct the wrapper from this snapshot.
             self._reload_config["prefill_admission"] = copy.deepcopy(raw_policy)
@@ -1799,7 +1813,27 @@ class VLLMModel(WeightCachedModel, LLM):
                 self._model_config, parser, XINFERENCE_CACHE_DIR
             )
         self.prepare_parse_tool_calls()
+        if getattr(self, "_kv_handoff", False):
+            self._get_native_mp_parallelism()
         self._prepare_weight_cache()
+        if getattr(self, "_kv_handoff", False):
+            from ..weight_cache import BorrowedWeightCache
+            from .kv_handoff import KVPool, generation
+
+            assert self._weight_cache is not None
+            root = self._weight_cache.directory / "kv"
+            if self._kv_pool is None and not isinstance(
+                self._weight_cache, BorrowedWeightCache
+            ):
+                self._kv_pool = KVPool(
+                    root,
+                    self._device_count,
+                    self._model_config["kv_cache_memory_bytes"],
+                )
+            self._kv_generation = generation(
+                root, cast(dict, self._model_config), self._kv_source
+            )
+            self._kv_source = None
 
         if (
             isinstance(self.model_spec, LlamaCppLLMSpecV2)
@@ -2372,6 +2406,9 @@ class VLLMModel(WeightCachedModel, LLM):
         try:
             self._stop_engine()
         finally:
+            if getattr(self, "_kv_pool", None) is not None:
+                self._kv_pool.close()
+                self._kv_pool = None
             if self._weight_cache is not None:
                 self._weight_cache.stop()
                 self._weight_cache = None
@@ -2415,6 +2452,11 @@ class VLLMModel(WeightCachedModel, LLM):
             try:
                 await self._engine.check_health()
             except RuntimeError:
+                if (
+                    getattr(self, "_kv_handoff", False)
+                    and self._check_health_task is None
+                ):
+                    return
                 logger.info("Detecting vLLM is not health, prepare to quit the process")
                 try:
                     self.stop()
@@ -2697,6 +2739,10 @@ class VLLMModel(WeightCachedModel, LLM):
             model_config = VLLMModelConfig()
         # Reload validation also sanitizes a copy of the wrapper snapshot.
         model_config.pop("prefill_admission", None)
+        if getattr(self, "_kv_handoff", False):
+            from .kv_handoff import configure
+
+            configure(cast(dict, model_config), vllm.__version__)
 
         architectures = getattr(self.model_family, "architectures", []) or []
         if QWEN4_MOE_ARCHITECTURE in architectures:

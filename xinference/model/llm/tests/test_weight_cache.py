@@ -908,3 +908,30 @@ def test_daemon_gpus_without_nvml_fall_back_to_counting(monkeypatch):
         assert daemon._memory_fraction == 0.3
     finally:
         daemon.stop()
+
+
+def test_handoff_enables_pp_and_restricts_reload_parameters(auto_cache_model):
+    model, daemon = auto_cache_model
+    model._kv_handoff = True
+    model._model_config.update(tensor_parallel_size=2, pipeline_parallel_size=2)
+    model._init_weight_cache({"enable_weight_cache": True, **model._model_config})
+    model._prepare_weight_cache()
+    daemon.start.assert_called_once()
+    info = model.get_reload_config()
+    assert info["kv_cache_handoff"] is True
+    assert set(info["parameters"]) == {"max_num_seqs", "max_num_batched_tokens"}
+    for key, value in {
+        "gpu_memory_utilization": 0.5,
+        "enforce_eager": False,
+        "max_model_len": 512,
+    }.items():
+        with pytest.raises(ValueError, match="KV handoff"):
+            model.validate_reload({key: value})
+
+
+@pytest.mark.parametrize("value", [1, 0, "yes", None, []])
+def test_invalid_kv_handoff_option(value):
+    from ..weight_cache import parse_kv_handoff_option
+
+    with pytest.raises(ValueError, match="enable_kv_cache_handoff"):
+        parse_kv_handoff_option(value)

@@ -2382,8 +2382,21 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         request_id: str,
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
         stream_uid: Optional[str] = None,
+        pending_stream_id: Optional[str] = None,
     ) -> str:
         from ..model.scheduler.core import AbortRequestMessage
+
+        if pending_stream_id is not None:
+            # The SSE iterator does not exist yet. Disconnecting a queued
+            # retry must neither abort nor block another caller with this ID.
+            waiters = self.__dict__.get("_kv_waiters", {})
+            waiter = waiters.get(request_id)
+            if waiter is not None or self.__dict__.get("_kv_gate") is not None:
+                if waiter is None or waiter.stream_id != pending_stream_id:
+                    return AbortRequestMessage.NO_OP.name
+                del waiters[request_id]
+                waiter.set()
+                return AbortRequestMessage.DONE.name
 
         if stream_uid is not None:
             stream = self.__dict__.get("_request_streams", {}).get(request_id)
@@ -2391,6 +2404,20 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 # A disconnected SSE response may outlive an explicit abort and
                 # a replacement with the same ID. Never cancel that replacement.
                 return AbortRequestMessage.NO_OP.name
+
+        waiter_cancelled = False
+        if stream_uid is None and (
+            self.__dict__.get("_kv_gate") is not None
+            or request_id in self.__dict__.get("_kv_waiters", {})
+            or request_id in self.__dict__.get("_kv_blocked", {})
+            or (
+                block_duration > 0
+                and getattr(self.__dict__.get("_model"), "_kv_handoff", False)
+            )
+        ):
+            # A queued retry can share its ID with an admitted request. Abort
+            # the serving generation too before acknowledging cancellation.
+            waiter_cancelled = self._abort_kv_waiter(request_id, block_duration)
 
         stream_cancelled = False
         for stream in self.__dict__.get("_realtime_file_streams", ()):
@@ -2428,7 +2455,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 and generation_result == AbortRequestMessage.NO_OP.name
             ):
                 raise active_error
-            return generation_result
+            return (
+                AbortRequestMessage.DONE.name if waiter_cancelled else generation_result
+            )
 
         stream = self.__dict__.get("_request_streams", {}).get(request_id)
         if stream is not None:
@@ -2442,10 +2471,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
         # Always cancel the running task first
         task = self._running_tasks.get(request_id)
-        cancelled = stream_cancelled or (
-            task is not None
-            and not task.done()
-            and task.get_name() != self._CANCEL_TASK_NAME
+        cancelled = (
+            waiter_cancelled
+            or stream_cancelled
+            or (
+                task is not None
+                and not task.done()
+                and task.get_name() != self._CANCEL_TASK_NAME
+            )
         )
         self._cancel_running_task(request_id, block_duration)
 

@@ -903,6 +903,8 @@ const ko = {
       title: '모델 재설정 / 업그레이드',
       description:
         '새 구성을 준비하는 동안 모델은 계속 서비스합니다. 복제본은 하나씩 업데이트됩니다.',
+      handoffDescription:
+        '복제본은 하나씩 업데이트됩니다. 엔진을 교체할 때 새 요청은 기존 요청이 완료되고 새 엔진이 KV 캐시를 인계받을 때까지 대기합니다.',
       replicaProgress: '업데이트된 복제본: {{completed}} / {{total}}',
       mixed: '복제본마다 값이 다릅니다',
       partial:
@@ -919,12 +921,15 @@ const ko = {
       reapply: '표시된 설정 다시 적용',
       queued: '재로드 대기 중',
       draining: '현재 요청이 끝날 때까지 대기 중',
+      exporting: 'KV 캐시 메타데이터 내보내는 중',
       loading: '엔진 재구성 중',
       restoring: '이전 설정 복원 중',
       restored: '이전 설정이 복원되었습니다.',
       python: 'Python 실행 파일 (선택 사항)',
       environmentHint:
         '대상 환경에 Xinference와 모델 엔진이 미리 설치되어 있어야 합니다. 엔진 버전을 변경하면 추가 GPU 메모리가 필요할 수 있습니다.',
+      handoffEnvironmentHint:
+        '대상 환경에 Xinference를 설치하세요. 동일한 KV 캐시 인계 프로토콜을 지원하면 Xinference 버전은 달라도 됩니다. vLLM과 PyTorch 버전은 현재 환경과 같아야 합니다.',
       weightsRetained: 'GPU 가중치 유지',
       engineSettings: '엔진 설정',
       responseSettings: '응답 옵션',

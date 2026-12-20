@@ -396,11 +396,18 @@ class _SSERequestAbortController:
         self._stream_task: Optional[asyncio.Task] = None
         self._completed = False
         self._model_iterator: Any = None
+        self._pending_stream_id: Optional[str] = None
         self.disconnect_cleanup_deadline: asyncio.Future[float] = (
             asyncio.get_running_loop().create_future()
         )
 
+    def bind_pending_stream(self, raw_params: Dict[str, Any]) -> None:
+        # A caller-supplied request ID can also belong to a live stream.
+        # Older actors discard raw_params before invoking the engine.
+        self._pending_stream_id = raw_params["_pending_stream_id"] = uuid.uuid4().hex
+
     def bind_model_iterator(self, iterator: Any) -> None:
+        self._pending_stream_id = None
         # ModelActor and PDModelActor advertise the streams they can cancel by UID.
         from xoscar.api import IteratorWrapper
 
@@ -437,6 +444,19 @@ class _SSERequestAbortController:
                             address=iterator._actor_addr, uid=iterator._actor_uid
                         )
                     kwargs["stream_uid"] = iterator._uid
+                elif self._pending_stream_id is not None:
+                    try:
+                        await model.abort_request(
+                            self._request_id, pending_stream_id=self._pending_stream_id
+                        )
+                        return
+                    except TypeError as exc:
+                        # Retained actors predating the handoff queue.
+                        if (
+                            "unexpected keyword argument 'pending_stream_id'"
+                            not in str(exc)
+                        ):
+                            raise
                 await model.abort_request(self._request_id, **kwargs)
 
             def observe_abort(task: asyncio.Task) -> None:
@@ -3741,6 +3761,8 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "generate"
             )
+            if is_vllm_backend and raw_body.get("request_id"):
+                abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 
             async def stream_results():
@@ -7307,6 +7329,8 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "chat"
             )
+            if is_vllm_backend and raw_body.get("request_id"):
+                abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 
             async def release_stream_reservation() -> None:
