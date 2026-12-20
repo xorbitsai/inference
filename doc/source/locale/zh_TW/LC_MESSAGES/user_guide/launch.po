@@ -392,8 +392,7 @@ msgid ""
 "``GET /v1/models/{model_uid}/reload/config`` for supported parameters, "
 "current values, engine version and Python executable. Invalid patches return"
 " HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` "
-"limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
-" never force existing requests to stop."
+"limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). After a successful switch, existing requests finish on the original engine."
 msgstr ""
 "``POST /v1/models/{model_uid}/reload`` 接受部分 ``model_config``，以及選填的 "
 "``python_executable`` 和 ``drain_timeout`` 欄位，並回傳 HTTP 202 和 "
@@ -401,7 +400,7 @@ msgstr ""
 "``ready`` 或 ``error``。發生錯誤時，``restored=true`` 表示原引擎仍在服務。透過 ``GET "
 "/v1/models/{model_uid}/reload/config`` 查詢支援的參數、目前值、引擎版本與 Python 執行檔。無效參數回傳 "
 "HTTP 400；已有重新載入作業時回傳 HTTP 409。``drain_timeout`` 限制僅修改解析器時等待既有請求完成的時間（預設 300 秒，最多"
-" 3600 秒）；替換引擎不會強制停止既有請求。"
+" 3600 秒）。切換成功後，既有請求會在原引擎上完成。"
 
 #: ../../user_guide/launch.rst:425
 msgid "SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
@@ -876,6 +875,14 @@ msgstr "vLLM 原地升級一律重用共用的 GPU KV 快取池。啟動時，vL
 #: ../../source/user_guide/launch.rst:728
 msgid "New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving. The GPU driver must report per-process memory usage on every serving GPU. At startup, vLLM requires the running engine’s private memory and the new engine’s startup allocations to fit outside the fraction set by ``gpu_memory_utilization``. Shared weights and KV blocks count only once. If needed, lower this fraction at launch. It cannot be changed during handoff."
 msgstr "新引擎預熱完成後接收新請求，現有請求在原引擎上完成。兩個引擎以唯讀方式共用完整的前綴區塊，分別寫入各自的快取區塊。請為第二個引擎預留額外顯示記憶體，並確保閒置 KV 區塊足以容納兩個完整的上下文視窗及排程器所需的餘量。若容量或相容性檢查失敗，原引擎會繼續提供服務。GPU 驅動程式必須能回報每張提供服務的 GPU 上各處理程序的顯示記憶體用量。啟動新引擎時，舊引擎的專用顯示記憶體與新引擎的啟動開銷必須能容納於 ``gpu_memory_utilization`` 指定比例以外的剩餘顯示記憶體。共用的權重與 KV 區塊只計算一次。必要時請在啟動模型時調低該比例，交接期間無法修改。"
+
+#: ../../source/user_guide/launch.rst:728
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "如果原 vLLM 引擎在交接期間無法同步所有 KV rank，就會停止運作以保護快取。此時執行中的請求會中斷，重新載入狀態會顯示 ``restored=false``。"
+
+#: ../../source/user_guide/launch.rst:730
+msgid "At launch, keep the planned KV memory free on each GPU until allocation completes. If another process claims that memory after profiling, the launch can fail. Free the memory and retry."
+msgstr "啟動時，請在每張 GPU 上為 KV 快取保留所需的記憶體，直到配置完成。若其他程序在記憶體分析後占用這部分記憶體，啟動可能失敗。請釋放記憶體後重試。"
 
 #: ../../source/user_guide/launch.rst:730
 msgid "On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."

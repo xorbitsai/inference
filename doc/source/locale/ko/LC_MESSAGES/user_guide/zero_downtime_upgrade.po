@@ -337,6 +337,10 @@ msgstr ""
 msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV pool. New requests switch to the replacement after its health check. Existing requests finish on the old engine. If the pool is unavailable or memory is insufficient, the upgrade fails and the current engine keeps serving. See :ref:`launch_weight_cache_reload` for requirements."
 msgstr "vLLM의 인플레이스 업그레이드는 보존된 가중치와 공유 GPU KV 풀을 재사용합니다. 새 엔진은 상태 확인을 통과한 뒤 새 요청을 받습니다. 기존 요청은 이전 엔진에서 완료됩니다. 공유 풀이 없거나 메모리가 부족하면 업그레이드가 실패하고 기존 엔진이 계속 요청을 처리합니다. 요구 사항은 :ref:`launch_weight_cache_reload` 를 참조하세요."
 
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "인계 중에 기존 vLLM 엔진이 모든 KV 랭크를 동기화하지 못하면 캐시를 보호하기 위해 종료됩니다. 진행 중인 요청이 중단되고 재로드 상태에 ``restored=false`` 가 표시됩니다."
+
 #: ../source/user_guide/zero_downtime_upgrade.rst:151
 msgid ""
 "Send ``POST /v1/models/{model_uid}/reload`` to submit a model upgrade. Poll ``GET "

@@ -220,9 +220,10 @@ class ModelGenerationMixin:
 
     async def close_model_generations(self):
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
-        reconcile = self.__dict__.pop("_kv_release_task", None)
-        if reconcile is not None:
-            tasks += (reconcile,)
+        for name in ("_kv_release_task", "_kv_metrics_task"):
+            task = self.__dict__.pop(name, None)
+            if task is not None:
+                tasks += (task,)
         for task in tasks:
             task.cancel()
         if tasks:
@@ -238,6 +239,7 @@ class ModelGenerationMixin:
                     pass
 
     kv_handoff_protocol = 5
+    _kv_pending_replies = 0
 
     def model_generation_protocol(self) -> int:
         return 1
@@ -255,6 +257,18 @@ class ModelGenerationMixin:
 
     async def __on_receive__(self, message):
         method, call_method, args, kwargs = message
+        if self.__dict__.get("_kv_slot_owner") is not None and method in (
+            "__xoscar_next__",
+            "__xoscar_destroy_generator__",
+            "abort_request",
+        ):
+            # Native close can release the last slot inside a nested task.
+            # Keep the private pool until the outer RPC returns to Xoscar.
+            self._kv_pending_replies += 1
+            try:
+                return await super().__on_receive__(message)
+            finally:
+                self._kv_pending_replies -= 1
         if not method.startswith("_") and method not in LOCAL_METHODS:
             inference = method in ("chat", "generate")
             request_id = None
@@ -292,11 +306,10 @@ class ModelGenerationMixin:
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
             try:
-                if target is not None and self._limited_kv_handoff():
+                if target is not None and handoff:
                     if method == "reload":
-                        # Parser-only reloads drain the serving generation.
-                        # Gate dispatch at the same public entry point that
-                        # charges its slots, without an extra RPC per request.
+                        # Wait outside shielded dispatch even with no request
+                        # limit so disconnects can cancel parser admission.
                         gate = self._kv_reload_gate = asyncio.Event()
                         try:
                             return await target.reload(*args, **kwargs)
@@ -305,7 +318,11 @@ class ModelGenerationMixin:
                             gate.set()
                     # Reservations and active slots stay on the stable actor,
                     # including during dispatch and iterator reply transit.
-                    if method in ("reserve_chat_request", "release_chat_reservation"):
+                    limited = self._limited_kv_handoff()
+                    if limited and method in (
+                        "reserve_chat_request",
+                        "release_chat_reservation",
+                    ):
                         return await super().__on_receive__(message)
                     keep = getattr(
                         getattr(type(self), method, None),
@@ -313,8 +330,6 @@ class ModelGenerationMixin:
                         None,
                     )
                     if keep is not None:
-                        from .model import _forward_kv_request
-
                         gate = self.__dict__.get("_kv_reload_gate")
                         if gate is not None:
                             await gate.wait()
@@ -322,10 +337,13 @@ class ModelGenerationMixin:
                                 raise RequestIdConflictError(
                                     f"The request has been aborted: {request_id}"
                                 )
-                        result = await _forward_kv_request(
-                            self, target, method, args, kwargs or {}, keep, request
-                        )
-                        return result
+                        if limited:
+                            from .model import _forward_kv_request
+
+                            result = await _forward_kv_request(
+                                self, target, method, args, kwargs or {}, keep, request
+                            )
+                            return result
                 if target is None:
                     reply = await super().__on_receive__(message)
                     if request is not None and request.cancelled:
@@ -386,29 +404,35 @@ class ModelGenerationMixin:
 
     async def _call_generation(self, target, method, args, kwargs, request):
         call = getattr(target, method)(*args, **kwargs)
-        if request is None or request.pending_stream_id is None:
+        if request is None:
             return await call
-        # Cancelling a remote call can drop a reply that already owns an
-        # iterator. Keep the dispatch slot until we can settle that exact UID.
         from .model import _await_owned_task
 
-        task = asyncio.ensure_future(call)
+        if request.pending_stream_id is None:
+            result = await call
+        else:
+            # Cancelling a remote call can drop a reply that already owns an
+            # iterator. Keep the dispatch slot until we can settle that UID.
+            task = asyncio.ensure_future(call)
 
-        async def discard():
+            async def discard():
+                try:
+                    iterator = await task
+                except (Exception, asyncio.CancelledError):
+                    return
+                if isinstance(iterator, IteratorWrapper):
+                    await self._discard_kv_iterator(iterator, target)
+
             try:
-                iterator = await task
-            except (Exception, asyncio.CancelledError):
-                return
-            if isinstance(iterator, IteratorWrapper):
-                await self._discard_kv_iterator(iterator, target)
-
-        try:
-            result = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await _await_owned_task(asyncio.create_task(discard()))
-            raise
+                result = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await _await_owned_task(asyncio.create_task(discard()))
+                raise
         if request.cancelled:
-            await _await_owned_task(asyncio.create_task(discard()))
+            if isinstance(result, IteratorWrapper):
+                await _await_owned_task(
+                    asyncio.create_task(self._discard_kv_iterator(result, target))
+                )
             raise RequestIdConflictError(
                 f"The request has been aborted: {request.request_id}"
             )
@@ -442,15 +466,25 @@ class ModelGenerationMixin:
 
             self.__dict__.setdefault("_kv_releasing", set()).add(uid)
             await _await_owned_task(asyncio.create_task(self._release_kv_slot(uid)))
+        # The metrics RPC must never hold the terminal iterator reply open.
+        if "_replica_idle_since" in self.__dict__:
+            self._replica_idle_since = time.monotonic()
+        task = self.__dict__.get("_kv_metrics_task")
+        if task is None or task.done():
+            self._kv_metrics_task = asyncio.create_task(self._report_kv_serve_count())
+
+    async def _report_kv_serve_count(self) -> None:
+        # Coalesce concurrent closes while the Worker is slow or restarting.
         try:
-            await self._record_serve_count()
+            while True:
+                count = self._serve_count
+                await self._record_serve_count()
+                if count == self._serve_count:
+                    return
         except Exception:
-            # A metrics failure must not turn a successful EOF into a stream error.
             logger.debug("Failed to report KV stream completion", exc_info=True)
 
     async def _record_serve_count(self) -> None:
-        if "_replica_idle_since" in self.__dict__:
-            self._replica_idle_since = time.monotonic()
         await self.record_metrics(
             "model_serve_count",
             "set",
@@ -561,7 +595,8 @@ class ModelGenerationMixin:
             status.update(status="error", stage="error", error=error, restored=restored)
 
     def generation_serve_count(self) -> int:
-        return self._serve_count + len(self.__dict__.get("_kv_releasing", ()))
+        count = self._serve_count + len(self.__dict__.get("_kv_releasing", ()))
+        return max(count, self._kv_pending_replies)
 
     async def export_model_generation(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         from importlib.metadata import version

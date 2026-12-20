@@ -941,17 +941,13 @@ def test_legacy_worker_cannot_stop_the_engine_for_a_kv_upgrade():
     assert model.stops == 0
 
 
-@pytest.mark.parametrize("legacy", [None, True, False])
-def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, legacy):
+def _vllm_cache_model(monkeypatch, tmp_path, config):
     from .. import weight_cache
     from ..llm_family import match_llm
     from ..vllm import core
 
     family = match_llm("qwen3", "pytorch", "0_6", "none", "huggingface")
     monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
-    config = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2}
-    if legacy is not None:
-        config["enable_kv_cache_handoff"] = legacy
     model = core.VLLMChatModel("test-rep0", family, str(tmp_path), config)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(weight_cache, "package_version", lambda engine: "0.34.0")
@@ -963,6 +959,38 @@ def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, leg
             version=SimpleNamespace(hip=None),
         ),
     )
+    return model
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"architectures": ["Gemma3ForCausalLM"], "sliding_window": 512},
+        {"text_config": {"layer_types": ["full_attention", "sliding_attention"]}},
+        {"kv_lora_rank": 512},
+        {"architectures": ["DeepseekV3ForCausalLM"]},
+    ],
+)
+def test_unsupported_kv_layout_preserves_native_defaults(
+    monkeypatch, tmp_path, metadata
+):
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    model = _vllm_cache_model(monkeypatch, tmp_path, {})
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+    config = model._sanitize_model_config(model._model_config)
+    assert "enforce_eager" not in config
+    assert "compilation_config" not in config
+    assert "async_scheduling" not in config
+    assert "distributed_executor_backend" not in config
+
+
+@pytest.mark.parametrize("legacy", [None, True, False])
+def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, legacy):
+    config = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2}
+    if legacy is not None:
+        config["enable_kv_cache_handoff"] = legacy
+    model = _vllm_cache_model(monkeypatch, tmp_path, config)
     model._resolve_weight_cache()
     assert model._enable_weight_cache and model._kv_handoff
     assert "enable_kv_cache_handoff" not in model._reload_config

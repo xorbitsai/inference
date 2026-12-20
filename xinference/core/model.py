@@ -896,6 +896,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if streams:
             await _await_owned_task(asyncio.gather(*(s.done for s in streams)))
         self._serve_count = max(0, self._serve_count - 1)
+        if "_replica_idle_since" in self.__dict__:
+            self._replica_idle_since = time.monotonic()
         await self._record_serve_count()
 
     @no_type_check
@@ -2455,6 +2457,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._block_kv_request(request_id, block_duration)
 
         if request is not None and request.target is not None:
+            # An explicit abort can close an iterator whose reply is still
+            # in transit. Never install its already settled UID on the anchor.
+            if request.lease is None:
+                request.cancelled = True
             result = await request.target.abort_request(
                 request_id, block_duration, pending_stream_id=pending_stream_id
             )
@@ -2511,10 +2517,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._cancel_running_task(request_id, block_duration)
             await stream.abort(self._model, request_id)
             self._finish_kv_request(request)
-            if pending_stream_id is not None and request is not None and request.lease:
-                # The caller disconnected before binding the iterator, so
-                # it may never receive the lease to release it through REST.
-                await self._complete_kv_stream(request.lease)
+            if request is not None:
+                request.cancelled = True
+                if request.lease is not None:
+                    # The native stream is closed. Leave the exhausted
+                    # iterator in place for a client that still reads EOF.
+                    await self._complete_kv_stream(request.lease)
             return AbortRequestMessage.DONE.name
 
         # Always cancel the running task first

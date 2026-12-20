@@ -439,8 +439,7 @@ msgid ""
 "``GET /v1/models/{model_uid}/reload/config`` for supported parameters, "
 "current values, engine version and Python executable. Invalid patches return"
 " HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` "
-"limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
-" never force existing requests to stop."
+"limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). After a successful switch, existing requests finish on the original engine."
 msgstr ""
 "``POST /v1/models/{model_uid}/reload`` accetta un oggetto ``model_config`` "
 "parziale e i campi facoltativi ``python_executable`` e ``drain_timeout``. "
@@ -452,8 +451,7 @@ msgstr ""
 "correnti, versione del motore ed eseguibile Python. Le modifiche non valide "
 "restituiscono HTTP 400; un ricaricamento già in corso restituisce HTTP 409. "
 "``drain_timeout`` limita l’attesa del completamento delle richieste in corso quando si aggiorna solo il parser (300 "
-"secondi predefiniti, massimo 3600); la sostituzione del motore non "
-"interrompe mai forzatamente le richieste esistenti."
+"secondi predefiniti, massimo 3600). Se il passaggio riesce, le richieste in corso vengono completate sul motore originale."
 
 #: ../../user_guide/launch.rst:425
 msgid "SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
@@ -1014,6 +1012,14 @@ msgstr "Gli aggiornamenti sul posto di vLLM riutilizzano sempre un pool KV condi
 #: ../../source/user_guide/launch.rst:728
 msgid "New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving. The GPU driver must report per-process memory usage on every serving GPU. At startup, vLLM requires the running engine’s private memory and the new engine’s startup allocations to fit outside the fraction set by ``gpu_memory_utilization``. Shared weights and KV blocks count only once. If needed, lower this fraction at launch. It cannot be changed during handoff."
 msgstr "Dopo il riscaldamento il nuovo motore riceve le nuove richieste e il motore originale completa quelle in corso. Entrambi condividono in sola lettura i blocchi di prefisso completi e scrivono in blocchi separati. Riservare memoria GPU aggiuntiva per il secondo motore e blocchi KV liberi sufficienti per due finestre di contesto complete e il margine dello scheduler. Se la verifica della capacità o della compatibilità fallisce, il motore originale rimane attivo. Il driver deve indicare la memoria utilizzata da ciascun processo su ogni GPU usata per l’inferenza. All’avvio, la memoria privata del motore attivo e le allocazioni iniziali del nuovo motore devono rientrare nella memoria residua al di fuori della frazione impostata con ``gpu_memory_utilization``. I pesi e i blocchi KV condivisi si contano una sola volta. Se necessario, ridurre questa frazione all’avvio del modello. Non è possibile modificarla durante il passaggio."
+
+#: ../../source/user_guide/launch.rst:728
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "Se durante il passaggio il motore vLLM originale non riesce a sincronizzare tutti i rank KV, si arresta per proteggere la cache. Le richieste in corso si interrompono e lo stato della ricarica indica ``restored=false``."
+
+#: ../../source/user_guide/launch.rst:730
+msgid "At launch, keep the planned KV memory free on each GPU until allocation completes. If another process claims that memory after profiling, the launch can fail. Free the memory and retry."
+msgstr "All’avvio, lasciare libera su ogni GPU la memoria prevista per la cache KV fino al termine dell’allocazione. Se un altro processo occupa questa memoria dopo la profilazione, l’avvio può fallire. Liberare la memoria e riprovare."
 
 #: ../../source/user_guide/launch.rst:730
 msgid "On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."

@@ -1092,10 +1092,13 @@ async def test_generated_sse_id_settles_disconnect_before_iterator_delivery(
         pending = asyncio.create_task(anext(response.body_iterator))
         try:
             await asyncio.wait_for(target.wait_for_reply(), 2)
+            listen = next(
+                getattr(response, name)
+                for name in ("listen_for_disconnect", "_listen_for_disconnect")
+                if hasattr(response, name)
+            )
             disconnect = asyncio.create_task(
-                response._listen_for_disconnect(
-                    AsyncMock(return_value={"type": "http.disconnect"})
-                )
+                listen(AsyncMock(return_value={"type": "http.disconnect"}))
             )
             await asyncio.wait_for(aborted.wait(), 2)
         finally:

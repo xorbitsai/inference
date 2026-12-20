@@ -6,6 +6,7 @@
 import asyncio
 import subprocess
 import sys
+import uuid
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -1981,7 +1982,8 @@ async def test_mixed_rest_cleanup_cannot_take_another_kv_slot(legacy_first):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("forwarded", [False, True])
-async def test_kv_retirement_survives_lost_rest_cleanup(forwarded):
+@pytest.mark.parametrize("abort", [False, True])
+async def test_kv_retirement_survives_lost_rest_cleanup(forwarded, abort):
     from ...api.restful_api import _finish_model_stream_cleanup
 
     async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
@@ -2002,6 +2004,13 @@ async def test_kv_retirement_survives_lost_rest_cleanup(forwarded):
         stream._gc_destroy = False
         await anext(stream)
         await anchor.commit_model_generation(new, "switch", True, "cache")
+        if abort:
+            # An explicitly aborted client can stay backpressured forever.
+            assert await anchor.abort_request("old", block_duration=0) == "DONE"
+            assert await anchor.chat(request_id="next") == "new"
+            await _wait_for_retirement(anchor)
+            assert (await new.get_reload_status())["reclaims"] == 1
+            return
         assert len([item async for item in stream]) == 2
         # The RPC fails before reaching the actor. No REST retry is possible.
         stream._actor_ref = SimpleNamespace(
@@ -2027,6 +2036,80 @@ async def test_kv_retirement_survives_lost_rest_cleanup(forwarded):
         assert (await new.get_reload_status())["reclaims"] == 1
 
 
+class DelayedCompletionMetrics(TrackedKVGeneration):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.reporting = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def record_metrics(self, name, op, kwargs):
+        if name == "model_serve_count" and kwargs["value"] == 0:
+            self.reporting.set()
+            await self.resume.wait()
+
+    async def wait_for_metrics(self):
+        await self.reporting.wait()
+
+    def resume_metrics(self):
+        self.resume.set()
+
+
+@pytest.mark.asyncio
+async def test_private_kv_lender_returns_eof_before_metrics_reply():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, owner, new = [
+            await xo.create_actor(
+                cls, name, limit=1, uid=name, address=pool.external_address
+            )
+            for cls, name in (
+                (TrackedKVGeneration, "anchor"),
+                (DelayedCompletionMetrics, "old"),
+                (TrackedKVGeneration, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(owner, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        stream = await anchor.chat(stream=True, request_id="old")
+        stream._gc_destroy = False
+        for _ in range(3):
+            await anext(stream)
+        await anchor.commit_model_generation(new, "second", True, "cache")
+        eof = asyncio.ensure_future(anext(stream, None))
+        try:
+            await asyncio.wait_for(owner.wait_for_metrics(), 2)
+            await _wait_for_retirement(anchor)
+            assert eof.done() and await eof is None
+            assert (await new.get_reload_status())["reclaims"] == 1
+        finally:
+            await owner.resume_metrics()
+            await eof
+
+
+@pytest.mark.asyncio
+async def test_bound_kv_abort_frees_capacity_without_another_iterator_rpc():
+    from .test_request_tracking import _streaming_actor
+
+    actor, closed, _ = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = True
+    actor._request_limits = 1
+    release = AsyncMock()
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=release)
+    stream = await actor.__on_receive__(
+        ("chat", 0, ("hello", {"stream": True}), {"request_id": "bound"})
+    )
+    stream._actor_ref = actor
+    stream._gc_destroy = False
+    await anext(stream)
+    assert await actor.abort_request("bound", block_duration=0) == "DONE"
+    assert closed.is_set()
+    assert actor.generation_serve_count() == 0
+    release.assert_awaited_once_with(actor.uid, stream._uid)
+    assert actor._can_accept_chat_request()
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+    release.assert_awaited_once()
+
+
 class ParserGeneration(TrackedKVGeneration):
     reload = ModelActor.reload
 
@@ -2037,14 +2120,21 @@ class ParserGeneration(TrackedKVGeneration):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("disconnect", [False, True])
-async def test_forwarded_chat_waits_for_parser_reload_before_charging_slot(disconnect):
+@pytest.mark.parametrize("limit", [1, float("inf")])
+@pytest.mark.parametrize("disconnect", [None, "abort", "cancel"])
+async def test_forwarded_chat_waits_for_parser_reload_before_charging_slot(
+    disconnect, limit
+):
     from ..exceptions import RequestIdConflictError
 
     async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
         anchor, target = [
             await xo.create_actor(
-                ParserGeneration, name, limit=1, uid=name, address=pool.external_address
+                ParserGeneration,
+                name,
+                limit=limit,
+                uid=name,
+                address=pool.external_address,
             )
             for name in ("old", "new")
         ]
@@ -2061,33 +2151,44 @@ async def test_forwarded_chat_waits_for_parser_reload_before_charging_slot(disco
                 await asyncio.sleep(0.01)
             else:
                 pytest.fail("Parser reload did not start draining")
+            request_id = uuid.uuid4().hex
             queued = asyncio.create_task(
                 anchor.chat(
-                    stream=disconnect,
-                    request_id="queued",
+                    stream=bool(disconnect),
+                    request_id=request_id,
                     raw_params={"_pending_stream_id": "attempt"},
                 )
             )
             await asyncio.sleep(0.05)
             assert not queued.done()
             assert (
-                await anchor.abort_request("queued", pending_stream_id="stale")
+                await anchor.abort_request(request_id, pending_stream_id="stale")
                 == "NO_OP"
             )
             if disconnect:
                 await anchor.abort_request(
-                    "queued", pending_stream_id="attempt", block_duration=0
+                    request_id, pending_stream_id="attempt", block_duration=0
                 )
+            if disconnect == "cancel":
+                # SSE joins its cancelled task while the older stream is still live.
+                queued.cancel()
+                done, _ = await asyncio.wait({queued}, timeout=1)
+                assert done
         finally:
             stream._gc_destroy = False
             await stream.destroy()
             await _release_model_stream(anchor, stream)
         assert not await reload_task
         if disconnect:
-            with pytest.raises(RequestIdConflictError, match="aborted"):
+            error = (
+                asyncio.CancelledError
+                if disconnect == "cancel"
+                else RequestIdConflictError
+            )
+            with pytest.raises(error):
                 await asyncio.wait_for(queued, 2)
             assert await target.generation_serve_count() == 0
-            assert await anchor.chat(request_id="queued") == "new"
+            assert await anchor.chat(request_id=request_id) == "new"
         else:
             assert await asyncio.wait_for(queued, 2) == "new"
 
@@ -2266,7 +2367,7 @@ class DelayedStreamReply(TrackedKVGeneration):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["registration", "reply", "cancel_call"])
+@pytest.mark.parametrize("phase", ["registration", "reply", "cancel_call", "explicit"])
 async def test_pending_disconnect_during_kv_iterator_reply(phase):
     from ..exceptions import RequestIdConflictError
 
@@ -2294,7 +2395,9 @@ async def test_pending_disconnect_during_kv_iterator_reply(phase):
             assert await target.generation_serve_count() == 1
             assert (
                 await anchor.abort_request(
-                    "same", pending_stream_id="token", block_duration=0
+                    "same",
+                    pending_stream_id=None if phase == "explicit" else "token",
+                    block_duration=0,
                 )
                 == "DONE"
             )

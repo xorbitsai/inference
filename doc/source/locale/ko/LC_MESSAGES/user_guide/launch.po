@@ -401,8 +401,7 @@ msgid ""
 "``GET /v1/models/{model_uid}/reload/config`` for supported parameters, "
 "current values, engine version and Python executable. Invalid patches return"
 " HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` "
-"limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
-" never force existing requests to stop."
+"limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). After a successful switch, existing requests finish on the original engine."
 msgstr ""
 "``POST /v1/models/{model_uid}/reload`` 는 부분 ``model_config`` 객체와 선택적 "
 "``python_executable``, ``drain_timeout`` 필드를 받아 HTTP 202와 ``operation_id`` 를"
@@ -411,7 +410,7 @@ msgstr ""
 "서비스 중임을 뜻합니다. 지원 매개변수, 현재 값, 엔진 버전, Python 실행 파일은 ``GET "
 "/v1/models/{model_uid}/reload/config`` 에서 확인합니다. 잘못된 변경은 HTTP 400, 이미 재로드 "
 "중이면 HTTP 409를 반환합니다. ``drain_timeout`` 은 파서만 변경할 때 기존 요청이 완료될 때까지 기다리는 시간을 제한합니다(기본 300초, 최대"
-" 3600초). 엔진 교체는 기존 요청을 강제 중지하지 않습니다."
+" 3600초). 전환에 성공하면 진행 중인 요청은 기존 엔진에서 완료됩니다."
 
 #: ../../user_guide/launch.rst:425
 msgid "SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
@@ -899,6 +898,14 @@ msgstr "vLLM의 인플레이스 업그레이드는 항상 공유 GPU KV 풀을 �
 #: ../../source/user_guide/launch.rst:728
 msgid "New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving. The GPU driver must report per-process memory usage on every serving GPU. At startup, vLLM requires the running engine’s private memory and the new engine’s startup allocations to fit outside the fraction set by ``gpu_memory_utilization``. Shared weights and KV blocks count only once. If needed, lower this fraction at launch. It cannot be changed during handoff."
 msgstr "예열이 끝난 새 엔진은 새 요청을 처리하고 기존 엔진은 진행 중인 요청을 마칩니다. 두 엔진은 완전한 접두사 블록을 읽기 전용으로 공유하고 별도의 블록에 씁니다. 두 번째 엔진을 위한 추가 GPU 메모리와 전체 컨텍스트 창 두 개 및 스케줄러 여유 공간을 수용할 만큼의 빈 KV 블록이 필요합니다. 용량 또는 호환성 검사에 실패하면 기존 엔진이 계속 서비스합니다. 추론에 사용하는 모든 GPU에서 드라이버가 프로세스별 메모리 사용량을 보고할 수 있어야 합니다. 실행 중인 엔진의 전용 메모리와 새 엔진의 시작 시 할당량을 합한 크기가 ``gpu_memory_utilization`` 으로 지정한 비율을 제외한 나머지 메모리에 들어가야 합니다. 공유 가중치와 KV 블록은 한 번만 계산합니다. 필요한 경우 모델을 시작할 때 이 비율을 낮추세요. 인계 중에는 변경할 수 없습니다."
+
+#: ../../source/user_guide/launch.rst:728
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "인계 중에 기존 vLLM 엔진이 모든 KV 랭크를 동기화하지 못하면 캐시를 보호하기 위해 종료됩니다. 진행 중인 요청이 중단되고 재로드 상태에 ``restored=false`` 가 표시됩니다."
+
+#: ../../source/user_guide/launch.rst:730
+msgid "At launch, keep the planned KV memory free on each GPU until allocation completes. If another process claims that memory after profiling, the launch can fail. Free the memory and retry."
+msgstr "시작할 때 할당이 끝날 때까지 각 GPU에 KV 캐시용 메모리를 확보해 두세요. 프로파일링 후 다른 프로세스가 이 메모리를 사용하면 시작에 실패할 수 있습니다. 메모리를 확보한 후 다시 시도하세요."
 
 #: ../../source/user_guide/launch.rst:730
 msgid "On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."

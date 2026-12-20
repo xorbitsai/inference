@@ -1681,6 +1681,40 @@ class VLLMModel(WeightCachedModel, LLM):
             )
         return tensor_parallel_size, pipeline_parallel_size
 
+    def _has_unsupported_kv_layout(self) -> bool:
+        # The rank probe remains authoritative. Avoid forcing eager execution
+        # and synchronous scheduling when checkpoint metadata already rules
+        # out a single full-attention group.
+        config = self._model_config
+        path = config.get("hf_config_path") or self.model_path
+        saved = _read_checkpoint_config(self.model_family, "vllm", path)
+        if not isinstance(saved, dict):
+            return True
+        text = saved.get("text_config") or saved
+        if not isinstance(text, dict):
+            return True
+        architectures = (
+            text.get("architectures")
+            or saved.get("architectures")
+            or self.model_family.architectures
+            or ()
+        )
+        if text.get("kv_lora_rank") or {
+            "DeepseekV2ForCausalLM",
+            "DeepseekV3ForCausalLM",
+            "DeepseekV32ForCausalLM",
+            "DeepseekV4ForCausalLM",
+            "DeepseekV41ForCausalLM",
+            "GlmMoeDsaForCausalLM",
+        }.intersection(architectures):
+            return True
+        layers = text.get("layer_types")
+        if layers:
+            return any(layer != "full_attention" for layer in layers)
+        return "Gemma3ForCausalLM" in architectures or bool(
+            text.get("sliding_window") and text.get("use_sliding_window", True)
+        )
+
     def _resolve_weight_cache(self) -> None:
         if self._weight_cache is not None:
             return
@@ -1699,7 +1733,11 @@ class VLLMModel(WeightCachedModel, LLM):
             except ValueError as exc:
                 logger.debug("Live KV handoff unavailable: %s", exc)
             else:
-                self._kv_handoff = torch.cuda.is_available() and not torch.version.hip
+                self._kv_handoff = (
+                    torch.cuda.is_available()
+                    and not torch.version.hip
+                    and not self._has_unsupported_kv_layout()
+                )
         super()._resolve_weight_cache()
         self._kv_handoff = self._kv_handoff and self._enable_weight_cache
 
