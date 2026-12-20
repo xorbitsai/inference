@@ -41,6 +41,8 @@ if TYPE_CHECKING:
 _FAMILY = "confucius4_r2t2"
 _SAMPLE_RATE = 16000
 _LOOKAHEAD = 160 * 16
+# The auto-language header takes four tokens for Cantonese and Macedonian.
+_MAX_AUTO_LANGUAGE_HEADER_TOKENS = 4
 # Both SDKs retain audio_accum. Prefer a sentence boundary after one
 # minute, with the official server's hard limit for continuous speech.
 _SOFT_WINDOW = 60 * _SAMPLE_RATE
@@ -424,6 +426,9 @@ class R2T2Session(RealtimeSession):
         self._options = options
         self._step = round(options["chunk_size_sec"] * _SAMPLE_RATE)
         self._first_budget = (self._step + _LOOKAHEAD) // 1280
+        # At 80..159 ms the header can consume the entire budget.
+        if self._first_budget == 3 and options["language"] is None:
+            self._first_budget += _MAX_AUTO_LANGUAGE_HEADER_TOKENS
         self._asr = owner._model
         self._state: Any = None
         self._pcm = bytearray()
