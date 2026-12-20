@@ -171,6 +171,53 @@ class XavierOffloadTier(SecondaryTierManager):
 
     submit_load = submit_store
 
+    @property
+    def scale_in_batch_size(self) -> int:
+        return self._batch_size
+
+    def scale_in_missing(self, keys: list[OffloadKey]) -> list[OffloadKey]:
+        hashes = [self._key(key) for key in keys]
+        found = self._executor.submit(self._rpc, "verified_pages", hashes).result()
+        return [key for key, present in zip(keys, found, strict=True) if not present]
+
+    def scale_in_publish(self, keys, slots, deadline: float) -> None:
+        pending = [(self._key(key), row) for key, row in zip(keys, slots, strict=True)]
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    "Shared LMCache could not store every replica KV block"
+                )
+            accepted = self._executor.submit(
+                self._rpc,
+                "put",
+                [key for key, _ in pending],
+                [self._rows[row].tobytes() for _, row in pending],
+            ).result()
+            pending = [
+                entry
+                for entry, saved in zip(pending, accepted, strict=True)
+                if not saved
+            ]
+            if pending:
+                # L1 eviction and cascades to disk run asynchronously. Keep the
+                # vLLM staging rows pinned while retrying only rejected writes.
+                time.sleep(min(0.1, remaining))
+
+    def scale_in_confirm(
+        self, keys: list[OffloadKey], lease: str, deadline: float
+    ) -> None:
+        for offset in range(0, len(keys), 4096):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Replica KV handoff timed out")
+            hashes = [self._key(key) for key in keys[offset : offset + 4096]]
+            if not self._executor.submit(
+                self._rpc, "reserve_scale_in", hashes, lease
+            ).result():
+                raise RuntimeError(
+                    "Shared LMCache could not reserve every replica KV block"
+                )
+
     def _transfer(self, job: TransferJob) -> JobResult:
         started = time.monotonic()
         keys = [self._key(key) for key in job.keys]

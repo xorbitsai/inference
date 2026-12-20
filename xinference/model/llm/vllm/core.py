@@ -1387,6 +1387,7 @@ class VLLMModel(WeightCachedModel, LLM):
         self._xavier_config = cast(Dict[str, Any], model_config or {}).pop(
             "_xavier_cache_config", None
         )
+        self._scale_in_directory = None
         self._nixl_config = cast(Dict[str, Any], model_config or {}).pop(
             "_nixl_config", None
         )
@@ -1437,6 +1438,29 @@ class VLLMModel(WeightCachedModel, LLM):
         self._autoscaling_abort_confirmed_at = 0.0
         self._autoscaling_pending_aborts = 0
         self._autoscaling_abort_failed_at = 0.0
+
+    async def preserve_replica_prefix_cache(self, lease: str) -> None:
+        from pathlib import Path
+
+        engine = self._engine
+        if engine is None:
+            raise RuntimeError("Cannot hand off replica KV without a running engine")
+        marker = Path(self._xavier_config["scale_in_path"])
+
+        async def handoff():
+            try:
+                # First complete any existing offload jobs. The second pause
+                # dispatches the explicit handoff with the GPU pool quiescent.
+                await engine.pause_generation(mode="wait", clear_cache=False)
+                marker.write_text(lease)
+                await engine.pause_generation(mode="wait", clear_cache=False)
+                if marker.exists():
+                    raise RuntimeError("vLLM did not run the replica KV handoff")
+            finally:
+                marker.unlink(missing_ok=True)
+                await engine.resume_generation()
+
+        await finish_before_cancelling(handoff())
 
     async def get_engine_load(self) -> Optional[EngineLoad]:
         engine = self._engine
@@ -1901,6 +1925,14 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             configure_nixl_engine(self._model_config, VLLM_VERSION, enable_lora)
         use_native_mp, native_mp_reason = self._native_mp_route()
+        if (self._xavier_config or {}).get("autoscaling_lmcache"):
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+
+            self._scale_in_directory = TemporaryDirectory(prefix="xinference-scale-in-")
+            self._xavier_config["scale_in_path"] = str(
+                Path(self._scale_in_directory.name) / "handoff"
+            )
         if self._xavier_config is not None and not use_native_mp:
             from .xavier.engine import XavierEngine
 
@@ -2429,6 +2461,9 @@ class VLLMModel(WeightCachedModel, LLM):
         try:
             self._stop_engine()
         finally:
+            if getattr(self, "_scale_in_directory", None) is not None:
+                self._scale_in_directory.cleanup()
+                self._scale_in_directory = None
             if getattr(self, "_kv_pool", None) is not None:
                 self._kv_pool.close()
                 self._kv_pool = None

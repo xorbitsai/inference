@@ -14,6 +14,7 @@
 import logging
 import os
 import sys
+from importlib import import_module
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from packaging import version
@@ -104,14 +105,31 @@ class XavierEngine:
         )
         model_config = engine_args.create_model_config()
         if model_config.is_hybrid:
-            cls._patch_hybrid_prefix_args(engine_args, model_config, xavier_config)
-            return
+            raise ValueError("Replica KV handoff currently requires full attention")
+        if getattr(engine_args, "scheduler_cls", None) is not None:
+            raise ValueError("Replica KV handoff manages the vLLM scheduler")
+        if getattr(engine_args, "distributed_executor_backend", None) not in (
+            None,
+            "uni",
+            "mp",
+        ):
+            raise ValueError("Replica KV handoff requires the native vLLM executor")
+        parallel = (
+            engine_args.tensor_parallel_size * engine_args.pipeline_parallel_size > 1
+        )
+        executor = "ScaleInMultiprocExecutor" if parallel else "ScaleInUniProcExecutor"
+        engine_args.distributed_executor_backend = getattr(
+            import_module(f"{__package__}.scale_in"), executor
+        )
         engine_args.enable_prefix_caching = True
+        connector = cls._offload_connector_config(
+            engine_args, model_config, xavier_config["cpu_prefix_cache"]
+        )
+        connector["kv_connector_extra_config"]["xavier_scale_in_path"] = xavier_config[
+            "scale_in_path"
+        ]
         engine_args.kv_transfer_config = KVTransferConfig(
-            **cls._offload_connector_config(
-                engine_args, model_config, xavier_config["cpu_prefix_cache"]
-            ),
-            kv_load_failure_policy="recompute",
+            **connector, kv_load_failure_policy="recompute"
         )
 
     @staticmethod

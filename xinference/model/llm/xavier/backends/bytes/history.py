@@ -2,8 +2,10 @@
 # Licensed under the Apache License, Version 2.0.
 """Canonical, historical prefix pages in LMCache, separate from live P/D KV."""
 
+import asyncio
+import logging
 import re
-from typing import Optional
+from typing import Callable, Optional
 
 import torch
 
@@ -11,6 +13,8 @@ from ...contract import KVCacheContract
 from ..torch.backend import SnapshotBackend, create_snapshot_backend
 from ..torch.storage import XavierCacheActor
 from .fragments import CanonicalFragments
+
+logger = logging.getLogger(__name__)
 
 
 class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
@@ -20,11 +24,19 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
     _namespace: Optional[str]
     _page_elements: int
 
-    def __init__(self, cache_backend: dict):
+    def __init__(self, cache_backend: dict, require_scale_in: bool = False):
         if cache_backend.get("name") != "lmcache":
             raise ValueError("Xavier history requires the LMCache backend")
         super().__init__(cache_backend["config"]["cpu_bytes"], cache_backend)
+        if require_scale_in:
+            from ..lmcache import check_lmcache_scale_in_available
+
+            check_lmcache_scale_in_available()
         self._wire_namespace: Optional[str] = None
+        self._scale_in_leases: dict[
+            str, tuple[list[Callable[[], None]], asyncio.TimerHandle]
+        ] = {}
+        self._scale_in_lock = asyncio.Lock()
 
     # The bytes RPC returns capabilities rather than the native Torch namespace.
     def configure(self, contract: dict) -> dict:  # type: ignore[override]
@@ -140,26 +152,72 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
         ready = set(self._store.ready_keys(storage_keys))
         return [key in ready for key in storage_keys]
 
-    async def verified_prefix(self, namespace: str, keys: list[str]) -> int:
+    async def verified_pages(self, namespace: str, keys: list[str]) -> list[bool]:
         # The LMCache directory is optimistic. Only the background writer needs
         # to confirm residency before skipping publication; reuse the bounded
         # read path to reconcile L2 eviction without transferring payloads by RPC.
         self._keys(namespace, keys)
-        candidates = len(keys)
-        if not candidates:
-            return 0
+        if not keys:
+            return []
         assert self._store is not None
-        first_missing = candidates
         # Reconcile the entire candidate suffix as well: a later missing page
         # must not retain an optimistic directory entry that skips its rewrite.
-        for start in range(0, candidates, self._store.capacity):
+        present: list[bool] = []
+        for start in range(0, len(keys), self._store.capacity):
             pages = await super().get(
-                namespace, keys[start : min(candidates, start + self._store.capacity)]
+                namespace, keys[start : start + self._store.capacity]
             )
-            for index, page in enumerate(pages):
-                if page is None:
-                    first_missing = min(first_missing, start + index)
-        return first_missing
+            present.extend(page is not None for page in pages)
+        return present
+
+    async def verified_prefix(self, namespace: str, keys: list[str]) -> int:
+        present = await self.verified_pages(namespace, keys)
+        return next((i for i, found in enumerate(present) if not found), len(present))
+
+    async def reserve_scale_in(
+        self, namespace: str, keys: list[str], lease: str
+    ) -> bool:
+        storage_keys = self._keys(namespace, keys)
+        if not isinstance(lease, str) or not re.fullmatch(r"[0-9a-f]{32}", lease):
+            raise ValueError("Invalid Xavier scale-in lease")
+        async with self._scale_in_lock:
+            assert self._store is not None
+            reserve = getattr(self._store, "reserve_scale_in", None)
+            if reserve is None:
+                raise RuntimeError(
+                    "The cache backend cannot reserve a scale-in handoff"
+                )
+            release = await reserve(storage_keys)
+            if release is None:
+                return False
+            releases, timer = self._scale_in_leases.pop(lease, ([], None))
+            if timer is not None:
+                timer.cancel()
+            loop = asyncio.get_running_loop()
+            timer = loop.call_later(
+                180, lambda: loop.create_task(self.release_scale_in(lease))
+            )
+            self._scale_in_leases[lease] = (releases + [release], timer)
+            return True
+
+    async def release_scale_in(self, lease: str) -> None:
+        async with self._scale_in_lock:
+            held = self._scale_in_leases.pop(lease, None)
+            if held is not None:
+                releases, timer = held
+                timer.cancel()
+                for release in releases:
+                    try:
+                        release()
+                    except Exception:
+                        logger.warning(
+                            "Failed to release a scale-in cache batch", exc_info=True
+                        )
+
+    async def __pre_destroy__(self):
+        for lease in list(self._scale_in_leases):
+            await self.release_scale_in(lease)
+        await super().__pre_destroy__()
 
     def get_stats(self):
         return {**super().get_stats(), "namespace": self._wire_namespace}

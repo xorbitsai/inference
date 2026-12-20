@@ -8155,8 +8155,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     ) -> None:
         if len(tokens) != 2 or model_uid not in tokens:
             raise DrainReplicaChanged()
-        tokens = dict(tokens)
+        await self._terminate_confirmed_replica(model_uid, dict(tokens))
 
+    @management_operation
+    async def terminate_scaled_in_model(self, model_uid: str, token: str) -> None:
+        await self._terminate_confirmed_replica(model_uid, {model_uid: token})
+
+    async def _terminate_confirmed_replica(
+        self, model_uid: str, tokens: Dict[str, str]
+    ):
         async def terminate() -> None:
             # The shielded task must have its own lifecycle admission for
             # the control-session teardown checkpoints.

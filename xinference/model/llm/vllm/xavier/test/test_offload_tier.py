@@ -157,12 +157,19 @@ async def test_offload_republishes_partially_evicted_disk_prefix(tmp_path):
                 > stored["backend_stats"]["stored_pages"]
             )
             await actor.force_disk_reads()
+            hashes = [writer._key(key) for key in keys]
+            lease = "a" * 32
+            assert not await actor.reserve_scale_in(
+                writer._namespace, [hashes[0], "f" * 64], lease
+            )
+            assert await actor.reserve_scale_in(writer._namespace, hashes, lease)
             result = await asyncio.to_thread(
                 _transfer, reader, keys, [2, 3], True, context
             )
             assert result.success
             np.testing.assert_array_equal(other_rows[2:], rows[:2])
             assert (await actor.get_stats())["backend_stats"]["l2_hits"] == 2
+            await actor.release_scale_in(lease)
         finally:
             await asyncio.to_thread(writer.shutdown)
             await asyncio.to_thread(reader.shutdown)

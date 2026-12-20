@@ -572,10 +572,14 @@ def hybrid_prefix_config():
 
 @pytest.mark.parametrize("tp, pp", [(1, 1), (2, 1), (1, 2)])
 def test_autoscaled_lmcache_uses_only_shared_offload(
-    engine, hybrid_prefix_config, tp, pp
+    engine, hybrid_prefix_config, monkeypatch, tp, pp
 ):
     module, factory = engine
     module.VLLM_VERSION = "0.34.0"
+    executors = SimpleNamespace(
+        ScaleInMultiprocExecutor=object(), ScaleInUniProcExecutor=object()
+    )
+    monkeypatch.setattr(module, "import_module", lambda _: executors)
     args = SimpleNamespace(
         tensor_parallel_size=tp,
         pipeline_parallel_size=pp,
@@ -583,14 +587,26 @@ def test_autoscaled_lmcache_uses_only_shared_offload(
             is_hybrid=False, compute_hash=lambda: "model-hash"
         ),
     )
-    config = {**hybrid_prefix_config, "autoscaling_lmcache": True}
+    config = {
+        **hybrid_prefix_config,
+        "autoscaling_lmcache": True,
+        "scale_in_path": "/test/scale-in",
+    }
     module.XavierEngine.from_engine_args(args, xavier_config=config)
 
     assert args.enable_prefix_caching is True
     assert args.shutdown_timeout > 0
+    assert args.distributed_executor_backend is (
+        executors.ScaleInMultiprocExecutor
+        if tp * pp > 1
+        else executors.ScaleInUniProcExecutor
+    )
     transfer = args.kv_transfer_config
     assert transfer.kv_connector == "OffloadingConnector"
     assert transfer.kv_load_failure_policy == "recompute"
+    assert (
+        transfer.kv_connector_extra_config["xavier_scale_in_path"] == "/test/scale-in"
+    )
     (tier,) = transfer.kv_connector_extra_config["secondary_tiers"]
     assert tier["uid"] == b"shared-cache"
     assert tier["model_hash"] == "model-hash"
