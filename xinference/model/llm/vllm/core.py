@@ -114,7 +114,7 @@ from ..utils import (
     with_continuous_usage,
 )
 from ..weight_cache import WeightCachedModel, parse_kv_handoff_option
-from .utils import vllm_check
+from .utils import VLLM_ENGINE_DEAD_ERRORS, vllm_check
 from .xavier.transport import XAVIER_V0_VERSION_CUTOFF
 
 logger = logging.getLogger(__name__)
@@ -2452,10 +2452,14 @@ class VLLMModel(WeightCachedModel, LLM):
         while self._engine is not None:
             try:
                 await self._engine.check_health()
-            except RuntimeError:
-                if (
-                    getattr(self, "_kv_handoff", False)
-                    and self._check_health_task is None
+            except (RuntimeError, *VLLM_ENGINE_DEAD_ERRORS) as exc:
+                if not isinstance(exc, RuntimeError) and not getattr(
+                    self, "_kv_handoff", False
+                ):
+                    raise
+                if getattr(self, "_kv_handoff", False) and (
+                    self._check_health_task is None
+                    or getattr(self, "_kv_retired", False)
                 ):
                     return
                 logger.info("Detecting vLLM is not health, prepare to quit the process")

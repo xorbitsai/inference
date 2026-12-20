@@ -240,12 +240,9 @@ def _pending_chat_reservations(
 
 
 def _has_request_capacity(
-    model: "ModelActor", reservation_id: Optional[str] = None, retiring: int = 0
+    model: "ModelActor", reservation_id: Optional[str] = None
 ) -> bool:
-    return (
-        1 + _count_replica_work(model, reservation_id) + max(0, retiring)
-        <= model._request_limits
-    )
+    return 1 + _count_replica_work(model, reservation_id) <= model._request_limits
 
 
 def _count_replica_work(
@@ -258,7 +255,61 @@ def _count_replica_work(
         else 0
     )
     reserved = _pending_chat_reservations(model, reservation_id)
-    return model._serve_count + realtime_count + reserved
+    forwarded = sum(model.__dict__.get("_kv_forwarded", {}).values())
+    return model._serve_count + realtime_count + reserved + forwarded
+
+
+async def _admit_request(self, kwargs, keep_chat_reservation):
+    if self.__dict__.get("_replica_draining", False):
+        raise ModelNotReadyError("Model replica is draining")
+    reservation_id = kwargs.pop("_chat_reservation_id", None)
+    preflight_reservation_id = None
+    if reservation_id is not None and not keep_chat_reservation:
+        self.release_chat_reservation(reservation_id)
+    elif (
+        reservation_id is not None
+        and reservation_id in self._chat_reservations
+        and reservation_id not in self._chat_preflight_reservations
+    ):
+        preflight_reservation_id = reservation_id
+    if _has_request_capacity(self, preflight_reservation_id):
+        if preflight_reservation_id is not None:
+            self._chat_preflight_reservations.add(preflight_reservation_id)
+        return preflight_reservation_id
+    await self.record_metrics(
+        "model_request_total",
+        "add",
+        {"labels": {**self._metrics_labels, "stream": "unknown"}, "value": 1},
+    )
+    await self.record_metrics(
+        "model_request_errors_total",
+        "add",
+        {"labels": self._metrics_labels, "value": 1},
+    )
+    error = (
+        RequestQueueFullError
+        if self.__dict__.get("_replica_concurrency") is not None
+        else RuntimeError
+    )
+    raise error(
+        f"Rate limit reached for the model. Request limit {self._request_limits} for the model: {self.model_uid()}"
+    )
+
+
+async def _forward_kv_request(anchor, target, method, args, kwargs, keep):
+    """Charge a forwarded call once, from dispatch through stream release."""
+    preflight = await _admit_request(anchor, kwargs, keep)
+    slots = anchor.__dict__.setdefault("_kv_forwarded", {})
+    slots[target.uid] = slots.get(target.uid, 0) + 1
+    result = None
+    try:
+        result = await getattr(target, method)(*args, **kwargs)
+        return result
+    finally:
+        if preflight is not None:
+            anchor._chat_preflight_reservations.discard(preflight)
+        if not isinstance(result, IteratorWrapper):
+            anchor.release_generation_slot(target.uid)
 
 
 def request_limit(fn=None, *, keep_chat_reservation=False):
@@ -284,43 +335,10 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
         logger.debug(
             f"Request {fn.__name__}, current serve request count: {self._serve_count}, request limit: {self._request_limits} for the model {self.model_uid()}"
         )
-        if self.__dict__.get("_replica_draining", False):
-            raise ModelNotReadyError("Model replica is draining")
-        reservation_id = kwargs.pop("_chat_reservation_id", None)
-        preflight_reservation_id = None
-        if reservation_id is not None and not keep_chat_reservation:
-            self.release_chat_reservation(reservation_id)
-        elif (
-            reservation_id is not None
-            and reservation_id in self._chat_reservations
-            and reservation_id not in self._chat_preflight_reservations
-        ):
-            preflight_reservation_id = reservation_id
-        if _has_request_capacity(
-            self, preflight_reservation_id, kwargs.pop("_kv_retiring", 0)
-        ):
-            self._serve_count += 1
-            if preflight_reservation_id is not None:
-                self._chat_preflight_reservations.add(preflight_reservation_id)
-        else:
-            await self.record_metrics(
-                "model_request_total",
-                "add",
-                {"labels": {**self._metrics_labels, "stream": "unknown"}, "value": 1},
-            )
-            await self.record_metrics(
-                "model_request_errors_total",
-                "add",
-                {"labels": self._metrics_labels, "value": 1},
-            )
-            error = (
-                RequestQueueFullError
-                if self.__dict__.get("_replica_concurrency") is not None
-                else RuntimeError
-            )
-            raise error(
-                f"Rate limit reached for the model. Request limit {self._request_limits} for the model: {self.model_uid()}"
-            )
+        preflight_reservation_id = await _admit_request(
+            self, kwargs, keep_chat_reservation
+        )
+        self._serve_count += 1
         start_time = time.time()
         ret = None
         _error = False
@@ -414,10 +432,6 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                         {"labels": self._metrics_labels, "value": 1},
                     )
             stream_transferred = _is_stream
-            if _is_stream and getattr(
-                self.__dict__.get("_model"), "_kv_handoff", False
-            ):
-                self._kv_stream_count = self.__dict__.get("_kv_stream_count", 0) + 1
             return ret
         finally:
             if not released and not stream_transferred:
@@ -472,6 +486,7 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
             **kwargs,
         )
 
+    setattr(wrapped_func, "_keep_chat_reservation", keep_chat_reservation)
     return wrapped_func
 
 
@@ -856,9 +871,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         streams = list(self.__dict__.get("_realtime_file_streams", ()))
         if streams:
             await _await_owned_task(asyncio.gather(*(s.done for s in streams)))
-        self._serve_count = max(0, self._serve_count - 1)
-        if self.__dict__.get("_kv_stream_count"):
-            self._kv_stream_count -= 1
+        owner = self.__dict__.get("_kv_slot_owner")
+        try:
+            if owner is not None and self._serve_count:
+                await _await_owned_task(
+                    asyncio.ensure_future(owner.release_generation_slot(self.uid))
+                )
+        finally:
+            self._serve_count = max(0, self._serve_count - 1)
         if "_replica_idle_since" in self.__dict__:
             self._replica_idle_since = time.monotonic()
         await self.record_metrics(
@@ -3503,11 +3523,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     def cancel_embedding_drain(self) -> None:
         self.cancel_replica_drain()
 
-    def _can_accept_chat_request(self, retiring: int = 0) -> bool:
+    def _can_accept_chat_request(self) -> bool:
         if (
             self._model_state != "ready"
             or self.__dict__.get("_replica_draining")
-            or not _has_request_capacity(self, retiring=retiring)
+            or not _has_request_capacity(self)
         ):
             return False
         get_capacity = getattr(self._model, "get_max_concurrent_requests", None)
@@ -3550,12 +3570,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             return await render(messages, config)
         return None
 
-    async def reserve_chat_request(
-        self, reservation_id: str, *, _kv_retiring: int = 0
-    ) -> bool:
+    async def reserve_chat_request(self, reservation_id: str) -> bool:
         if reservation_id in self._chat_reservations:
             return True
-        if not self._can_accept_chat_request(_kv_retiring):
+        if not self._can_accept_chat_request():
             return False
         # A timed-out RPC or a disconnected REST process can lose the reply.
         self._chat_reservations[reservation_id] = asyncio.get_running_loop().call_later(

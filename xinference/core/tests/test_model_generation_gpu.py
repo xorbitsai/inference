@@ -888,6 +888,15 @@ async def _verify_handoff(
         assert generation["generation_uid"] != before["generation_uid"]
         assert await asyncio.wait_for(timed_request(), 8) == warm
         if limit == 6:
+            # The old stream holds one slot. A short forwarded stream must
+            # release the second slot back to the public actor.
+            reply = await http.post(
+                endpoint + "/v1/completions",
+                json=dict(model=uid, prompt="hello", max_tokens=2, stream=True),
+            )
+            reply.raise_for_status()
+            assert "finish_reason" in reply.text
+            assert await asyncio.wait_for(timed_request(), 8) == warm
             probe = await model.get_reload_status(probe=True)
             assert probe["live"], probe
             assert not report.get("stream_completed")

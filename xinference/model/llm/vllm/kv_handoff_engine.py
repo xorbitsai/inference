@@ -5,9 +5,11 @@ import copy
 import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import torch
+from vllm import envs
 from vllm.distributed.parallel_state import get_pp_group, get_tp_group
 from vllm.utils.hashing import get_hash_fn_by_name
 from vllm.v1.core.kv_cache_utils import resolve_none_hash_seed
@@ -44,9 +46,22 @@ class HandoffWorker(gpu_worker.Worker):
 
         gpu_worker.request_memory = request_memory
         try:
-            return super().init_device()
+            result = super().init_device()
         finally:
             gpu_worker.request_memory = original
+
+        # Measure this rank after CUDA/NCCL setup, before mapping weights or
+        # KV. Lack of process accounting should only prevent a later reload.
+        from ..weight_cache import _gpu_memory_snapshot
+
+        try:
+            self._startup_baseline = max(
+                (pids.get(os.getpid()) or 0)
+                for _, _, pids in _gpu_memory_snapshot().values()
+            )
+        except Exception:
+            self._startup_baseline = 0
+        return result
 
     def initialize_from_config(self, kv_cache_config):
         groups = kv_cache_config.kv_cache_groups
@@ -64,6 +79,11 @@ class HandoffWorker(gpu_worker.Worker):
                 "KV handoff requires one full-attention group with fixed GPU placement"
             )
         self._path = _directory(self.vllm_config)
+        # The startup check already deducted the exact IPC weight bytes.
+        write_record(
+            self._path / f"{os.getpid()}.startup",
+            self.requested_memory + self._startup_baseline,
+        )
         root = self._path.parent
         # The owner takes the exclusive pool lease before freeing storage.
         # Each live writer also needs one of the two rank-local slots.
@@ -196,7 +216,20 @@ def _kv_operation(core, operation, payload):
     # RPCs alone cannot safely change the scheduler's allocator.
     partition = core.scheduler.partition
     if operation == "lend":
-        ranks = core.collective_rpc("xinference_kv_fence")
+        try:
+            ranks = core.collective_rpc(
+                "xinference_kv_fence", timeout=envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
+            )
+        except TimeoutError:
+            # Responses are FIFO, so a late fence reply must never reach a
+            # subsequent RPC. Utility exceptions alone do not stop EngineCore.
+            # Use the MP worker monitor's failure path to exit the busy loop.
+            executor = core.model_executor
+            executor.is_failed = True
+            callback, executor.failure_callback = executor.failure_callback, None
+            if callback is not None:
+                callback()
+            raise
         if sorted(ranks) != list(
             range(partition.geometry["tp"] * partition.geometry["pp"])
         ):

@@ -12,6 +12,7 @@ import importlib
 import inspect
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -42,6 +43,7 @@ LOCAL_METHODS = {
     "discard_generation_cache",
     "generation_serve_count",
     "decrease_serve_count",
+    "release_generation_slot",
     "get_pid",
     "get_pool_addresses",
     "stop",
@@ -49,16 +51,6 @@ LOCAL_METHODS = {
     "fail_generation_reload",
     "handle_generation_pool_exit",
     "get_scheduler_metrics",
-}
-
-
-# These RPCs use a request-limit slot or reserve one for a later chat.
-_KV_ADMISSION_METHODS = {
-    "chat",
-    "generate",
-    "prepare_reasoning_request",
-    "preflight_multimodal_request",
-    "reserve_chat_request",
 }
 
 
@@ -137,9 +129,30 @@ def _check_generation_capacity(model, caches, config, reused):
             # Only the original actor's PID tree owns the fixed KV allocation.
             # Estimate one more runtime from the serving ranks. vLLM still
             # enforces its own memory fraction at device initialization.
+            kv_bytes = int(config["kv_cache_memory_bytes"])
+            fraction = float(config.get(fraction_field) or default_fraction)
+            # vLLM checks the fraction separately, after initializing CUDA
+            # and NCCL. Use the serving rank's measured startup requirements
+            # when available. The daemon's total footprint is an upper bound
+            # on the IPC weights credited by vLLM.
+            startup = math.ceil(total * fraction) - weights
+            directory = getattr(model, "_kv_generation", None)
+            if directory is not None:
+                for pid in engine_pids.intersection(processes):
+                    record = directory / f"{pid}.startup"
+                    if record.exists():
+                        startup = max(startup, int(record.read_text()))
+            if free + kv_bytes < startup:
+                raise ValueError(
+                    f"Insufficient GPU memory on GPU {index} for vLLM startup "
+                    f"with gpu_memory_utilization={fraction}. "
+                    f"Need {(startup - kv_bytes) / 1024**3:.2f} GiB free, "
+                    f"have {free / 1024**3:.2f} GiB. Free GPU memory or launch "
+                    "with a lower gpu_memory_utilization before upgrading."
+                )
             execution = current - weights
             if getattr(model, "_kv_pool", None) is not None:
-                execution -= int(config["kv_cache_memory_bytes"])
+                execution -= kv_bytes
             if execution <= 0:
                 raise ValueError("Cannot safely account for the serving KV runtime")
             required = max(execution, margin) + margin
@@ -247,46 +260,43 @@ class ModelGenerationMixin:
             key = _generation_key(target)
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
-            limited = (
-                target is not None
-                and method in _KV_ADMISSION_METHODS
-                and getattr(self.__dict__.get("_model"), "_kv_handoff", False)
-                and self._request_limits != float("inf")
-            )
-            if limited:
-                pending = self.__dict__.setdefault("_kv_pending_requests", {})
-                pending[key] = pending.get(key, 0) + 1
             try:
                 if target is None:
                     return await super().__on_receive__(message)
-                if limited and self.__dict__.get("_retiring_generations"):
-                    occupied = await self._retiring_kv_requests(
-                        self._retiring_generations[0]
+                if self._limited_kv_handoff():
+                    # Reservations and active slots stay on the stable actor,
+                    # including during dispatch and iterator reply transit.
+                    if method in ("reserve_chat_request", "release_chat_reservation"):
+                        return await super().__on_receive__(message)
+                    keep = getattr(
+                        getattr(type(self), method, None),
+                        "_keep_chat_reservation",
+                        None,
                     )
-                    kwargs = dict(kwargs or {}, _kv_retiring=occupied)
+                    if keep is not None:
+                        from .model import _forward_kv_request
+
+                        return await _forward_kv_request(
+                            self, target, method, args, kwargs or {}, keep
+                        )
                 return await getattr(target, method)(*args, **kwargs)
             finally:
-                if limited:
-                    pending[key] -= 1
-                    if not pending[key]:
-                        pending.pop(key)
                 pending_calls[key] -= 1
                 if not pending_calls[key]:
                     pending_calls.pop(key)
         return await super().__on_receive__(message)
 
-    async def _retiring_kv_requests(self, previous) -> int:
-        # Upgrades serialize retirement. Only the successor can admit new
-        # requests, so it can check this count against its own slots locally.
-        if previous is None:
-            return self._serve_count
-        key = _generation_key(previous)
-        if key in self.__dict__.get(
-            "_generation_retirement_started", ()
-        ) or key in self.__dict__.get("_failed_generation_addresses", ()):
-            return 0
-        pending = self.__dict__.get("_kv_pending_requests", {}).get(key, 0)
-        return await previous.generation_serve_count(pending)
+    def _limited_kv_handoff(self) -> bool:
+        return getattr(
+            self.__dict__.get("_model"), "_kv_handoff", False
+        ) and self._request_limits != float("inf")
+
+    def release_generation_slot(self, key: bytes) -> None:
+        slots = self.__dict__.get("_kv_forwarded", {})
+        if slots.get(key, 0) > 1:
+            slots[key] -= 1
+        else:
+            slots.pop(key, None)
 
     async def begin_generation_reload(
         self, operation_id: str, drain_timeout: float = 300
@@ -338,12 +348,8 @@ class ModelGenerationMixin:
         ):
             status.update(status="error", stage="error", error=error, restored=True)
 
-    def generation_serve_count(self, pending: int = 0) -> int:
-        # Pending RPCs include active non-streaming calls, but not streams
-        # already handed to their clients. Never charge a running call twice.
-        return max(
-            self._serve_count, pending + self.__dict__.get("_kv_stream_count", 0)
-        )
+    def generation_serve_count(self) -> int:
+        return self._serve_count
 
     async def export_model_generation(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         from importlib.metadata import version
@@ -544,7 +550,10 @@ class ModelGenerationMixin:
             and self.__dict__.get("_serving_generation") == target
         ):
             return True
-        await target.generation_ready()
+        if self._limited_kv_handoff():
+            await target.generation_ready(self.ref())
+        else:
+            await target.generation_ready()
         # No await between choosing the old generation and publishing the new
         # one. Requests already admitted retain their original actor/iterator.
         previous = self.__dict__.get("_serving_generation")
@@ -559,6 +568,9 @@ class ModelGenerationMixin:
         leases = self.__dict__.setdefault("_generation_cache_leases", {})
         if previous is None:
             leases["initial"] = str(self._model._weight_cache.directory)
+            if getattr(self._model, "_kv_handoff", False):
+                # This process is also the permanent route and IPC owner.
+                self._model._kv_retired = True
         leases[_generation_key(target)] = cache_directory
         self.__dict__.setdefault("_generation_operation_ids", {})[
             _generation_key(target)
@@ -626,6 +638,7 @@ class ModelGenerationMixin:
         tasks = self.__dict__.get("_generation_retire_tasks", {})
         started = self.__dict__.get("_generation_retirement_started", set())
         if current is not None and current.address == address:
+            self.__dict__.get("_kv_forwarded", {}).pop(_generation_key(current), None)
             failed.add(_generation_key(current))
             for previous in reversed(retiring):
                 key = _generation_key(previous)
@@ -652,6 +665,8 @@ class ModelGenerationMixin:
                         tasks[key].cancel()
                     retiring.remove(previous)
                     self._serving_generation = previous
+                    if previous is None and getattr(self._model, "_kv_handoff", False):
+                        self._model._kv_retired = False
                     retiring.append(current)
                     self._start_generation_retirement(current)
                     serving_operation = self.__dict__.get(
@@ -671,6 +686,7 @@ class ModelGenerationMixin:
         for previous in retiring:
             if previous is not None and previous.address == address:
                 key = _generation_key(previous)
+                self.__dict__.get("_kv_forwarded", {}).pop(key, None)
                 failed.add(key)
                 if key in tasks:
                     tasks[key].cancel()
@@ -739,6 +755,7 @@ class ModelGenerationMixin:
                     except Exception:
                         self._worker_ref = None
                         await asyncio.sleep(1)
+            self.__dict__.get("_kv_forwarded", {}).pop(key, None)
             if previous in retiring:
                 retiring.remove(previous)
             self.__dict__.get("_generation_retirement_started", set()).discard(key)
@@ -753,7 +770,9 @@ class ModelGenerationMixin:
             self.__dict__.setdefault("_generation_retirement_failures", set()).add(key)
             logger.exception("Failed to retire model generation")
 
-    async def generation_ready(self):
+    async def generation_ready(self, slot_owner=None):
+        if slot_owner is not None:
+            self._kv_slot_owner = slot_owner
         self._require_ready()
         model = self._get_weight_cached_model()
         model._weight_cache.client_config()

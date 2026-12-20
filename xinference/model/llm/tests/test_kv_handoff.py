@@ -258,6 +258,55 @@ def _live_pair(root, minimum=1):
     )
 
 
+def test_fence_timeout_fails_executor_and_engine_loop(handoff_engine, tmp_path):
+    from collections import deque
+    from queue import Queue
+    from unittest.mock import Mock
+
+    from vllm.v1.engine import EngineCoreRequestType
+    from vllm.v1.engine.core import EngineCoreProc, EngineShutdownState
+    from vllm.v1.executor.multiproc_executor import MultiprocExecutor
+
+    source, target = _live_pair(tmp_path)
+    executor = object.__new__(MultiprocExecutor)
+    executor.is_failed = False
+    executor.futures_queue = deque()
+    executor.rpc_broadcast_mq = Mock()
+    rank = Mock()
+    rank.dequeue.side_effect = TimeoutError
+    executor.response_mqs = [rank]
+    core = object.__new__(EngineCoreProc)
+    core.model_executor = executor
+    core.scheduler = SimpleNamespace(partition=source)
+    core.shutdown_state = EngineShutdownState.RUNNING
+    core.input_queue, core.output_queue = Queue(), Queue()
+    executor.register_failure_callback(
+        lambda: core.input_queue.put_nowait(
+            (EngineCoreRequestType.EXECUTOR_FAILED, b"")
+        )
+    )
+    core.xinference_kv_overlap = handoff_engine._kv_operation.__get__(core)
+    core._handle_client_request(
+        EngineCoreRequestType.UTILITY,
+        (0, 1, "xinference_kv_overlap", ("lend", target.path.name)),
+    )
+    assert (
+        0
+        < rank.dequeue.call_args.kwargs["timeout"]
+        <= handoff_engine.envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
+    )
+    assert executor.is_failed and source.peer is None
+    # The utility catches the timeout, but the failure event escapes it.
+    assert (
+        "timed out" in core.output_queue.get_nowait()[1].utility_output.failure_message
+    )
+    with pytest.raises(RuntimeError, match="Executor failed"):
+        core._handle_client_request(*core.input_queue.get_nowait())
+    with pytest.raises(RuntimeError, match="Executor failed"):
+        core.collective_rpc("check_health")
+    rank.dequeue.assert_called_once()
+
+
 def test_live_prefix_readers_and_disjoint_writers(tmp_path):
     source, target = _live_pair(tmp_path)
     old, new = source.pool, target.pool
