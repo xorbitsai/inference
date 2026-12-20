@@ -353,9 +353,10 @@ msgstr "基于 Api-Key 鉴权的使用方式"
 
 #: ../../source/user_guide/auth_system.rst:186
 msgid ""
-"API keys can only list models and run inference. To launch, stop or "
-"register models, sign in first."
-msgstr "API Key 只能用于列出模型和执行推理。如需启动、停止或注册模型，请先登录。"
+"API keys are limited to model queries and inference. To launch, stop or "
+"register models, sign in with an account that has the required "
+"permissions."
+msgstr "API Key 只能用于查询模型和执行推理。如需启动、停止或注册模型，请使用具有相应权限的账号登录。"
 
 #: ../../source/user_guide/auth_system.rst:175
 msgid ""

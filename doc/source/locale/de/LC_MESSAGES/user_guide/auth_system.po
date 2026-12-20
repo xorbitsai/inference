@@ -418,12 +418,13 @@ msgstr "Nutzung der Api-Key-Authentifizierung"
 
 #: ../../source/user_guide/auth_system.rst:186
 msgid ""
-"API keys can only list models and run inference. To launch, stop or "
-"register models, sign in first."
+"API keys are limited to model queries and inference. To launch, stop or "
+"register models, sign in with an account that has the required "
+"permissions."
 msgstr ""
-"API-Schlüssel können nur Modelle auflisten und Inferenz ausführen. Um "
-"Modelle zu starten, zu stoppen oder zu registrieren, melden Sie sich "
-"zuerst an."
+"API-Schlüssel sind auf Modellabfragen und Inferenz beschränkt. Um Modelle "
+"zu starten, zu stoppen oder zu registrieren, melden Sie sich mit einem "
+"Konto an, das über die erforderlichen Berechtigungen verfügt."
 
 #: ../../source/user_guide/auth_system.rst:175
 msgid ""

@@ -183,7 +183,7 @@ For web UI users, when opening the web UI, you will first be directed to the log
 
 Api-Key
 -------
-API keys can only list models and run inference. To launch, stop or register models, sign in first.
+API keys are limited to model queries and inference. To launch, stop or register models, sign in with an account that has the required permissions.
 
 For command line users, just add ``--api-key`` or ``-ak`` option in the command you want to use.
 
