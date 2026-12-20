@@ -1371,7 +1371,7 @@ def _normalize_token_router_chat_payload(
     return normalized
 
 
-_SUPPORTED_ANTHROPIC_VERSIONS = {"2023-06-01"}
+_SUPPORTED_ANTHROPIC_VERSIONS = {"2023-06-01", "2026-10-21"}
 
 
 _AUDIO_RESPONSE_MEDIA_TYPES = {
