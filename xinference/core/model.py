@@ -3302,6 +3302,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             replaced = index in reported and reported[index] != generation
             if sample["fresh"]:
                 values = sample
+                if replaced and index == -1:
+                    # An older generation can omit cumulative prefill gauges.
+                    from .metrics import PREFILL_GAUGES
+
+                    values = {**dict.fromkeys(PREFILL_GAUGES, 0), **sample}
             elif not serve_count or replaced:
                 values = _ZERO_SCHEDULER_GAUGES
             else:
