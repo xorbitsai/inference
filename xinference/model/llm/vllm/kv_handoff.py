@@ -10,12 +10,13 @@ import ctypes
 import hashlib
 import json
 import sys
+import threading
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-PROTOCOL = 2
+PROTOCOL = 3
 MODULE = "xinference.model.llm.vllm.kv_handoff_engine"
 
 
@@ -23,7 +24,7 @@ def configure(config: Dict[str, Any], version: str) -> None:
     if sys.platform != "linux" or version.split("+")[0] != "0.34.0":
         raise ValueError("KV handoff requires Linux and vLLM 0.34.0")
     size = config.get("kv_cache_memory_bytes")
-    if type(size) is not int or size <= 0 or size % 1024:
+    if size is not None and (type(size) is not int or size <= 0 or size % 1024):
         raise ValueError(
             "KV handoff needs positive kv_cache_memory_bytes aligned to 1024 bytes"
         )
@@ -73,9 +74,8 @@ def _cuda(result):
 
 
 class KVPool:
-    def __init__(self, root: Path, ranks: int, size: int):
+    def __init__(self, root: Path, ranks: int):
         import torch
-        from cuda.bindings import runtime
 
         if torch.version.hip or torch.cuda.device_count() != ranks:
             raise ValueError(
@@ -83,9 +83,49 @@ class KVPool:
             )
         root.mkdir(mode=0o700)
         self._root = root
-        self._allocations = []
+        self._ranks = ranks
+        self._allocations: list[tuple[int, int]] = []
+        self._provision_lock = threading.Lock()
+        # Account for the owner's CUDA contexts before vLLM profiles each GPU.
+        for rank in range(ranks):
+            torch.cuda.mem_get_info(rank)
+
+    def provision(self, path: Path, loading_thread) -> Optional[int]:
+        """Use one fixed budget across all ranks and subsequent generations."""
+        with self._provision_lock:
+            return self._provision(path, loading_thread)
+
+    def _provision(self, path: Path, loading_thread) -> Optional[int]:
+        if self._allocations:
+            return int((path / "pool_bytes").read_text())
+        budgets = [path / f"{rank}.budget" for rank in range(self._ranks)]
+        while loading_thread.is_alive():
+            if (path / "unsupported").exists():
+                return None
+            if all(record.exists() for record in budgets):
+                size = min(int(record.read_text()) for record in budgets)
+                size -= size % 1024
+                try:
+                    if size <= 0:
+                        raise ValueError(
+                            "No GPU memory available for the shared KV pool"
+                        )
+                    self._allocate(size)
+                except BaseException:
+                    (path / "allocation_failed").touch()
+                    raise
+                # Publish only after every IPC handle is complete.
+                write_record(path / "pool_bytes", size)
+                return size
+            loading_thread.join(0.05)
+        return None  # The caller propagates the original engine startup error.
+
+    def _allocate(self, size: int) -> None:
+        import torch
+        from cuda.bindings import runtime
+
         try:
-            for rank in range(ranks):
+            for rank in range(self._ranks):
                 with torch.cuda.device(rank):
                     # A dedicated driver allocation never exposes a neighbouring
                     # tensor in the Torch allocator's segment through CUDA IPC.
@@ -94,7 +134,7 @@ class KVPool:
                     _cuda(runtime.cudaMemset(pointer, 0, size))
                     _cuda(runtime.cudaDeviceSynchronize())
                     handle = _cuda(runtime.cudaIpcGetMemHandle(pointer))
-                    (root / f"{rank}.ipc").write_bytes(
+                    (self._root / f"{rank}.ipc").write_bytes(
                         size.to_bytes(8, "little")
                         + ctypes.string_at(handle.getPtr(), 64)
                     )

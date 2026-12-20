@@ -263,7 +263,7 @@ For vLLM:
     operation = client.reload_model("my-model", {"max_num_seqs": 32})
     status = client.get_model_reload_status("my-model")
 
-The current engine serves until its replacement is healthy, then existing requests finish on the old engine. Compatible engine and PyTorch versions can share retained weights, but each engine needs its own KV cache and CUDA graphs. Reserve extra GPU memory; incompatible versions also need a separate weight cache. Insufficient memory rejects the upgrade while the current engine keeps serving. See :ref:`launch_weight_cache_reload` for supported changes and limitations.
+vLLM in-place upgrades reuse the retained weights and the shared GPU KV pool. New requests switch to the replacement after its health check. Existing requests finish on the old engine. If the pool is unavailable or memory is insufficient, the upgrade fails and the current engine keeps serving. See :ref:`launch_weight_cache_reload` for requirements.
 
 Send ``POST /v1/models/{model_uid}/reload`` to submit a model upgrade. Poll ``GET /v1/models/{model_uid}/reload`` until ``status`` is ``ready`` or ``error``. On error, ``restored=true`` confirms that the previous engine is serving.
 

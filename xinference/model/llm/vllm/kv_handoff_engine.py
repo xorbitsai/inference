@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 import torch
@@ -25,6 +26,15 @@ from .kv_handoff import PROTOCOL, LivePartition, read_slot, write_record, writer
 
 def _directory(config) -> Path:
     return Path(config.additional_config["xinference_kv_generation"])
+
+
+def _supports_handoff(spec) -> bool:
+    return (
+        type(spec) is FullAttentionSpec
+        and spec.sliding_window is None
+        and spec.attention_chunk_size is None
+        and not spec.non_causal
+    )
 
 
 class HandoffWorker(gpu_worker.Worker):
@@ -52,7 +62,8 @@ class HandoffWorker(gpu_worker.Worker):
             # Reconstruct free memory before the parent allocated the fixed
             # pool. Only IPC weights count against vLLM's fractional budget.
             before_pool = copy.copy(snapshot)
-            before_pool.free_memory += config.kv_cache_memory_bytes
+            if (_directory(self.vllm_config) / "source").exists():
+                before_pool.free_memory += config.kv_cache_memory_bytes
             return original(before_pool, config, external_weight_memory)
 
         gpu_worker.request_memory = request_memory
@@ -61,22 +72,51 @@ class HandoffWorker(gpu_worker.Worker):
         finally:
             gpu_worker.request_memory = original
 
+    def get_kv_cache_spec(self):
+        specs = super().get_kv_cache_spec()
+        path = _directory(self.vllm_config)
+        # EngineCore collects all ranks' specs before profiling any rank.
+        # Unsupported models can still launch, but cannot replace their engine.
+        if not specs or not all(_supports_handoff(s) for s in specs.values()):
+            if (path / "source").exists():
+                raise ValueError("Replacement engine cannot share the KV pool")
+            (path / "unsupported").touch()
+        return specs
+
+    def determine_available_memory(self) -> int:
+        budget = super().determine_available_memory()
+        path = _directory(self.vllm_config)
+        if (path / "source").exists() or (path / "unsupported").exists():
+            return budget
+        write_record(path / f"{self.rank}.budget", budget)
+        deadline = time.monotonic() + envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
+        while not (path / "pool_bytes").exists():
+            if (path / "allocation_failed").exists():
+                raise RuntimeError("Shared KV pool allocation failed")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Timed out waiting for the shared KV pool")
+            time.sleep(0.05)
+        size = int((path / "pool_bytes").read_text())
+        if not 0 < size <= budget:
+            raise ValueError("Shared KV pool exceeds this rank's memory budget")
+        self.cache_config.kv_cache_memory_bytes = size
+        return size
+
     def initialize_from_config(self, kv_cache_config):
+        self._path = _directory(self.vllm_config)
+        if (self._path / "unsupported").exists():
+            return super().initialize_from_config(kv_cache_config)
         groups = kv_cache_config.kv_cache_groups
         spec = groups[0].kv_cache_spec if groups else None
         if (
             len(groups) != 1
-            or type(spec) is not FullAttentionSpec
-            or spec.sliding_window is not None
-            or spec.attention_chunk_size is not None
-            or spec.non_causal
+            or not _supports_handoff(spec)
             or self.cache_config.enable_extensible_kv_cache
             or self.device.index != self.rank
         ):
             raise ValueError(
                 "KV handoff requires one full-attention group with fixed GPU placement"
             )
-        self._path = _directory(self.vllm_config)
         # The startup check already deducted the exact IPC weight bytes.
         write_record(
             self._path / f"{os.getpid()}.startup",
@@ -250,6 +290,9 @@ class HandoffScheduler(Scheduler):
     def __init__(self, *, vllm_config, **kwargs):
         super().__init__(vllm_config=vllm_config, **kwargs)
         self._path = _directory(vllm_config)
+        if (self._path / "unsupported").exists():
+            self.partition = None
+            return
         pool = self.kv_cache_manager.block_pool
         self._block_size = kwargs["block_size"]
         parallel = vllm_config.parallel_config
@@ -307,6 +350,6 @@ class HandoffScheduler(Scheduler):
         return readers.values()
 
     def add_request(self, request):
-        if not self.partition.active:
+        if self.partition is not None and not self.partition.active:
             raise RuntimeError("KV partition is not yet active")
         return super().add_request(request)

@@ -6,11 +6,13 @@ import asyncio
 import hashlib
 import json
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from ..vllm.kv_handoff import (
+    KVPool,
     LivePartition,
     configure,
     decode_entries,
@@ -117,8 +119,9 @@ def test_all_tensor_and_pipeline_ranks_required(tmp_path, error):
 
 def test_only_fixed_eager_engine_supported(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
-    config = dict(kv_cache_memory_bytes=1024)
+    config = {}
     configure(config, "0.34.0")
+    assert "kv_cache_memory_bytes" not in config
     assert config["enforce_eager"] and config["enable_prefix_caching"]
     assert config["distributed_executor_backend"] == "mp"
     assert not config["async_scheduling"]
@@ -141,6 +144,38 @@ def test_only_fixed_eager_engine_supported(monkeypatch):
         configure(config, "0.35.0")
 
 
+def test_profiled_pool_uses_smallest_rank_and_waits_for_all(tmp_path):
+    pool = object.__new__(KVPool)
+    pool._provision_lock = threading.Lock()
+    pool._ranks = 4
+    pool._allocations = []
+    for rank in range(3):
+        write_record(tmp_path / f"{rank}.budget", 8192)
+
+    def last_rank(timeout):
+        assert not pool._allocations and not (tmp_path / "pool_bytes").exists()
+        write_record(tmp_path / "3.budget", 5119)
+
+    pool._allocate = pool._allocations.append
+    thread = SimpleNamespace(is_alive=lambda: True, join=last_rank)
+    assert pool.provision(tmp_path, thread) == 4096
+    assert pool.provision(tmp_path, thread) == 4096
+    assert pool._allocations == [4096]
+
+
+def test_profiled_pool_never_publishes_partial_allocation(tmp_path):
+    pool = object.__new__(KVPool)
+    pool._provision_lock = threading.Lock()
+    pool._ranks = 1
+    pool._allocations = []
+    write_record(tmp_path / "0.budget", 0)
+    thread = SimpleNamespace(is_alive=lambda: True)
+    with pytest.raises(ValueError, match="No GPU memory"):
+        pool.provision(tmp_path, thread)
+    assert (tmp_path / "allocation_failed").exists()
+    assert not (tmp_path / "pool_bytes").exists()
+
+
 @pytest.fixture
 def handoff_engine():
     if (
@@ -153,9 +188,31 @@ def handoff_engine():
     return kv_handoff_engine
 
 
+def test_unsupported_attention_never_joins_a_live_pool(
+    handoff_engine, monkeypatch, tmp_path
+):
+    base = handoff_engine.gpu_worker.Worker
+    worker = object.__new__(handoff_engine.HandoffWorker)
+    worker.vllm_config = SimpleNamespace(
+        additional_config={"xinference_kv_generation": str(tmp_path)}
+    )
+    specs = {"layer": object()}
+    monkeypatch.setattr(base, "get_kv_cache_spec", lambda self: specs)
+    monkeypatch.setattr(base, "determine_available_memory", lambda self: 8192)
+    assert worker.get_kv_cache_spec() is specs
+    assert (tmp_path / "unsupported").is_file()
+    assert worker.determine_available_memory() == 8192
+    assert not list(tmp_path.glob("*.budget"))
+    (tmp_path / "unsupported").unlink()
+    (tmp_path / "source").touch()
+    with pytest.raises(ValueError, match="cannot share"):
+        worker.get_kv_cache_spec()
+    assert not (tmp_path / "unsupported").exists()
+
+
 @pytest.mark.parametrize("free,kv,weights", [(9, 12, 1), (18, 2, 2)])
 def test_fixed_pool_preserves_vllm_memory_check(
-    handoff_engine, monkeypatch, free, kv, weights
+    handoff_engine, monkeypatch, tmp_path, free, kv, weights
 ):
     import math
     import os
@@ -186,6 +243,12 @@ def test_fixed_pool_preserves_vllm_memory_check(
 
     monkeypatch.setattr(gpu_worker.Worker, "init_device", init_device)
     worker = object.__new__(handoff_engine.HandoffWorker)
+    worker.vllm_config = SimpleNamespace(
+        additional_config={"xinference_kv_generation": str(tmp_path)}
+    )
+    with pytest.raises(ValueError, match="Free memory"):
+        worker.init_device()
+    (tmp_path / "source").touch()
     for fraction in (0.3, 0.9):
         config.resolved_gpu_memory_utilization = fraction
         assert worker.init_device() == math.ceil(24 * gib * fraction) - weights * gib

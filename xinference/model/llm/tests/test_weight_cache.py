@@ -172,6 +172,10 @@ def test_cached_memory_rocm_records(monkeypatch):
 def test_engine_budget_reserves_retained_memory_without_mutating_config(
     monkeypatch, requested
 ):
+    # Only pre-0.32 vLLM needs Xinference to subtract IPC weights.
+    monkeypatch.setattr(
+        "xinference.model.llm.weight_cache.package_version", lambda name: "0.31.0"
+    )
     daemon = WeightCacheDaemon("vllm", "/models/test", {})
     daemon.process = SimpleNamespace(pid=10)
     monkeypatch.setattr(
@@ -929,9 +933,44 @@ def test_handoff_enables_pp_and_restricts_reload_parameters(auto_cache_model):
             model.validate_reload({key: value})
 
 
-@pytest.mark.parametrize("value", [1, 0, "yes", None, []])
-def test_invalid_kv_handoff_option(value):
-    from ..weight_cache import parse_kv_handoff_option
+def test_legacy_worker_cannot_stop_the_engine_for_a_kv_upgrade():
+    model = FakeCachedModel()
+    model._kv_handoff = True
+    with pytest.raises(ValueError, match="Worker supporting KV handoff"):
+        model.reload({"max_num_seqs": 32}, lambda stage: None)
+    assert model.stops == 0
 
-    with pytest.raises(ValueError, match="enable_kv_cache_handoff"):
-        parse_kv_handoff_option(value)
+
+@pytest.mark.parametrize("legacy", [None, True, False])
+def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, legacy):
+    from .. import weight_cache
+    from ..llm_family import match_llm
+    from ..vllm import core
+
+    family = match_llm("qwen3", "pytorch", "0_6", "none", "huggingface")
+    monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
+    config = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2}
+    if legacy is not None:
+        config["enable_kv_cache_handoff"] = legacy
+    model = core.VLLMChatModel("test-rep0", family, str(tmp_path), config)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(weight_cache, "package_version", lambda engine: "0.34.0")
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(
+            cuda=SimpleNamespace(is_available=lambda: True),
+            version=SimpleNamespace(hip=None),
+        ),
+    )
+    model._resolve_weight_cache()
+    assert model._enable_weight_cache and model._kv_handoff
+    assert "enable_kv_cache_handoff" not in model._reload_config
+    assert model.get_reload_config()["kv_cache_handoff"]
+    model._model_config.update(enforce_eager=False, pipeline_parallel_size=1)
+    model._resolve_weight_cache()
+    assert not model._kv_handoff and not model.get_reload_config()["enabled"]
+    assert "max_num_seqs" not in model.get_reload_config()["parameters"]
+    assert model._model_config["enforce_eager"] is False
+    with pytest.raises(ValueError, match="shared GPU KV pool"):
+        model.validate_reload({"max_num_seqs": 16})

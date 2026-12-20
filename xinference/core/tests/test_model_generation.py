@@ -611,7 +611,7 @@ async def test_private_preparation_never_stops_public_engine(
     monkeypatch.setenv("INHERITED_TEST_VARIABLE", "inherited" * 1000)
     snapshot = {
         "generation_uid": b"source",
-        "engine": "vllm",
+        "engine": "vllm" if handoff else "sglang",
         "engine_version": "0.31.0",
         "torch_version": "2.13.0",
         "python_executable": "/python",
@@ -691,7 +691,7 @@ async def test_private_preparation_never_stops_public_engine(
                 ValueError("Missing environment") if failure == "environment" else None
             ),
             return_value={
-                "vllm": "0.31.0" if reused else "0.32.0",
+                snapshot["engine"]: "0.31.0" if reused else "0.32.0",
                 "torch": "2.13.0",
                 "kv_handoff_protocol": ModelGenerationMixin.kv_handoff_protocol,
             },
@@ -814,7 +814,7 @@ async def test_failed_candidate_cache_cleanup_survives_pool_and_status_errors(
         export_model_generation=AsyncMock(
             return_value={
                 "generation_uid": b"source",
-                "engine": "vllm",
+                "engine": "sglang",
                 "engine_version": "old",
                 "torch_version": "old",
                 "python_executable": "/python",
@@ -849,7 +849,7 @@ async def test_failed_candidate_cache_cleanup_survives_pool_and_status_errors(
     monkeypatch.setattr(
         module,
         "probe_environment",
-        AsyncMock(return_value={"vllm": "new", "torch": "new"}),
+        AsyncMock(return_value={"sglang": "new", "torch": "new"}),
     )
     monkeypatch.setattr(
         xo, "create_actor", AsyncMock(return_value=SimpleNamespace(load=load))
@@ -1231,6 +1231,10 @@ async def test_replacement_preserves_vllm_prefill_policy(monkeypatch, tmp_path, 
     actor._metrics_labels = {"engine": "vLLM"}
     actor.validate_reload = AsyncMock()
     monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
+    monkeypatch.setattr(
+        core, "vllm", SimpleNamespace(__version__="0.34.0"), raising=False
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
     model = actor._model = core.VLLMChatModel(
         "example-rep0",
         match_llm("glm-4.5", "fp8", 106, "FP8", "huggingface"),
@@ -1240,9 +1244,17 @@ async def test_replacement_preserves_vllm_prefill_policy(monkeypatch, tmp_path, 
     model._weight_cache = cache
     if isinstance(policy, dict):
         policy["max_long"] = 8  # The caller must not mutate the snapshot.
+    with pytest.raises(ValueError, match="shared GPU KV pool"):
+        await actor.export_model_generation({})
+    model._kv_handoff = True
     for patch in ({"max_num_seqs": 8}, {}):
+        actor._model._kv_generation = SimpleNamespace(name="source")
         snapshot = await actor.export_model_generation(patch)
+        snapshot["kv_target"] = "target"
+        with pytest.raises(ValueError, match="shared GPU KV pool"):
+            build_generation_model({**snapshot, "kv_source": None})
         replacement = actor._model = build_generation_model(snapshot)
+        assert replacement._kv_handoff
         assert replacement._model_config["max_num_seqs"] == 8
         assert "prefill_admission" not in replacement._model_config
         candidate = replacement._sanitize_model_config(snapshot["config"].copy())
@@ -1270,6 +1282,8 @@ async def test_snapshot_preserves_replica_uid_interpreter_and_assistant_owner(
     actor._assistant_setup_id = setup_id
     actor._request_limits = float("inf")
     actor._model.raw_model_uid = "model-rep3"
+    actor._model._kv_handoff = True
+    actor._model._kv_generation = SimpleNamespace(name="source")
     actor._model.model_uid = "model"
     actor._model.model_family = SimpleNamespace(
         dict=lambda: {}, to_description=lambda: {}
@@ -1337,7 +1351,8 @@ async def test_kv_snapshot_probes_daemon_once_off_loop(monkeypatch):
     cache.client_config.assert_called_once_with()
     assert snapshot["cache"]["thread"] != threading.get_ident()
     assert snapshot["kv_handoff_protocol"] == PROTOCOL
-    assert snapshot["config"]["enable_kv_cache_handoff"] is True
+    assert "enable_kv_cache_handoff" not in snapshot["config"]
+    assert snapshot["kv_source"] == "old"
 
 
 class KVGeneration(ServingGeneration, CancelMixin):
@@ -1501,7 +1516,8 @@ async def test_kv_abort_reaches_live_stream_during_reload(forwarded):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change", ["torch", "vllm", "kv_handoff_protocol", "legacy_source", "capacity"]
+    "change",
+    ["torch", "vllm", "kv_handoff_protocol", "legacy_source", "capacity", "no_pool"],
 )
 async def test_unsafe_replacement_rejected_before_handoff(monkeypatch, change):
     from .. import model_generation
@@ -1524,6 +1540,8 @@ async def test_unsafe_replacement_rejected_before_handoff(monkeypatch, change):
     )
     if change == "legacy_source":
         del snapshot["kv_handoff_protocol"]
+    elif change == "no_pool":
+        del snapshot["kv_source"]
     elif change != "capacity":
         versions[change] = "changed"
     monkeypatch.setattr(
@@ -1547,6 +1565,8 @@ async def test_unsafe_replacement_rejected_before_handoff(monkeypatch, change):
         _append_sub_pool_protected=AsyncMock(),
     )
     reason = "Insufficient GPU memory" if change == "capacity" else "matching vLLM"
+    if change == "no_pool":
+        reason = "shared GPU KV pool"
     with pytest.raises(ValueError, match=reason):
         await replace_model_generation(worker, "model", {}, operation_id="job")
     if change == "capacity":

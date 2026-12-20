@@ -357,6 +357,10 @@ class ModelReloadMixin:
                 if python_executable is not None:
                     metadata = await worker.get_model_reload_config(uid)
                     if not metadata["enabled"]:
+                        if metadata.get("engine") == "vllm":
+                            raise ValueError(
+                                f"Replica {uid} has no retained GPU weights or shared GPU KV pool"
+                            )
                         raise ValueError(f"Replica {uid} has no retained GPU weights")
                 # All members are validated before any engine is changed.
                 normalized = (

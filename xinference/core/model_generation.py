@@ -229,7 +229,7 @@ class ModelGenerationMixin:
                 except Exception:
                     pass
 
-    kv_handoff_protocol = 2
+    kv_handoff_protocol = 3
 
     def model_generation_protocol(self) -> int:
         return 1
@@ -484,10 +484,9 @@ class ModelGenerationMixin:
         handoff = getattr(model, "_kv_handoff", False)
         if handoff:
             cache = await asyncio.to_thread(model._weight_cache.export)
-            config["enable_kv_cache_handoff"] = True
         else:
             cache = model._weight_cache.export()
-        return {
+        snapshot = {
             "module": type(model).__module__,
             "class": type(model).__name__,
             "model_uid": model.raw_model_uid,
@@ -540,6 +539,9 @@ class ModelGenerationMixin:
                 if key in os.environ
             },
         }
+
+        _require_kv_source(snapshot)
+        return snapshot
 
     async def create_generation_cache(self, snapshot, python_executable, environment):
         from ..model.llm.weight_cache import (
@@ -970,6 +972,13 @@ class ModelGenerationMixin:
                 await ref.rebind_worker(expected_address, address, generation)
 
 
+def _require_kv_source(snapshot: Dict[str, Any]) -> None:
+    # The serving actor, Worker and replacement can run different releases.
+    # Refuse weights-only vLLM snapshots at each process boundary.
+    if snapshot["engine"] == "vllm" and not snapshot.get("kv_source"):
+        raise ValueError("vLLM engine replacement requires a shared GPU KV pool")
+
+
 def build_generation_model(snapshot):
     from ..model.llm import _ensure_model_metadata
     from ..model.llm.llm_family import LLMFamilyV2
@@ -981,6 +990,7 @@ def build_generation_model(snapshot):
         "sglang",
     }:
         raise ValueError("Unsupported model generation class")
+    _require_kv_source(snapshot)
     _ensure_model_metadata()
     cls = getattr(importlib.import_module(snapshot["module"]), snapshot["class"])
     family = LLMFamilyV2.parse_obj(snapshot["model_family"])
@@ -992,6 +1002,7 @@ def build_generation_model(snapshot):
     )
     model._weight_cache = BorrowedWeightCache(snapshot["cache"])
     if "kv_source" in snapshot:
+        model._kv_handoff = True
         model._kv_source = snapshot["kv_source"]
         model._kv_target = snapshot["kv_target"]
     return model
@@ -1120,6 +1131,7 @@ async def replace_model_generation(
         # Retirement may restore another generation while begin waits. Read
         # its configuration only after that wait, and compare at publication.
         snapshot = await anchor.export_model_generation(patch)
+        _require_kv_source(snapshot)
         source_generation_uid = snapshot["generation_uid"]
         if python_executable is not None:
             snapshot["model_python_executable"] = python_executable

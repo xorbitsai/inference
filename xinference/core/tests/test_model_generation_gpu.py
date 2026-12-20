@@ -11,7 +11,7 @@ The general test upgrades API, Supervisor, Worker and model twice. The KV
 tests isolate model replacement, including recovery from an invalid handoff.
 Set XINFERENCE_TEST_GENERATION_TP=2 and XINFERENCE_TEST_GENERATION_GPU=0,1 for
 fixed two-GPU tensor parallelism, or XINFERENCE_TEST_GENERATION_CUDA_GRAPH=1
-for CUDA Graph capture. Leave enough free memory for two serving engines.
+for SGLang CUDA Graph capture. Leave enough free memory for two serving engines.
 To test KV handoff, set XINFERENCE_TEST_KV_HANDOFF=1 and select
 test_gpu_kv_handoff. The upgrade requires enough idle KV blocks
 for two full contexts. XINFERENCE_TEST_GENERATION_PP defaults to 1. Expose
@@ -170,7 +170,9 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
     model_path = os.environ["XINFERENCE_TEST_GENERATION_MODEL_PATH"]
     (root / "bootstrap.py").write_text(BOOTSTRAP)
     target_python = os.getenv(f"XINFERENCE_TEST_GENERATION_{engine.upper()}_PYTHON")
-    graph = os.getenv("XINFERENCE_TEST_GENERATION_CUDA_GRAPH") == "1"
+    graph = (
+        engine == "sglang" and os.getenv("XINFERENCE_TEST_GENERATION_CUDA_GRAPH") == "1"
+    )
     tp = int(os.getenv("XINFERENCE_TEST_GENERATION_TP", "1"))
     folder = root / (deployment + "-" + engine + "-" + time.strftime("%Y%m%d-%H%M%S"))
     folder.mkdir()
@@ -359,20 +361,19 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     cuda_graph_backend_prefill="disabled",
                 )
             if handoff:
+                options.pop("enforce_eager")
+                options.pop("kv_cache_memory_bytes")
+                if mib := os.getenv("XINFERENCE_TEST_KV_MIB"):
+                    options["kv_cache_memory_bytes"] = int(mib) * 1024**2
                 if backend := os.getenv("XINFERENCE_TEST_KV_ATTENTION_BACKEND"):
                     options["attention_backend"] = backend
                 options.update(
-                    enable_kv_cache_handoff=True,
                     request_limits=2,
                     pipeline_parallel_size=pp,
                     disable_custom_all_reduce=True,
                     gpu_memory_utilization=float(
                         os.getenv("XINFERENCE_TEST_KV_UTILIZATION", "0.3")
                     ),
-                    kv_cache_memory_bytes=int(
-                        os.getenv("XINFERENCE_TEST_KV_MIB", "1024")
-                    )
-                    * 1024**2,
                     max_model_len=4096,
                     max_num_batched_tokens=1024,
                 )
@@ -388,7 +389,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     model_path=model_path,
                     n_gpu=tp * pp,
                     enable_virtual_env=False,
-                    enable_weight_cache=True,
+                    **({} if handoff else {"enable_weight_cache": True}),
                     dtype="float16",
                     enable_thinking=False,
                     **options,
@@ -439,7 +440,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                 report["stream_done_marker"] = done
 
             if handoff:
-                report["kv_bytes_per_rank"] = options["kv_cache_memory_bytes"]
+                report["requested_kv_bytes"] = options.get("kv_cache_memory_bytes")
 
                 async def start_stream():
                     tasks.append(asyncio.create_task(stream()))
@@ -570,14 +571,20 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                 endpoint + f"/v1/models/{uid}/reload",
                 json={"model_config": {capacity_field: 0.99}},
             )
-            denied.raise_for_status()
+            if engine == "vllm":
+                assert denied.status_code == 400 and "KV handoff" in denied.text
+                report["capacity_denied"] = denied.json()
+            else:
+                denied.raise_for_status()
 
-            async def capacity_denied():
-                state = (await http.get(endpoint + f"/v1/models/{uid}/reload")).json()
-                return state if state["status"] == "error" else None
+                async def capacity_denied():
+                    state = (
+                        await http.get(endpoint + f"/v1/models/{uid}/reload")
+                    ).json()
+                    return state if state["status"] == "error" else None
 
-            report["capacity_denied"] = await until(capacity_denied)
-            assert "Insufficient GPU memory" in report["capacity_denied"]["error"]
+                report["capacity_denied"] = await until(capacity_denied)
+                assert "Insufficient GPU memory" in report["capacity_denied"]["error"]
             (
                 await http.post(endpoint + "/v1/completions", json=body())
             ).raise_for_status()
@@ -769,6 +776,11 @@ async def _verify_handoff(
     root = Path(before["cache"]["directory"]) / "kv"
     handles = [p.read_bytes() for p in sorted(root.glob("*.ipc"))]
     assert len(handles) == ranks
+    size = before["config"]["kv_cache_memory_bytes"]
+    assert size > 0 and all(int.from_bytes(h[:8], "little") == size for h in handles)
+    if report["requested_kv_bytes"] is not None:
+        assert size == report["requested_kv_bytes"]
+    report["kv_bytes_per_rank"] = size
     reload_url = endpoint + f"/v1/models/{uid}/reload"
 
     async def request(salt):

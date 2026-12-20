@@ -320,17 +320,8 @@ msgstr ""
 "支持多副本：每个副本独立保留权重缓存，重载时逐个更新。部分失败、重试和扩容行为见上述指南。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:149
-msgid ""
-"The current engine serves until its replacement is healthy, then existing requests "
-"finish on the old engine. Compatible engine and PyTorch versions can share retained "
-"weights, but each engine needs its own KV cache and CUDA graphs. Reserve extra GPU "
-"memory; incompatible versions also need a separate weight cache. Insufficient memory "
-"rejects the upgrade while the current engine keeps serving. See "
-":ref:`launch_weight_cache_reload` for supported changes and limitations."
-msgstr ""
-"新引擎通过健康检查前，当前引擎继续服务；切换后，已有请求由旧引擎执行完成。兼容的引擎和 PyTorch 版本可以共享保留的权重，但每个引擎仍需独立的 KV cache 和 "
-"CUDA graphs。请预留额外显存；不兼容的版本还需要独立的权重缓存。显存不足时会拒绝升级，当前引擎继续服务。支持的修改和限制参见 "
-":ref:`launch_weight_cache_reload` 。"
+msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV pool. New requests switch to the replacement after its health check. Existing requests finish on the old engine. If the pool is unavailable or memory is insufficient, the upgrade fails and the current engine keeps serving. See :ref:`launch_weight_cache_reload` for requirements."
+msgstr "vLLM 原地升级会复用保留的权重和共享的 GPU KV 缓存池。新引擎通过健康检查后接收新请求，已有请求在原引擎上执行完毕。没有共享池或显存不足时，升级失败，原引擎继续服务。具体要求见 :ref:`launch_weight_cache_reload`。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:151
 msgid ""

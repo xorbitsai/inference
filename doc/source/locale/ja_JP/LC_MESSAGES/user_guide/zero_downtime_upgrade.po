@@ -30,3 +30,8 @@ msgstr ""
 "Guard 保護または ``XINFERENCE_EXTENSIONS`` が有効な場合、API と Supervisor "
 "のアップグレードにも同じ依存関係のルールが適用されます。Guard が有効な場合は、対象リリースの ``guard`` extra "
 "をインストールします。"
+
+
+#: user_guide/zero_downtime_upgrade.rst:266
+msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV pool. New requests switch to the replacement after its health check. Existing requests finish on the old engine. If the pool is unavailable or memory is insufficient, the upgrade fails and the current engine keeps serving. See :ref:`launch_weight_cache_reload` for requirements."
+msgstr "vLLM のインプレース更新では、保持した重みと GPU 上の共有 KV プールを再利用します。ヘルスチェック後、新しいエンジンが新規リクエストを受け付けます。処理中のリクエストは旧エンジンで完了します。共有プールがない場合やメモリが不足している場合は更新に失敗し、現在のエンジンが処理を続けます。要件については :ref:`launch_weight_cache_reload` を参照してください。"
