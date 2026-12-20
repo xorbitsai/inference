@@ -16,6 +16,7 @@
 import json
 import logging
 import os
+import re
 import socket
 from datetime import datetime, timezone
 from typing import Optional
@@ -95,10 +96,15 @@ def should_skip_audit(endpoint: str) -> bool:
 
 def should_skip_completed_audit(method: str, endpoint: str, status_code: int) -> bool:
     """Return whether a completed request is routine audit noise."""
+    if method != "GET":
+        return False
+    if endpoint in ("/metrics", "/v1/auth/me"):
+        return status_code < 400
+    # Background list/detail polling only. Retain downloads and failed reads.
     return (
-        method == "GET"
-        and endpoint in ("/metrics", "/v1/auth/me")
-        and status_code < 400
+        200 <= status_code < 300
+        and re.fullmatch(r"/v1/generation-tasks(?:/[0-9a-f]{32})?", endpoint)
+        is not None
     )
 
 

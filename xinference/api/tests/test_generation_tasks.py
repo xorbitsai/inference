@@ -484,3 +484,184 @@ async def test_background_request_events(tmp_path, monkeypatch, prompt, status):
         audit = api._record_admin_audit.call_args
         assert audit.args[0].state.audit_identity["user"] == "alice"
         assert audit.args[1] == status
+
+
+async def test_history_cursor_preserves_active_and_older_tasks(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch, authenticated=True) as (client, api, *_):
+        await api._app.state.generation_tasks.start()
+        store = api._app.state.generation_tasks.store
+
+        def create(uid):
+            return store.create(
+                "user:1", uuid4().hex, "text_to_image", "demo", {"model": uid}
+            )[0]["task_id"]
+
+        active = create("busy")
+        history = set()
+        for _ in range(104):
+            key = create("other")
+            store.finish(key, "succeeded", 3600)
+            history.add(key)
+        with store.connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET finished_at=123 WHERE finished_at IS NOT NULL"
+            )
+        first = (await client.get(BASE)).json()
+        ids = [row["task_id"] for row in first["items"]]
+        assert ids[0] == active and len(ids) == 101
+        store.delete("user:1", ids[-1])
+        params = {"cursor": first["next_cursor"]}
+        assert (
+            await client.get(BASE, params=params, headers={"x-user": "2"})
+        ).json() == {"items": []}
+        more = (await client.get(BASE, params=params)).json()
+        assert "next_cursor" not in more
+        assert {row["task_id"] for row in more["items"]} == history.difference(ids)
+        assert (await client.get(BASE, params={"cursor": "invalid"})).status_code == 422
+
+
+async def test_failed_delete_keeps_media(tmp_path):
+    import sqlite3
+
+    store = routes.GenerationStore(tmp_path)
+    row, _ = store.create(
+        "owner", uuid4().hex, "text_to_image", "demo", {"model": "uid"}
+    )
+    key = row["task_id"]
+    files = store.save_media(
+        key,
+        JSONResponse({"data": [{"b64_json": base64.b64encode(PNG).decode()}]}).body,
+        "text_to_image",
+    )
+    store.finish(key, "succeeded", 3600, files)
+    with store.connect() as conn:
+        conn.execute(
+            "CREATE TRIGGER reject BEFORE DELETE ON tasks BEGIN SELECT RAISE(ABORT, 'busy'); END"
+        )
+    with pytest.raises(sqlite3.Error):
+        store.delete("owner", key)
+    assert store.get("owner", key)["status"] == "succeeded"
+    assert (tmp_path / key / files[0]["id"]).read_bytes() == PNG
+
+
+@pytest.mark.parametrize(
+    "stop,status,code", [(True, "cancelled", 499), (False, "interrupted", 503)]
+)
+async def test_retry_cancel_read(tmp_path, monkeypatch, stop, status, code):
+    import sqlite3
+
+    async with _client(tmp_path, monkeypatch, authenticated=True) as (
+        client,
+        api,
+        started,
+        *_,
+    ):
+        api._advanced_auth_service = True
+        api._record_admin_audit = Mock()
+        jobs = api._app.state.generation_tasks
+        task = (await client.post(BASE, json=_payload())).json()
+        key = task["task_id"]
+        await asyncio.wait_for(started.wait(), 5)
+        owner = "user:1"
+        if stop:
+            assert jobs.store.cancelling(owner, key)
+        get = jobs.store.get
+        read = Mock(side_effect=[sqlite3.OperationalError("busy"), get(owner, key)])
+        monkeypatch.setattr(jobs.store, "get", read)
+        if stop:
+            jobs.invocations[key].cancel()
+            await jobs.running[key]
+        else:
+            await jobs.close()
+        assert read.call_count == 2
+        assert get(owner, key)["status"] == status
+        assert api._record_admin_audit.call_args.kwargs["status_code"] == code
+
+
+async def test_model_lookup_correlation_without_logging(tmp_path, monkeypatch):
+    from xinference.api import utils
+
+    monkeypatch.setattr(
+        routes.request_log, "XINFERENCE_MODEL_REQUEST_LOG_ENABLED", False
+    )
+    rpc = AsyncMock(return_value=SimpleNamespace())
+    monkeypatch.setattr(utils, "actor_call", rpc)
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        original = api.create_images
+
+        async def generate(request):
+            await utils.require_model(api._get_supervisor_ref, "uid")
+            return await original(request)
+
+        api.create_images = generate
+        task = (await client.post(BASE, json=_payload())).json()
+        await asyncio.wait_for(started.wait(), 5)
+        release.set()
+        await _wait_for_status(client, BASE + "/" + task["task_id"], "succeeded")
+        rpc.assert_awaited_once_with(
+            api._get_supervisor_ref.return_value,
+            "get_model",
+            "uid",
+            _rpc_correlation_id=task["request_id"],
+        )
+        assert utils.get_current_model_request_id() is None
+
+
+async def test_sync_image_stop_retains_slot_until_thread_returns(tmp_path, monkeypatch):
+    import inspect
+    import threading
+    from contextlib import nullcontext
+
+    from xinference.api import restful_api
+    from xinference.core.model import ModelActor
+
+    async with _client(tmp_path, monkeypatch) as (client, api, started, *_):
+        actor = ModelActor.__new__(ModelActor)
+        actor._replica_model_uid = "demo-0"
+        actor._model = SimpleNamespace()
+        actor._model_state = "ready"
+        actor._realtime_file_streams = []
+        actor._get_progressor = AsyncMock(return_value=nullcontext())
+        actor._realtime_runtime = None
+        actor._lock = None
+        actor._running_tasks = {}
+        loop = asyncio.get_running_loop()
+        release = threading.Event()
+
+        def sample(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(10)
+            return {"data": [{"b64_json": base64.b64encode(PNG).decode()}]}
+
+        async def generate(request):
+            key = json.loads((await request.json())["kwargs"])["request_id"]
+            actor._model.text_to_image = sample
+            # Exercise the real image entry and thread wrapper without metrics.
+            result = await inspect.unwrap(ModelActor.text_to_image)(
+                actor, "sunset", request_id=key
+            )
+            return JSONResponse(json.loads(result))
+
+        async def abort(supervisor, method, uid, key, duration, **kwargs):
+            assert method == "abort_request"
+            return {"msg": await actor.abort_request(key, duration)}
+
+        api.create_images = generate
+        monkeypatch.setattr(restful_api, "actor_call", abort)
+        api._cancel_running_task = Mock()
+        api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
+        task = (await client.post(BASE, json=_payload())).json()
+        url = BASE + "/" + task["task_id"]
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            result = (await client.post(url + "/cancel")).json()
+            assert (
+                result["status"] == "cancelling"
+                and result["error"] == "abort_unsupported"
+            )
+            api._cancel_running_task.assert_not_called()
+            assert (await client.post(BASE, json=_payload())).status_code == 409
+        finally:
+            release.set()
+        await _wait_for_status(client, url, "succeeded")
+        assert not actor._sync_media_requests

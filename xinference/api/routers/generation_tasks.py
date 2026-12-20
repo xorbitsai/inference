@@ -217,6 +217,19 @@ class GenerationTasks:
             error=None if code == 200 else {"type": "Generation", "message": status},
         )
 
+    async def _cancellation_status(self, owner, task_id):
+        for delay in (0, 0.1, 0.2, 0.4):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                row = await asyncio.to_thread(self.store.get, owner, task_id)
+                return "cancelled" if row["status"] == "cancelling" else "interrupted"
+            except sqlite3.Error:
+                logger.warning(
+                    "Could not read cancellation state for %s", task_id, exc_info=True
+                )
+        return "interrupted"
+
     async def execute(self, request, item, owner):
         task_id = item["task_id"]
         status = "failed"
@@ -271,7 +284,14 @@ class GenerationTasks:
                 current = await asyncio.to_thread(self.store.get, owner, task_id)
                 if self.closing or current["status"] == "cancelling":
                     raise asyncio.CancelledError()
-                self.invocations[task_id] = asyncio.create_task(invoke(model_request))
+                # require_model reads this context even when HTTP logging is off.
+                token = request_log._set_current_model_request_id(item["request_id"])
+                try:
+                    self.invocations[task_id] = asyncio.create_task(
+                        invoke(model_request)
+                    )
+                finally:
+                    request_log._reset_current_model_request_id(token)
                 try:
                     response = await self.invocations[task_id]
                 except HTTPException as exc:
@@ -291,12 +311,8 @@ class GenerationTasks:
                 if observation is not None and trace_id:
                     observation["response_body"] = response.body
         except asyncio.CancelledError:
-            status = (
-                "cancelled"
-                if (await asyncio.to_thread(self.store.get, owner, task_id))["status"]
-                == "cancelling"
-                else "interrupted"
-            )
+            status = "interrupted"
+            status = await self._cancellation_status(owner, task_id)
         except Exception as exc:
             logger.warning("Generation %s failed (%s)", task_id, type(exc).__name__)
             error = _failure_reason(exc)
@@ -399,9 +415,12 @@ def register_routes(api) -> None:
         identity: str = Depends(owner),
         model_uid: Optional[str] = None,
         type: Optional[str] = None,
+        cursor: Optional[str] = None,
     ) -> Response:
-        rows = await asyncio.to_thread(jobs.store.recent, identity, model_uid, type)
-        return JSONResponse({"items": rows}, headers={"Cache-Control": "no-store"})
+        page = await asyncio.to_thread(
+            jobs.store.recent, identity, model_uid, type, cursor
+        )
+        return JSONResponse(page, headers={"Cache-Control": "no-store"})
 
     @router.get(PREFIX + "/{task_id}", dependencies=guard)
     async def get_generation_task(

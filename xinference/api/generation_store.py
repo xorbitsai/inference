@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
+import math
 import os
 import shutil
 import sqlite3
@@ -17,7 +19,9 @@ from typing import Any, Dict, Iterator, Optional
 import psutil
 from fastapi import HTTPException
 
+logger = logging.getLogger(__name__)
 ACTIVE = ("running", "cancelling")
+PAGE_SIZE = 100
 
 
 class GenerationStore:
@@ -38,6 +42,7 @@ class GenerationStore:
                     UNIQUE (owner, client_id)
                 );
                 CREATE INDEX IF NOT EXISTS recent ON tasks(owner, created_at DESC);
+                CREATE INDEX IF NOT EXISTS history ON tasks(owner, finished_at DESC, task_id DESC);
                 CREATE INDEX IF NOT EXISTS expiry ON tasks(expires_at);
                 CREATE UNIQUE INDEX IF NOT EXISTS in_progress ON tasks(owner,model_uid,type)
                     WHERE status IN ('running','cancelling');
@@ -108,16 +113,47 @@ class GenerationStore:
             raise HTTPException(404, "Task not found")
         return self._item(row)
 
-    def recent(self, owner: str, model_uid=None, kind=None):
-        with self.connect() as db:
-            rows = db.execute(
-                """SELECT task_id,model_uid,model_name,type,request_id,created_at,finished_at,
+    def recent(
+        self, owner: str, model_uid=None, kind=None, cursor: Optional[str] = None
+    ):
+        # Active tasks must always be visible to the model page. Page only
+        # finished rows, using a stable boundary even if a row is deleted.
+        query = """SELECT task_id,model_uid,model_name,type,request_id,created_at,finished_at,
                 expires_at,status,error,trace_id,artifacts FROM tasks WHERE owner=?
-                AND (? IS NULL OR model_uid=?) AND (? IS NULL OR type=?) AND (expires_at IS NULL OR expires_at>?) ORDER BY finished_at IS NULL DESC,
-                created_at DESC LIMIT 100""",
-                (owner, model_uid, model_uid, kind, kind, time.time()),
+                AND (? IS NULL OR model_uid=?) AND (? IS NULL OR type=?)
+                AND (expires_at IS NULL OR expires_at>?)"""
+        args = [owner, model_uid, model_uid, kind, kind, time.time()]
+        active = []
+        with self.connect() as db:
+            db.execute("BEGIN")
+            if cursor is None:
+                active = db.execute(
+                    query + " AND finished_at IS NULL ORDER BY created_at DESC", args
+                ).fetchall()
+            else:
+                timestamp, _, key = cursor.partition(":")
+                try:
+                    boundary = float(timestamp)
+                    if not math.isfinite(boundary) or uuid.UUID(hex=key).hex != key:
+                        raise ValueError
+                except ValueError:
+                    raise HTTPException(
+                        422, "Invalid generation history cursor"
+                    ) from None
+                query += " AND (finished_at,task_id)<(?,?)"
+                args.extend([boundary, key])
+            rows = db.execute(
+                query
+                + " AND finished_at IS NOT NULL ORDER BY finished_at DESC,task_id DESC LIMIT ?",
+                [*args, PAGE_SIZE + 1],
             ).fetchall()
-        return [self._item(r) for r in rows]
+        page: Dict[str, Any] = {
+            "items": [self._item(row) for row in active + rows[:PAGE_SIZE]]
+        }
+        if len(rows) > PAGE_SIZE:
+            last = rows[PAGE_SIZE - 1]
+            page["next_cursor"] = f"{last['finished_at']}:{last['task_id']}"
+        return page
 
     @staticmethod
     def _item(row: sqlite3.Row):
@@ -173,13 +209,17 @@ class GenerationStore:
         self._remove(task_id)
 
     def _remove(self, task_id: str):
-        directory = self.root / task_id
-        try:
-            shutil.rmtree(directory)
-        except FileNotFoundError:
-            pass
+        # Do not destroy downloads while a rollback could leave the row visible.
         with self.connect() as db:
             db.execute("DELETE FROM tasks WHERE task_id=?", (task_id,))
+        try:
+            shutil.rmtree(self.root / task_id)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning(
+                "Could not remove generation directory %s", task_id, exc_info=True
+            )
 
     def cleanup(self, ttl: int, owned: Optional[set[str]] = None):
         with self.connect() as db:

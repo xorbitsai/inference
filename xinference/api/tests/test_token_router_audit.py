@@ -34,6 +34,13 @@ def test_token_router_management_endpoints_are_admin_audited():
 @pytest.mark.parametrize(
     ("method", "endpoint", "status_code", "expected"),
     [
+        ("GET", "/v1/generation-tasks", 200, True),
+        ("GET", "/v1/generation-tasks/" + "a" * 32, 200, True),
+        ("GET", "/v1/generation-tasks/" + "a" * 32 + "/artifacts/0", 200, False),
+        ("GET", "/v1/generation-tasks/" + "a" * 32, 404, False),
+        ("GET", "/v1/generation-tasks", 403, False),
+        ("GET", "/v1/generation-tasks", 302, False),
+        ("POST", "/v1/generation-tasks", 202, False),
         ("GET", "/metrics", 200, True),
         ("GET", "/metrics", 204, True),
         ("GET", "/metrics", 302, True),
