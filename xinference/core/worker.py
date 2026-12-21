@@ -1337,6 +1337,7 @@ class _ControlFaultModel:
     model_ref: Any
     launch_args: Dict[str, Any]
     recover_count: Optional[int]
+    settled_owner: Optional[ControllerSession] = None
 
 
 @dataclass
@@ -1798,7 +1799,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     handoff_dir.cleanup()
             self._discard_model_registration(uid, pre_ready=not fault)
             self._model_uid_to_model_status.pop(uid, None)
-            if pending is not None:
+            if fault and pending is not None:
+                # The ranks are gone, but the same session still owes a
+                # relaunch. Keep its launch snapshot across authority checks.
+                pending.settled_owner = status.scale_in_owner
+            elif pending is not None:
                 faults = self._pending_control_faults[primary]
                 del faults[uid]
                 if not faults:
@@ -1810,6 +1815,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     async def _settle_previous_drains(self, session: ControllerSession) -> None:
         # Management has drained, so no previous termination can still claim
         # this registration. An export runs independently on the ModelActor.
+        for address, faults in list(self._pending_control_faults.items()):
+            for uid, fault in list(faults.items()):
+                if fault.settled_owner is not None and fault.settled_owner != session:
+                    del faults[uid]
+            if not faults:
+                del self._pending_control_faults[address]
         pending = [
             self._settle_scale_in_drain(uid, status)
             for uid, status in self._model_uid_to_model_status.items()
@@ -1923,7 +1934,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 result["exited_scale_in_replicas"] = {
                     uid: shard
                     for uid, shard in self._exited_scale_in_replicas.items()
-                    if self.controller_resource_state(uid)["empty"]
+                    if not self._is_model_recovering(uid)
+                    and self.controller_resource_state(uid)["empty"]
                 }
             result["coordinators"] = sorted(
                 uid for uid in self._model_uid_to_model if uid.endswith("-rank0")
@@ -1996,6 +2008,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             | pending.keys()
         )
         donors = recovering[address].intersection(getattr(self, "_scale_in_drains", ()))
+        donors.update(uid for uid, fault in pending.items() if fault.settled_owner)
         try:
             return await self._recover_sub_pool(address)
         finally:
@@ -2037,7 +2050,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             )
         # Even the first removal can stall in sibling sync_config after
         # detach. Ticketed donors use bounded, exact-handle settlement below.
-        if not pending or self._scale_in_drains.keys().isdisjoint(pending):
+        if not pending or not self._has_scale_in_fault(pending):
             with suppress(Exception):
                 await self._main_pool.remove_sub_pool(address)
         await check_control_session(self)
@@ -2326,6 +2339,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 break
         if pending is not None and not pending:
             self._pending_control_faults.pop(address, None)
+
+    def _has_scale_in_fault(self, faults: Dict[str, _ControlFaultModel]) -> bool:
+        return any(
+            uid in self._scale_in_drains or fault.settled_owner is not None
+            for uid, fault in faults.items()
+        )
 
     async def _evict_replica_from_supervisor(self, model_uid: str) -> None:
         """Notify the supervisor to evict a dead replica from round-robin.
@@ -9552,9 +9571,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             task = self._control_fault_task
             if self._pending_control_faults and (task is None or task.done()):
                 if any(
-                    uid in self._scale_in_drains
+                    self._has_scale_in_fault(faults)
                     for faults in self._pending_control_faults.values()
-                    for uid in faults
                 ):
                     task = self._control_fault_task = spawn_management_task(
                         self, self._retry_control_faults()

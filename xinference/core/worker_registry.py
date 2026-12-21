@@ -301,15 +301,18 @@ class SupervisorHandoffMixin(SupervisorRelaunchMixin):
         registry = self._ownership_registry()
         lock = registry.lock(address)
         control = getattr(self, "_controller_control", None)
-        if (
-            lock.locked()
-            and control is not None
-            and control.worker_registration_timeout > 60
-        ):
+        extended = control is not None and control.worker_registration_timeout > 60
+        if lock.locked() and extended:
             # A multi-minute registration must not stall the serial health
             # scan. Reconsider this address with fresh ownership next sweep.
             return False
         async with lock:
+            # The scan runs on a different loop. Its removal can arrive
+            # after the same metadata generation committed fresh liveness.
+            if extended:
+                status = self._worker_status.get(address)
+                if status is not None and status.failure_remaining_count > 0:
+                    return False
             if (
                 (
                     self._worker_address_to_worker.get(address) is not None

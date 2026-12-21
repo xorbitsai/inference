@@ -468,6 +468,7 @@ class SupervisorControlPort:
         if (
             not self._control().ready
             or model_uid in owner._model_uid_to_replica_info
+            or model_uid in owner._retired_xavier_models
             or model_uid in owner._initial_model_launches
         ):
             raise ControlSessionRejected("model_routes_changed")

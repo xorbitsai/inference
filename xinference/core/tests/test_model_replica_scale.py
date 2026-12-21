@@ -1852,7 +1852,17 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcome",
-    ["ready", "retired", "gone", "replay", "gone_replay", "late", "failed", "fenced"],
+    [
+        "ready",
+        "retired",
+        "gone",
+        "replay",
+        "gone_replay",
+        "repair",
+        "late",
+        "failed",
+        "fenced",
+    ],
 )
 async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
@@ -1889,7 +1899,7 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     handoff = ReplicaCacheHandoff(cache, "lease", donor, "token", True, ticket)
 
     async def settle(owner, model_uid):
-        if outcome not in {"gone", "gone_replay", "late", "failed"}:
+        if outcome not in {"gone", "gone_replay", "repair", "late", "failed"}:
             if not await owner._reconcile_replica_cache_scale_in(
                 model_uid, 1, model, handoff
             ):
@@ -1932,13 +1942,14 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
 
         async def late_replay(*args, **kwargs):
             assert state.closed
+            assert await owner._status_publication_pending("demo")
             await owner._restore_worker_inventory(
                 sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
             )
             assert "demo-rep0" not in owner._replica_model_uid_to_worker
 
         owner._cleanup_distributed_actors.side_effect = late_replay
-    if outcome in {"replay", "gone_replay"}:
+    if outcome in {"replay", "gone_replay", "repair"}:
         donor.reconcile_scaled_in_model.return_value = "retired"
         guard = owner._status_guard_ref
         update = guard.update_instance_info
@@ -1949,10 +1960,19 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
                     await owner._restore_worker_inventory(
                         sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
                     )
+            elif (
+                outcome == "repair"
+                and guard.instance_updates[-1][1].get("status") == "TERMINATED"
+            ):
+                guard.update_instance_info = update
+                raise ConnectionError("lost corrective write")
             await update(model_uid, changes)
 
         guard.update_instance_info = replay_before_commit
         await owner.reconcile_autoscaled_replicas("demo")
+        if outcome == "repair":
+            assert guard.instance_updates[-1][1]["status"] == "TERMINATED"
+            await owner.reconcile_autoscaled_replicas("demo")
         assert owner._model_uid_to_replica_info["demo"].active_replica_ids == [0]
         assert owner._replica_model_uid_to_worker["demo-rep0"] is sibling
         assert guard.instance_updates[-1] == ("demo", {"replica": 1, "status": "READY"})
@@ -1974,6 +1994,28 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
         assert "demo" not in owner._model_uid_to_replica_info
         owner._cleanup_distributed_actors.assert_awaited_once()
         owner._schedule_autostart.assert_called_once_with()
+        if outcome == "late":
+            await owner.terminate_model("demo")
+            await owner._restore_worker_inventory(
+                sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
+            )
+            assert "demo" not in owner._model_uid_to_replica_info
+            assert "demo-rep0" not in owner._replica_model_uid_to_worker
+        if outcome == "gone":
+            assert owner.get_replica_autoscaling_status("demo") is None
+            owner._xavier_cache_mapping.clear()
+            owner._worker_address_to_worker.pop(donor.address)
+            sibling.resolve_download_hub = AsyncMock(return_value="huggingface")
+            owner._status_guard_ref.set_instance_info = AsyncMock()
+            owner._launch_history_store = Mock()
+            await _launch_demo(owner, 1)
+            assert "demo" not in owner._retired_xavier_models
+            sibling.launch_args = dict(sibling.launches[0])
+            await owner.add_model_replica("demo")
+            await owner.terminate_model_replica("demo", 2)
+            _make_drain_pair(owner, sibling)
+            await owner.begin_manual_replica_drain("demo", 1, "fresh")
+            await owner.cancel_manual_replica_drain("demo", 1, "fresh")
 
 
 @pytest.mark.asyncio

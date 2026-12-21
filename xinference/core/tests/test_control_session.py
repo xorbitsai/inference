@@ -454,6 +454,30 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
 
         monkeypatch.setitem(sys.modules, "pynvml", None)
         worker.recover_model = recover
+        # Lose authority once, after releasing the lease but before relaunch.
+        check = worker_module.check_control_session
+
+        async def fail_after_exit(owner):
+            if uid not in worker._model_uid_to_model:
+                raise ControlSessionRejected("authority_unavailable")
+            await check(owner)
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(worker_module, "check_control_session", fail_after_exit)
+            async with fence.command(command(authority.owner)):
+                with pytest.raises(
+                    ControlSessionRejected, match="authority_unavailable"
+                ):
+                    await worker._retry_control_faults()
+        assert uid not in worker._model_uid_to_model
+        assert (
+            await worker.reconcile_scaled_in_model(uid, token, **context) == "retiring"
+        )
+        assert uid in worker._pending_control_faults["actor"]
+        assert not worker.controller_inventory(include_services=True).get(
+            "exited_scale_in_replicas"
+        )
+        cache.release_scale_in.assert_awaited_once_with("lease")
         # add_worker can install the current session while it still owns
         # the lock that cold recovery needs for its Supervisor lookup.
         async with worker._supervisor_init_lock:

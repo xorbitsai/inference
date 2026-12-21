@@ -855,15 +855,19 @@ async def test_extended_registration_does_not_block_health_scan(
     slow.ping = AsyncMock()
     for worker in rt.workers:
         owner._worker_status[worker.address] = WorkerStatus(0, 1, {})
-    registration = asyncio.create_task(owner.add_worker(slow.address))
-    try:
-        await asyncio.wait_for(entered.wait(), 2)
+
+    async def sweep():
         with monkeypatch.context() as scan:
             scan.setattr(
                 module.asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError)
             )
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(owner._check_dead_nodes(), 2)
+
+    registration = asyncio.create_task(owner.add_worker(slow.address))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await sweep()
         assert not registration.done()
         assert dead.address not in owner._worker_address_to_worker
         assert slow.address in owner._worker_address_to_worker
@@ -871,6 +875,18 @@ async def test_extended_registration_does_not_block_health_scan(
     finally:
         resume.set()
         await registration
+    # A second sweep can precede the Worker's first post-registration report.
+    assert not await owner._remove_dead_worker(
+        slow.address,
+        owner._worker_address_to_worker[slow.address],
+        owner._worker_metadata_generation[slow.address],
+    )
+    await sweep()
+    assert slow.address in owner._worker_address_to_worker
+    assert (
+        owner._worker_status[slow.address].failure_remaining_count
+        == module.XINFERENCE_HEALTH_CHECK_FAILURE_THRESHOLD
+    )
 
 
 @pytest.mark.asyncio
@@ -2299,6 +2315,12 @@ async def test_publish_only_deferred_routes_after_registration(monkeypatch):
     assert set(owner._replica_model_uid_to_worker) == {"held-rep0", "other-rep0"}
     assert owner._xavier_cache_mapping == {"held": fields["_xavier_cache_mapping"]}
     ref = owner._worker_address_to_worker[worker.address]
+    late = [{"replica_model_uid": "late-rep0", "registration_id": "old"}]
+    worker.controller_inventory.return_value["replicas"] = late
+    owner._retired_xavier_models.add("late")
+    with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
+        await port.restore_model_routes("late", fields, [(ref, "boot", late)])
+    owner._retired_xavier_models.clear()
     await port.pause(1)
     with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
         await port.restore_model_routes("late", fields, [(ref, "boot", [])])

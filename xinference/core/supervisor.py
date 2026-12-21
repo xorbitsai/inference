@@ -301,6 +301,7 @@ class ReplicaInfo:
         default_factory=PrefillFlights, repr=False, compare=False
     )
     prefill_routing: bool = False
+    pending_xavier_ready: bool = False
 
 
 @dataclass(eq=False)
@@ -654,6 +655,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # xinference:model_unexpected_termination gauge in the API process.
         self._unexpected_down_replicas: Dict[Tuple[str, int], str] = {}
         self._replica_autoscalers: Dict[str, Any] = {}
+        self._retired_xavier_models: Set[str] = set()
         # None withholds a full service graph. A replica ID marks a staged
         # donor whose rollback must preserve the other live routes.
         self._unpublished_model_status: Dict[str, Optional[int]] = {}
@@ -744,6 +746,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         task = asyncio.create_task(launch)
         operation = InitialModelLaunch(task)
         self._initial_model_launches[model_uid] = operation
+        if retired := getattr(self, "_retired_xavier_models", None):
+            retired.discard(model_uid)
 
         def done(completed: asyncio.Task) -> None:
             if (
@@ -2013,6 +2017,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         del self._unpublished_model_status[model_uid]
 
     async def _status_publication_pending(self, model_uid: str) -> bool:
+        # Actor cleanup still addresses the old deployment by UID.
+        if (
+            model_uid in getattr(self, "_retired_xavier_models", ())
+            and self._get_model_replica_lock(model_uid).locked()
+        ):
+            return True
         if model_uid not in getattr(self, "_unpublished_model_status", ()):
             return False
         if any(uid == model_uid for uid, _ in self._publishing_replicas):
@@ -7373,6 +7383,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         replica_info = self._model_uid_to_replica_info.get(model_uid, None)
         if replica_info is None:
+            if model_uid in getattr(self, "_retired_xavier_models", ()):
+                return
             autoscaler = getattr(self, "_replica_autoscalers", {}).pop(model_uid, None)
             if autoscaler is not None:
                 autoscaler.close()
@@ -9541,19 +9553,23 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     ) -> Optional[Dict[str, Any]]:
         return self.get_replica_autoscaling_status(model_uid)
 
-    async def _retire_empty_xavier_model(
+    async def _settle_xavier_retirement(
         self, model_uid: str, state: Any, cache: Any, info: ReplicaInfo
     ) -> None:
         # Inventory replay can restore a sibling while StatusGuard is writing.
         # Commit retirement only after the last reversible operation.
-        await _await_handoff_status_update(
-            self._status_guard_ref.update_instance_info(
-                model_uid, {"replica": 0, "status": LaunchStatus.TERMINATED.name}
+        if not info.active_replica_ids:
+            info.pending_xavier_ready = True
+            await _await_handoff_status_update(
+                self._status_guard_ref.update_instance_info(
+                    model_uid, {"replica": 0, "status": LaunchStatus.TERMINATED.name}
+                )
             )
-        )
         current = self._model_uid_to_replica_info.get(model_uid)
         if current is not None and current.active_replica_ids:
+            current.pending_xavier_ready = True
             await self._publish_replica_eviction(model_uid, strict=True)
+            current.pending_xavier_ready = False
             return
         if (
             current is not info
@@ -9562,9 +9578,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             or state.draining
         ):
             return
-        # The closed controller fences late inventory before actor destruction
-        # can yield. A new launch owns its own topology and controller.
+        # A late registration must not recreate destroyed services, even
+        # after an idempotent DELETE. Only a fresh launch owns the UID again.
+        self._retired_xavier_models.add(model_uid)
         state.close()
+        del self._replica_autoscalers[model_uid]
         del self._model_uid_to_replica_info[model_uid]
         await self._cleanup_distributed_actors(
             model_uid, terminate_rank0_on_worker=True
@@ -9621,12 +9639,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         and self._replica_autoscalers.get(model_uid) is state
                         and (info := self._model_uid_to_replica_info.get(model_uid))
                         is not None
-                        and not info.active_replica_ids
+                        and (not info.active_replica_ids or info.pending_xavier_ready)
                         and not state.draining
                         and model_uid not in self._unpublished_model_status
                     ):
                         try:
-                            await self._retire_empty_xavier_model(
+                            await self._settle_xavier_retirement(
                                 model_uid, state, cache, info
                             )
                         except Exception:
@@ -11238,6 +11256,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             apply_filter=False,
             incarnation=incarnation,
         )
+        if control is not None and control.worker_registration_timeout > 60:
+            # Registration holds the address lock across the provider hook.
+            # It can outlast the entire forward heartbeat strike budget.
+            status = self._worker_status.get(worker_address)
+            if status is not None:
+                status.update_time = time.time()
+                status.failure_remaining_count = (
+                    XINFERENCE_HEALTH_CHECK_FAILURE_THRESHOLD
+                )
         logger.debug("Worker %s has been added successfully", worker_address)
         if metadata_retry_required and self._is_current_worker_metadata_generation(
             worker_address, worker_ref, metadata_generation
@@ -11362,8 +11389,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # Route publication and drain reconciliation must stay synchronous.
         # The pending DELETE may be waiting on this add_worker call.
-        control = getattr(self, "_controller_control", None)
-        if control is not None and control.ready:
+        retired_models = getattr(self, "_retired_xavier_models", None)
+        if retired_models:
             # A registration that arrives after terminal commit cannot
             # resurrect a route whose service actors are being destroyed.
             def retired(row):
@@ -11371,11 +11398,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 key = isinstance(uid, str) and self._get_model_uid_and_replica_index(
                     uid
                 )
-                return (
-                    key
-                    and key[0] not in self._model_uid_to_replica_info
-                    and getattr(self._replica_autoscalers.get(key[0]), "closed", False)
-                )
+                return key and key[0] in retired_models
 
             normalized = [row for row in normalized if not retired(row)]
         self._rebuild_worker_replica_state(worker_ref, normalized)
