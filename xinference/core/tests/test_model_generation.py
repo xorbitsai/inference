@@ -6,6 +6,7 @@
 import asyncio
 import subprocess
 import sys
+import uuid
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -595,18 +596,23 @@ async def test_in_place_parser_reload_queues_new_requests_instead_of_rejecting()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failure", ["environment", "capacity", "load", "cancel", "ownership", None]
+    "reused,handoff,failure",
+    [
+        (reused, handoff, failure)
+        for reused, handoff in [(False, False), (True, False), (True, True)]
+        for failure in ["environment", "capacity", "load", "cancel", "ownership", None]
+    ]
+    + [(True, True, "fence")],
 )
-@pytest.mark.parametrize("reused", [False, True])
 async def test_private_preparation_never_stops_public_engine(
-    monkeypatch, failure, reused
+    monkeypatch, failure, reused, handoff
 ):
     from .. import model_generation as module
 
     monkeypatch.setenv("INHERITED_TEST_VARIABLE", "inherited" * 1000)
     snapshot = {
         "generation_uid": b"source",
-        "engine": "vllm",
+        "engine": "vllm" if handoff else "sglang",
         "engine_version": "0.31.0",
         "torch_version": "2.13.0",
         "python_executable": "/python",
@@ -615,10 +621,24 @@ async def test_private_preparation_never_stops_public_engine(
         "config": {},
         "cache": {"directory": "/cache"},
     }
+    if handoff:
+        snapshot.update(
+            kv_source="old",
+            kv_handoff_protocol=ModelGenerationMixin.kv_handoff_protocol,
+        )
     status = {}
 
     async def commit(*args):
+        if failure == "fence":
+            status.update(operation_id="job", status="error", restored=False)
+            raise RuntimeError("Source executor failed")
         status.update(operation_id="job", status="ready")
+
+    rollbacks = []
+
+    async def reclaim(operation, candidate=None):
+        if candidate is not None:
+            rollbacks.append((candidate, worker._main_pool.remove_sub_pool.await_count))
 
     anchor = SimpleNamespace(
         model_generation_protocol=AsyncMock(return_value=1),
@@ -630,6 +650,8 @@ async def test_private_preparation_never_stops_public_engine(
             )
         ),
         commit_model_generation=AsyncMock(side_effect=commit),
+        replace_kv_generation=AsyncMock(side_effect=commit),
+        kv_overlap_operation=AsyncMock(side_effect=reclaim),
         fail_generation_reload=AsyncMock(),
         get_reload_status=AsyncMock(side_effect=lambda: status),
         discard_generation_cache=AsyncMock(),
@@ -669,7 +691,11 @@ async def test_private_preparation_never_stops_public_engine(
             side_effect=(
                 ValueError("Missing environment") if failure == "environment" else None
             ),
-            return_value={"vllm": "0.31.0" if reused else "0.32.0", "torch": "2.13.0"},
+            return_value={
+                snapshot["engine"]: "0.31.0" if reused else "0.32.0",
+                "torch": "2.13.0",
+                "kv_handoff_protocol": ModelGenerationMixin.kv_handoff_protocol,
+            },
         ),
     )
     monkeypatch.setattr(xo, "create_actor", AsyncMock(return_value=candidate))
@@ -688,6 +714,10 @@ async def test_private_preparation_never_stops_public_engine(
             worker._main_pool.remove_sub_pool.assert_awaited_once_with(
                 "candidate-pool", force=True
             )
+            if failure == "fence":
+                assert not rollbacks
+            elif handoff:
+                assert rollbacks == [(snapshot["kv_target"], 1)]
             if not reused:
                 anchor.discard_generation_cache.assert_awaited_once_with("/new-cache")
         else:
@@ -785,7 +815,7 @@ async def test_failed_candidate_cache_cleanup_survives_pool_and_status_errors(
         export_model_generation=AsyncMock(
             return_value={
                 "generation_uid": b"source",
-                "engine": "vllm",
+                "engine": "sglang",
                 "engine_version": "old",
                 "torch_version": "old",
                 "python_executable": "/python",
@@ -820,7 +850,7 @@ async def test_failed_candidate_cache_cleanup_survives_pool_and_status_errors(
     monkeypatch.setattr(
         module,
         "probe_environment",
-        AsyncMock(return_value={"vllm": "new", "torch": "new"}),
+        AsyncMock(return_value={"sglang": "new", "torch": "new"}),
     )
     monkeypatch.setattr(
         xo, "create_actor", AsyncMock(return_value=SimpleNamespace(load=load))
@@ -1094,24 +1124,35 @@ def test_capacity_refuses_unavailable_driver_memory(monkeypatch, unknown):
 
 
 @pytest.mark.asyncio
-async def test_forwarded_request_before_target_admission_prevents_retirement():
+@pytest.mark.parametrize("handoff", [False, True])
+async def test_forwarded_request_before_target_admission_prevents_retirement(handoff):
     async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
         anchor, old, new = [
             await xo.create_actor(
-                ServingGeneration, name, uid=name, address=pool.external_address
+                KVGeneration if handoff else ServingGeneration,
+                name,
+                uid=name,
+                address=pool.external_address,
             )
             for name in ("anchor", "old", "new")
         ]
         await anchor.commit_model_generation(old, "first", True, "cache")
         await anchor.begin_generation_reload("second", 1)
+        stream = await anchor.chat(stream=True) if handoff else None
         await old.hold_next_chat()
         pending = asyncio.create_task(anchor.chat())
         try:
             await asyncio.wait_for(old.wait_for_pending_chat(), 1)
-            assert await old.generation_serve_count() == 0
+            assert await old.generation_serve_count() == int(handoff)
             await anchor.commit_model_generation(new, "second", True, "cache")
             await asyncio.sleep(0.1)
             assert not (await old.get_reload_status())["engine_stopped"]
+            if stream is not None:
+                with pytest.raises(RuntimeError, match="Rate limit reached"):
+                    await anchor.chat()
+                await stream.destroy()
+                stream._gc_destroy = False
+                await _release_model_stream(anchor, stream)
             assert await anchor.chat() == "new"
             await old.release_pending_chat()
             assert await pending == "old"
@@ -1191,6 +1232,10 @@ async def test_replacement_preserves_vllm_prefill_policy(monkeypatch, tmp_path, 
     actor._metrics_labels = {"engine": "vLLM"}
     actor.validate_reload = AsyncMock()
     monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
+    monkeypatch.setattr(
+        core, "vllm", SimpleNamespace(__version__="0.34.0"), raising=False
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
     model = actor._model = core.VLLMChatModel(
         "example-rep0",
         match_llm("glm-4.5", "fp8", 106, "FP8", "huggingface"),
@@ -1200,9 +1245,17 @@ async def test_replacement_preserves_vllm_prefill_policy(monkeypatch, tmp_path, 
     model._weight_cache = cache
     if isinstance(policy, dict):
         policy["max_long"] = 8  # The caller must not mutate the snapshot.
+    with pytest.raises(ValueError, match="shared GPU KV pool"):
+        await actor.export_model_generation({})
+    model._kv_handoff = True
     for patch in ({"max_num_seqs": 8}, {}):
+        actor._model._kv_generation = SimpleNamespace(name="source")
         snapshot = await actor.export_model_generation(patch)
+        snapshot["kv_target"] = "target"
+        with pytest.raises(ValueError, match="shared GPU KV pool"):
+            build_generation_model({**snapshot, "kv_source": None})
         replacement = actor._model = build_generation_model(snapshot)
+        assert replacement._kv_handoff
         assert replacement._model_config["max_num_seqs"] == 8
         assert "prefill_admission" not in replacement._model_config
         candidate = replacement._sanitize_model_config(snapshot["config"].copy())
@@ -1230,6 +1283,8 @@ async def test_snapshot_preserves_replica_uid_interpreter_and_assistant_owner(
     actor._assistant_setup_id = setup_id
     actor._request_limits = float("inf")
     actor._model.raw_model_uid = "model-rep3"
+    actor._model._kv_handoff = True
+    actor._model._kv_generation = SimpleNamespace(name="source")
     actor._model.model_uid = "model"
     actor._model.model_family = SimpleNamespace(
         dict=lambda: {}, to_description=lambda: {}
@@ -1276,6 +1331,7 @@ async def test_kv_snapshot_probes_daemon_once_off_loop(monkeypatch):
     import importlib.metadata
     import threading
 
+    from ...model.llm.vllm.kv_handoff import PROTOCOL
     from .test_model_reload import make_actor
 
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "1.0")
@@ -1295,16 +1351,58 @@ async def test_kv_snapshot_probes_daemon_once_off_loop(monkeypatch):
     snapshot = await actor.export_model_generation({})
     cache.client_config.assert_called_once_with()
     assert snapshot["cache"]["thread"] != threading.get_ident()
+    assert snapshot["kv_handoff_protocol"] == PROTOCOL
+    assert "enable_kv_cache_handoff" not in snapshot["config"]
+    assert snapshot["kv_source"] == "old"
 
 
 class KVGeneration(ServingGeneration, CancelMixin):
-    def __init__(self, name, healthy=True):
+    def __init__(self, name, healthy=True, limit=2, capacity=None):
         super().__init__(name, healthy)
+        self._request_limits = limit
+        self._model_state = "ready"
+        self._chat_reservations = {}
+        self._chat_preflight_reservations = set()
         CancelMixin.__init__(self)
         self._model._kv_handoff = True
+        self._model._engine = SimpleNamespace(check_health=AsyncMock())
+        self._model.get_max_concurrent_requests = lambda: capacity
         self._model._device_count = 4
+        self._routing_timings = SimpleNamespace(snapshot=lambda: (0.5, 1.0))
+        self.reclaims = 0
 
+    async def kv_overlap_operation(self, operation, payload=None):
+        if operation == "identity":
+            return self.name
+        if operation == "lend":
+            assert self._serve_count == 1
+            return {"blocks": 2, "target": payload}
+        if operation == "accept":
+            assert payload["target"] == self.name
+            if self.name == "reject":
+                raise ValueError("Invalid partition")
+            return payload["blocks"]
+        assert operation == "reclaim"
+        self.reclaims += 1
+
+    def get_reload_status(self):
+        return {**super().get_reload_status(), "reclaims": self.reclaims}
+
+    generate = ServingGeneration.chat
+    prepare_anthropic_request = ModelActor.prepare_anthropic_request
+    count_tokens = ModelActor.count_tokens
+    decision = ModelActor.decision
     abort_request = ModelActor.abort_request
+    _can_accept_chat_request = ModelActor._can_accept_chat_request
+    get_chat_routing_load = ModelActor.get_chat_routing_load
+    get_chat_routing_cost = ModelActor.get_chat_routing_cost
+    get_chat_prefill_load = ModelActor.get_chat_prefill_load
+
+    def get_prefill_metrics(self):
+        return {"pending_prefill_tokens": len(self.name)}
+
+    reserve_chat_request = ModelActor.reserve_chat_request
+    release_chat_reservation = ModelActor.release_chat_reservation
     get_assistant_runtime_context_length = (
         ModelActor.get_assistant_runtime_context_length
     )
@@ -1324,112 +1422,9 @@ class KVGeneration(ServingGeneration, CancelMixin):
     async def get_runtime_context_length(self):
         return 4096 if self.name == "old" else 8192
 
-    def get_reload_status(self):
-        return {
-            **super().get_reload_status(),
-            "waiting": len(self.__dict__.get("_kv_waiters", {})),
-        }
-
-    async def release_kv_generation(self):
-        assert self._serve_count == 0
-        self.stop_engine()
-
-    async def restore_kv_generation(self):
-        if self.name == "broken":
-            raise RuntimeError("Cannot restart")
-        self.stopped = False
-
-    async def load(self):
-        await asyncio.sleep(0.01)
-
-    async def wait_for_load(self):
-        pass
-
-    def kv_generation_stats(self):
-        return dict(blocks=17, ranks=4)
-
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["success", "timeout", "rollback", "broken"])
-async def test_single_writer_generation_drains_streams_and_reopens_admission(outcome):
-    from ...model.llm.weight_cache import ModelReloadError
-
-    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
-        source = await xo.create_actor(
-            KVGeneration,
-            "broken" if outcome == "broken" else "old",
-            uid="old",
-            address=pool.external_address,
-        )
-        target = await xo.create_actor(
-            KVGeneration,
-            "new",
-            outcome in ("success", "timeout"),
-            uid="new",
-            address=pool.external_address,
-        )
-        stream = await source.chat(stream=True)
-        assert (await stream.__anext__()).endswith(":0")
-        await source.begin_generation_reload("upgrade")
-        upgrade = asyncio.create_task(
-            source.replace_kv_generation(
-                target,
-                "upgrade",
-                "cache",
-                source.uid,
-                0.05 if outcome == "timeout" else 3,
-            )
-        )
-        try:
-            for _ in range(100):
-                if (await source.get_reload_status())["stage"] == "draining":
-                    break
-                await asyncio.sleep(0.005)
-            queued = asyncio.create_task(source.chat())
-            await asyncio.sleep(0.01)
-            assert not queued.done()
-            if outcome == "success":
-                assert await source.get_chat_prefill_load() == (None, None, None)
-                assert not await source.reserve_chat_request("new")
-                second = asyncio.create_task(source.chat())
-                await asyncio.sleep(0.01)
-                with pytest.raises(RuntimeError, match="Rate limit"):
-                    await asyncio.wait_for(source.chat(), 1)
-            assert not (await source.get_reload_status())["engine_stopped"]
-            if outcome == "timeout":
-                with pytest.raises(ModelReloadError, match="Timed out"):
-                    await upgrade
-                assert await queued == "old"
-            assert len([item async for item in stream]) == 9
-            await _release_model_stream(source, stream)
-            if outcome == "success":
-                await upgrade
-                assert await queued == await second == "new"
-                state = await source.get_reload_status()
-                assert (
-                    state["kv_cache_reused_blocks"] == 17
-                    and state["kv_cache_ranks"] == 4
-                )
-                await _wait_for_retirement(source)
-            elif outcome in ("rollback", "broken"):
-                with pytest.raises(ModelReloadError, match="failed"):
-                    await upgrade
-                assert (await target.get_reload_status())["engine_stopped"]
-                if outcome == "rollback":
-                    assert await queued == "old"
-                else:
-                    await source.fail_generation_reload("upgrade", "outer exception")
-                    assert not (await source.get_reload_status())["restored"]
-                    with pytest.raises(RuntimeError):
-                        await queued
-        finally:
-            await stream.destroy()
-            stream._gc_destroy = False
-            await asyncio.gather(upgrade, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_kv_handoff_keeps_preflight_live_and_aborts_queued_chat():
+async def test_kv_handoff_keeps_preflight_live_and_preserves_abort_window():
     from ..exceptions import RequestIdConflictError
     from ..model_runtime import check_assistant_chat_admission
 
@@ -1449,16 +1444,7 @@ async def test_kv_handoff_keeps_preflight_live_and_aborts_queued_chat():
             blocked = f"pre-{name}"
             await source.abort_request(blocked, block_duration=30)
             await source.begin_generation_reload(name)
-            upgrade = asyncio.create_task(
-                source.replace_kv_generation(candidate, name, "cache", current.uid, 5)
-            )
             try:
-
-                async def wait_until(field, expected):
-                    while (await source.get_reload_status())[field] != expected:
-                        await asyncio.sleep(0.005)
-
-                await asyncio.wait_for(wait_until("stage", "draining"), 2)
                 with pytest.raises(RequestIdConflictError, match="aborted"):
                     await asyncio.wait_for(source.chat(request_id=blocked), 1)
                 preflight = asyncio.gather(
@@ -1479,21 +1465,14 @@ async def test_kv_handoff_keeps_preflight_live_and_aborts_queued_chat():
                     name == "old",
                     {"supports_thinking_budget": name == "new"},
                 ]
-                queued = asyncio.create_task(source.chat(request_id=name))
-                await asyncio.wait_for(wait_until("waiting", 1), 2)
-                with pytest.raises(RequestIdConflictError, match="Duplicate"):
-                    await source.chat(request_id=name)
-                assert await source.abort_request(name) == "DONE"
-                with pytest.raises(RequestIdConflictError, match="aborted"):
-                    await asyncio.wait_for(queued, 1)
-                assert (await source.get_reload_status())["waiting"] == 0
+                assert await source.chat(request_id="before") == name
+                await source.replace_kv_generation(
+                    candidate, name, "cache", current.uid
+                )
                 assert len([item async for item in stream]) == 9
                 await _release_model_stream(source, stream)
-                await upgrade
                 with pytest.raises(RequestIdConflictError, match="aborted"):
                     await source.chat(request_id=blocked)
-                with pytest.raises(RequestIdConflictError, match="aborted"):
-                    await source.chat(request_id=name)
                 assert (
                     await source.chat(request_id="unrelated") == candidate.uid.decode()
                 )
@@ -1501,14 +1480,12 @@ async def test_kv_handoff_keeps_preflight_live_and_aborts_queued_chat():
             finally:
                 await stream.destroy()
                 stream._gc_destroy = False
-                await asyncio.gather(upgrade, return_exceptions=True)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("forwarded", [False, True])
-async def test_kv_abort_reaches_live_stream_with_queued_same_id(forwarded):
-    from ..exceptions import RequestIdConflictError
-    from .test_request_priority import _actor, _wait_for
+async def test_kv_abort_reaches_live_stream_during_reload(forwarded):
+    from .test_request_priority import _actor
 
     owner, model = _actor()
     owner._lock = None
@@ -1530,19 +1507,11 @@ async def test_kv_abort_reaches_live_stream_with_queued_same_id(forwarded):
     if forwarded:
         anchor, _ = _actor()
         anchor._serving_generation = owner
-    anchor._kv_gate = asyncio.Event()
-    anchor._kv_metadata = {}
+    anchor._model._kv_handoff = True
+    await anchor.begin_generation_reload("upgrade")
     try:
         await stream.__anext__()
-        retry = asyncio.create_task(
-            anchor.__on_receive__(
-                ("generate", 0, ("prompt", {}), {"request_id": "live"})
-            )
-        )
-        await _wait_for(lambda: "live" in anchor.__dict__.get("_kv_waiters", {}))
         assert await anchor.abort_request("live", block_duration=0) == "DONE"
-        with pytest.raises(RequestIdConflictError, match="aborted"):
-            await retry
         assert closed.is_set()
         model.abort_request.assert_awaited_once_with("live")
         model.async_generate.assert_awaited_once()
@@ -1554,77 +1523,35 @@ async def test_kv_abort_reaches_live_stream_with_queued_same_id(forwarded):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("marker_exists", [True, False])
-async def test_kv_export_only_recovers_after_shutdown_attempt(tmp_path, marker_exists):
-    from ...model.llm.weight_cache import ModelReloadError
-
-    class ExportingSource(KVGeneration):
-        release_kv_generation = ModelGenerationMixin.release_kv_generation
-
-    source = ExportingSource("old")
-    source._model._kv_generation = tmp_path
-    source._model._stop_engine = MagicMock(side_effect=OSError("shutdown failed"))
-    source.restore_kv_generation = AsyncMock()
-    target = SimpleNamespace(load=AsyncMock(), retire_generation_engine=AsyncMock())
-    if marker_exists:
-        (tmp_path / "export").touch()
-    await source.begin_generation_reload("upgrade")
-    with pytest.raises(ModelReloadError) as error:
-        await source.replace_kv_generation(target, "upgrade", "cache", source.uid, 1)
-    assert error.value.restored
-    target.load.assert_not_awaited()
-    if marker_exists:
-        source._model._stop_engine.assert_not_called()
-        source.restore_kv_generation.assert_not_awaited()
-        target.retire_generation_engine.assert_not_awaited()
-    else:
-        source._model._stop_engine.assert_called_once()
-        source.restore_kv_generation.assert_awaited_once()
-    assert await source.__on_receive__(("chat", 0, (), {})) == "old"
-
-
-@pytest.mark.asyncio
-async def test_kv_abort_between_gate_release_and_dispatch():
-    from ..exceptions import RequestIdConflictError
-
-    actor = KVGeneration("old")
-    actor._kv_gate = asyncio.Event()
-    actor._kv_metadata = {}
-    target = actor._serving_generation = SimpleNamespace(
-        uid=b"new",
-        generate=AsyncMock(return_value="new"),
-        abort_request=AsyncMock(return_value="NOT_FOUND"),
-    )
-    message = ("generate", 0, ("prompt", {}), {"request_id": "queued"})
-    task = asyncio.create_task(actor.__on_receive__(message))
-    await asyncio.sleep(0)
-    # The handoff has signalled the waiter, which has not resumed yet.
-    actor._kv_gate = None
-    actor._kv_waiters["queued"].set()
-    assert await actor.abort_request("queued", block_duration=0) == "DONE"
-    with pytest.raises(RequestIdConflictError, match="aborted"):
-        await task
-    target.generate.assert_not_called()
-    assert await actor.__on_receive__(message) == "new"
-    target.generate.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["torch", "vllm", "kv_handoff_protocol"])
-async def test_incompatible_target_rejected_before_handoff(monkeypatch, change):
+@pytest.mark.parametrize(
+    "change",
+    ["torch", "vllm", "kv_handoff_protocol", "legacy_source", "capacity", "no_pool"],
+)
+async def test_unsafe_replacement_rejected_before_handoff(monkeypatch, change):
     from .. import model_generation
 
-    versions = dict(vllm="0.34.0", torch="2.14.0", kv_handoff_protocol=1)
+    versions = dict(
+        vllm="0.34.0",
+        torch="2.14.0",
+        kv_handoff_protocol=ModelGenerationMixin.kv_handoff_protocol,
+    )
     snapshot = dict(
         engine="vllm",
         engine_version=versions["vllm"],
         torch_version=versions["torch"],
         generation_uid=b"source",
         kv_source="old",
+        config={},
+        kv_handoff_protocol=versions["kv_handoff_protocol"],
         env={},
         python_executable=sys.executable,
     )
-    versions[change] = "changed"
+    if change == "legacy_source":
+        del snapshot["kv_handoff_protocol"]
+    elif change == "no_pool":
+        del snapshot["kv_source"]
+    elif change != "capacity":
+        versions[change] = "changed"
     monkeypatch.setattr(
         model_generation, "probe_environment", AsyncMock(return_value=versions)
     )
@@ -1635,14 +1562,1193 @@ async def test_incompatible_target_rejected_before_handoff(monkeypatch, change):
         export_model_generation=AsyncMock(return_value=snapshot),
         fail_generation_reload=AsyncMock(),
         replace_kv_generation=AsyncMock(),
+        kv_overlap_operation=AsyncMock(),
+        check_generation_capacity=AsyncMock(
+            side_effect=ValueError("Insufficient GPU memory")
+        ),
     )
     worker = SimpleNamespace(
         _model_uid_to_model={"model": anchor},
         _model_uid_to_launch_args={"model": {}},
         _append_sub_pool_protected=AsyncMock(),
     )
-    with pytest.raises(ValueError, match="matching vLLM"):
+    reason = "Insufficient GPU memory" if change == "capacity" else "matching vLLM"
+    if change == "no_pool":
+        reason = "shared GPU KV pool"
+    with pytest.raises(ValueError, match=reason):
         await replace_model_generation(worker, "model", {}, operation_id="job")
+    if change == "capacity":
+        anchor.check_generation_capacity.assert_awaited_once_with({}, True)
+    else:
+        anchor.check_generation_capacity.assert_not_awaited()
     worker._append_sub_pool_protected.assert_not_called()
     anchor.replace_kv_generation.assert_not_called()
     anchor.fail_generation_reload.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reject", [False, True])
+async def test_overlap_switches_before_old_stream_retires(reject):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        target_name = "reject" if reject else "new"
+        source, target = [
+            await xo.create_actor(
+                KVGeneration, name, uid=name, address=pool.external_address
+            )
+            for name in ("old", target_name)
+        ]
+        stream = await source.chat(stream=True)
+        try:
+            assert await anext(stream) == "old:0"
+            await source.begin_generation_reload("overlap")
+            switch = source.replace_kv_generation(
+                target, "overlap", "cache", source.uid
+            )
+            if reject:
+                with pytest.raises(ValueError, match="Invalid partition"):
+                    await switch
+                assert (await target.get_reload_status())["engine_stopped"]
+                # The Worker fences the peer after forced pool removal.
+                assert (await source.get_reload_status())["reclaims"] == 0
+                assert await source.chat() == "old"
+            else:
+                await asyncio.wait_for(switch, 2)
+                assert await source.chat() == "new"
+                assert await target.get_chat_routing_load() == 0
+                assert await source.get_chat_routing_load() != 0
+                assert (await target.get_reload_status())["reclaims"] == 0
+                status = await source.get_reload_status()
+                assert status["kv_cache_reused_blocks"] == 2
+                assert status["kv_cache_ranks"] == 4
+            assert not (await source.get_reload_status())["engine_stopped"]
+            assert [i async for i in stream] == [f"old:{i}" for i in range(1, 10)]
+        finally:
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(source, stream)
+        if not reject:
+            await _wait_for_retirement(source)
+            assert (await source.get_reload_status())["engine_stopped"]
+            assert (await target.get_reload_status())["reclaims"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fraction,kv,execution", [(0.9, 2, 2), (0.625, 6, 6)])
+async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
+    monkeypatch, tmp_path, fraction, kv, execution
+):
+    import os
+
+    import psutil
+
+    from ...model.llm import weight_cache
+
+    gib = 1024**3
+    config = dict(
+        tensor_parallel_size=2,
+        pipeline_parallel_size=2,
+        gpu_memory_utilization=fraction,
+        kv_cache_memory_bytes=kv * gib,
+    )
+    anchor, target = KVGeneration("old"), KVGeneration("new")
+    for actor in (anchor, target):
+        actor._model._weight_cache = SimpleNamespace(
+            process=SimpleNamespace(pid=12345), config=config
+        )
+        actor._model._weight_cache_engine = "vllm"
+        actor._model._reload_config = config
+        actor._model._kv_generation = tmp_path
+    anchor._model._kv_pool = object()
+    monkeypatch.setattr(
+        psutil, "Process", lambda pid: SimpleNamespace(children=lambda recursive: [])
+    )
+    devices = {}
+    record = tmp_path / f"{os.getpid()}.startup"
+    record.write_text(f"[0, {kv*gib}]")
+    monkeypatch.setattr(weight_cache, "_gpu_memory_snapshot", lambda: devices)
+    for serving in (None, target):
+        anchor._serving_generation = serving
+        # On the second check the allocator is outside the serving PID tree.
+        current = execution + (kv if serving is None else 0)
+        free = 24 - 2 - kv - execution
+        for i in range(4):
+            devices[i] = (
+                24 * gib,
+                free * gib,
+                {os.getpid(): current * gib, 12345: 2 * gib},
+            )
+        message = ("check_generation_capacity", 0, (config, True), {})
+        await anchor.__on_receive__(message)
+        if fraction == 0.9:
+            # Two GiB of weights, two of KV and five of serving runtime.
+            devices[3] = (
+                24 * gib,
+                15 * gib,
+                {os.getpid(): (current + 3) * gib, 12345: 2 * gib},
+            )
+            with pytest.raises(ValueError, match="gpu_memory_utilization=0.9"):
+                await anchor.__on_receive__(message)
+            devices[3] = devices[0]
+            # Native IPC credit and the rank's startup baseline can make
+            # the true requirement higher than the daemon-PID estimate.
+            record.write_text(f"[{21*gib}, {kv*gib}]")
+            with pytest.raises(ValueError, match="gpu_memory_utilization=0.9"):
+                await anchor.__on_receive__(message)
+            record.write_text(f"[0, {kv*gib}]")
+        devices[3] = (24 * gib, execution * gib, devices[3][2])
+        with pytest.raises(ValueError, match="Insufficient GPU memory"):
+            await anchor.__on_receive__(message)
+        del devices[3]
+        with pytest.raises(ValueError, match="every serving GPU"):
+            await anchor.__on_receive__(message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local_count", [0, 1])
+async def test_kv_abort_prefers_retiring_owner_acknowledgement(local_count):
+    anchor = KVGeneration("old")
+    anchor._serve_count = local_count
+    anchor._model.abort_request = AsyncMock(return_value="NOT_FOUND")
+    anchor._serving_generation = SimpleNamespace(
+        abort_request=AsyncMock(return_value="NOT_FOUND")
+    )
+    owner = SimpleNamespace(abort_request=AsyncMock(return_value="DONE"))
+    anchor._retiring_generations = [owner]
+    assert await anchor.abort_request("retiring", block_duration=0) == "DONE"
+    owner.abort_request.assert_awaited_once_with("retiring", 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_kv_request_limit_spans_first_and_forwarded_cutovers(limit):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, second, third = [
+            await xo.create_actor(
+                KVGeneration, name, limit=limit, uid=name, address=pool.external_address
+            )
+            for name in ("old", "new", "last")
+        ]
+
+        async def close_stream(stream):
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+
+        for previous, target in ((anchor, second), (second, third)):
+            async with AsyncExitStack() as stack:
+                stream = await anchor.chat(stream=True)
+                stack.push_async_callback(close_stream, stream)
+                await anext(stream)
+                await anchor.begin_generation_reload("upgrade")
+                assert await anchor.reserve_chat_request("chat") is (limit == 2)
+                await anchor.replace_kv_generation(
+                    target, "upgrade", "cache", previous.uid
+                )
+                with pytest.raises(RuntimeError, match="Rate limit reached"):
+                    await anchor.generate(request_id="unreserved")
+                if limit == 2:
+                    new_stream = await anchor.chat(
+                        stream=True, _chat_reservation_id="chat"
+                    )
+                    stack.push_async_callback(close_stream, new_stream)
+                    assert await anext(new_stream) == target.uid.decode() + ":0"
+                for method, args in (
+                    ("generate", ()),
+                    ("prepare_anthropic_request", ([], {})),
+                    ("count_tokens", ([],)),
+                    ("decision", ({}, "distinct")),
+                ):
+                    with pytest.raises(RuntimeError, match="Rate limit reached"):
+                        await getattr(anchor, method)(*args)
+                assert not await anchor.reserve_chat_request("full")
+            assert await anchor.generate(request_id="next") == target.uid.decode()
+            await _wait_for_retirement(anchor)
+
+
+class TrackedKVGeneration(KVGeneration):
+    _track_stream = ModelActor._track_stream
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._request_streams = {}
+        self._model.abort_request = AsyncMock(return_value="DONE")
+
+    @request_limit
+    @xo.generator
+    async def chat(self, stream=False, request_id=None, raw_params=None):
+        if not stream:
+            return self.name
+
+        async def chunks():
+            for index in range(3):
+                yield f"{self.name}:{index}"
+
+        return await self._track_stream(chunks(), request_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [3, float("inf")])
+async def test_kv_request_id_follows_the_stream_across_cutovers(limit):
+    from ..exceptions import RequestIdConflictError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, second, third = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=limit,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("old", "new", "last")
+        ]
+
+        async def close(stream):
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+
+        for target in (second, third):
+            async with AsyncExitStack() as stack:
+                stream = await anchor.chat(stream=True, request_id="same")
+                stack.push_async_callback(close, stream)
+                await anext(stream)
+                await anchor.commit_model_generation(target, "upgrade", True, "cache")
+                for streaming in (False, True):
+                    with pytest.raises(
+                        RequestIdConflictError, match="Duplicate request id: same"
+                    ):
+                        duplicate = await anchor.generate(
+                            stream=streaming, request_id="same"
+                        )
+                        if streaming:
+                            stack.push_async_callback(close, duplicate)
+                assert (await anext(stream)).endswith(":1")
+            await _wait_for_retirement(anchor)
+            assert await anchor.chat(request_id="same") == target.uid.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_pending_disconnect_cannot_abort_reused_kv_request_id(forwarded):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, second, third = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=3,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("old", "new", "last")
+        ]
+        if forwarded:
+            await anchor.commit_model_generation(second, "first", True, "cache")
+            await _wait_for_retirement(anchor)
+
+        async def start(token):
+            stream = await anchor.chat(
+                stream=True, request_id="same", raw_params={"_pending_stream_id": token}
+            )
+            stream._gc_destroy = False
+            return stream
+
+        async def close(stream):
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+
+        first = await start("A")
+        try:
+            await anchor.commit_model_generation(third, "next", True, "cache")
+            assert await anchor.abort_request("same", block_duration=0) == "DONE"
+            second_stream = await start("B")
+        finally:
+            await close(first)
+        try:
+            assert await anchor.abort_request("same", pending_stream_id="A") == "NO_OP"
+            assert await anext(second_stream) == "last:0"
+            assert (
+                await anchor.abort_request(
+                    "same", block_duration=0, pending_stream_id="B"
+                )
+                == "DONE"
+            )
+            with pytest.raises(StopAsyncIteration):
+                await anext(second_stream)
+        finally:
+            await close(second_stream)
+        await _wait_for_retirement(anchor)
+        assert await anchor.chat(request_id="same") == "last"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [False, True])
+@pytest.mark.parametrize("limit", [1, float("inf")])
+async def test_kv_stream_eof_allows_id_reuse_before_rest_cleanup(forwarded, limit):
+    from ..exceptions import RequestIdConflictError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, target = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=limit,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("old", "new")
+        ]
+        if forwarded:
+            await anchor.commit_model_generation(target, "first", True, "cache")
+        owner = target if forwarded else anchor
+        first = await anchor.chat(stream=True, request_id="same")
+        first._gc_destroy = False
+        assert len([chunk async for chunk in first]) == 3
+        assert await owner.generation_serve_count() == 0
+        second = await anchor.chat(stream=True, request_id="same")
+        second._gc_destroy = False
+        try:
+            await _release_model_stream(anchor, first)
+            await _release_model_stream(anchor, first)
+            assert await owner.generation_serve_count() == 1
+            with pytest.raises(RequestIdConflictError, match="Duplicate"):
+                await anchor.chat(request_id="same")
+            assert (await anext(second)).endswith(":0")
+        finally:
+            await second.destroy()
+            await _release_model_stream(anchor, second)
+        assert await owner.generation_serve_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_duplicate_kv_cleanup_waits_for_native_close():
+    from .test_request_tracking import _start, _streaming_actor
+
+    actor, _, _ = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = True
+    closing, resume = asyncio.Event(), asyncio.Event()
+
+    async def chunks():
+        try:
+            yield {"choices": []}
+        finally:
+            closing.set()
+            await resume.wait()
+
+    actor._model.async_chat = AsyncMock(return_value=chunks())
+    stream = await _start(actor, "chat")
+    await anext(stream)
+    destroy = asyncio.create_task(stream.destroy())
+    try:
+        await asyncio.wait_for(closing.wait(), 2)
+        await actor.__xoscar_destroy_generator__(stream._uid)
+        await actor.decrease_serve_count()
+        assert actor._serve_count == 1
+        actor.record_metrics.side_effect = xo.ServerClosed("worker unavailable")
+    finally:
+        resume.set()
+        await destroy
+    assert actor._serve_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_first", [False, True])
+async def test_mixed_rest_cleanup_cannot_take_another_kv_slot(legacy_first):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, owner, new = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=2,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("anchor", "old", "new")
+        ]
+        await anchor.commit_model_generation(owner, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        exact = await anchor.chat(stream=True, request_id="A")
+        legacy = await anchor.chat(stream=True, request_id="B")
+        for stream in (exact, legacy):
+            stream._gc_destroy = False
+            assert len([item async for item in stream]) == 3
+        if legacy_first:
+            await owner.decrease_serve_count()
+        await _release_model_stream(anchor, exact)
+        if not legacy_first:
+            await owner.decrease_serve_count()
+        assert await owner.generation_serve_count() == 0
+        assert await anchor.reserve_chat_request("one")
+        assert await anchor.reserve_chat_request("two")
+        for key in ("one", "two"):
+            await anchor.release_chat_reservation(key)
+        await anchor.commit_model_generation(new, "second", True, "cache")
+        await _wait_for_retirement(anchor)
+        assert (await new.get_reload_status())["reclaims"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [False, True])
+@pytest.mark.parametrize("abort", [False, True])
+async def test_kv_retirement_survives_lost_rest_cleanup(forwarded, abort):
+    from ...api.restful_api import _finish_model_stream_cleanup
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, owner, new = [
+            await xo.create_actor(
+                TrackedKVGeneration,
+                name,
+                limit=1,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("anchor", "old", "new")
+        ]
+        if forwarded:
+            await anchor.commit_model_generation(owner, "first", True, "cache")
+            await _wait_for_retirement(anchor)
+        stream = await anchor.chat(stream=True, request_id="old")
+        stream._gc_destroy = False
+        await anext(stream)
+        await anchor.commit_model_generation(new, "switch", True, "cache")
+        if abort:
+            # An explicitly aborted client can stay backpressured forever.
+            assert await anchor.abort_request("old", block_duration=0) == "DONE"
+            assert await anchor.chat(request_id="next") == "new"
+            await _wait_for_retirement(anchor)
+            assert (await new.get_reload_status())["reclaims"] == 1
+            return
+        assert len([item async for item in stream]) == 2
+        # The RPC fails before reaching the actor. No REST retry is possible.
+        stream._actor_ref = SimpleNamespace(
+            __xoscar_destroy_generator__=AsyncMock(),
+            decrease_serve_count=AsyncMock(
+                side_effect=xo.ServerClosed("lost before send")
+            ),
+        )
+        stream._xinference_kv_anchor = stream._actor_ref
+        await _finish_model_stream_cleanup(
+            abort_controller=None,
+            interrupted=False,
+            observed_iterator=stream,
+            model_iterator=stream,
+            model=anchor,
+            request_id="old",
+            kind="chat",
+        )
+        stream._actor_ref.decrease_serve_count.assert_awaited_once_with(
+            kv_lease=stream._uid
+        )
+        assert await anchor.chat(request_id="next") == "new"
+        await _wait_for_retirement(anchor)
+        assert (await new.get_reload_status())["reclaims"] == 1
+
+
+class DelayedCompletionMetrics(TrackedKVGeneration):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.reporting = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def record_metrics(self, name, op, kwargs):
+        if name == "model_serve_count" and kwargs["value"] == 0:
+            self.reporting.set()
+            await self.resume.wait()
+
+    async def wait_for_metrics(self):
+        await self.reporting.wait()
+
+    def resume_metrics(self):
+        self.resume.set()
+
+
+@pytest.mark.asyncio
+async def test_private_kv_lender_returns_eof_before_metrics_reply():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, owner, new = [
+            await xo.create_actor(
+                cls, name, limit=1, uid=name, address=pool.external_address
+            )
+            for cls, name in (
+                (TrackedKVGeneration, "anchor"),
+                (DelayedCompletionMetrics, "old"),
+                (TrackedKVGeneration, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(owner, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        stream = await anchor.chat(stream=True, request_id="old")
+        stream._gc_destroy = False
+        for _ in range(3):
+            await anext(stream)
+        await anchor.commit_model_generation(new, "second", True, "cache")
+        eof = asyncio.ensure_future(anext(stream, None))
+        try:
+            await asyncio.wait_for(owner.wait_for_metrics(), 2)
+            await _wait_for_retirement(anchor)
+            assert eof.done() and await eof is None
+            assert (await new.get_reload_status())["reclaims"] == 1
+        finally:
+            await owner.resume_metrics()
+            await eof
+
+
+@pytest.mark.asyncio
+async def test_bound_kv_abort_frees_capacity_without_another_iterator_rpc():
+    from .test_request_tracking import _streaming_actor
+
+    actor, closed, _ = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = True
+    actor._request_limits = 1
+    release = AsyncMock()
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=release)
+    stream = await actor.__on_receive__(
+        ("chat", 0, ("hello", {"stream": True}), {"request_id": "bound"})
+    )
+    stream._actor_ref = actor
+    stream._gc_destroy = False
+    await anext(stream)
+    assert await actor.abort_request("bound", block_duration=0) == "DONE"
+    assert closed.is_set()
+    assert actor.generation_serve_count() == 0
+    release.assert_awaited_once_with(actor.uid, stream._uid)
+    assert actor._can_accept_chat_request()
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+    release.assert_awaited_once()
+
+
+class ParserGeneration(TrackedKVGeneration):
+    reload = ModelActor.reload
+
+    async def validate_reload(self, config):
+        self._model.reload = MagicMock()
+        self._model._is_hot_patch = lambda patch: True
+        return config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, float("inf")])
+@pytest.mark.parametrize("disconnect", [None, "abort", "cancel"])
+async def test_forwarded_chat_waits_for_parser_reload_before_charging_slot(
+    disconnect, limit
+):
+    from ..exceptions import RequestIdConflictError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, target = [
+            await xo.create_actor(
+                ParserGeneration,
+                name,
+                limit=limit,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name in ("old", "new")
+        ]
+        await anchor.commit_model_generation(target, "first", True, "cache")
+        stream = await anchor.chat(stream=True)
+        try:
+            assert await anext(stream) == "new:0"
+            reload_task = asyncio.create_task(
+                anchor.reload({"reasoning_content": True}, 3)
+            )
+            for _ in range(100):
+                if (await target.get_reload_status()).get("stage") == "draining":
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("Parser reload did not start draining")
+            request_id = uuid.uuid4().hex
+            queued = asyncio.create_task(
+                anchor.chat(
+                    stream=bool(disconnect),
+                    request_id=request_id,
+                    raw_params={"_pending_stream_id": "attempt"},
+                )
+            )
+            await asyncio.sleep(0.05)
+            assert not queued.done()
+            assert (
+                await anchor.abort_request(request_id, pending_stream_id="stale")
+                == "NO_OP"
+            )
+            if disconnect:
+                await anchor.abort_request(
+                    request_id, pending_stream_id="attempt", block_duration=0
+                )
+            if disconnect == "cancel":
+                # SSE joins its cancelled task while the older stream is still live.
+                queued.cancel()
+                done, _ = await asyncio.wait({queued}, timeout=1)
+                assert done
+        finally:
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+        assert not await reload_task
+        if disconnect:
+            error = (
+                asyncio.CancelledError
+                if disconnect == "cancel"
+                else RequestIdConflictError
+            )
+            with pytest.raises(error):
+                await asyncio.wait_for(queued, 2)
+            assert await target.generation_serve_count() == 0
+            assert await anchor.chat(request_id=request_id) == "new"
+        else:
+            assert await asyncio.wait_for(queued, 2) == "new"
+
+
+@pytest.mark.asyncio
+async def test_local_stream_slot_is_free_before_anchor_release_returns():
+    target = KVGeneration("new", limit=1)
+
+    async def release(key, lease):
+        assert lease == stream._uid
+        # A second connection can deliver the next request before the reply.
+        assert await target.chat() == "new"
+
+    target._kv_slot_owner = SimpleNamespace(release_generation_slot=release)
+    stream = await target.chat(stream=True)
+    stream._gc_destroy = False
+    await target.__xoscar_destroy_generator__(stream._uid)
+    # A retained REST process uses the original no-argument RPC.
+    await target.decrease_serve_count()
+    assert target.generation_serve_count() == 0
+
+
+class LossySlotGeneration(KVGeneration):
+    async def generation_ready(self, slot_owner=None):
+        capacity = await super().generation_ready(slot_owner)
+        if slot_owner is None:
+            return capacity
+        self._model.abort_request = AsyncMock(return_value="DONE")
+        self.attempts = 0
+        self.connected = self.name != "disconnected"
+
+        async def release(key, *leases):
+            self.attempts += 1
+            if not self.connected or (self.name == "before" and self.attempts == 1):
+                raise xo.ServerClosed("Request lost")
+            await slot_owner.release_generation_slot(key, *leases)
+            if self.name == "after" and self.attempts == 1:
+                raise ConnectionResetError("Reply lost")
+
+        self._kv_slot_owner = SimpleNamespace(release_generation_slot=release)
+        return capacity
+
+    def reconnect(self):
+        self.connected = True
+
+    def get_reload_status(self):
+        return {**super().get_reload_status(), "attempts": self.attempts}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,limit", [("before", 1), ("after", 2)])
+async def test_kv_slot_retry_only_releases_the_finished_stream(failure, limit):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor = await xo.create_actor(
+            KVGeneration,
+            "anchor",
+            limit=limit,
+            uid="anchor",
+            address=pool.external_address,
+        )
+        target = await xo.create_actor(
+            LossySlotGeneration,
+            failure,
+            limit=limit,
+            uid="target",
+            address=pool.external_address,
+        )
+        await anchor.commit_model_generation(target, "first", True, "cache")
+        streams = [await anchor.chat(stream=True) for _ in range(limit)]
+        try:
+            closed = streams.pop()
+            closed._gc_destroy = False
+            await closed.destroy()
+            await _release_model_stream(anchor, closed)
+            assert (await target.get_reload_status())["attempts"] == 2
+            # Replaying the REST cleanup must also leave the other stream intact.
+            await _release_model_stream(anchor, closed)
+            assert await target.generation_serve_count() == limit - 1
+            assert await anchor.chat() == failure
+            assert await anchor.reserve_chat_request("available")
+            assert not await anchor.reserve_chat_request("extra")
+            await anchor.release_chat_reservation("available")
+            if streams:
+                assert await anext(streams[0]) == "after:0"
+        finally:
+            for stream in streams:
+                stream._gc_destroy = False
+                await stream.destroy()
+                await _release_model_stream(anchor, stream)
+        assert await target.generation_serve_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_kv_drain_waits_for_aborted_stream_and_unconfirmed_release():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, old, new = [
+            await xo.create_actor(cls, name, uid=name, address=pool.external_address)
+            for cls, name in (
+                (KVGeneration, "anchor"),
+                (LossySlotGeneration, "disconnected"),
+                (KVGeneration, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        stream = await anchor.chat(stream=True, request_id="aborted")
+        stream._gc_destroy = False
+        try:
+            await anext(stream)
+            await anchor.commit_model_generation(new, "second", True, "cache")
+            assert await anchor.abort_request("aborted", block_duration=0) == "DONE"
+            await stream.destroy()
+            assert await new.get_chat_routing_load() == 0
+            assert await anchor.get_chat_routing_load() != 0
+            await _release_model_stream(anchor, stream)
+            assert await old.generation_serve_count() == 1
+            assert await anchor.get_chat_routing_load() != 0
+            assert await anchor.chat() == "new"
+        finally:
+            await old.reconnect()
+        await _wait_for_retirement(anchor)
+        assert (await new.get_reload_status())["reclaims"] == 1
+        assert await anchor.get_chat_routing_load() == 0
+
+
+@pytest.mark.asyncio
+async def test_kv_routing_counts_unlimited_unary_calls_during_retirement():
+    class HeldUnary(KVGeneration):
+        def hold_calls(self):
+            self.gate = asyncio.Event()
+
+        def release_calls(self):
+            self.gate.set()
+
+        @request_limit
+        async def chat(self, request_id=None):
+            await self.gate.wait()
+            return self.name
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, old, new = [
+            await xo.create_actor(
+                cls, name, limit=float("inf"), uid=name, address=pool.external_address
+            )
+            for cls, name in (
+                (KVGeneration, "anchor"),
+                (HeldUnary, "old"),
+                (KVGeneration, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        await old.hold_calls()
+        calls = asyncio.gather(anchor.chat(request_id="one"), anchor.chat())
+        try:
+
+            async def admitted():
+                while await old.generation_serve_count() != 2:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(admitted(), 2)
+            assert await anchor.get_chat_routing_load() == 2
+            await anchor.commit_model_generation(new, "second", True, "cache")
+            assert await anchor.get_chat_routing_load() == 2
+            assert (await anchor.get_chat_routing_cost())[0] == 2
+            assert (await anchor.get_chat_prefill_load())[0] == 2
+        finally:
+            await old.release_calls()
+            assert await calls == ["old", "old"]
+        await _wait_for_retirement(anchor)
+        assert await anchor.get_chat_routing_load() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [3, float("inf")])
+async def test_kv_routing_probes_count_both_generations(limit):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, old, new = [
+            await xo.create_actor(
+                KVGeneration, name, limit=limit, uid=name, address=pool.external_address
+            )
+            for name in ("anchor", "old", "next")
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await _wait_for_retirement(anchor)
+        streams = []
+        try:
+            for i in range(2):
+                streams.append(await anchor.chat(stream=True, request_id=f"old-{i}"))
+            await anchor.commit_model_generation(new, "second", True, "cache")
+            assert await new.get_chat_routing_load() == 0
+            assert await anchor.get_chat_routing_cost() == (2, (0.5, 1.0))
+            assert await anchor.get_chat_prefill_load() == (
+                2,
+                {"pending_prefill_tokens": 4},
+                None,
+            )
+            assert await anchor.get_chat_routing_load() == 2
+            streams.append(await anchor.chat(stream=True, request_id="live"))
+            load = None if limit == 3 else 3
+            assert await anchor.get_chat_routing_load() == load
+            assert await anchor.get_chat_prefill_load(include_timings=True) == (
+                load,
+                {"pending_prefill_tokens": 4},
+                (0.5, 1.0),
+            )
+        finally:
+            for stream in streams:
+                stream._gc_destroy = False
+                await stream.destroy()
+                await _release_model_stream(anchor, stream)
+        await _wait_for_retirement(anchor)
+        assert await anchor.get_chat_routing_load() == 0
+
+
+@pytest.mark.asyncio
+async def test_kv_reservation_uses_published_capacity_and_forwarded_slots():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, target = [
+            await xo.create_actor(
+                KVGeneration,
+                name,
+                limit=4,
+                capacity=capacity,
+                uid=name,
+                address=pool.external_address,
+            )
+            for name, capacity in (("old", 4), ("new", 2))
+        ]
+        await anchor.commit_model_generation(target, "first", True, "cache")
+        stream = await anchor.chat(stream=True)
+        try:
+            assert await anchor.reserve_chat_request("first")
+            assert not await anchor.reserve_chat_request("second")
+        finally:
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+        assert await anchor.reserve_chat_request("second")
+        for key in ("first", "second"):
+            await anchor.release_chat_reservation(key)
+
+
+class DelayedStreamReply(TrackedKVGeneration):
+    async def __on_receive__(self, message):
+        result = await super().__on_receive__(message)
+        if message[0] == "chat":
+            self.ready.set()
+            await self.resume.wait()
+        return result
+
+    async def record_metrics(self, name, *args):
+        if name == "model_request_total" and self.hold_registration:
+            self.ready.set()
+            await self.resume.wait()
+
+    def hold_reply(self, registration=False):
+        self.hold_registration = registration
+        self.ready, self.resume = asyncio.Event(), asyncio.Event()
+
+    async def wait_for_reply(self):
+        await self.ready.wait()
+
+    def release_reply(self):
+        self.resume.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["registration", "reply", "cancel_call", "explicit"])
+async def test_pending_disconnect_during_kv_iterator_reply(phase):
+    from ..exceptions import RequestIdConflictError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, target = [
+            await xo.create_actor(
+                cls, name, limit=1, uid=name, address=pool.external_address
+            )
+            for cls, name in (
+                (TrackedKVGeneration, "anchor"),
+                (DelayedStreamReply, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(target, "first", True, "cache")
+        await target.hold_reply(registration=phase == "registration")
+        pending = asyncio.create_task(
+            anchor.chat(
+                stream=True,
+                request_id="same",
+                raw_params={"_pending_stream_id": "token"},
+            )
+        )
+        try:
+            await asyncio.wait_for(target.wait_for_reply(), 2)
+            assert await target.generation_serve_count() == 1
+            assert (
+                await anchor.abort_request(
+                    "same",
+                    pending_stream_id=None if phase == "explicit" else "token",
+                    block_duration=0,
+                )
+                == "DONE"
+            )
+            if phase == "cancel_call":
+                pending.cancel()
+                await asyncio.sleep(0.02)
+        finally:
+            await target.release_reply()
+        with pytest.raises((asyncio.CancelledError, RequestIdConflictError)):
+            await asyncio.wait_for(pending, 2)
+        assert await target.generation_serve_count() == 0
+        assert await anchor.chat(request_id="same") == "new"
+
+
+@pytest.mark.asyncio
+async def test_kv_forwarded_iterator_in_transit_occupies_exactly_one_slot():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor, old, new = [
+            await xo.create_actor(cls, name, uid=name, address=pool.external_address)
+            for cls, name in (
+                (KVGeneration, "anchor"),
+                (DelayedStreamReply, "old"),
+                (KVGeneration, "new"),
+            )
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await anchor.begin_generation_reload("second", 1)
+        await old.hold_reply()
+        pending = asyncio.create_task(anchor.chat(stream=True))
+        try:
+            await asyncio.wait_for(old.wait_for_reply(), 2)
+            assert await old.generation_serve_count() == 1
+            await anchor.commit_model_generation(new, "second", True, "cache")
+            assert await anchor.generate() == "new"
+            assert await anchor.reserve_chat_request("one")
+            assert not await anchor.reserve_chat_request("two")
+            await anchor.release_chat_reservation("one")
+        finally:
+            await old.release_reply()
+            stream = await pending
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+        await _wait_for_retirement(anchor)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["dead", "retiring", "superseded", None])
+async def test_restore_rechecks_native_health_and_route_after_probe(failure):
+    actor = KVGeneration("old")
+    actor._model._kv_retired = True
+    actor._serve_count = 1
+    actor._retiring_generations = [None]
+    actor._serving_generation = SimpleNamespace(uid=b"new", address="new")
+    actor._generation_operation_ids = {b"new": "upgrade"}
+    actor._reload_status = {"operation_id": "upgrade", "status": "ready"}
+    actor._start_generation_retirement = MagicMock()
+
+    async def check_health():
+        if failure == "dead":
+            raise RuntimeError("EngineCore died")
+        if failure == "retiring":
+            actor._generation_retirement_started.add("initial")
+        if failure == "superseded":
+            actor._serving_generation = SimpleNamespace(uid=b"last", address="last")
+
+    actor._model._engine.check_health.side_effect = check_health
+    action = await actor.handle_generation_pool_exit("new")
+    actor._model._engine.check_health.assert_awaited_once()
+    if failure:
+        assert action == ("retiring" if failure == "superseded" else "recover")
+        assert actor._serving_generation is not None and actor._model._kv_retired
+        assert not actor._reload_status.get("restored")
+    else:
+        assert action == "restored"
+        assert actor._serving_generation is None and not actor._model._kv_retired
+        assert actor._reload_status["restored"]
+
+
+class InterruptibleLender(KVGeneration):
+    async def kv_overlap_operation(self, operation, payload=None):
+        if operation == "lend":
+            self.admission_entered.set()
+            await self.admission_gate.wait()
+            raise ValueError("offer rejected")
+        return await super().kv_overlap_operation(operation, payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_lender", [True, False])
+async def test_private_lender_failure_checks_exact_source_health(exit_lender):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        private = await pool.append_sub_pool() if exit_lender else pool.external_address
+        anchor, old, new = [
+            await xo.create_actor(cls, name, uid=name, address=address)
+            for cls, name, address in (
+                (KVGeneration, "anchor", pool.external_address),
+                (InterruptibleLender, "old", private),
+                (KVGeneration, "new", pool.external_address),
+            )
+        ]
+        await anchor.commit_model_generation(old, "first", True, "cache")
+        await anchor.begin_generation_reload("second", 2)
+        await old.hold_next_chat()
+        pending = asyncio.ensure_future(
+            anchor.replace_kv_generation(new, "second", "cache", old.uid)
+        )
+        await asyncio.wait_for(old.wait_for_pending_chat(), 3)
+        if exit_lender:
+            await pool.remove_sub_pool(private, force=True)
+            with pytest.raises((xo.ServerClosed, ConnectionError, EOFError)):
+                await asyncio.wait_for(pending, 5)
+        else:
+            await old.release_pending_chat()
+            with pytest.raises(ValueError, match="offer rejected"):
+                await asyncio.wait_for(pending, 5)
+        await anchor.fail_generation_reload("second", "worker fallback")
+        assert (await anchor.get_reload_status())["restored"] is not exit_lender
+        assert (await new.get_reload_status())["engine_stopped"]
+
+
+class FailedFenceGeneration(KVGeneration):
+    kv_overlap_operation = ModelGenerationMixin.kv_overlap_operation
+
+    def __init__(self, name):
+        super().__init__(name)
+        self._model._engine.engine_core = SimpleNamespace(
+            call_utility_async=self.call_utility_async
+        )
+
+    async def call_utility_async(self, method, operation, payload):
+        if operation == "lend":
+            return {"fence_error": "rank timed out"}
+        assert operation == "reclaim"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_failed_source_fence_is_not_reported_as_restored(forwarded):
+    from ...model.llm.weight_cache import ModelReloadError
+
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        source, target = [
+            await xo.create_actor(cls, name, uid=name, address=pool.external_address)
+            for cls, name in (
+                (FailedFenceGeneration, "source"),
+                (KVGeneration, "target"),
+            )
+        ]
+        anchor = source
+        if forwarded:
+            anchor = await xo.create_actor(
+                KVGeneration, "anchor", uid="anchor", address=pool.external_address
+            )
+            await anchor.commit_model_generation(source, "first", True, "cache")
+        await anchor.begin_generation_reload("upgrade", 2)
+        with pytest.raises(
+            ModelReloadError, match="terminating.*rank timed out"
+        ) as exc:
+            await anchor.replace_kv_generation(target, "upgrade", "cache", source.uid)
+        assert not exc.value.restored
+        await anchor.fail_generation_reload("upgrade", str(exc.value))
+        status = await anchor.get_reload_status()
+        assert status["status"] == "error" and status["restored"] is False
+        assert (await target.get_reload_status())["engine_stopped"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("died", [False, True])
+async def test_lend_waits_for_live_engine_but_detects_lost_utility_reply(died):
+    from ...model.llm.weight_cache import ModelReloadError
+
+    source = FailedFenceGeneration("source")
+    target = KVGeneration("target")
+    core = source._model._engine.engine_core
+    core.resources = SimpleNamespace(engine_dead=False)
+    reply = asyncio.get_running_loop().create_future()
+    started = asyncio.Event()
+
+    async def lend(method, operation, payload):
+        assert operation == "lend"
+        started.set()
+        return await reply
+
+    core.call_utility_async = lend
+    await source.begin_generation_reload("upgrade", 2)
+    pending = asyncio.create_task(
+        source.replace_kv_generation(target, "upgrade", "cache", source.uid)
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if died:
+            core.resources.engine_dead = True
+            with pytest.raises(ModelReloadError, match="EngineCore died"):
+                await asyncio.wait_for(pending, 2)
+            assert reply.cancelled()
+            assert source.get_reload_status()["restored"] is False
+            assert target.stopped
+        else:
+            await asyncio.sleep(0.25)
+            assert not pending.done()
+            reply.set_result({"blocks": 2, "target": "target"})
+            await pending
+            assert source.get_reload_status()["status"] == "ready"
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        await source.close_model_generations()
+
+
+class DyingInitialGeneration(KVGeneration):
+    @request_limit
+    @xo.generator
+    async def generate(self):
+        from ...model.llm.vllm import utils
+
+        @utils.vllm_check
+        async def generate(model):
+            async def chunks():
+                yield "first"
+                raise utils.VLLM_ENGINE_DEAD_ERRORS[0]("EngineCore died")
+
+            return chunks()
+
+        return await generate(self._model)
+
+
+@pytest.mark.asyncio
+async def test_retiring_initial_engine_death_keeps_anchor_and_successor(monkeypatch):
+    from ...model.llm.vllm import utils
+
+    exit_process = MagicMock()
+    monkeypatch.setattr(utils, "os", SimpleNamespace(_exit=exit_process))
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        anchor = await xo.create_actor(
+            DyingInitialGeneration, "old", uid="old", address=pool.external_address
+        )
+        target = await xo.create_actor(
+            KVGeneration, "new", uid="new", address=pool.external_address
+        )
+        stream = await anchor.generate()
+        try:
+            assert await anext(stream) == "first"
+            await anchor.begin_generation_reload("upgrade")
+            await anchor.replace_kv_generation(target, "upgrade", "cache", anchor.uid)
+            with pytest.raises(RuntimeError, match="Retiring vLLM EngineCore died"):
+                await anext(stream)
+            exit_process.assert_not_called()
+            assert await anchor.chat() == "new"
+        finally:
+            stream._gc_destroy = False
+            await stream.destroy()
+            await _release_model_stream(anchor, stream)
+        await _wait_for_retirement(anchor)
+        assert (await anchor.get_reload_status())["engine_stopped"]
+        assert await anchor.chat() == "new"

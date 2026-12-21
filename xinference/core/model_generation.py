@@ -3,7 +3,7 @@
 """Keep one public actor address while replacing its serving process.
 
 An inference request, including its iterator, belongs to exactly one generation.
-Only single-writer KV handoff gates new calls during engine replacement.
+For a shared KV pool the two schedulers own disjoint writable blocks.
 """
 
 import asyncio
@@ -12,13 +12,16 @@ import importlib
 import inspect
 import json
 import logging
+import math
 import os
 import sys
 import time
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import xoscar as xo
+from xoscar.api import IteratorWrapper
 
 from .exceptions import RequestIdConflictError
 
@@ -42,6 +45,8 @@ LOCAL_METHODS = {
     "discard_generation_cache",
     "generation_serve_count",
     "decrease_serve_count",
+    "kv_stream_aborted",
+    "release_generation_slot",
     "get_pid",
     "get_pool_addresses",
     "stop",
@@ -52,30 +57,17 @@ LOCAL_METHODS = {
 }
 
 
-# Tell replica routing immediately that this generation cannot take work.
-# Waiting on a load probe would delay requests to other healthy replicas.
-_KV_BUSY = {
-    "can_accept_chat_request": False,
-    "reserve_chat_request": False,
-    "get_chat_routing_load": None,
-    "get_chat_routing_cost": (None, None),
-    "get_chat_prefill_load": (None, None, None),
-    "get_chat_routing_tokens": None,
-}
-
-
-class _KVWaiter(asyncio.Event):
-    def __init__(self, stream_id: Optional[str]):
-        super().__init__()
-        self.stream_id = stream_id
-
-
-class _KVExportSetupError(RuntimeError):
-    """The source could not prepare the export and has not started shutdown."""
-
-
 def _generation_key(ref):
     return "initial" if ref is None else ref.uid
+
+
+@dataclass(eq=False)
+class _KVRequest:
+    request_id: str
+    pending_stream_id: Optional[str]
+    target: Any
+    cancelled: bool = False
+    lease: Optional[str] = None
 
 
 def _check_generation_capacity(model, caches, config, reused):
@@ -101,6 +93,7 @@ def _check_generation_capacity(model, caches, config, reused):
         if owned.process is not None:
             engine_pids -= tree(owned.process.pid)
     original = model._reload_config
+    handoff = getattr(model, "_kv_handoff", False)
     engine = model._weight_cache_engine
     fraction_field = (
         "gpu_memory_utilization" if engine == "vllm" else "mem_fraction_static"
@@ -143,15 +136,52 @@ def _check_generation_capacity(model, caches, config, reused):
             )
             return max(int(total * fraction), kv_bytes + weights + margin)
 
-        reserve = max(0, budget(original) - current)
-        candidate = budget(config)
-        if reused:
-            candidate -= weights
+        if handoff:
+            # Free memory already excludes the live runtime, weights and pool.
+            # Only the original actor's PID tree owns the fixed KV allocation.
+            # Estimate one more runtime from the serving ranks. vLLM still
+            # enforces its own memory fraction at device initialization.
+            fraction = float(config.get(fraction_field) or default_fraction)
+            # vLLM checks the fraction separately, after initializing CUDA
+            # and NCCL. Use the serving rank's measured startup requirements.
+            # The daemon's total footprint is an upper bound
+            # on the IPC weights credited by vLLM.
+            startup = math.ceil(total * fraction) - weights
+            records = [
+                model._kv_generation / f"{pid}.startup"
+                for pid in engine_pids.intersection(processes)
+            ]
+            measurements = [
+                json.loads(record.read_text()) for record in records if record.exists()
+            ]
+            if len(measurements) != 1:
+                raise ValueError(f"Cannot identify the serving KV rank on GPU {index}")
+            measured, kv_bytes = measurements[0]
+            startup = max(startup, measured)
+            if free + kv_bytes < startup:
+                raise ValueError(
+                    f"Insufficient GPU memory on GPU {index} for vLLM startup "
+                    f"with gpu_memory_utilization={fraction}. "
+                    f"Need {(startup - kv_bytes) / 1024**3:.2f} GiB free, "
+                    f"have {free / 1024**3:.2f} GiB. Free GPU memory or launch "
+                    "with a lower gpu_memory_utilization before upgrading."
+                )
+            execution = current - weights
+            if getattr(model, "_kv_pool", None) is not None:
+                execution -= kv_bytes
+            if execution <= 0:
+                raise ValueError("Cannot safely account for the serving KV runtime")
+            required = max(execution, margin) + margin
         else:
-            # Preload can temporarily hold another copy while transferring
-            # weights. Keep that allowance outside the old engine's budget.
-            candidate = max(candidate, 2 * weights)
-        required = candidate + reserve + margin
+            reserve = max(0, budget(original) - current)
+            candidate = budget(config)
+            if reused:
+                candidate -= weights
+            else:
+                # Preload can temporarily hold another copy while transferring
+                # weights. Keep that allowance outside the old engine's budget.
+                candidate = max(candidate, 2 * weights)
+            required = candidate + reserve + margin
         if free < required:
             raise ValueError(
                 f"Insufficient GPU memory for uninterrupted replacement on GPU {index}: "
@@ -163,6 +193,8 @@ def _check_generation_capacity(model, caches, config, reused):
     ranks = int(
         cache.config.get("tensor_parallel_size", cache.config.get("tp_size", 1))
     )
+    if handoff:
+        ranks *= int(cache.config.get("pipeline_parallel_size", 1))
     if checked != ranks:
         raise ValueError(
             "Cannot safely account for every serving GPU. Expose driver process "
@@ -183,23 +215,16 @@ class ModelGenerationMixin:
 
         def _require_ready(self) -> None: ...
 
-        async def get_runtime_context_length(self) -> Optional[int]: ...
-
-        def get_reload_config(self) -> Dict[str, Any]: ...
-
-        def is_vllm_backend(self) -> bool: ...
-
-        def supports_chat_priority(self) -> bool: ...
-
-        async def get_reasoning_capabilities(self) -> Any: ...
-
         async def validate_reload(self, config: Dict[str, Any]) -> Dict[str, Any]: ...
 
+        async def record_metrics(self, *args: Any) -> None: ...
+
     async def close_model_generations(self):
-        gate = self.__dict__.get("_kv_gate")
-        if gate is not None:
-            await gate.wait()
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
+        for name in ("_kv_release_task", "_kv_metrics_task"):
+            task = self.__dict__.pop(name, None)
+            if task is not None:
+                tasks += (task,)
         for task in tasks:
             task.cancel()
         if tasks:
@@ -214,28 +239,14 @@ class ModelGenerationMixin:
                 except Exception:
                     pass
 
-    kv_handoff_protocol = 1
+    kv_handoff_protocol = 5
+    _kv_pending_replies = 0
 
     def model_generation_protocol(self) -> int:
         return 1
 
-    async def kv_generation_metadata(self) -> Dict[str, Any]:
-        # The two context probes use the same live limit. ModelActor.chat
-        # checks the actual admitting engine's setup and limit again.
-        context = await self.get_runtime_context_length()
-        return {
-            "get_runtime_context_length": context,
-            "get_assistant_runtime_context_length": context,
-            "get_reload_config": self.get_reload_config(),
-            "is_vllm_backend": self.is_vllm_backend(),
-            "supports_chat_priority": self.supports_chat_priority(),
-            "get_reasoning_capabilities": await self.get_reasoning_capabilities(),
-        }
-
-    def _abort_kv_waiter(self, request_id: str, block_duration: float) -> bool:
-        # The serving actor may change before a queued request is dispatched.
-        # Keep its abort window on the stable actor across that boundary.
-        waiters = self.__dict__.get("_kv_waiters", {})
+    def _block_kv_request(self, request_id: str, block_duration: float) -> None:
+        # Retain the abort window at the stable actor across a cutover.
         blocked = self.__dict__.setdefault("_kv_blocked", {})
         timer = blocked.pop(request_id, None)
         if timer is not None:
@@ -244,38 +255,21 @@ class ModelGenerationMixin:
             blocked[request_id] = asyncio.get_running_loop().call_later(
                 block_duration, blocked.pop, request_id, None
             )
-        waiter = waiters.pop(request_id, None)
-        if waiter is None:
-            return False
-        waiter.set()
-        return True
-
-    async def _wait_for_kv_generation(
-        self, request_id: Optional[str], stream_id: Optional[str]
-    ) -> None:
-        waiters = self.__dict__.setdefault("_kv_waiters", {})
-        key = request_id if request_id is not None else object()
-        if key in waiters:
-            raise RequestIdConflictError(f"Duplicate request id: {request_id}")
-        if len(waiters) >= self._request_limits:
-            raise RuntimeError(
-                f"Rate limit reached for the model. Request limit {self._request_limits} during KV handoff"
-            )
-        waiter = waiters[key] = _KVWaiter(stream_id)
-        try:
-            await waiter.wait()
-            # Aborting removes this particular waiter even if the ID has
-            # already become reusable by the time the task resumes.
-            if waiters.get(key) is not waiter:
-                raise RequestIdConflictError(
-                    f"The request has been aborted: {request_id}"
-                )
-        finally:
-            if waiters.get(key) is waiter:
-                del waiters[key]
 
     async def __on_receive__(self, message):
         method, call_method, args, kwargs = message
+        if self.__dict__.get("_kv_slot_owner") is not None and method in (
+            "__xoscar_next__",
+            "__xoscar_destroy_generator__",
+            "abort_request",
+        ):
+            # Native close can release the last slot inside a nested task.
+            # Keep the private pool until the outer RPC returns to Xoscar.
+            self._kv_pending_replies += 1
+            try:
+                return await super().__on_receive__(message)
+            finally:
+                self._kv_pending_replies -= 1
         if not method.startswith("_") and method not in LOCAL_METHODS:
             inference = method in ("chat", "generate")
             request_id = None
@@ -289,40 +283,282 @@ class ModelGenerationMixin:
                 raise RequestIdConflictError(
                     f"The request has been aborted: {request_id}"
                 )
-            while (gate := self.__dict__.get("_kv_gate")) is not None:
-                if method in _KV_BUSY:
-                    return _KV_BUSY[method]
-                if method in self._kv_metadata:
-                    return copy.deepcopy(self._kv_metadata[method])
-                if inference:
-                    raw = kwargs.get("raw_params") if isinstance(kwargs, dict) else None
-                    stream_id = (
-                        raw.get("_pending_stream_id") if isinstance(raw, dict) else None
-                    )
-                    await self._wait_for_kv_generation(request_id, stream_id)
-                else:
-                    await gate.wait()
             target = self.__dict__.get("_serving_generation")
-            if target is None and not getattr(
-                self.__dict__.get("_model"), "_kv_handoff", False
-            ):
+            handoff = getattr(self.__dict__.get("_model"), "_kv_handoff", False)
+            if target is None and not handoff:
                 return await super().__on_receive__(message)
             if target is not None and call_method != 0:
                 raise ValueError(
                     "Batched actor calls are unsupported during model replacement"
                 )
             key = _generation_key(target)
+            request = None
+            result = None
+            if handoff and request_id is not None:
+                # Reserve before the first await, even with unlimited slots. The
+                # stable actor sees both generations, the admitting actor owns
+                # the native stream and verifies disconnects again on delivery.
+                requests = self.__dict__.setdefault("_kv_requests", {})
+                if request_id in requests:
+                    raise RequestIdConflictError(f"Duplicate request id: {request_id}")
+                raw = kwargs.get("raw_params")
+                token = raw.get("_pending_stream_id") if isinstance(raw, dict) else None
+                request = requests[request_id] = _KVRequest(request_id, token, target)
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
             try:
+                if target is not None and handoff:
+                    if method == "reload":
+                        # Wait outside shielded dispatch even with no request
+                        # limit so disconnects can cancel parser admission.
+                        gate = self._kv_reload_gate = asyncio.Event()
+                        try:
+                            return await target.reload(*args, **kwargs)
+                        finally:
+                            self.__dict__.pop("_kv_reload_gate", None)
+                            gate.set()
+                    # Reservations and active slots stay on the stable actor,
+                    # including during dispatch and iterator reply transit.
+                    limited = self._limited_kv_handoff()
+                    if limited and method in (
+                        "reserve_chat_request",
+                        "release_chat_reservation",
+                    ):
+                        return await super().__on_receive__(message)
+                    keep = getattr(
+                        getattr(type(self), method, None),
+                        "_keep_chat_reservation",
+                        None,
+                    )
+                    if keep is not None:
+                        gate = self.__dict__.get("_kv_reload_gate")
+                        if gate is not None:
+                            await gate.wait()
+                            if request is not None and request.cancelled:
+                                raise RequestIdConflictError(
+                                    f"The request has been aborted: {request_id}"
+                                )
+                        if limited or inference:
+                            from .model import _forward_kv_request
+
+                            result = await _forward_kv_request(
+                                self, target, method, args, kwargs or {}, keep, request
+                            )
+                            return result
                 if target is None:
-                    return await super().__on_receive__(message)
-                return await getattr(target, method)(*args, **kwargs)
+                    reply = await super().__on_receive__(message)
+                    if request is not None and request.cancelled:
+                        # A matching abort can also arrive while the local
+                        # actor is still registering the stream.
+                        if isinstance(reply, IteratorWrapper):
+                            from .model import _await_owned_task
+
+                            await _await_owned_task(
+                                asyncio.create_task(self._discard_kv_iterator(reply))
+                            )
+                        raise RequestIdConflictError(
+                            f"The request has been aborted: {request_id}"
+                        )
+                    result = reply
+                else:
+                    result = await self._call_generation(
+                        target, method, args, kwargs, request
+                    )
+                if handoff and method in (
+                    "get_chat_routing_load",
+                    "get_chat_routing_cost",
+                    "get_chat_prefill_load",
+                ):
+                    # Keep the serving engine's timings and prefill metrics.
+                    # Each forwarded slot is already charged at the anchor.
+                    load = result[0] if isinstance(result, tuple) else result
+                    if target is not None and load is not None:
+                        from .model import _count_replica_work
+
+                        if limited and not self._can_accept_chat_request():
+                            load = None
+                        else:
+                            forwarded = self.__dict__.get("_kv_forwarded", {})
+                            current = len(forwarded.get(key, {}))
+                            load = _count_replica_work(self) + max(0, load - current)
+                    # A disconnected stream can still be reclaiming KV.
+                    if load == 0 and (
+                        self.__dict__.get("_retiring_generations")
+                        or self.__dict__.get("_kv_forwarded")
+                        or self.__dict__.get("_kv_releasing")
+                    ):
+                        load = 1
+                    return (load, *result[1:]) if isinstance(result, tuple) else load
+                return result
             finally:
+                if request is not None:
+                    if isinstance(result, IteratorWrapper):
+                        if target is None:
+                            leases = self.__dict__.setdefault("_kv_stream_leases", {})
+                        else:
+                            slots = self.__dict__.setdefault("_kv_forwarded", {})
+                            leases = slots.setdefault(key, {})
+                        if self.__dict__.get("_kv_slot_owner") is None:
+                            result._xinference_kv_anchor = self.ref()
+                        leases[result._uid] = request
+                        request.lease = result._uid
+                        result._xinference_kv_lease = result._uid
+                    else:
+                        self._finish_kv_request(request)
                 pending_calls[key] -= 1
                 if not pending_calls[key]:
                     pending_calls.pop(key)
         return await super().__on_receive__(message)
+
+    async def _discard_kv_iterator(self, iterator, target=None):
+        iterator._gc_destroy = False
+        if target is None:
+            await self.__xoscar_destroy_generator__(iterator._uid)
+        else:
+            await iterator.destroy()
+
+    async def _call_generation(self, target, method, args, kwargs, request):
+        call = getattr(target, method)(*args, **kwargs)
+        if request is None:
+            return await call
+        from .model import _await_owned_task
+
+        if request.pending_stream_id is None:
+            result = await call
+        else:
+            # Cancelling a remote call can drop a reply that already owns an
+            # iterator. Keep the dispatch slot until we can settle that UID.
+            task = asyncio.ensure_future(call)
+
+            async def discard():
+                try:
+                    iterator = await task
+                except (Exception, asyncio.CancelledError):
+                    return
+                if isinstance(iterator, IteratorWrapper):
+                    await self._discard_kv_iterator(iterator, target)
+
+            try:
+                result = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await _await_owned_task(asyncio.create_task(discard()))
+                raise
+        if request.cancelled:
+            if isinstance(result, IteratorWrapper):
+                await _await_owned_task(
+                    asyncio.create_task(self._discard_kv_iterator(result, target))
+                )
+            raise RequestIdConflictError(
+                f"The request has been aborted: {request.request_id}"
+            )
+        return result
+
+    def _limited_kv_handoff(self) -> bool:
+        return getattr(
+            self.__dict__.get("_model"), "_kv_handoff", False
+        ) and self._request_limits != float("inf")
+
+    def _finish_kv_request(self, request: Optional[_KVRequest]) -> None:
+        # An acknowledged abort permits ID reuse before the old REST cleanup.
+        requests = self.__dict__.get("_kv_requests", {})
+        if request is not None and requests.get(request.request_id) is request:
+            del requests[request.request_id]
+
+    def kv_stream_aborted(self, uid: str) -> bool:
+        return uid in self.__dict__.get("_kv_aborted_streams", {})
+
+    async def __xoscar_destroy_generator__(self, generator_uid: str):
+        await super().__xoscar_destroy_generator__(generator_uid)  # type: ignore[misc]
+        await self._complete_kv_stream(generator_uid)
+
+    async def _complete_kv_stream(self, uid: str) -> None:
+        # Forget the exact attempt and free local capacity before any await.
+        # Retirement still waits until the anchor confirms the same UID.
+        leases = self.__dict__.get("_kv_stream_leases", {})
+        if uid not in leases:
+            return
+        self._finish_kv_request(leases.pop(uid))
+        self._serve_count -= 1
+        if self.__dict__.get("_kv_slot_owner") is not None:
+            from .model import _await_owned_task
+
+            self.__dict__.setdefault("_kv_releasing", set()).add(uid)
+            await _await_owned_task(asyncio.create_task(self._release_kv_slot(uid)))
+        # The metrics RPC must never hold the terminal iterator reply open.
+        if "_replica_idle_since" in self.__dict__:
+            self._replica_idle_since = time.monotonic()
+        task = self.__dict__.get("_kv_metrics_task")
+        if task is None or task.done():
+            self._kv_metrics_task = asyncio.create_task(self._report_kv_serve_count())
+
+    async def _report_kv_serve_count(self) -> None:
+        # Coalesce concurrent closes while the Worker is slow or restarting.
+        try:
+            while True:
+                count = self._serve_count
+                await self._record_serve_count()
+                if count == self._serve_count:
+                    return
+        except Exception:
+            logger.debug("Failed to report KV stream completion", exc_info=True)
+
+    async def _record_serve_count(self) -> None:
+        await self.record_metrics(
+            "model_serve_count",
+            "set",
+            {"labels": self._metrics_labels, "value": self._serve_count},
+        )
+
+    def release_generation_slot(self, key: bytes, *leases: str) -> None:
+        slots = self.__dict__.get("_kv_forwarded", {})
+        if key in slots:
+            for lease in leases:
+                self._finish_kv_request(slots[key].pop(lease, None))
+            if not slots[key]:
+                slots.pop(key)
+
+    def _drop_generation_slots(self, key) -> None:
+        for request in self.__dict__.get("_kv_forwarded", {}).pop(key, {}).values():
+            self._finish_kv_request(request)
+
+    async def _confirm_kv_releases(self, *leases: str) -> bool:
+        owner = self.__dict__["_kv_slot_owner"]
+        try:
+            await xo.wait_for(
+                owner.release_generation_slot(self.uid, *leases), timeout=1
+            )
+        except (
+            OSError,
+            EOFError,
+            asyncio.TimeoutError,
+            xo.ServerClosed,
+            xo.SendMessageFailed,
+        ):
+            return False
+        self.__dict__.get("_kv_releasing", set()).difference_update(leases)
+        return True
+
+    async def _release_kv_slot(self, *leases: str) -> None:
+        # A lost reply and a lost request are indistinguishable. Replay the
+        # same lease, never a decrement against the whole generation.
+        if await self._confirm_kv_releases(*leases):
+            return
+        await asyncio.sleep(0.05)
+        if await self._confirm_kv_releases(*leases):
+            return
+        # Bound the wait at EOF. One task per generation reconciles
+        # outstanding releases on reconnect, including after cutover.
+        task = self.__dict__.get("_kv_release_task")
+        if task is None or task.done():
+            self._kv_release_task = asyncio.create_task(self._reconcile_kv_releases())
+
+    async def _reconcile_kv_releases(self) -> None:
+        pending = self.__dict__.setdefault("_kv_releasing", set())
+        delay = 0.25
+        while pending:
+            await asyncio.sleep(delay)
+            if pending and not await self._confirm_kv_releases(*pending):
+                delay = min(delay * 2, 5)
 
     async def begin_generation_reload(
         self, operation_id: str, drain_timeout: float = 300
@@ -366,16 +602,19 @@ class ModelGenerationMixin:
             )
             raise
 
-    def fail_generation_reload(self, operation_id: str, error: str):
+    def fail_generation_reload(
+        self, operation_id: str, error: str, restored: bool = True
+    ):
         status = self.__dict__.get("_reload_status", {})
         if (
             status.get("operation_id") == operation_id
             and status.get("status") == "reloading"
         ):
-            status.update(status="error", stage="error", error=error, restored=True)
+            status.update(status="error", stage="error", error=error, restored=restored)
 
     def generation_serve_count(self) -> int:
-        return self._serve_count
+        count = self._serve_count + len(self.__dict__.get("_kv_releasing", ()))
+        return max(count, self._kv_pending_replies)
 
     async def export_model_generation(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         from importlib.metadata import version
@@ -395,10 +634,9 @@ class ModelGenerationMixin:
         handoff = getattr(model, "_kv_handoff", False)
         if handoff:
             cache = await asyncio.to_thread(model._weight_cache.export)
-            config["enable_kv_cache_handoff"] = True
         else:
             cache = model._weight_cache.export()
-        return {
+        snapshot = {
             "module": type(model).__module__,
             "class": type(model).__name__,
             "model_uid": model.raw_model_uid,
@@ -410,7 +648,14 @@ class ModelGenerationMixin:
             "model_family": model.model_family.dict(),
             "model_path": model.model_path,
             "config": config,
-            **({"kv_source": model._kv_generation.name} if handoff else {}),
+            **(
+                dict(
+                    kv_source=model._kv_generation.name,
+                    kv_handoff_protocol=self.kv_handoff_protocol,
+                )
+                if handoff
+                else {}
+            ),
             "engine": model._weight_cache_engine,
             "model_engine": self._metrics_labels["engine"],
             "engine_version": version(model._weight_cache_engine),
@@ -444,6 +689,9 @@ class ModelGenerationMixin:
                 if key in os.environ
             },
         }
+
+        _require_kv_source(snapshot)
+        return snapshot
 
     async def create_generation_cache(self, snapshot, python_executable, environment):
         from ..model.llm.weight_cache import (
@@ -495,133 +743,111 @@ class ModelGenerationMixin:
         if cache is not None:
             await asyncio.to_thread(cache.stop)
 
-    async def release_kv_generation(self):
+    async def kv_overlap_operation(self, operation, payload=None):
         model = self._get_weight_cached_model()
-        path = model._kv_generation
-        try:
-            (path / "export").touch(exist_ok=False)
-        except OSError as exc:
-            raise _KVExportSetupError(f"Cannot prepare KV export: {exc}") from exc
-        await asyncio.to_thread(model._stop_engine)
-        if not (path / "index.json").is_file() or any(
-            not (path / f"{rank}.closed").is_file()
-            for rank in range(model._device_count)
-        ):
-            raise RuntimeError("Incomplete KV export after engine shutdown")
+        if not getattr(model, "_kv_handoff", False):
+            raise RuntimeError("KV handoff is disabled")
+        if operation == "identity":
+            return model._kv_generation.name
+        core = model._engine.engine_core
+        call = core.call_utility_async
+        if operation == "lend":
+            from ..model.llm.vllm.utils import VLLM_ENGINE_DEAD_ERRORS
+            from ..model.llm.weight_cache import ModelReloadError
 
-    async def restore_kv_generation(self):
-        # A failed candidate may already have written to the shared allocation.
-        # Rebuild a cold scheduler and never publish the previous prefix index.
-        model = self._get_weight_cached_model()
-        try:
-            await self.retire_generation_engine()
-            model._kv_source = None
-            model._model_config = copy.deepcopy(model._reload_config)
-            model._loading_thread = model._loading_error = None
-            await self.load()
-            await self.wait_for_load()
-            await self.generation_ready()
-        except BaseException:
-            self._model_state = "error"
-            raise
+            # vLLM notifies the output queue on EngineCore death, but the
+            # utility future can remain pending. A slow live fence must finish.
+            resources = getattr(core, "resources", None)
+            pending = asyncio.ensure_future(
+                call("xinference_kv_overlap", operation, payload)
+            )
+            try:
+                while not pending.done():
+                    if getattr(resources, "engine_dead", False) is True:
+                        raise ModelReloadError(
+                            "Serving EngineCore died during KV handoff"
+                        )
+                    await asyncio.wait({pending}, timeout=0.1)
+                result = pending.result()
+            except VLLM_ENGINE_DEAD_ERRORS:
+                # EngineCore can exit before the utility reply arrives.
+                raise ModelReloadError(
+                    "Serving EngineCore died during KV handoff"
+                ) from None
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+            if "fence_error" in result:
+                raise ModelReloadError(
+                    f"KV rank synchronization failed, serving engine is terminating: {result['fence_error']}"
+                )
+            return result
+        result = await call("xinference_kv_overlap", operation, payload)
+        if operation != "reclaim":
+            return result
+        deadline = time.monotonic() + 30
+        while result is False:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("KV peer still holds a writer lease")
+            await asyncio.sleep(0.1)
+            result = await call("xinference_kv_overlap", operation, payload)
+        if result:
+            import shutil
 
-    def kv_generation_stats(self):
-        path = self._get_weight_cached_model()._kv_generation
-        return json.loads((path / "ready.json").read_text())
+            path = model._kv_generation.parent / uuid.UUID(hex=result).hex
+            if path.exists():
+                await asyncio.to_thread(shutil.rmtree, path)
 
     async def replace_kv_generation(
-        self, target, operation_id, cache_directory, expected_uid, drain_timeout
+        self, target, operation_id, cache_directory, expected_uid
     ):
-        from ..model.llm.weight_cache import ModelReloadError
-
         previous = self.__dict__.get("_serving_generation")
         current = self if previous is None else previous
-        metadata = await current.kv_generation_metadata()
         status = self._reload_status
         if (
-            self.__dict__.get("_serving_generation") != previous
-            or current.uid != expected_uid
+            current.uid != expected_uid
             or status.get("operation_id") != operation_id
             or status.get("status") != "reloading"
-            or self.__dict__.get("_kv_gate") is not None
             or not getattr(self._model, "_kv_handoff", False)
         ):
             raise RuntimeError("Serving generation changed before KV handoff")
-        self._kv_metadata = metadata
-        gate = self._kv_gate = asyncio.Event()
-        shutdown_attempted = False
-
-        async def drain():
-            key = _generation_key(previous)
-            while True:
-                count = (
-                    self._serve_count
-                    if previous is None
-                    else await current.generation_serve_count()
-                )
-                if not count and not self.__dict__.get(
-                    "_generation_pending_calls", {}
-                ).get(key):
-                    return
-                await asyncio.sleep(0.05)
-
+        # The unpublished peer has already warmed up against the null block.
+        # Requests keep going to the original engine until the atomic commit.
+        await target.generation_ready()
+        successor = await target.kv_overlap_operation("identity")
+        lending = True
         try:
-            status["stage"] = "draining"
-            try:
-                await asyncio.wait_for(drain(), drain_timeout)
-            except asyncio.TimeoutError:
-                raise ModelReloadError(
-                    "Timed out draining requests before KV handoff", restored=True
-                ) from None
-            status["stage"] = "exporting"
-            # A lost RPC reply leaves shutdown uncertain. Only a definite
-            # setup failure guarantees the source is still serving.
-            shutdown_attempted = True
-            await current.release_kv_generation()
-            status["stage"] = "loading"
-            await target.load()
-            await target.wait_for_load()
-            stats = await target.kv_generation_stats()
-            if stats["ranks"] != self._model._device_count or stats["blocks"] < 0:
-                raise RuntimeError("Invalid KV handoff report")
+            offer = await current.kv_overlap_operation("lend", successor)
+            lending = False
+            count = await target.kv_overlap_operation("accept", offer)
+            if count != offer["blocks"]:
+                raise RuntimeError("Incomplete KV overlap import")
             await self.commit_model_generation(
                 target, operation_id, True, cache_directory, expected_uid
             )
             self._reload_status.update(
-                kv_cache_reused_blocks=stats["blocks"], kv_cache_ranks=stats["ranks"]
+                kv_cache_reused_blocks=count, kv_cache_ranks=self._model._device_count
             )
-        except _KVExportSetupError as exc:
-            raise ModelReloadError(str(exc), restored=True) from exc
         except BaseException as exc:
-            if (
-                not shutdown_attempted
-                or self.__dict__.get("_serving_generation") is target
-            ):
-                raise
-            status["stage"] = "restoring"
-            try:
-                await target.retire_generation_engine()
-            except Exception:
-                # Rank leases will reject a restart if a failed worker is still alive.
-                logger.exception("Failed to close candidate during KV recovery")
-            try:
-                await current.restore_kv_generation()
-            except BaseException as recovery:
-                message = f"KV handoff failed: {exc}. Restoring previous engine failed: {recovery}"
-                status.update(
-                    status="error", stage="error", restored=False, error=message
-                )
-                raise ModelReloadError(message, restored=False) from exc
-            raise ModelReloadError(
-                f"KV handoff failed, restored previous engine with cold cache: {exc}",
-                restored=True,
-            ) from exc
-        finally:
-            self.__dict__.pop("_kv_gate", None)
-            self.__dict__.pop("_kv_metadata", None)
-            gate.set()
-            for waiter in self.__dict__.get("_kv_waiters", {}).values():
-                waiter.set()
+            if self.__dict__.get("_serving_generation") != target:
+                restored = getattr(exc, "restored", None)
+                if lending and previous is not None and restored is None:
+                    # A private lender can exit before it returns an engine
+                    # error. Probe that exact actor before claiming recovery.
+                    try:
+                        await xo.wait_for(previous.generation_ready(), timeout=1)
+                    except Exception:
+                        restored = False
+                if restored is False:
+                    self.fail_generation_reload(operation_id, str(exc), restored=False)
+                try:
+                    # The Worker reclaims the partition after removing the
+                    # unpublished pool, even if graceful shutdown fails.
+                    await target.retire_generation_engine()
+                except Exception:
+                    logger.exception("KV peer requires forced shutdown")
+            raise
 
     async def commit_model_generation(
         self,
@@ -636,7 +862,11 @@ class ModelGenerationMixin:
             and self.__dict__.get("_serving_generation") == target
         ):
             return True
-        await target.generation_ready()
+        limited = self._limited_kv_handoff()
+        if getattr(self._model, "_kv_handoff", False):
+            capacity = await target.generation_ready(self.ref())
+        else:
+            await target.generation_ready()
         # No await between choosing the old generation and publishing the new
         # one. Requests already admitted retain their original actor/iterator.
         previous = self.__dict__.get("_serving_generation")
@@ -651,11 +881,16 @@ class ModelGenerationMixin:
         leases = self.__dict__.setdefault("_generation_cache_leases", {})
         if previous is None:
             leases["initial"] = str(self._model._weight_cache.directory)
+            if getattr(self._model, "_kv_handoff", False):
+                # This process is also the permanent route and IPC owner.
+                self._model._kv_retired = True
         leases[_generation_key(target)] = cache_directory
         self.__dict__.setdefault("_generation_operation_ids", {})[
             _generation_key(target)
         ] = operation_id
         self._serving_generation = target
+        if limited:
+            self._kv_capacity = capacity
         self.__dict__.setdefault("_retiring_generations", []).append(previous)
         reload_status = self.__dict__.get("_reload_status", {})
         self._reload_status = {
@@ -716,14 +951,26 @@ class ModelGenerationMixin:
         current = self.__dict__.get("_serving_generation")
         retiring = self.__dict__.get("_retiring_generations", [])
         tasks = self.__dict__.get("_generation_retire_tasks", {})
-        started = self.__dict__.get("_generation_retirement_started", set())
+        started = self.__dict__.setdefault("_generation_retirement_started", set())
         if current is not None and current.address == address:
+            self._drop_generation_slots(_generation_key(current))
             failed.add(_generation_key(current))
             for previous in reversed(retiring):
                 key = _generation_key(previous)
                 if key in started or key in failed:
                     continue
                 try:
+                    if getattr(self._model, "_kv_handoff", False):
+                        # An actor with a live iterator can already have lost
+                        # its native engine. Only restore a healthy predecessor.
+                        capacity = await xo.wait_for(
+                            (
+                                self.generation_ready()
+                                if previous is None
+                                else previous.generation_ready()
+                            ),
+                            timeout=1,
+                        )
                     count = (
                         self._serve_count
                         if previous is None
@@ -739,11 +986,22 @@ class ModelGenerationMixin:
                 pending_calls = self.__dict__.get("_generation_pending_calls", {}).get(
                     key, 0
                 )
-                if (count or pending_calls) and key not in started:
+                if self.__dict__.get("_serving_generation") != current:
+                    return "retiring"
+                if (
+                    (count or pending_calls)
+                    and previous in retiring
+                    and key not in started
+                    and key not in failed
+                ):
                     if key in tasks:
                         tasks[key].cancel()
                     retiring.remove(previous)
                     self._serving_generation = previous
+                    if self._limited_kv_handoff():
+                        self._kv_capacity = capacity
+                    if previous is None and getattr(self._model, "_kv_handoff", False):
+                        self._model._kv_retired = False
                     retiring.append(current)
                     self._start_generation_retirement(current)
                     serving_operation = self.__dict__.get(
@@ -759,10 +1017,15 @@ class ModelGenerationMixin:
                     return "restored"
             # No previous serving requests can be preserved. The normal Worker
             # recovery path recreates the model with its committed environment.
-            return "recover"
+            return (
+                "recover"
+                if self.__dict__.get("_serving_generation") == current
+                else "retiring"
+            )
         for previous in retiring:
             if previous is not None and previous.address == address:
                 key = _generation_key(previous)
+                self._drop_generation_slots(key)
                 failed.add(key)
                 if key in tasks:
                     tasks[key].cancel()
@@ -797,6 +1060,10 @@ class ModelGenerationMixin:
                     await self.retire_generation_engine()
                 else:
                     await previous.retire_generation_engine()
+            if getattr(self._model, "_kv_handoff", False):
+                serving = self.__dict__.get("_serving_generation")
+                survivor = self if serving is None else serving
+                await survivor.kv_overlap_operation("reclaim")
             leases = self.__dict__.get("_generation_cache_leases", {})
             directory = leases.get(key)
             if directory and directory not in [
@@ -827,6 +1094,7 @@ class ModelGenerationMixin:
                     except Exception:
                         self._worker_ref = None
                         await asyncio.sleep(1)
+            self._drop_generation_slots(key)
             if previous in retiring:
                 retiring.remove(previous)
             self.__dict__.get("_generation_retirement_started", set()).discard(key)
@@ -841,9 +1109,16 @@ class ModelGenerationMixin:
             self.__dict__.setdefault("_generation_retirement_failures", set()).add(key)
             logger.exception("Failed to retire model generation")
 
-    async def generation_ready(self):
+    async def generation_ready(self, slot_owner=None):
+        if slot_owner is not None:
+            self._kv_slot_owner = slot_owner
         self._require_ready()
         model = self._get_weight_cached_model()
+        if getattr(model, "_kv_handoff", False):
+            await asyncio.to_thread(model._weight_cache.client_config)
+            await model._engine.check_health()
+            capacity = getattr(model, "get_max_concurrent_requests", None)
+            return capacity() if capacity is not None else None
         model._weight_cache.client_config()
         engine = getattr(model, "_engine", None)
         check = getattr(engine, "check_health", None) or getattr(
@@ -859,11 +1134,7 @@ class ModelGenerationMixin:
     async def retire_generation_engine(self):
         await asyncio.to_thread(self._model._stop_engine)
         if getattr(self._model, "_kv_generation", None) is not None:
-            import shutil
-
-            await asyncio.to_thread(
-                shutil.rmtree, self._model._kv_generation, ignore_errors=True
-            )
+            # The survivor removes the records only after fencing every rank.
             self._model._kv_generation = None
 
     async def rebind_model_generations(self, expected_address, address, generation):
@@ -878,6 +1149,13 @@ class ModelGenerationMixin:
                 await ref.rebind_worker(expected_address, address, generation)
 
 
+def _require_kv_source(snapshot: Dict[str, Any]) -> None:
+    # The serving actor, Worker and replacement can run different releases.
+    # Refuse weights-only vLLM snapshots at each process boundary.
+    if snapshot["engine"] == "vllm" and not snapshot.get("kv_source"):
+        raise ValueError("vLLM engine replacement requires a shared GPU KV pool")
+
+
 def build_generation_model(snapshot):
     from ..model.llm import _ensure_model_metadata
     from ..model.llm.llm_family import LLMFamilyV2
@@ -889,6 +1167,7 @@ def build_generation_model(snapshot):
         "sglang",
     }:
         raise ValueError("Unsupported model generation class")
+    _require_kv_source(snapshot)
     _ensure_model_metadata()
     cls = getattr(importlib.import_module(snapshot["module"]), snapshot["class"])
     family = LLMFamilyV2.parse_obj(snapshot["model_family"])
@@ -900,7 +1179,9 @@ def build_generation_model(snapshot):
     )
     model._weight_cache = BorrowedWeightCache(snapshot["cache"])
     if "kv_source" in snapshot:
+        model._kv_handoff = True
         model._kv_source = snapshot["kv_source"]
+        model._kv_target = snapshot["kv_target"]
     return model
 
 
@@ -1027,6 +1308,7 @@ async def replace_model_generation(
         # Retirement may restore another generation while begin waits. Read
         # its configuration only after that wait, and compare at publication.
         snapshot = await anchor.export_model_generation(patch)
+        _require_kv_source(snapshot)
         source_generation_uid = snapshot["generation_uid"]
         if python_executable is not None:
             snapshot["model_python_executable"] = python_executable
@@ -1052,16 +1334,19 @@ async def replace_model_generation(
         )
         handoff = "kv_source" in snapshot
         if handoff:
+            protocol = ModelGenerationMixin.kv_handoff_protocol
             if (
                 not reused
-                or versions.get("kv_handoff_protocol")
-                != ModelGenerationMixin.kv_handoff_protocol
+                or snapshot.get("kv_handoff_protocol") != protocol
+                or versions.get("kv_handoff_protocol") != protocol
             ):
                 raise ValueError(
                     "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions"
                 )
-        else:
-            await anchor.check_generation_capacity(snapshot["config"], reused)
+            # Know the candidate's identity even if its actor dies during load.
+            snapshot["kv_target"] = uuid.uuid4().hex
+            await anchor.kv_overlap_operation("reclaim")
+        await anchor.check_generation_capacity(snapshot["config"], reused)
         if not reused:
             # Upstream checks include engine/kernel versions. A different
             # environment gets its own cache; never relax the IPC fingerprint.
@@ -1098,9 +1383,8 @@ async def replace_model_generation(
             supervisor_address=worker._supervisor_address,
             worker_address=worker.address,
         )
-        if not handoff:
-            await candidate.load()
-            await candidate.wait_for_load()
+        await candidate.load()
+        await candidate.wait_for_load()
         if worker._model_uid_to_model.get(model_uid) is not anchor:
             raise RuntimeError("Model ownership changed before replacement")
         # Commit is idempotent at the stable actor. Cancellation of the caller
@@ -1115,7 +1399,6 @@ async def replace_model_generation(
                     operation_id,
                     cache["directory"],
                     source_generation_uid,
-                    drain_timeout,
                 )
             else:
                 await anchor.commit_model_generation(
@@ -1138,9 +1421,14 @@ async def replace_model_generation(
             pass
         raise
     finally:
+        source_failed = False
         if not committed and commit_started:
             try:
                 status = await anchor.get_reload_status()
+                source_failed = (
+                    status.get("operation_id") == operation_id
+                    and status.get("restored") is False
+                )
                 committed = (
                     status.get("operation_id") == operation_id
                     and status.get("status") == "ready"
@@ -1155,6 +1443,15 @@ async def replace_model_generation(
         if not committed:
             if address is not None:
                 await _remove_unpublished_generation_pool(worker, model_uid, address)
+                # A fatal fence stops the source before it lends any blocks.
+                # Never send another utility RPC to the failed EngineCore.
+                if handoff and not source_failed:
+                    try:
+                        await anchor.kv_overlap_operation(
+                            "reclaim", snapshot["kv_target"]
+                        )
+                    except Exception:
+                        logger.exception("Failed to reclaim unpublished KV generation")
             if cache_directory is not None:
                 try:
                     await anchor.discard_generation_cache(cache_directory)

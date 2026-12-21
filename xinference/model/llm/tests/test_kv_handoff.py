@@ -2,18 +2,25 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 
+import asyncio
+import hashlib
+import json
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from ..vllm.kv_handoff import (
+    KVPool,
+    LivePartition,
     configure,
+    decode_entries,
     generation,
-    restore,
-    snapshot,
-    validated_entries,
+    idle_blocks,
+    read_slot,
     write_record,
+    writer_lease,
 )
 
 KEY = b"x" * 32 + bytes(4)
@@ -32,8 +39,14 @@ class Pool:
 
     def touch(self, blocks):
         for block in blocks:
-            self.free.remove(block)
+            if not block.ref_cnt:
+                self.free.remove(block)
             block.ref_cnt += 1
+
+    def evict_blocks(self, ids):
+        for i in ids:
+            self.blocks[i].block_hash = None
+            self.blocks[i].block_hash_num_tokens = None
 
     def _insert_block_hash(self, key, block, num_tokens):
         block.block_hash = key
@@ -42,30 +55,15 @@ class Pool:
     def free_blocks(self, blocks):
         for block in blocks:
             block.ref_cnt -= 1
-            self.free.append(block)
+            if not block.ref_cnt:
+                self.free.append(block)
 
 
-def test_handoff_moves_only_full_blocks_in_eviction_order():
-    source = Pool()
-    source._insert_block_hash(KEY, source.blocks[1], 16)
-    source._insert_block_hash(KEY, source.blocks[2], 8)
-    source._insert_block_hash(b"y" * 32 + bytes(4), source.blocks[4], 32)
-    source.free.reverse()
-    entries = snapshot(source, 16)
-    assert [entry[0] for entry in entries] == [4, 1]
-    target = Pool()
-    restore(target, entries, 16)
-    assert snapshot(target, 16) == entries
-    assert [b.block_id for b in target.free] == [2, 3, 4, 1]
-    with pytest.raises(RuntimeError, match="not empty"):
-        restore(target, entries, 16)
-
-
-def test_handoff_requires_drain():
+def test_handoff_requires_empty_destination():
     pool = Pool()
     pool.touch([pool.blocks[1]])
     with pytest.raises(RuntimeError, match="active blocks"):
-        snapshot(pool, 16)
+        idle_blocks(pool)
 
 
 @pytest.mark.parametrize(
@@ -82,49 +80,49 @@ def test_handoff_requires_drain():
 def test_invalid_index_does_not_publish_earlier_blocks(invalid):
     pool = Pool()
     with pytest.raises(ValueError):
-        restore(pool, [[1, KEY.hex(), 16], invalid], 16)
-    assert snapshot(pool, 16) == []
+        decode_entries(pool, [[1, KEY.hex(), 16], invalid], 16)
+    assert all(b.block_hash is None for b in idle_blocks(pool))
 
 
 @pytest.mark.parametrize(
     "error",
-    ["missing", "layout", "checksum", "rank", "layers", "overlap", "geometry", None],
+    ["missing", "layout", "device", "rank", "layers", "overlap", "geometry", None],
 )
 def test_all_tensor_and_pipeline_ranks_required(tmp_path, error):
     source = generation(tmp_path, {}, None)
     target = generation(tmp_path, {}, source.name)
-    geometry = dict(tp=2, pp=2, blocks=5)
-    entries = [[1, KEY.hex(), 16]]
-    write_record(source / "index.json", dict(geometry=geometry, entries=entries))
+    geometry = dict(tp=2, pp=2, blocks=5, block_size=16)
+    write_record(target / "ready.json", dict(geometry=geometry, minimum=1))
+    partition = LivePartition(source, Pool(), geometry, 1)
     for rank in range(4):
         pp, tp = divmod(rank, 2)
-        item = dict(
-            rank=[pp, tp, rank], layers=[str(pp)], layout="shape", checksum="value"
-        )
+        item = dict(rank=[pp, tp, rank], layers=[str(pp)], layout="shape", device="gpu")
         if error == "overlap":
             item["layers"] = ["0"]
         if rank == 3 and error == "layers":
             item["layers"] = ["2"]
-        write_record(source / f"{rank}.closed", item)
+        write_record(source / f"{rank}.ready", item)
         if rank == 3:
             if error == "missing":
                 continue
-            if error in ("layout", "checksum", "rank"):
+            if error in ("layout", "device", "rank"):
                 item[error] = "changed"
         write_record(target / f"{rank}.ready", item)
     if error == "geometry":
         geometry["blocks"] += 1
     if error:
         with pytest.raises((ValueError, FileNotFoundError)):
-            validated_entries(target, geometry, 2, 2)
+            partition.lend(target.name)
     else:
-        assert validated_entries(target, geometry, 2, 2) == entries
+        assert partition.lend(target.name)["blocks"] == 0
 
 
 def test_only_fixed_eager_engine_supported(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
-    config = dict(kv_cache_memory_bytes=1024)
+    config = {}
     configure(config, "0.34.0")
+    assert "kv_cache_memory_bytes" not in config
+    assert "enable_extensible_kv_cache" not in config
     assert config["enforce_eager"] and config["enable_prefix_caching"]
     assert config["distributed_executor_backend"] == "mp"
     assert not config["async_scheduling"]
@@ -147,6 +145,39 @@ def test_only_fixed_eager_engine_supported(monkeypatch):
         configure(config, "0.35.0")
 
 
+def test_profiled_pool_preserves_asymmetric_stage_sizes_and_waits_for_all(tmp_path):
+    pool = object.__new__(KVPool)
+    pool._provision_lock = threading.Lock()
+    pool._ranks = 4
+    pool._allocations = []
+    sizes = [8192, 8192, 20480, 20480]
+    for rank in range(3):
+        write_record(tmp_path / f"{rank}.bytes", sizes[rank])
+
+    def last_rank(timeout):
+        assert not pool._allocations and not (tmp_path / "pool_ready").exists()
+        write_record(tmp_path / "3.bytes", sizes[3])
+
+    pool._allocate = pool._allocations.append
+    thread = SimpleNamespace(is_alive=lambda: True, join=last_rank)
+    assert pool.provision(tmp_path, thread)
+    assert pool.provision(tmp_path, thread)
+    assert pool._allocations == [sizes]
+
+
+def test_profiled_pool_never_publishes_partial_allocation(tmp_path):
+    pool = object.__new__(KVPool)
+    pool._provision_lock = threading.Lock()
+    pool._ranks = 1
+    pool._allocations = []
+    write_record(tmp_path / "0.bytes", 0)
+    thread = SimpleNamespace(is_alive=lambda: True)
+    with pytest.raises(ValueError, match="No GPU memory"):
+        pool.provision(tmp_path, thread)
+    assert (tmp_path / "allocation_failed").exists()
+    assert not (tmp_path / "pool_ready").exists()
+
+
 @pytest.fixture
 def handoff_engine():
     if (
@@ -159,30 +190,114 @@ def handoff_engine():
     return kv_handoff_engine
 
 
-def test_fixed_pool_preserves_vllm_memory_check(handoff_engine, monkeypatch):
+def test_unsupported_attention_never_joins_a_live_pool(
+    handoff_engine, monkeypatch, tmp_path
+):
+    base = handoff_engine.gpu_worker.Worker
+    worker = object.__new__(handoff_engine.HandoffWorker)
+    worker.vllm_config = SimpleNamespace(
+        additional_config={"xinference_kv_generation": str(tmp_path)}
+    )
+    specs = {"layer": object()}
+    monkeypatch.setattr(base, "get_kv_cache_spec", lambda self: specs)
+    monkeypatch.setattr(base, "determine_available_memory", lambda self: 8192)
+    assert worker.get_kv_cache_spec() is specs
+    assert (tmp_path / "unsupported").is_file()
+    assert worker.determine_available_memory() == 8192
+    assert not list(tmp_path.glob("*.bytes"))
+    (tmp_path / "unsupported").unlink()
+    (tmp_path / "source").touch()
+    with pytest.raises(ValueError, match="cannot share"):
+        worker.get_kv_cache_spec()
+    assert not (tmp_path / "unsupported").exists()
+
+
+def test_explicit_budget_preserves_uneven_pp_plan(handoff_engine, tmp_path):
+    gib = 1024**3
+    cap = 12 * gib
+    # 8 and 20 layers, 16 tokens per block, 4 KiB per layer/token.
+    blocks = cap // (20 * 16 * 4096)
+    (tmp_path / "pool_ready").touch()
+    for rank, (layers, free) in enumerate(((8, 6 * gib), (20, 14 * gib))):
+        size = blocks * layers * 16 * 4096
+        worker = object.__new__(handoff_engine.HandoffWorker)
+        worker._path = tmp_path
+        worker.rank = rank
+        worker.cache_config = SimpleNamespace(kv_cache_memory_bytes=cap)
+        plan = SimpleNamespace(kv_cache_tensors=[SimpleNamespace(size=size)] * layers)
+        assert worker._provision_kv(plan) == size
+        assert int((tmp_path / f"{rank}.bytes").read_text()) == size <= free
+        assert worker.cache_config.kv_cache_memory_bytes == cap
+    (tmp_path / "source").touch()
+    assert worker._provision_kv(plan) == size
+
+
+@pytest.mark.parametrize("free,kv,weights", [(9, 12, 1), (18, 12, 1), (18, 2, 2)])
+def test_fixed_pool_preserves_vllm_memory_check(
+    handoff_engine, monkeypatch, tmp_path, free, kv, weights
+):
     import math
+    import os
+
+    from .. import weight_cache
 
     gpu_worker = handoff_engine.gpu_worker
     gib = 1024**3
     snapshot = SimpleNamespace(
-        device_="cuda:0", total_memory=24 * gib, free_memory=9 * gib
+        device_="cuda:0", total_memory=24 * gib, free_memory=free * gib
     )
     config = SimpleNamespace(
-        resolved_gpu_memory_utilization=0.3,
-        kv_cache_memory_bytes=12 * gib,
+        resolved_gpu_memory_utilization=0.9,
+        kv_cache_memory_bytes=kv * gib,
         enable_extensible_kv_cache=False,
     )
     original = gpu_worker.request_memory
+    usage = {os.getpid(): gib}
     monkeypatch.setattr(
-        gpu_worker.Worker,
-        "init_device",
-        lambda self: gpu_worker.request_memory(snapshot, config, gib),
+        weight_cache, "_gpu_memory_snapshot", lambda: {0: (24 * gib, free * gib, usage)}
     )
+
+    def init_device(self):
+        usage[os.getpid()] = gib
+        requested = gpu_worker.request_memory(snapshot, config, weights * gib)
+        usage[os.getpid()] += 2 * gib  # Runner buffers allocated after the check.
+        return requested
+
+    monkeypatch.setattr(gpu_worker.Worker, "init_device", init_device)
     worker = object.__new__(handoff_engine.HandoffWorker)
+    path = tmp_path / "generation"
+    path.mkdir()
+    worker.rank = 0
+    worker.vllm_config = SimpleNamespace(
+        additional_config={"xinference_kv_generation": str(path)}
+    )
+    with pytest.raises(ValueError, match="Free memory"):
+        worker.init_device()
+    # A native launch with an extensible cache can still serve. Every
+    # rank observes this marker before vLLM decides whether to disable it.
+    config.kv_cache_memory_bytes = None
+    config.enable_extensible_kv_cache = True
+    monkeypatch.setattr(
+        gpu_worker.Worker, "extensible_kv_cache_unsupported_reason", lambda self: None
+    )
+    assert worker.extensible_kv_cache_unsupported_reason()
+    assert worker.init_device() > snapshot.free_memory
+    assert worker.extensible_kv_cache_unsupported_reason() is None
+    (path / "unsupported").unlink()
+    config.enable_extensible_kv_cache = False
+    (path / "source").touch()
+    (tmp_path / "0.ipc").write_bytes((kv * gib).to_bytes(8, "little"))
+    config.kv_cache_memory_bytes = (kv - 1) * gib
+    with pytest.raises(ValueError, match="KV allocation size"):
+        worker.init_device()
     for fraction in (0.3, 0.9):
+        config.kv_cache_memory_bytes = (kv + 8) * gib
         config.resolved_gpu_memory_utilization = fraction
-        assert worker.init_device() == math.ceil(24 * gib * fraction) - gib
-        assert snapshot.free_memory == 9 * gib
+        assert worker.init_device() == math.ceil(24 * gib * fraction) - weights * gib
+        assert config.kv_cache_memory_bytes == (kv + 8) * gib
+        assert worker._startup_baseline == gib
+        assert snapshot.free_memory == free * gib
+    config.kv_cache_memory_bytes = None
     snapshot.free_memory = 2 * gib
     with pytest.raises(ValueError, match="Free memory"):
         worker.init_device()
@@ -224,8 +339,6 @@ def test_flashinfer_warmup_preserves_all_pages(
         kernel_block_sizes=[16],
         kv_caches_by_layer={"layer": cache},
     )
-    records = []
-    worker._record = records.append
 
     def warmup(self):
         tables.append_block_ids(0, ([1, 2],), overwrite=True)
@@ -241,9 +354,274 @@ def test_flashinfer_warmup_preserves_all_pages(
     if fail:
         with pytest.raises(RuntimeError, match="warmup failed"):
             worker.compile_or_warm_up_model()
-        assert not records
     else:
         assert worker.compile_or_warm_up_model() == 42
-        assert records == ["ready"]
     assert ids == [0, 0] and not tables.redirect_writes_to_null_block
     assert torch.equal(cache, original)
+
+
+def _live_pair(root, minimum=1):
+    old = generation(root, {}, None)
+    new = generation(root, {}, old.name)
+    geometry = dict(tp=2, pp=2, blocks=5, block_size=16)
+    write_record(new / "ready.json", dict(geometry=geometry, minimum=minimum))
+    for rank in range(4):
+        pp, tp = divmod(rank, 2)
+        record = dict(rank=[pp, tp, rank], layers=[str(pp)], layout="test")
+        for path in (old, new):
+            write_record(path / f"{rank}.ready", record)
+    return (
+        LivePartition(old, Pool(), geometry, minimum),
+        LivePartition(new, Pool(), geometry, minimum),
+    )
+
+
+@pytest.mark.parametrize(
+    "failure,reason",
+    [("timeout", "timed out"), ("rank", "CUDA error"), ("short", "Incomplete KV rank")],
+)
+def test_failed_fence_stops_executor_and_engine_loop(
+    handoff_engine, tmp_path, failure, reason
+):
+    from collections import deque
+    from queue import Queue
+    from unittest.mock import Mock
+
+    from vllm.v1.engine import EngineCoreRequestType
+    from vllm.v1.engine.core import EngineCoreProc, EngineShutdownState
+    from vllm.v1.executor.multiproc_executor import MultiprocExecutor, WorkerProc
+
+    source, target = _live_pair(tmp_path)
+    executor = object.__new__(MultiprocExecutor)
+    executor.is_failed = False
+    executor.futures_queue = deque()
+    executor.rpc_broadcast_mq = Mock()
+    executor.vllm_config = SimpleNamespace(
+        parallel_config=SimpleNamespace(enable_fault_tolerance=False)
+    )
+    replies = [Mock() for _ in range(4)]
+    for rank, reply in enumerate(replies):
+        reply.dequeue.return_value = (WorkerProc.ResponseStatus.SUCCESS, rank)
+    if failure == "timeout":
+        replies[0].dequeue.side_effect = TimeoutError
+    elif failure == "rank":
+        replies[0].dequeue.return_value = (
+            WorkerProc.ResponseStatus.FAILURE,
+            "CUDA error",
+        )
+    executor.response_mqs = replies[:-1] if failure == "short" else replies
+    core = object.__new__(EngineCoreProc)
+    core.model_executor = executor
+    core.scheduler = SimpleNamespace(partition=source)
+    core.shutdown_state = EngineShutdownState.RUNNING
+    core.input_queue, core.output_queue = Queue(), Queue()
+    executor.register_failure_callback(
+        lambda: core.input_queue.put_nowait(
+            (EngineCoreRequestType.EXECUTOR_FAILED, b"")
+        )
+    )
+    core.xinference_kv_overlap = handoff_engine._kv_operation.__get__(core)
+    core._handle_client_request(
+        EngineCoreRequestType.UTILITY,
+        (0, 1, "xinference_kv_overlap", ("lend", target.path.name)),
+    )
+    assert (
+        0
+        < replies[0].dequeue.call_args.kwargs["timeout"]
+        <= handoff_engine.envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
+    )
+    assert executor.is_failed and source.peer is None
+    output = core.output_queue.get_nowait()[1].utility_output
+    assert reason in output.result.result["fence_error"]
+    with pytest.raises(RuntimeError, match="Executor failed"):
+        core._handle_client_request(*core.input_queue.get_nowait())
+    with pytest.raises(RuntimeError, match="Executor failed"):
+        core.collective_rpc("check_health")
+    replies[0].dequeue.assert_called_once()
+    # The later PP output rank's stale integer must never reach another RPC.
+    replies[-1].dequeue.assert_not_called()
+
+
+def test_live_prefix_readers_and_disjoint_writers(tmp_path):
+    source, target = _live_pair(tmp_path)
+    old, new = source.pool, target.pool
+    old.touch([old.blocks[4]])
+    old._insert_block_hash(KEY, old.blocks[1], 8)
+    old._insert_block_hash(KEY, old.blocks[3], 16)
+    offer = source.lend(target.path.name)
+    assert target.accept(offer) == 1
+    assert not old.blocks[1].block_hash
+    assert [b.block_id for b in old.free] == [2]
+    assert [b.block_id for b in new.free] == [1]
+    for pool in (old, new):
+        prefix = pool.blocks[3]
+        assert prefix.block_hash == KEY and prefix.ref_cnt == 1
+        pool.touch([prefix])
+        assert prefix.ref_cnt == 2
+    # Releasing an old reader never returns its page to either writer.
+    old.free_blocks([old.blocks[3], old.blocks[4]])
+    assert old.blocks[3] not in old.free and new.blocks[3] not in new.free
+    with pytest.raises(RuntimeError, match="partitioned"):
+        source.lend(target.path.name)
+    with pytest.raises(RuntimeError, match="already accepted"):
+        target.accept(offer)
+    target.reclaim()
+    assert new.blocks[3].ref_cnt == 1
+    new.free_blocks([new.blocks[3]])
+    assert len(new.free) == 4 and new.blocks[3].block_hash == KEY
+    target.reclaim()
+    assert len(new.free) == 4
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux flock leases")
+@pytest.mark.parametrize("rollback", [True, False])
+def test_live_reclaim_waits_for_every_peer_rank(tmp_path, rollback):
+    source, target = _live_pair(tmp_path)
+    target.accept(source.lend(target.path.name))
+    survivor, retiring = (source, target) if rollback else (target, source)
+    slot = read_slot(retiring.path)
+    with writer_lease(tmp_path, slot, 3):
+        with pytest.raises(BlockingIOError):
+            survivor.reclaim()
+        assert len(survivor.pool.free) == 2
+        assert not (retiring.path / "revoked").exists()
+    survivor.reclaim()
+    assert len(survivor.pool.free) == 4
+    assert (retiring.path / "revoked").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["load", "rollback", "retire"])
+async def test_reclaim_retries_on_delayed_rank_exit(tmp_path, handoff_engine, stage):
+    from ....core.model_generation import ModelGenerationMixin
+
+    source, target = _live_pair(tmp_path)
+    if stage != "load":
+        target.accept(source.lend(target.path.name))
+    survivor, retired = (target, source) if stage == "retire" else (source, target)
+    failed = None if stage == "retire" else target.path.name
+    core = SimpleNamespace(scheduler=SimpleNamespace(partition=survivor))
+    attempts = []
+
+    async def call(name, operation, payload):
+        result = handoff_engine._kv_operation(core, operation, payload)
+        attempts.append(result)
+        return result
+
+    model = SimpleNamespace(
+        _kv_handoff=True,
+        _kv_generation=survivor.path,
+        _engine=SimpleNamespace(engine_core=SimpleNamespace(call_utility_async=call)),
+    )
+    actor = SimpleNamespace(_get_weight_cached_model=lambda: model)
+    with writer_lease(tmp_path, read_slot(retired.path), 3):
+        task = asyncio.create_task(
+            ModelGenerationMixin.kv_overlap_operation(actor, "reclaim", failed)
+        )
+        await asyncio.sleep(0)
+        assert attempts == [False]
+        assert retired.path.exists() and not (retired.path / "revoked").exists()
+        assert len(survivor.pool.free) == (4 if stage == "load" else 2)
+    await asyncio.wait_for(task, 2)
+    assert attempts == [False, retired.path.name]
+    assert not retired.path.exists() and survivor.path.exists()
+    assert len(survivor.pool.free) == 4
+
+
+@pytest.mark.parametrize(
+    "invalid", ["duplicate", "active", "shared", "source", "target", "geometry"]
+)
+def test_live_offer_validation_before_mutation(tmp_path, invalid):
+    source, target = _live_pair(tmp_path)
+    source.pool._insert_block_hash(KEY, source.pool.blocks[3], 16)
+    grant = source.lend(target.path.name)
+    index = target.path / "partition.json"
+    offer = json.loads(index.read_bytes())
+    if invalid == "duplicate":
+        offer["writable"] *= 2
+    elif invalid == "active":
+        offer["writable"] = [0]
+    elif invalid == "shared":
+        offer["writable"] = [3]
+    else:
+        offer[invalid] = None
+    write_record(index, offer)
+    grant["digest"] = hashlib.sha256(index.read_bytes()).hexdigest()
+    with pytest.raises(ValueError):
+        target.accept(grant)
+    assert not target.active and all(
+        b.block_hash is None for b in idle_blocks(target.pool)
+    )
+    source.reclaim()
+    assert [b.block_id for b in idle_blocks(source.pool) if b.block_hash == KEY] == [3]
+
+
+def test_live_lend_refuses_missing_capacity_or_rank(tmp_path):
+    source, target = _live_pair(tmp_path, minimum=2)
+    source.pool.touch([source.pool.blocks[4]])
+    with pytest.raises(ValueError, match="Insufficient idle"):
+        source.lend(target.path.name)
+    source.pool.free_blocks([source.pool.blocks[4]])
+    (target.path / "3.ready").unlink()
+    with pytest.raises(FileNotFoundError):
+        source.lend(target.path.name)
+    assert source.peer is None and len(source.pool.free) == 4
+
+
+@pytest.mark.parametrize("invalid", ["stale", "private", "count"])
+def test_live_grant_identifies_exact_source_reservation(tmp_path, invalid):
+    source, target = _live_pair(tmp_path)
+    source.pool.touch([source.pool.blocks[4]])
+    grant = source.lend(target.path.name)
+    if invalid == "stale":
+        source.reclaim()
+    elif invalid == "count":
+        grant["blocks"] += 1
+    else:
+        # An in-range block can still be in live use on the peer.
+        path = target.path / "partition.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["writable"] = [4]
+        write_record(path, manifest)
+    with pytest.raises(ValueError, match="Invalid live KV offer"):
+        target.accept(grant)
+    assert not target.active and len(target.pool.free) == 4
+
+
+def test_overlap_only_shares_acknowledged_active_blocks(handoff_engine, tmp_path):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path)
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    first, tail = old.get_new_blocks(2)
+    old._insert_block_hash(KEY, first, num_tokens=16)
+    old._insert_block_hash(b"y" * 32 + bytes(4), tail, num_tokens=32)
+    # Two requests share the first block. PP has scheduled the end of the
+    # second block but not yet returned its output.
+    old.touch([first])
+    requests = [
+        SimpleNamespace(request_id="a", num_computed_tokens=32, num_in_flight_tokens=1),
+        SimpleNamespace(request_id="b", num_computed_tokens=16, num_in_flight_tokens=0),
+    ]
+    blocks = {"a": [first, tail], "b": [first]}
+    scheduler = SimpleNamespace(
+        running=requests,
+        _block_size=16,
+        kv_cache_manager=SimpleNamespace(
+            get_blocks=lambda uid: SimpleNamespace(blocks=(blocks[uid],))
+        ),
+    )
+    readers = handoff_engine.HandoffScheduler.completed_prefixes(scheduler)
+    assert target.accept(source.lend(target.path.name, readers)) == 1
+    assert first.ref_cnt == 3 and tail.ref_cnt == 1
+    original = new.blocks[first.block_id]
+    assert original.block_hash == KEY and not new.is_block_writable(original)
+    assert new.blocks[tail.block_id].block_hash is None
+    old.free_blocks([first, tail])
+    old.free_blocks([first])
+    assert first.ref_cnt == 1
+    new_ids = {b.block_id for b in new.get_new_blocks(new.get_num_free_blocks())}
+    old_ids = {b.block_id for b in old.get_new_blocks(old.get_num_free_blocks())}
+    assert new_ids and old_ids and new_ids.isdisjoint(old_ids)
+    assert first.block_id not in new_ids | old_ids and tail.block_id in old_ids

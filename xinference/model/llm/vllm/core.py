@@ -114,8 +114,8 @@ from ..utils import (
     generate_completion_chunk,
     with_continuous_usage,
 )
-from ..weight_cache import WeightCachedModel, parse_kv_handoff_option
-from .utils import vllm_check
+from ..weight_cache import WeightCachedModel
+from .utils import VLLM_ENGINE_DEAD_ERRORS, vllm_check
 from .xavier.transport import XAVIER_V0_VERSION_CUTOFF
 
 logger = logging.getLogger(__name__)
@@ -145,7 +145,6 @@ VLLMMultimodalLimit = Union[int, Dict[str, Any]]
 
 
 class VLLMModelConfig(TypedDict, total=False):
-    enable_kv_cache_handoff: bool
     kv_cache_memory_bytes: int
     prefill_admission: Union[bool, Dict[str, int]]
     xinference_vllm_executor_backend: str
@@ -1355,11 +1354,12 @@ class VLLMModel(WeightCachedModel, LLM):
 
         model_config = model_config.copy() if model_config else VLLMModelConfig()
         self._model_config = model_config
-        self._kv_handoff = parse_kv_handoff_option(
-            model_config.pop("enable_kv_cache_handoff", False)
-        )
+        # Older saved launches may still contain the retired option.
+        cast(dict, model_config).pop("enable_kv_cache_handoff", None)
+        self._kv_handoff = False
         self._kv_pool = None
         self._kv_source = None
+        self._kv_target = None
         self._kv_generation = None
         raw_policy = cast(dict, model_config).pop("prefill_admission", None)
         if isinstance(raw_policy, str):
@@ -1409,12 +1409,6 @@ class VLLMModel(WeightCachedModel, LLM):
         # used to call async
         self._loop = None
         self._init_weight_cache(model_config or {})
-        if self._kv_handoff:
-            if self._weight_cache_option is False or isinstance(self, VLLMMultiModel):
-                raise ValueError(
-                    "KV handoff requires a text model and retained weights"
-                )
-            self._weight_cache_option = self._enable_weight_cache = True
         if raw_policy is not None:
             # Replacement generations reconstruct the wrapper from this snapshot.
             self._reload_config["prefill_admission"] = copy.deepcopy(raw_policy)
@@ -1688,6 +1682,78 @@ class VLLMModel(WeightCachedModel, LLM):
             )
         return tensor_parallel_size, pipeline_parallel_size
 
+    def _has_unsupported_kv_layout(self) -> bool:
+        # The rank probe remains authoritative. Avoid forcing eager execution
+        # and synchronous scheduling when checkpoint metadata already rules
+        # out a single full-attention group.
+        config = self._model_config
+        path = config.get("hf_config_path") or self.model_path
+        saved = _read_checkpoint_config(self.model_family, "vllm", path)
+        # A Hub ID or a non-HF directory can be valid for vLLM but unreadable
+        # here. Do not override native scheduling on an unknown layout.
+        if not isinstance(saved, dict) or (config.get("hf_config_path") and not saved):
+            return True
+        overrides = self.parse_str_field_to_dict(
+            config.get("hf_overrides"), "hf_overrides"
+        )
+        text = saved.get("text_config") or saved
+        nested = overrides.get("text_config", {})
+        if not isinstance(text, dict) or not isinstance(nested, dict):
+            return True
+        # A saved constructor flag can clear the window (e.g. Qwen2).
+        # vLLM applies HF overrides after construction, so setting that flag
+        # alone cannot clear an existing Mistral window.
+        if text.get("use_sliding_window") is False:
+            text = dict(text, sliding_window=None)
+        text = {**text, **overrides, **nested}
+        architectures = (
+            text.get("architectures")
+            or saved.get("architectures")
+            or self.model_family.architectures
+            or ()
+        )
+        if text.get("kv_lora_rank") or {
+            "DeepseekV2ForCausalLM",
+            "DeepseekV3ForCausalLM",
+            "DeepseekV32ForCausalLM",
+            "DeepseekV4ForCausalLM",
+            "DeepseekV41ForCausalLM",
+            "GlmMoeDsaForCausalLM",
+        }.intersection(architectures):
+            return True
+        layers = text.get("layer_types")
+        if layers:
+            return any(layer != "full_attention" for layer in layers)
+        return "Gemma3ForCausalLM" in architectures or bool(
+            text.get("sliding_window")
+            and config.get("disable_sliding_window") is not True
+        )
+
+    def _resolve_weight_cache(self) -> None:
+        if self._weight_cache is not None:
+            return
+        self._kv_handoff = False
+        option = getattr(self, "_weight_cache_option", self._enable_weight_cache)
+        if option is not False and not isinstance(self, VLLMMultiModel):
+            import torch
+
+            from .kv_handoff import configure
+
+            # Check a copy before choosing the executor. Explicit engine
+            # settings must survive an ordinary launch on an unsupported setup.
+            try:
+                configure(dict(getattr(self, "_model_config", {})), str(VLLM_VERSION))
+            except ValueError as exc:
+                logger.debug("Live KV handoff unavailable: %s", exc)
+            else:
+                self._kv_handoff = (
+                    torch.cuda.is_available()
+                    and not torch.version.hip
+                    and not self._has_unsupported_kv_layout()
+                )
+        super()._resolve_weight_cache()
+        self._kv_handoff = self._kv_handoff and self._enable_weight_cache
+
     @property
     def need_create_pools(self) -> bool:
         if getattr(self, "_weight_cache_option", False) is None:
@@ -1789,6 +1855,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 tensor_parallel_size=self._device_count,
                 pipeline_parallel_size=self._n_worker,
             )
+        self._resolve_weight_cache()
         self._model_config = self._sanitize_model_config(self._model_config)
         if getattr(self, "_prefill", None) is not None and not isinstance(
             self, VLLMMultiModel
@@ -1826,15 +1893,11 @@ class VLLMModel(WeightCachedModel, LLM):
             if self._kv_pool is None and not isinstance(
                 self._weight_cache, BorrowedWeightCache
             ):
-                self._kv_pool = KVPool(
-                    root,
-                    self._device_count,
-                    self._model_config["kv_cache_memory_bytes"],
-                )
+                self._kv_pool = KVPool(root, self._device_count)
             self._kv_generation = generation(
-                root, cast(dict, self._model_config), self._kv_source
+                root, cast(dict, self._model_config), self._kv_source, self._kv_target
             )
-            self._kv_source = None
+            self._kv_source = self._kv_target = None
 
         if (
             isinstance(self.model_spec, LlamaCppLLMSpecV2)
@@ -2125,6 +2188,10 @@ class VLLMModel(WeightCachedModel, LLM):
 
     def wait_for_load(self):
         if self._loading_thread:
+            if getattr(self, "_kv_pool", None) is not None:
+                self._kv_handoff = self._kv_pool.provision(
+                    self._kv_generation, self._loading_thread
+                )
             self._loading_thread.join()
             if self._loading_error:
                 _, err, tb = self._loading_error
@@ -2559,10 +2626,14 @@ class VLLMModel(WeightCachedModel, LLM):
         while self._engine is not None:
             try:
                 await self._engine.check_health()
-            except RuntimeError:
-                if (
-                    getattr(self, "_kv_handoff", False)
-                    and self._check_health_task is None
+            except (RuntimeError, *VLLM_ENGINE_DEAD_ERRORS) as exc:
+                if not isinstance(exc, RuntimeError) and not getattr(
+                    self, "_kv_handoff", False
+                ):
+                    raise
+                if getattr(self, "_kv_handoff", False) and (
+                    self._check_health_task is None
+                    or getattr(self, "_kv_retired", False)
                 ):
                     return
                 logger.info("Detecting vLLM is not health, prepare to quit the process")
