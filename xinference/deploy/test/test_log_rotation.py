@@ -13,6 +13,7 @@
 # limitations under the License.
 """Tests for SafeTimedAndSizeRotatingFileHandler and daily+size rotation."""
 
+import calendar
 import logging
 import os
 import shutil
@@ -206,6 +207,64 @@ class TestDoRollover:
         ) as spy:
             handler.emit(_make_record("a" * 20))
             assert spy.called
+
+    def test_size_rollover_uses_maximum_suffix_after_cleanup(
+        self, handler, tmp_path, monkeypatch
+    ):
+        now = int(time.time())
+        monkeypatch.setattr(time, "time", lambda: now)
+        handler.rolloverAt = now + 60
+        handler.backupCount = 10
+        date = time.strftime(handler.suffix, time.localtime(now))
+        prefix = f"test.log.{date}."
+
+        # Thirteen records make twelve archives. The cap removes .1 and .2.
+        for number in range(1, 14):
+            handler.emit(_make_record(f"{number:02d} " + "x" * 60))
+            mtime = now + number
+            os.utime(handler.baseFilename, (mtime, mtime))
+
+        archives = {p.name: p.read_bytes() for p in tmp_path.glob(f"{prefix}*")}
+        assert archives == {
+            f"{prefix}{n}": (f"{n:02d} " + "x" * 60 + os.linesep).encode()
+            for n in range(3, 13)
+        }
+
+    def test_size_rollover_retries_after_listdir_error(self, handler, tmp_path):
+        handler.rolloverAt = time.time() + 60
+        handler.emit(_make_record("a" * 60))
+        with mock.patch.object(os, "listdir", side_effect=PermissionError):
+            handler.emit(_make_record("b" * 60))
+
+        expected = "a" * 60 + "\n" + "b" * 60 + "\n"
+        assert (tmp_path / "test.log").read_text() == expected
+        assert handler._rotation_generation == 0
+
+        handler.emit(_make_record("next"))
+        (archive,) = tmp_path.glob("test.log.*.1")
+        assert archive.read_text() == expected
+
+    def test_date_rollover_keeps_bare_archive_and_restarts_suffixes(
+        self, handler, tmp_path, monkeypatch
+    ):
+        midnight = calendar.timegm((2026, 6, 25, 0, 0, 0))
+        now = midnight - 1
+        monkeypatch.setattr(time, "time", lambda: now)
+        handler.utc = True
+        handler.rolloverAt = midnight
+        handler.backupCount = 0
+        handler.retention_days = 0
+
+        handler.emit(_make_record("a" * 60))
+        handler.emit(_make_record("b" * 60))
+        now = midnight
+        handler.emit(_make_record("c" * 60))
+        handler.emit(_make_record("d" * 60))
+
+        assert (tmp_path / "test.log.2026-06-24.1").read_text() == "a" * 60 + "\n"
+        assert (tmp_path / "test.log.2026-06-24").read_text() == "b" * 60 + "\n"
+        assert (tmp_path / "test.log.2026-06-25.1").read_text() == "c" * 60 + "\n"
+        assert (tmp_path / "test.log").read_text() == "d" * 60 + "\n"
 
     def test_size_triggered_calls_rotate(self, handler):
         handler.maxBytes = 5
