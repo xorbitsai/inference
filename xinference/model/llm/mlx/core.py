@@ -3275,7 +3275,8 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         import mlx.core as mx
         from mlx_vlm import prepare_inputs
 
-        prompt = cast(Dict[str, Any], prompt)
+        if isinstance(prompt, str):
+            prompt = {"prompt": prompt}
         prompt_str = prompt.get("prompt")
         native_ids = prompt.get("prompt_token_ids")
         images = prompt.get("multi_modal_data", {}).get("image")

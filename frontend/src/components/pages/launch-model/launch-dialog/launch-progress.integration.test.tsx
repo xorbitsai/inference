@@ -739,6 +739,7 @@ const mlxHubCases = [
   [ModelType.LLM, 'qwen4-35b-a3b', 35, '3bit', ['huggingface', 'modelscope'], undefined],
   [ModelType.Decision, 'clef-flash', 9, '8bit', ['huggingface'], 'huggingface'],
   [ModelType.LLM, 'glm-5.1', 744, '4bit', ['modelscope'], 'auto', '8bit-MXFP8'],
+  [ModelType.Audio, 'Kokoro-82M', '', 'none', ['huggingface', 'modelscope'], undefined],
 ] as const;
 const mlxHubRequests = mlxHubCases.flatMap((scenario) =>
   (['/v1/models', '/v1/cache/models'] as const).map((endpoint) => [endpoint, ...scenario] as const)
@@ -783,6 +784,7 @@ for (const [
       {
         ...model,
         model_name: modelName,
+        abilities: modelType === ModelType.Audio ? ['text2audio'] : model.abilities,
         modelSpecs: [
           ...hubs.map((hub) => ({ quantization, model_hub: hub })),
           ...(initialQuantization
@@ -793,6 +795,7 @@ for (const [
             : []),
         ].map((spec) => ({
           engines: ['MLX'],
+          model_engine: 'MLX',
           model_format: 'mlx',
           model_size_in_billions: size,
           model_uri: '',

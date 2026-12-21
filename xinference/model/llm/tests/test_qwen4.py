@@ -5,6 +5,7 @@ from contextvars import Context
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import numpy as np
 import pytest
 
 from ....core.worker import _apply_model_environment_defaults
@@ -189,6 +190,36 @@ def test_mlx_text_checkpoint_rejects_images():
             ],
             None,
         )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_mlx_generate_only_text_checkpoint_accepts_completion_prompt(
+    monkeypatch, stream
+):
+    family = match_llm(MODEL, "mlx", 35, "4bit-text", "modelscope").copy(deep=True)
+    family.model_ability = ["generate"]
+    model = mlx.MLXVisionModel("generate-only", family, "/checkpoint", {})
+    tokenizer = SimpleNamespace(encode=Mock(return_value=[10, 20]), eos_token_id=99)
+    model._model = object()
+    model._tokenizer = tokenizer
+    model._processor = tokenizer
+    mx = SimpleNamespace(array=np.asarray)
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=mx))
+    monkeypatch.setitem(sys.modules, "mlx.core", mx)
+    monkeypatch.setitem(sys.modules, "mlx_vlm", SimpleNamespace(prepare_inputs=Mock()))
+    monkeypatch.setattr(model, "_run_on_mlx_thread", lambda fn, *args: fn(*args))
+    generate = Mock(return_value=iter([SimpleNamespace(token=30, text=" world")]))
+    monkeypatch.setattr(model, "_generate_stream_inner", generate)
+
+    response = model.generate("Hello", {"stream": stream, "max_tokens": 1})
+    chunks = list(response) if stream else [response]
+
+    assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == " world"
+    tokenizer.encode.assert_called_once_with("Hello")
+    input_ids, pixels, mask, _ = generate.call_args.kwargs["prompt_token_ids"]
+    assert input_ids.tolist() == [[10, 20]]
+    assert pixels is None
+    assert mask is None
 
 
 def test_mlx_oqh_checkpoint_reports_required_runtime(tmp_path):

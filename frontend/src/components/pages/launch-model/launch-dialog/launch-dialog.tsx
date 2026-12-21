@@ -588,18 +588,19 @@ export default function LaunchDialog({
     );
   }, [modelType, model?.modelSpecs, modelEngineValue, modelFormatValue, quantizationValue]);
 
+  const isMlxLlm = modelType === ModelType.LLM && modelFormatValue === 'mlx';
   const downloadHubOptions = useMemo(() => {
     if (decisionHubs.length > 0) {
       const hubs = decisionHubs.length === 1 ? decisionHubs : ['auto', ...decisionHubs];
       return hubs.map((hub) => ({ label: hub, value: hub }));
     }
-    if (modelFormatValue === 'mlx' && matchingSpecs.length > 0) {
+    if (isMlxLlm && matchingSpecs.length > 0) {
       const hubs = Array.from(
         new Set(matchingSpecs.map((spec) => toOptionValue(spec.model_hub)).filter(Boolean))
       );
       if (hubs.length > 0) {
         const options = hubs.length > 1 ? ['auto', ...hubs] : hubs;
-        if (hubs.length === 1 && modelType === ModelType.LLM) options.push('auto');
+        if (hubs.length === 1) options.push('auto');
         return [...options, 'none'].map((hub) => ({
           label: hub,
           value: hub,
@@ -635,30 +636,21 @@ export default function LaunchDialog({
     }));
   }, [
     decisionHubs,
+    isMlxLlm,
     matchingSpecs,
     model?.download_hubs,
     model?.modelSpecs,
     modelEngineValue,
-    modelFormatValue,
-    modelType,
   ]);
   useEffect(() => {
-    if (modelType === ModelType.LLM && modelFormatValue === 'mlx' && !downloadHubValue) return;
+    if (isMlxLlm && !downloadHubValue) return;
     if (
-      (decisionHubs.length || (modelFormatValue === 'mlx' && matchingSpecs.length > 0)) &&
+      (decisionHubs.length || (isMlxLlm && matchingSpecs.length > 0)) &&
       !downloadHubOptions.some((option) => option.value === downloadHubValue)
     ) {
       form.setFieldValue('download_hub', downloadHubOptions[0].value);
     }
-  }, [
-    decisionHubs,
-    downloadHubOptions,
-    downloadHubValue,
-    form,
-    matchingSpecs,
-    modelFormatValue,
-    modelType,
-  ]);
+  }, [decisionHubs, downloadHubOptions, downloadHubValue, form, isMlxLlm, matchingSpecs]);
 
   const downloadHubOptionsRef = useRef(downloadHubOptions);
   const downloadHubTouchedRef = useRef(false);
