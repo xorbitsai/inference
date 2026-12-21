@@ -1,5 +1,5 @@
 'use client';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { getAuthSnapshot } from '@/lib/auth-storage';
 import { stageGeneration } from '@/lib/generation-tasks';
@@ -19,6 +19,9 @@ import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { generationTracePath } from '@/lib/ui-extensions';
 import {
   generationApi,
+  canPoll,
+  deferLimitedPoll,
+  taskNotFound,
   generationFailure,
   isActive,
   type GenerationArtifact,
@@ -172,12 +175,20 @@ export function GenerationDrawer({
   lastOnFirstPage,
 }: Props) {
   const router = useRouter();
+  const pathname = usePathname();
   const reuseToken = useRef(0);
+  useLayoutEffect(() => {
+    const invalidate = () => {
+      ++reuseToken.current;
+    };
+    window.addEventListener('popstate', invalidate);
+    return () => window.removeEventListener('popstate', invalidate);
+  }, []);
   useLayoutEffect(
     () => () => {
       ++reuseToken.current;
     },
-    [id]
+    [id, pathname]
   );
   const reuse = async (task: GenerationTask) => {
     const token = ++reuseToken.current;
@@ -198,8 +209,13 @@ export function GenerationDrawer({
       });
       close();
       router.push(destination);
-    } catch {
-      if (isCurrent()) toast.error(t('generations.error'));
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (taskNotFound(error)) {
+        context.evict?.(task.task_id);
+        prune(task.task_id);
+      }
+      toast.error(t('generations.error'));
     }
   };
 
@@ -220,8 +236,14 @@ export function GenerationDrawer({
     const boundary = lastOnFirstPage;
     const missing: string[] = [];
     for (const task of history?.items ?? []) {
-      if (rows.has(task.task_id) || (task.expires_at && task.expires_at * 1000 <= Date.now()))
+      if (rows.has(task.task_id)) continue;
+      if (
+        context.missing?.has(task.task_id) ||
+        (task.expires_at && task.expires_at * 1000 <= Date.now())
+      ) {
+        missing.push(task.task_id);
         continue;
+      }
       if (
         !firstCursor ||
         (boundary?.finished_at != null &&
@@ -235,7 +257,7 @@ export function GenerationDrawer({
       rows.set(task.task_id, task);
     }
     return { rows, missing };
-  }, [context.tasks, history, firstCursor, lastOnFirstPage]);
+  }, [context.tasks, history, firstCursor, lastOnFirstPage, context.missing]);
   useEffect(() => {
     if (!history) return;
     for (const key of missing) removed.current.add(key);
@@ -257,6 +279,10 @@ export function GenerationDrawer({
   }, [context.tasks, history, missing]);
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
+    setHistory(
+      (old) =>
+        old ?? { items: [...rows.values()].filter((task) => !isActive(task)), next_cursor: cursor }
+    );
     setLoadingMore(true);
     setPageError(false);
     try {
@@ -277,34 +303,45 @@ export function GenerationDrawer({
     }
   };
   const deleteTask = async (key: string) => {
-    if (!(await remove(key))) return;
+    if (await remove(key)) prune(key);
+  };
+  const prune = (key: string) => {
     removed.current.add(key);
     setHistory((old) => old && { ...old, items: old.items.filter((task) => task.task_id !== key) });
   };
   const current = context.tasks?.find((task) => task.task_id === id);
   const pollId = current && isActive(current) ? current.task_id : undefined;
-  const update = context.update;
+  const { update, version, evict } = context;
   useEffect(() => {
     if (!pollId) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
+    const poll = async (initial = false) => {
+      const stamp = version?.(pollId);
       try {
-        const detail = await generationApi.detail(pollId);
-        if (!live) return;
-        update(detail);
-        if (!isActive(detail)) return;
-      } catch {
-        /* The next poll retries transient failures. */
+        if (canPoll('detail', 5000, initial)) {
+          const detail = await generationApi.detail(pollId);
+          if (!live) return;
+          if (version?.(pollId) === stamp) {
+            update(detail);
+            if (!isActive(detail)) return;
+          }
+        }
+      } catch (error) {
+        deferLimitedPoll(error);
+        if (live && taskNotFound(error)) {
+          evict?.(pollId);
+          return;
+        }
       }
       if (live) timer = setTimeout(poll, 5000);
     };
-    void poll();
+    void poll(true);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [pollId, current?.status, current?.error, update]);
+  }, [pollId, current?.status, current?.error, update, version, evict]);
   return (
     <Sheet
       open

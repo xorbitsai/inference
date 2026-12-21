@@ -5,6 +5,9 @@ import { RequestEvents } from '@/constants';
 import { useGenerationTasks } from '@/components/layout/generation-context';
 import {
   generationApi,
+  canPoll,
+  deferLimitedPoll,
+  taskNotFound,
   generationId,
   isActive,
   restoreGenerationValues,
@@ -32,7 +35,10 @@ export function useModelGeneration(
   const update = ctx?.update;
   const restored = useRef('');
   const initialTask = useRef<string | null | undefined>(undefined);
-  const firstSnapshot = useRef(tasks);
+  const snapshot = ctx?.snapshot;
+  const firstSnapshot = useRef(snapshot);
+  const version = ctx?.version;
+  const evict = ctx?.evict;
   const requested = useRef(false);
   const edited = useRef(false);
   const refreshList = ctx?.refresh;
@@ -51,15 +57,22 @@ export function useModelGeneration(
       initialTask.current = active.task_id;
     } else if (initialTask.current !== undefined) {
       return;
-    } else if (tasks && tasks !== firstSnapshot.current && !ctx?.unavailable) {
+    } else if (tasks && snapshot !== firstSnapshot.current && !ctx?.unavailable) {
       initialTask.current = null;
     } else if (!requested.current && (tasks || ctx?.unavailable)) {
       requested.current = true;
       refreshList();
     }
-  }, [type, refreshList, tasks, active, ctx?.unavailable]);
+  }, [type, refreshList, tasks, active, ctx?.unavailable, snapshot]);
   // Keep the result of a task followed on this visit. History requires explicit reuse.
-  const candidate = active ?? relevant?.find((item) => item.task_id === shownId);
+  const retained =
+    detail &&
+    detail.task_id === shownId &&
+    !ctx?.missing?.has(detail.task_id) &&
+    (!detail.expires_at || detail.expires_at * 1000 > Date.now())
+      ? detail
+      : undefined;
+  const candidate = active ?? relevant?.find((item) => item.task_id === shownId) ?? retained;
   const id = candidate?.task_id;
   const matching = detail?.task_id === id ? detail : undefined;
   // List rows are hints. Only show a task started here or confirmed active by detail.
@@ -86,10 +99,20 @@ export function useModelGeneration(
     if (!id || !type) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
-    const read = async () => {
+    const read = async (initial = false) => {
+      if (!canPoll('detail', 2000, initial)) {
+        timer = setTimeout(read, 2000);
+        return;
+      }
+      const stamp = version?.(id);
       try {
         const next = await generationApi.detail(id);
         if (!live) return;
+        if (version?.(id) !== stamp) {
+          timer = setTimeout(read, 2000);
+          return;
+        }
+        if (retry.current && retry.current.id === next.client_request_id) retry.current = null;
         setLoadError(false);
         if (restored.current !== id) {
           if (!isActive(next)) {
@@ -108,19 +131,39 @@ export function useModelGeneration(
         setDetail(next);
         if (isActive(next)) timer = setTimeout(read, 2000);
         else if (next.status !== candidate?.status) update?.(next);
-      } catch {
+      } catch (error) {
+        deferLimitedPoll(error);
         if (live) {
+          if (taskNotFound(error)) {
+            evict?.(id);
+            setDetail(undefined);
+            setShownId(undefined);
+            setLoadError(false);
+            refreshList?.();
+            return;
+          }
           setLoadError(true);
           timer = setTimeout(read, 5000);
         }
       }
     };
-    void read();
+    void read(true);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [id, type, form, candidate?.status, candidate?.error, update, refreshList, attempt]);
+  }, [
+    id,
+    type,
+    form,
+    candidate?.status,
+    candidate?.error,
+    update,
+    refreshList,
+    attempt,
+    version,
+    evict,
+  ]);
   const reset = useCallback(() => {
     restored.current = '';
     retry.current = null;

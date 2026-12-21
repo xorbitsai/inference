@@ -1,3 +1,4 @@
+import { NO_AUTH } from '@/constants';
 import { runningModelDetailHref } from '@/lib/model-instance-url';
 import request from '@/lib/request';
 import { getAuthSnapshot } from '@/lib/auth-storage';
@@ -6,6 +7,7 @@ export type GenerationType = 'text_to_image' | 'text_to_video';
 export type GenerationArtifact = { id: string; mime_type: string; url: string };
 export interface GenerationTask {
   task_id: string;
+  client_request_id?: string;
   request_id: string;
   model_uid: string;
   model_name: string;
@@ -50,44 +52,111 @@ export function generationFailure(task: GenerationTask) {
     : undefined;
 }
 
+// A read/write transaction serializes first use across tabs, including plain
+// HTTP deployments without Web Locks. Migrate the original profile ID once.
+function anonymousOwner(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(browserId, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('session');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction('session', 'readwrite');
+      db.close();
+      const store = tx.objectStore('session');
+      const read = store.get('owner');
+      let owner: string;
+      read.onsuccess = () => {
+        owner = read.result;
+        if (!owner) {
+          owner = localStorage.getItem(browserId) || generationId();
+          store.add(owner, 'owner');
+        }
+      };
+      tx.oncomplete = () => resolve(owner);
+      tx.onabort = () => reject(tx.error);
+    };
+  });
+}
+
+async function options() {
+  const auth = getAuthSnapshot();
+  const headers: Record<string, string> = {};
+  if (!auth.accessToken || auth.accessToken === NO_AUTH)
+    headers['X-Generation-Session'] = await anonymousOwner();
+  return { _auth: auth, headers };
+}
+
+export function taskNotFound(error: unknown) {
+  const response = (error as { response?: { status?: number; data?: { detail?: string } } })
+    ?.response;
+  return response?.status === 404 && response.data?.detail === 'Task not found';
+}
+
+// Only the focused tab needs live progress. A lone hidden tab keeps polling.
+// Leases expire without a cleanup handler if the previous tab is suspended.
+const tabId = Math.random().toString(36);
+const cooldown = 'xinference.generation-cooldown';
+let retryAt = 0;
+export function canPoll(kind: 'list' | 'detail', interval: number, initial = false) {
+  const now = Date.now();
+  if (retryAt > now) return false;
+  try {
+    if (Number(localStorage.getItem(cooldown)) > now) return false;
+    const key = 'xinference.generation-poll.' + kind;
+    const [owner, until] = (localStorage.getItem(key) || '').split(':');
+    if (owner !== tabId && Number(until) > now && (document.hidden || !document.hasFocus()))
+      return initial;
+    localStorage.setItem(key, tabId + ':' + (now + interval + 1500));
+  } catch {
+    /* Storage may be restricted. */
+  }
+  return true;
+}
+
+export function deferLimitedPoll(error: unknown) {
+  const response = (error as { response?: { status?: number; headers?: Record<string, string> } })
+    ?.response;
+  if (response?.status !== 429) return;
+  retryAt = Date.now() + Math.max(60, Number(response.headers?.['retry-after']) || 0) * 1000;
+  try {
+    localStorage.setItem(cooldown, String(retryAt));
+  } catch {
+    /* Keep the in-memory backoff. */
+  }
+}
+
 export const generationApi = {
-  headers(): Record<string, string> {
-    let session = localStorage.getItem(browserId);
-    if (!session) {
-      session = generationId();
-      localStorage.setItem(browserId, session);
-    }
-    return { 'X-Generation-Session': session };
+  list: async (cursor?: string, check?: string[]) => {
+    const query = new URLSearchParams();
+    if (cursor) query.set('cursor', cursor);
+    if (check?.length) query.set('check', check.join(','));
+    return request.get<{ items: GenerationTask[]; next_cursor?: string; missing?: string[] }>(
+      query.size ? base + '?' + query : base,
+      { ...(await options()), suppressGlobalError: true }
+    );
   },
-  list: (cursor?: string) =>
-    request.get<{ items: GenerationTask[]; next_cursor?: string }>(
-      cursor ? base + '?cursor=' + encodeURIComponent(cursor) : base,
-      {
-        headers: generationApi.headers(),
-        suppressGlobalError: true,
-      }
-    ),
-  create: (input: {
+  create: async (input: {
     type: GenerationType;
     model_name: string;
     parameters: Record<string, unknown>;
     client_request_id: string;
-  }) => request.post<GenerationTask>(base, input, { headers: generationApi.headers() }),
-  detail: (id: string) =>
+  }) => request.post<GenerationTask>(base, input, await options()),
+  detail: async (id: string) =>
     request.get<GenerationTask>(item(id), {
-      headers: generationApi.headers(),
+      ...(await options()),
       suppressGlobalError: true,
     }),
-  url: (artifact: GenerationArtifact, signal?: AbortSignal) =>
+  url: async (artifact: GenerationArtifact, signal?: AbortSignal) =>
     request.get<Blob>(artifact.url, {
+      ...(await options()),
       noTimeout: true,
       signal,
-      headers: generationApi.headers(),
       responseType: 'blob',
     }),
-  cancel: (id: string) =>
-    request.post<GenerationTask>(item(id) + '/cancel', {}, { headers: generationApi.headers() }),
-  remove: (id: string) => request.delete<void>(item(id), { headers: generationApi.headers() }),
+  cancel: async (id: string) =>
+    request.post<GenerationTask>(item(id) + '/cancel', {}, await options()),
+  remove: async (id: string) => request.delete<void>(item(id), await options()),
 };
 
 export const generationReuseEvent = 'xinference:reuse-generation';
@@ -152,6 +221,11 @@ export function restoreGenerationValues(
       : ['width', 'height', 'num_frames', 'fps'];
   for (const key of [...numericKeys, 'num_inference_steps', 'guidance_scale']) {
     if (typeof extras[key] === 'number') values[key] = extras[key];
+    else if (
+      type === 'text_to_video' &&
+      ['fps', 'num_inference_steps', 'guidance_scale'].includes(key)
+    )
+      values[key] = undefined;
   }
   if (typeof extras.seed === 'number' || typeof extras.seed === 'string') values.seed = extras.seed;
   if (type === 'text_to_image' && Array.isArray(extras.seed) && extras.seed.every(Number.isInteger))

@@ -8,7 +8,14 @@ import { ArrowRight, CircleAlert, CircleCheck, History, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/contexts/i18n-context';
-import { generationApi, isActive, type GenerationTask } from '@/lib/generation-tasks';
+import {
+  generationApi,
+  canPoll,
+  deferLimitedPoll,
+  taskNotFound,
+  isActive,
+  type GenerationTask,
+} from '@/lib/generation-tasks';
 import { GenerationContext } from './generation-context';
 import { GenerationDrawer } from './generation-drawer';
 
@@ -122,8 +129,28 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
   const [unavailable, setUnavailable] = useState(false);
   const [drawer, setDrawer] = useState<string | null>(null);
   const watched = useRef('');
+  const checkPage = useRef(false);
+  useEffect(() => {
+    checkPage.current = drawer !== null && !!boundary;
+  }, [drawer, boundary]);
   const previous = useRef<GenerationTask[] | null>(null);
   const revision = useRef(0);
+  const [snapshot, setSnapshot] = useState(0);
+  const [missing, setMissing] = useState(new Set<string>());
+  const mutations = useRef(new Map<string, number>());
+  const version = useCallback((id: string) => mutations.current.get(id) ?? 0, []);
+  const forget = useCallback((ids: string[]) => {
+    for (const id of ids) mutations.current.set(id, ++revision.current);
+    setMissing((old) => new Set([...old, ...ids]));
+    setDrawer((current) => (current && ids.includes(current) ? '' : current));
+  }, []);
+  const evict = useCallback(
+    (id: string) => {
+      forget([id]);
+      setTasks((old) => old?.filter((item) => item.task_id !== id) ?? null);
+    },
+    [forget]
+  );
   const deferred = useRef(new Set<string>());
   const invalidate = useCallback(() => {
     ++revision.current;
@@ -134,6 +161,8 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
     const ids = notices.current;
     if (!enabled) {
       previous.current = null;
+      mutations.current.clear();
+      setMissing(new Set());
       deferred.current.clear();
       setTasks(null);
       setBoundary(undefined);
@@ -155,18 +184,27 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
   const refresh = useCallback(async () => {
     const current = ++revision.current;
     try {
-      const { items, next_cursor } = await generationApi.list();
+      // Only a paged drawer can retain rows displaced from the first page.
+      const check = (checkPage.current ? (previous.current ?? []) : [])
+        .filter((task) => !isActive(task))
+        .slice(0, 100)
+        .map((task) => task.task_id);
+      if (watched.current) check.push(watched.current);
+      const { items, next_cursor, missing: gone } = await generationApi.list(undefined, check);
       if (current === revision.current) {
+        if (gone?.length) forget(gone);
+        setSnapshot(current);
         // Capture the server's (finished_at, task_id) boundary before UI sorting.
         const last = items[items.length - 1];
         setBoundary(next_cursor && last ? { cursor: next_cursor, last } : undefined);
         setTasks([...items].sort((a, b) => b.created_at - a.created_at));
         setUnavailable(false);
       }
-    } catch {
+    } catch (error) {
+      deferLimitedPoll(error);
       if (current === revision.current) setUnavailable(true);
     }
-  }, []);
+  }, [forget]);
   const open = useCallback(
     (id = '') => {
       setDrawer(id);
@@ -176,12 +214,21 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
     [refresh]
   );
   const update = useCallback((task: GenerationTask) => {
-    ++revision.current;
-    setTasks((old) =>
-      [task, ...(old || []).filter((item) => item.task_id !== task.task_id)].sort(
-        (a, b) => b.created_at - a.created_at
+    mutations.current.set(task.task_id, ++revision.current);
+    setTasks((old) => {
+      const row = old?.find((item) => item.task_id === task.task_id);
+      if (
+        row &&
+        ((!isActive(row) && isActive(task)) ||
+          (row.status === 'cancelling' &&
+            (task.status === 'running' ||
+              (task.status === 'cancelling' && row.error && !task.error))))
       )
-    );
+        return old;
+      return [task, ...(old || []).filter((item) => item.task_id !== task.task_id)].sort(
+        (a, b) => b.created_at - a.created_at
+      );
+    });
     setUnavailable(false);
   }, []);
   const count = tasks?.filter(isActive).length || 0;
@@ -193,11 +240,12 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
     let timer: ReturnType<typeof setTimeout>;
     const run = async () => {
       clearTimeout(timer);
-      await refresh();
+      if (canPoll('list', listInterval, initialLoad && !previous.current && !timer))
+        await refresh();
       if (live) timer = setTimeout(run, listInterval);
     };
     const onFocus = () => {
-      void refresh();
+      if (canPoll('list', listInterval)) void refresh();
     };
     if (initialLoad) void run();
     else timer = setTimeout(run, listInterval);
@@ -251,14 +299,14 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
   const remove = async (id: string) => {
     try {
       await generationApi.remove(id);
-      ++revision.current;
-      setTasks((old) => old?.filter((item) => item.task_id !== id) ?? null);
-      setDrawer((current) => (current === id ? '' : current));
-      return true;
-    } catch {
-      void refresh();
-      return false;
+    } catch (error) {
+      if (!taskNotFound(error)) {
+        void refresh();
+        return false;
+      }
     }
+    evict(id);
+    return true;
   };
   const launcher = (
     <Button
@@ -282,7 +330,23 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
   );
   return (
     <GenerationContext.Provider
-      value={enabled ? { tasks, unavailable, open, refresh, update, watch, launcher } : null}
+      value={
+        enabled
+          ? {
+              tasks,
+              snapshot,
+              missing,
+              evict,
+              version,
+              unavailable,
+              open,
+              refresh,
+              update,
+              watch,
+              launcher,
+            }
+          : null
+      }
     >
       {children}
       {enabled && drawer !== null && (

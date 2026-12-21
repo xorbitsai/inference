@@ -248,6 +248,8 @@ function mountTestDom(t) {
     document: dom.window.document,
     navigator: dom.window.navigator,
     sessionStorage: dom.window.sessionStorage,
+    localStorage: dom.window.localStorage,
+    indexedDB: new (require('fake-indexeddb').IDBFactory)(),
     Element: dom.window.Element,
     HTMLElement: dom.window.HTMLElement,
     Event: dom.window.Event,
@@ -1572,6 +1574,10 @@ for (const [ability, type, mime] of [
       assert.equal(file.mock.callCount(), 1);
       assert.match(document.body.textContent, /Duration|耗时/);
       const completed = task;
+      task = undefined;
+      await render('after');
+      assert.ok(document.querySelector('a[download]'));
+      task = completed;
       task = {
         ...task,
         task_id: 'other-tab',
@@ -1843,7 +1849,7 @@ function mountGenerationDrawer(t) {
   const path = require.resolve('@/components/layout/generation-drawer');
   const wrapper = ({ children }) => children;
   const mocks = {
-    'next/navigation': { useRouter: () => ({ push }) },
+    'next/navigation': { useRouter: () => ({ push }), usePathname: () => window.location.pathname },
     '@/hooks/use-menu-auth': { useMenuAuth: () => ({ isAdmin: false }) },
     '@/components/ui/sheet': {
       Sheet: wrapper,
@@ -1901,15 +1907,19 @@ test('late reuse cannot stage settings or navigate after selection change or dis
         finish = resolve;
       })
   );
-  for (const next of ['another', null]) {
+  for (const next of ['another', 'item', null]) {
     await render('item');
     await act(async () => document.querySelector('section button:not([aria-expanded])').click());
     assert.equal(typeof finish, 'function');
+    if (next === 'item') {
+      window.dispatchEvent(new Event('popstate'));
+      window.dispatchEvent(new Event('popstate'));
+    }
     await render(next);
     await act(async () => finish({ parameters: { prompt: 'old' } }));
     assert.equal(takeGeneration('uid'), undefined);
   }
-  assert.equal(detail.mock.callCount(), 2);
+  assert.equal(detail.mock.callCount(), 3);
   assert.equal(push.mock.callCount(), 0);
   assert.equal(close.mock.callCount(), 0);
 });
@@ -1993,13 +2003,14 @@ for (const unavailable of [false, true]) {
           root.render(
             React.createElement(
               GenerationContext.Provider,
-              { value: { tasks, unavailable: failed, refresh } },
+              { value: { tasks, unavailable: failed, refresh, snapshot: tasks?.length ? 2 : 1 } },
               React.createElement(View, { key })
             )
           )
         );
       await render(unavailable ? null : [], unavailable);
       assert.equal(refresh.mock.callCount(), 1);
+      await render([]); // local deletion, still the same server snapshot
       await render([row]);
       assert.equal(form.getFieldValue('prompt'), 'restored');
       detail.mock.mockImplementation(async () => {
@@ -2088,4 +2099,179 @@ test('an unsaved preference survives header changes through the draft value', as
       .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
   );
   assert.equal(save.mock.calls[0].arguments[0].theme, 'dark');
+});
+
+test('concurrent anonymous requests use a single committed owner', async (t) => {
+  mountTestDom(t);
+  const request = require('@/lib/request').default;
+  const { generationApi } = require('@/lib/generation-tasks');
+  const owner = (_url, opts) => opts.headers['X-Generation-Session'];
+  t.mock.method(request, 'get', owner);
+  t.mock.method(request, 'post', (url, _input, opts) => owner(url, opts));
+  localStorage.setItem('token', require('@/constants').NO_AUTH);
+  const ids = await Promise.all([
+    generationApi.create({}),
+    generationApi.list(),
+    generationApi.detail('item'),
+  ]);
+  assert.ok(ids[0]);
+  assert.equal(new Set(ids).size, 1);
+  assert.equal(await generationApi.list(), ids[0]);
+});
+
+test('background history and progress polls yield to another tab until its lease expires', (t) => {
+  mountTestDom(t);
+  const { canPoll } = require('@/lib/generation-tasks');
+  for (const key of ['list', 'detail']) {
+    localStorage.setItem('xinference.generation-poll.' + key, 'other:' + (Date.now() + 5000));
+    assert.equal(canPoll(key, 5000), false);
+    localStorage.setItem('xinference.generation-poll.' + key, 'other:1');
+    assert.equal(canPoll(key, 5000), true);
+  }
+});
+
+test('video reuse clears optional defaults and retains explicit zero overrides', () => {
+  const { restoreGenerationValues } = require('@/lib/generation-tasks');
+  const { deepMerge } = require('@/lib/form');
+  const defaults = { fps: 8, num_inference_steps: 25, guidance_scale: 7.5 };
+  const restore = (kwargs) =>
+    deepMerge(defaults, restoreGenerationValues('text_to_video', { kwargs }));
+  assert.equal(JSON.stringify(restore({})), '{}');
+  assert.deepEqual(restore({ guidance_scale: 0, fps: 10, num_inference_steps: 50 }), {
+    guidance_scale: 0,
+    fps: 10,
+    num_inference_steps: 50,
+  });
+});
+
+test('a delayed first older page does not lose completions that roll off during loading', async (t) => {
+  const { row, render } = mountGenerationDrawer(t);
+  const { generationApi } = require('@/lib/generation-tasks');
+  let finish;
+  t.mock.method(
+    generationApi,
+    'list',
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  await render('', { ...row, finished_at: 1 });
+  await act(async () => document.querySelector('button:not([aria-expanded])').click());
+  await render('', { ...row, task_id: 'middle', finished_at: 2 });
+  await render('', { ...row, task_id: 'latest', finished_at: 3 });
+  await act(async () => finish({ items: [{ ...row, task_id: 'old', finished_at: 0 }] }));
+  assert.equal(document.querySelectorAll('section').length, 4);
+});
+
+test('only a missing task evicts a paged result on reuse', async (t) => {
+  const { row, render } = mountGenerationDrawer(t);
+  const { generationApi } = require('@/lib/generation-tasks');
+  t.mock.method(generationApi, 'list', async () => ({
+    items: [{ ...row, task_id: 'old', finished_at: 1 }],
+  }));
+  let detail = 'Artifact not found';
+  t.mock.method(generationApi, 'detail', async () => {
+    throw { response: { status: 404, data: { detail } } };
+  });
+  t.mock.method(require('sonner').toast, 'error', () => {});
+  await render('', { ...row, finished_at: 2 });
+  await act(async () => document.querySelector('button:not([aria-expanded])').click());
+  await render('old', { ...row, finished_at: 2 });
+  const reuse = () =>
+    act(async () => document.querySelector('section button:not([aria-expanded])').click());
+  await reuse();
+  assert.equal(document.querySelectorAll('section').length, 2);
+  detail = 'Task not found';
+  await reuse();
+  assert.equal(document.querySelectorAll('section').length, 1);
+});
+
+for (const matching of [true, false]) {
+  test(
+    'lost submission response retires only the recovered client key, match=' + matching,
+    async (t) => {
+      const { root } = mountTestDom(t);
+      const { GenerationContext } = require('@/components/layout/generation-context');
+      const { useModelGeneration } = require('./use-model-generation.ts');
+      const { generationApi } = require('@/lib/generation-tasks');
+      const form = require('@/hooks/use-form').createForm();
+      let state, row;
+      const create = t.mock.method(generationApi, 'create', async (input) => {
+        row = { ...input, model_uid: 'uid', task_id: 'accepted', status: 'running' };
+        if (!matching) row.client_request_id = 'unrelated';
+        throw new Error('connection lost');
+      });
+      t.mock.method(generationApi, 'detail', async () => row);
+      const refresh = () => {};
+      function View() {
+        state = useModelGeneration(form, 'uid', 'demo', 'text_to_image');
+        return null;
+      }
+      const render = (tasks) =>
+        act(async () =>
+          root.render(
+            React.createElement(
+              GenerationContext.Provider,
+              { value: { tasks, refresh } },
+              React.createElement(View)
+            )
+          )
+        );
+      const submit = () => act(async () => state.submit(() => ({ prompt: 'same' })));
+      await render([]);
+      await submit();
+      await render([row]);
+      row = { ...row, status: 'succeeded' };
+      await render([row]);
+      assert.equal(state.task.status, 'succeeded');
+      await submit();
+      const keys = create.mock.calls.map((call) => call.arguments[0].client_request_id);
+      assert.equal(keys.length, 2);
+      assert.equal(keys[0] !== keys[1], matching);
+    }
+  );
+}
+
+test('a stale detail cannot downgrade a Stop even within the same React batch', async (t) => {
+  const { root } = mountTestDom(t);
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { GenerationProvider } = require('@/components/layout/generation-tasks');
+  const { useGenerationTasks } = require('@/components/layout/generation-context');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const row = { task_id: 'batch', status: 'running', created_at: 1 };
+  t.mock.method(generationApi, 'list', async () => ({ items: [row] }));
+  let context;
+  function View() {
+    context = useGenerationTasks();
+    return null;
+  }
+  await act(async () =>
+    root.render(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(GenerationProvider, null, React.createElement(View))
+      )
+    )
+  );
+  const stopped = { ...row, status: 'cancelling', error: 'abort_unsupported' };
+  await act(async () => {
+    context.update(stopped);
+    context.update(row);
+  });
+  assert.deepEqual(context.tasks, [stopped]);
+});
+
+test('a Guard rate limit pauses both list and progress polls across tabs', (t) => {
+  mountTestDom(t);
+  const { canPoll, deferLimitedPoll } = require('@/lib/generation-tasks');
+  const now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now);
+  deferLimitedPoll({ response: { status: 429, headers: { 'retry-after': '90' } } });
+  assert.equal(canPoll('list', 5000), false);
+  clock.mock.mockImplementation(() => now + 61000);
+  assert.equal(canPoll('detail', 2000), false);
+  clock.mock.mockImplementation(() => now + 90001);
+  assert.equal(canPoll('list', 5000), true);
 });
