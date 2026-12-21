@@ -580,9 +580,16 @@ async def test_sglang_replica_admission_rejects_finite_rpc_timeout(
         to_description=lambda: {"model_type": model_type, "model_name": "pipeline"}
     )
     adapter._kwargs = {"scheduler_rpc_timeout": 1}
-    ModelActor("supervisor", "worker", adapter, "fixed-0")
+    from xinference.core.exceptions import InvalidModelRequestError
+
+    fixed = ModelActor("supervisor", "worker", adapter, "fixed-0")
+    operation = "text_to_image" if model_type == "image" else "text_to_video"
+    with pytest.raises(InvalidModelRequestError, match="scheduler_rpc_timeout=None"):
+        await fixed.generate_media(operation, {"request_id": "finite"})
+    assert "finite" not in fixed._running_tasks
     with pytest.raises(ValueError, match="scheduler_rpc_timeout=None"):
         await new_replica(model_type, model=adapter)
     adapter._kwargs["scheduler_rpc_timeout"] = None
+    adapter.validate_detached_generation()
     actor = await new_replica(model_type, model=adapter)
     assert await actor.get_replica_load() == ReplicaLoad(0, 0, 1)

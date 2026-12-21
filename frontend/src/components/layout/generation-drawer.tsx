@@ -224,7 +224,11 @@ export function GenerationDrawer({
   const context = useGenerationTasks()!;
   // Only the first page is polled. Keep the older snapshot for this drawer
   // visit, merging by id so arrivals cannot displace the pagination boundary.
-  const [history, setHistory] = useState<{ items: GenerationTask[]; next_cursor?: string }>();
+  const [history, setHistory] = useState<{
+    items: GenerationTask[];
+    next_cursor?: string;
+    firstCursor: string;
+  }>();
   const [loadingMore, setLoadingMore] = useState(false);
   const [pageError, setPageError] = useState(false);
   const cursor = firstCursor && history ? history.next_cursor : firstCursor;
@@ -261,27 +265,44 @@ export function GenerationDrawer({
   useEffect(() => {
     if (!history) return;
     for (const key of missing) removed.current.add(key);
-    // Once paginated, remember new completions before the live page rolls
-    // past them. Never move the cursor for older pages during a refresh.
     const known = new Set(history.items.map((task) => task.task_id));
+    // After suspension the entire live page can be newer than our snapshot.
+    // Restart pagination at its boundary instead of skipping the unseen gap.
+    if (
+      firstCursor !== history.firstCursor &&
+      (!firstCursor || !context.tasks?.some((task) => known.has(task.task_id)))
+    ) {
+      setHistory(undefined);
+      setPageError(false);
+      return;
+    }
     const arrivals =
       context.tasks?.filter(
         (task) => !isActive(task) && !known.has(task.task_id) && !removed.current.has(task.task_id)
       ) ?? [];
-    if (!missing.length && !arrivals.length) return;
+    if (
+      !firstCursor ||
+      (!missing.length && !arrivals.length && history.firstCursor === firstCursor)
+    )
+      return;
     setHistory(
       (old) =>
         old && {
           ...old,
+          firstCursor,
           items: [...arrivals, ...old.items.filter((task) => !removed.current.has(task.task_id))],
         }
     );
-  }, [context.tasks, history, missing]);
+  }, [context.tasks, history, missing, firstCursor]);
   const loadMore = async () => {
-    if (!cursor || loadingMore) return;
+    if (!firstCursor || !cursor || loadingMore) return;
     setHistory(
       (old) =>
-        old ?? { items: [...rows.values()].filter((task) => !isActive(task)), next_cursor: cursor }
+        old ?? {
+          firstCursor,
+          items: [...rows.values()].filter((task) => !isActive(task)),
+          next_cursor: cursor,
+        }
     );
     setLoadingMore(true);
     setPageError(false);
@@ -291,10 +312,10 @@ export function GenerationDrawer({
         (task) => !isActive(task) && !removed.current.has(task.task_id)
       );
       setHistory((old) => {
-        const merged = new Map(
-          [...items, ...(old?.items ?? [])].map((task) => [task.task_id, task])
-        );
-        return { items: [...merged.values()], next_cursor: page.next_cursor };
+        // A rebase may have discarded this request's snapshot.
+        if (!old) return old;
+        const merged = new Map([...items, ...old.items].map((task) => [task.task_id, task]));
+        return { ...old, items: [...merged.values()], next_cursor: page.next_cursor };
       });
     } catch {
       setPageError(true);

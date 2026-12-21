@@ -160,12 +160,18 @@ class SGLangDiffusionModel:
             and self._model_spec.model_name == MINIMAX_H3_IMAGE_NAME
         )
 
-    def validate_serialized_replica_admission(self) -> None:
+    def _require_scheduler_completion(self, feature: str) -> None:
         if self._kwargs.get("scheduler_rpc_timeout") is not None:
             raise ValueError(
-                "SGLang replica autoscaling requires scheduler_rpc_timeout=None. "
+                f"SGLang {feature} requires scheduler_rpc_timeout=None. "
                 "The scheduler can keep generating after the client times out."
             )
+
+    def validate_detached_generation(self) -> None:
+        self._require_scheduler_completion("background generation")
+
+    def validate_serialized_replica_admission(self) -> None:
+        self._require_scheduler_completion("replica autoscaling")
         # DiffGenerator waits for the generation to finish. With the default
         # singleton scheduler, sending additional requests would hide them in
         # the transport queue. Keep them at the actor where they can move.

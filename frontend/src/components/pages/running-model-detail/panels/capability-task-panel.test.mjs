@@ -1869,7 +1869,7 @@ function mountGenerationDrawer(t) {
     status: 'failed',
     artifacts: [],
   };
-  const render = (id, task = row, lastOnFirstPage = task) =>
+  const render = (id, task = row, lastOnFirstPage = task, firstCursor = 'older') =>
     act(async () =>
       root.render(
         id === null
@@ -1883,7 +1883,7 @@ function mountGenerationDrawer(t) {
                 React.createElement(Drawer, {
                   id,
                   close,
-                  firstCursor: 'older',
+                  firstCursor,
                   lastOnFirstPage,
                   select: () => {},
                   remove: async () => true,
@@ -2119,6 +2119,28 @@ test('concurrent anonymous requests use a single committed owner', async (t) => 
   assert.equal(await generationApi.list(), ids[0]);
 });
 
+test('anonymous submission survives unavailable IndexedDB and storage recovery', async (t) => {
+  mountTestDom(t);
+  const request = require('@/lib/request').default;
+  const { generationApi } = require('@/lib/generation-tasks');
+  localStorage.setItem('token', require('@/constants').NO_AUTH);
+  const storage = globalThis.indexedDB;
+  globalThis.indexedDB = undefined;
+  const post = t.mock.method(
+    request,
+    'post',
+    (_url, _input, opts) => opts.headers['X-Generation-Session']
+  );
+  t.mock.method(request, 'get', (_url, opts) => opts.headers['X-Generation-Session']);
+  const owner = await generationApi.create({ type: 'text_to_image' });
+  assert.ok(owner);
+  assert.equal(post.mock.callCount(), 1);
+  assert.equal(owner, localStorage.getItem('xinference.generation-session'));
+  assert.equal(await generationApi.list(), owner);
+  globalThis.indexedDB = storage;
+  assert.equal(await generationApi.detail('item'), owner);
+});
+
 test('background history and progress polls yield to another tab until its lease expires', (t) => {
   mountTestDom(t);
   const { canPoll } = require('@/lib/generation-tasks');
@@ -2133,15 +2155,63 @@ test('background history and progress polls yield to another tab until its lease
 test('video reuse clears optional defaults and retains explicit zero overrides', () => {
   const { restoreGenerationValues } = require('@/lib/generation-tasks');
   const { deepMerge } = require('@/lib/form');
-  const defaults = { fps: 8, num_inference_steps: 25, guidance_scale: 7.5 };
+  const defaults = {
+    width: 512,
+    height: 512,
+    num_frames: 16,
+    fps: 8,
+    num_inference_steps: 25,
+    guidance_scale: 7.5,
+  };
   const restore = (kwargs) =>
     deepMerge(defaults, restoreGenerationValues('text_to_video', { kwargs }));
-  assert.equal(JSON.stringify(restore({})), '{}');
-  assert.deepEqual(restore({ guidance_scale: 0, fps: 10, num_inference_steps: 50 }), {
-    guidance_scale: 0,
+  const { CAPABILITY_CONFIGS } = require('../capability-config.tsx');
+  const next = (kwargs) => {
+    const request = CAPABILITY_CONFIGS.text2video.transformValues({
+      model: { model_name: 'Wan2.1-1.3B' },
+      modelUid: 'video-model',
+      values: { prompt: 'test', ...restore(kwargs) },
+    });
+    return JSON.parse(request.kwargs ?? '{}');
+  };
+  assert.deepEqual(next({}), {});
+  // Restore explicit values independently of the request builder's positive-only filter.
+  assert.equal(restore({ guidance_scale: 0 }).guidance_scale, 0);
+  const explicit = {
+    width: 832,
+    height: 480,
+    num_frames: 81,
+    guidance_scale: 3,
     fps: 10,
     num_inference_steps: 50,
-  });
+  };
+  assert.deepEqual(next(explicit), explicit);
+});
+
+test('a suspended drawer resumes from the live page when it has lost all overlap', async (t) => {
+  const { row, render } = mountGenerationDrawer(t);
+  const { generationApi } = require('@/lib/generation-tasks');
+  const list = t.mock.method(generationApi, 'list', async (cursor) => ({
+    items: [
+      {
+        ...row,
+        task_id: cursor === 'new-page' ? 'gap' : 'old',
+        finished_at: cursor === 'new-page' ? 150 : 0,
+      },
+    ],
+    next_cursor: 'old-continuation',
+  }));
+  const more = () => act(async () => document.querySelector('button:not([aria-expanded])').click());
+  await render('', { ...row, finished_at: 1 });
+  await more();
+  const latest = { ...row, task_id: 'latest', finished_at: 200 };
+  await render('', latest, latest, 'new-page');
+  await more();
+  assert.deepEqual(
+    list.mock.calls.map((call) => call.arguments[0]),
+    ['older', 'new-page']
+  );
+  assert.equal(document.querySelectorAll('section').length, 2);
 });
 
 test('a delayed first older page does not lose completions that roll off during loading', async (t) => {

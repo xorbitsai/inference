@@ -5,6 +5,7 @@ import { RequestEvents } from '@/constants';
 import { useGenerationTasks } from '@/components/layout/generation-context';
 import {
   generationApi,
+  GenerationStorageError,
   canPoll,
   deferLimitedPoll,
   taskNotFound,
@@ -210,7 +211,7 @@ export function useModelGeneration(
       setDetail(next);
       ctx.update(next);
     } catch (error) {
-      if (!started)
+      if (!started || error instanceof GenerationStorageError)
         eventBus.emit(
           RequestEvents.SERVER_ERROR,
           error instanceof Error ? error.message : String(error)

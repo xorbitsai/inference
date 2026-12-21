@@ -54,7 +54,7 @@ export function generationFailure(task: GenerationTask) {
 
 // A read/write transaction serializes first use across tabs, including plain
 // HTTP deployments without Web Locks. Migrate the original profile ID once.
-function anonymousOwner(): Promise<string> {
+function indexedOwner(): Promise<string> {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open(browserId, 1);
     open.onupgradeneeded = () => open.result.createObjectStore('session');
@@ -69,7 +69,11 @@ function anonymousOwner(): Promise<string> {
       read.onsuccess = () => {
         owner = read.result;
         if (!owner) {
-          owner = localStorage.getItem(browserId) || generationId();
+          try {
+            owner = localStorage.getItem(browserId) || generationId();
+          } catch {
+            owner = generationId();
+          }
           store.add(owner, 'owner');
         }
       };
@@ -77,6 +81,40 @@ function anonymousOwner(): Promise<string> {
       tx.onabort = () => reject(tx.error);
     };
   });
+}
+
+// No-auth startup also works without IndexedDB. Preserve the same profile
+// across a storage outage, including the first submission during the outage.
+function localOwner() {
+  const existing = localStorage.getItem(browserId);
+  if (existing) return existing;
+  localStorage.setItem(browserId, generationId());
+  const saved = localStorage.getItem(browserId);
+  if (!saved) throw new Error('Browser storage is unavailable');
+  return saved;
+}
+
+export class GenerationStorageError extends Error {}
+
+async function anonymousOwner() {
+  let owner: string;
+  try {
+    owner = await indexedOwner();
+  } catch {
+    try {
+      return navigator.locks ? await navigator.locks.request(browserId, localOwner) : localOwner();
+    } catch {
+      throw new GenerationStorageError(
+        'Enable browser storage to submit anonymous generation tasks.'
+      );
+    }
+  }
+  try {
+    localStorage.setItem(browserId, owner);
+  } catch {
+    // The committed IndexedDB record alone suffices.
+  }
+  return owner;
 }
 
 async function options() {
@@ -221,11 +259,7 @@ export function restoreGenerationValues(
       : ['width', 'height', 'num_frames', 'fps'];
   for (const key of [...numericKeys, 'num_inference_steps', 'guidance_scale']) {
     if (typeof extras[key] === 'number') values[key] = extras[key];
-    else if (
-      type === 'text_to_video' &&
-      ['fps', 'num_inference_steps', 'guidance_scale'].includes(key)
-    )
-      values[key] = undefined;
+    else if (type === 'text_to_video') values[key] = undefined;
   }
   if (typeof extras.seed === 'number' || typeof extras.seed === 'string') values.seed = extras.seed;
   if (type === 'text_to_image' && Array.isArray(extras.seed) && extras.seed.every(Number.isInteger))

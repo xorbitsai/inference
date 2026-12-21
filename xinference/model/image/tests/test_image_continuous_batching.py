@@ -2130,10 +2130,13 @@ def test_fixed_actor_signals_batch_and_waits_for_drain():
         actor._realtime_file_streams = []
         actor._get_progressor = AsyncMock(return_value=nullcontext())
 
+        actor.text_to_image = inspect.unwrap(ModelActor.text_to_image).__get__(actor)
+
         def submit(key):
             return asyncio.create_task(
-                inspect.unwrap(ModelActor.text_to_image)(
-                    actor, "cat", size="512*512", request_id=key
+                actor.generate_media(
+                    "text_to_image",
+                    {"prompt": "cat", "size": "512*512", "request_id": key},
                 )
             )
 

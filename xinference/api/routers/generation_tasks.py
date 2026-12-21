@@ -13,7 +13,7 @@ import time
 import uuid
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, Literal, NamedTuple, Optional
 
 import anyio
 from fastapi import Depends, HTTPException, Request, Response, Security
@@ -23,7 +23,7 @@ from starlette import responses
 from starlette.datastructures import Headers
 
 from ...constants import XINFERENCE_HOME
-from ...core.exceptions import RequestIdAbortedError
+from ...core.exceptions import RequestIdConflictError
 from .. import model_request_logging as request_log
 from ..generation_store import ACTIVE, GenerationStore
 from ..schemas.requests import TextToImageRequest, TextToVideoRequest
@@ -116,6 +116,12 @@ def _model_request(request: Request, params: dict, request_id: str) -> Request:
     return Request(scope, receive)
 
 
+class Invocation(NamedTuple):
+    task: asyncio.Task
+    request: Request
+    item: dict
+
+
 class GenerationTasks:
     def __init__(self, api):
         self.api = api
@@ -123,7 +129,7 @@ class GenerationTasks:
         self.store: GenerationStore
         self.start_lock = asyncio.Lock()
         self.ownership = asyncio.Lock()
-        self.invocations: Dict[str, asyncio.Task] = {}
+        self.invocations: Dict[str, Invocation] = {}
         self.closing = False
         self.running: Dict[str, asyncio.Task] = {}
         self.cleaner: Optional[asyncio.Task] = None
@@ -152,11 +158,32 @@ class GenerationTasks:
             except Exception:
                 logger.exception("Could not clean up expired generation tasks")
 
+    async def abort(self, request, item):
+        abort = _model_request(request, {}, item["request_id"])
+        abort.state.generation_abort = True
+        return await self.api.abort_request(
+            abort, item["model_uid"], item["request_id"]
+        )
+
+    async def _stop_on_shutdown(self, invocation: Invocation):
+        if invocation.task.done():
+            return
+        try:
+            await self.abort(invocation.request, invocation.item)
+        except Exception:
+            logger.warning("Could not signal generation during shutdown", exc_info=True)
+
     async def close(self):
         self.closing = True
         if self.admissions:
             await asyncio.gather(*list(self.admissions), return_exceptions=True)
         pending = list(self.running.values())
+        # Signal lock waiters and cooperative engines, but never cancel the
+        # local RPC that tells us when a non-interruptible sampler has drained.
+        pending.extend(
+            asyncio.create_task(self._stop_on_shutdown(invocation))
+            for invocation in self.invocations.values()
+        )
         if self.cleaner is not None:
             pending.append(self.cleaner)
             self.cleaner.cancel()
@@ -300,17 +327,21 @@ class GenerationTasks:
                 # require_model reads this context even when HTTP logging is off.
                 token = request_log._set_current_model_request_id(item["request_id"])
                 try:
-                    self.invocations[task_id] = asyncio.create_task(
-                        invoke(model_request)
+                    invocation = Invocation(
+                        asyncio.create_task(invoke(model_request)), model_request, item
                     )
+                    self.invocations[task_id] = invocation
                 finally:
                     request_log._reset_current_model_request_id(token)
                 try:
-                    response = await self.invocations[task_id]
+                    response = await invocation.task
                 except HTTPException as exc:
                     # Existing synchronous media routes translate cancellation to 409.
                     if exc.status_code == 409 and (
-                        isinstance(exc.__cause__, RequestIdAbortedError)
+                        (
+                            isinstance(exc.__cause__, RequestIdConflictError)
+                            and exc.__cause__.aborted
+                        )
                         or exc.detail
                         == f"The request has been cancelled: {item['request_id']}"
                     ):
@@ -539,13 +570,7 @@ def register_routes(api) -> None:
             jobs.store.cancelling, identity, task_id
         ):
             try:
-                abort = _model_request(request, {}, item["request_id"])
-                abort.state.generation_abort = True
-                response = await api.abort_request(
-                    abort,
-                    item["model_uid"],
-                    item["request_id"],
-                )
+                response = await jobs.abort(request, item)
             except Exception:
                 await asyncio.to_thread(jobs.store.retry_cancel, task_id)
                 raise

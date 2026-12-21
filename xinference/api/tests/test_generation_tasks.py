@@ -219,9 +219,9 @@ async def test_abort_and_failure_release_slot(tmp_path, monkeypatch):
         response = await client.post(f"{url}/cancel")
         assert response.is_success, response.text
         jobs = api._app.state.generation_tasks
-        assert not jobs.invocations[task["task_id"]].done()
+        assert not jobs.invocations[task["task_id"]].task.done()
         # Simulate the engine finishing cooperative cancellation after DONE.
-        jobs.invocations[task["task_id"]].cancel()
+        jobs.invocations[task["task_id"]].task.cancel()
         await asyncio.gather(jobs.running[task["task_id"]], return_exceptions=True)
         release.set()
         cancelled = await _wait_for_status(client, url, "cancelled")
@@ -621,7 +621,7 @@ async def test_retry_cancel_read(tmp_path, monkeypatch, stop, status, code):
         read = Mock(side_effect=[sqlite3.OperationalError("busy"), get(owner, key)])
         monkeypatch.setattr(jobs.store, "get", read)
         if stop:
-            jobs.invocations[key].cancel()
+            jobs.invocations[key].task.cancel()
             await jobs.running[key]
         else:
             release.set()
@@ -706,8 +706,11 @@ async def test_image_stop_retains_slot_until_thread_returns(
 
             actor._model.text_to_image = threaded if async_adapter else sample
             # Exercise the real image entry and thread wrapper without metrics.
-            result = await inspect.unwrap(ModelActor.text_to_image)(
-                actor, "sunset", request_id=key
+            actor.text_to_image = inspect.unwrap(ModelActor.text_to_image).__get__(
+                actor
+            )
+            result = await actor.generate_media(
+                "text_to_image", {"prompt": "sunset", "request_id": key}
             )
             return JSONResponse(json.loads(result))
 
@@ -785,7 +788,7 @@ async def test_media_delete_is_retried_after_restart(tmp_path, monkeypatch):
 async def test_abort_before_registration(tmp_path, monkeypatch, kind):
     import inspect
 
-    from xinference.core.exceptions import RequestIdAbortedError
+    from xinference.core.exceptions import RequestIdConflictError
     from xinference.core.model import ModelActor
 
     async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
@@ -809,7 +812,30 @@ async def test_abort_before_registration(tmp_path, monkeypatch, kind):
                 await inspect.unwrap(getattr(ModelActor, kind))(
                     actor, "sunset", request_id=key
                 )
-            except RequestIdAbortedError as exc:
+            except RequestIdConflictError as exc:
+                import io
+                import pickle
+
+                import cloudpickle
+
+                class OldConflict(Exception):
+                    pass
+
+                class OldReceiver(pickle.Unpickler):
+                    def find_class(self, module, name):
+                        if module == RequestIdConflictError.__module__:
+                            # The old API only has the original conflict type.
+                            assert name == "RequestIdConflictError"
+                            return OldConflict
+                        return super().find_class(module, name)
+
+                # Xoscar sends both the exception class and the instance.
+                payload = cloudpickle.dumps((type(exc), exc))
+                cls, error = OldReceiver(io.BytesIO(payload)).load()
+                assert cls is type(error) is OldConflict
+                assert error.args == exc.args
+                assert cloudpickle.loads(payload)[1].aborted
+                assert not RequestIdConflictError().aborted
                 raise routes.request_log.InferenceRequestRejected(
                     409, exc.client_message, reason="request_id_conflict"
                 ) from exc
@@ -959,6 +985,7 @@ async def test_stop_before_adapter_task_starts(monkeypatch):
 
     sample = AsyncMock()
     actor = _fixed_actor(SimpleNamespace(text_to_image=sample))
+    actor.text_to_image = inspect.unwrap(ModelActor.text_to_image).__get__(actor)
     create = asyncio.create_task
 
     def schedule(coro, **kwargs):
@@ -969,7 +996,9 @@ async def test_stop_before_adapter_task_starts(monkeypatch):
     monkeypatch.setattr(asyncio, "create_task", schedule)
     with pytest.raises(asyncio.CancelledError):
         await create(
-            inspect.unwrap(ModelActor.text_to_image)(actor, "cat", request_id="batch")
+            actor.generate_media(
+                "text_to_image", {"prompt": "cat", "request_id": "batch"}
+            )
         )
     sample.assert_not_called()
 
@@ -991,3 +1020,66 @@ async def test_media_rpc_registers_before_admission_and_preserves_context():
     meta = await ref.generate_media("text_to_video", {"request_id": "job-id"})
     assert meta.correlation_id == "http-id"
     assert meta.operation_request_id == "job-id"
+
+
+async def test_public_abort_stops_serial_image_samples():
+    import inspect
+
+    from xinference.core.model import ModelActor
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    samples = []
+
+    async def sample(prompt, n, *args, **kwargs):
+        for seed in range(n):
+            samples.append(seed)
+            entered.set()
+            await release.wait()
+        return {"data": []}
+
+    actor = _fixed_actor(SimpleNamespace(text_to_image=sample))
+    call = asyncio.create_task(
+        inspect.unwrap(ModelActor.text_to_image)(actor, "cat", n=2, request_id="public")
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        assert await actor.abort_request("public", 0) == "DONE"
+    finally:
+        release.set()
+        await asyncio.gather(call, return_exceptions=True)
+    assert call.cancelled()
+    assert samples == [0]
+
+
+async def test_shutdown_stops_detached_lock_waiter(tmp_path, monkeypatch):
+    import inspect
+
+    from xinference.core.model import ModelActor
+
+    async with _client(tmp_path, monkeypatch) as (client, api, started, *_):
+        sample = AsyncMock()
+        actor = _fixed_actor(SimpleNamespace(text_to_image=sample))
+        actor.text_to_image = inspect.unwrap(ModelActor.text_to_image).__get__(actor)
+
+        async def generate(request):
+            key = json.loads((await request.json())["kwargs"])["request_id"]
+            started.set()
+            await actor.generate_media(
+                "text_to_image", {"prompt": "cat", "request_id": key}
+            )
+
+        async def abort(request, uid, key):
+            assert request.state.generation_abort
+            return JSONResponse({"msg": await actor.abort_request(key, 0)})
+
+        api.create_images = generate
+        api.abort_request = AsyncMock(side_effect=abort)
+        async with actor._lock:
+            job = (await client.post(BASE, json=_payload())).json()
+            await asyncio.wait_for(started.wait(), 3)
+            await asyncio.wait_for(api._app.state.generation_tasks.close(), 3)
+        api.abort_request.assert_awaited_once()
+        sample.assert_not_called()
+        assert (await client.get(BASE + "/" + job["task_id"])).json()[
+            "status"
+        ] == "interrupted"

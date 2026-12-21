@@ -25,7 +25,7 @@ import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -65,6 +65,12 @@ if TYPE_CHECKING:
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Only the dedicated RPC owns detached work. A public request ID alone must
+# never change cancellation semantics for a multi-sample adapter.
+_detached_media_id: ContextVar[Optional[str]] = ContextVar(
+    "detached_media_id", default=None
+)
 
 # Chunked-runner stream handles are not native generators but ModelActor must
 # route them through the same streaming path (instead of JSON serialization).
@@ -2054,7 +2060,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         async def _invoke():
             # Waiting for the lock is still cancellable. Once dispatched, even
             # async adapters may own native threads until the call returns.
-            if media_id is None or autoscaled:
+            if media_id is None or autoscaled or _detached_media_id.get() != media_id:
                 return await _run()
             owner = self._running_tasks.get(media_id)
 
@@ -2939,8 +2945,18 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         """Detached RPC. Older workers lack the cancellation/drain contract."""
         if operation not in ("text_to_image", "text_to_video"):
             raise ValueError("Invalid generation operation")
+        validate = getattr(self._model, "validate_detached_generation", None)
+        if validate is not None:
+            try:
+                validate()
+            except ValueError as exc:
+                raise InvalidModelRequestError(str(exc)) from exc
         self._add_running_task(params["request_id"])
-        return await getattr(self, operation)(**params)
+        token = _detached_media_id.set(params["request_id"])
+        try:
+            return await getattr(self, operation)(**params)
+        finally:
+            _detached_media_id.reset(token)
 
     def _register_media(self, request_id):
         # Register before remote progress setup, which may outlive an abort block.

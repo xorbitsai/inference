@@ -35,7 +35,7 @@ from ..constants import (
     XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     XINFERENCE_LOG_ARG_MAX_LENGTH,
 )
-from .exceptions import RequestIdAbortedError, RequestIdConflictError
+from .exceptions import RequestIdConflictError
 from .rpc_context import (
     _reset_rpc_metadata,
     get_current_rpc_metadata,
@@ -1035,9 +1035,11 @@ class CancelMixin:
         running_task = self._running_tasks.get(request_id)
         if running_task is not None and not running_task.done():
             if running_task.get_name() == self._CANCEL_TASK_NAME:
-                raise RequestIdAbortedError(
+                error = RequestIdConflictError(
                     f"The request has been aborted: {request_id}"
                 )
+                error.aborted = True
+                raise error
             raise RequestIdConflictError(f"Duplicate request id: {request_id}")
         current_task = asyncio.current_task()
         assert current_task is not None

@@ -49,16 +49,15 @@ class InvalidModelRequestError(ValueError):
 class RequestIdConflictError(Exception):
     """A request ID is already active or blocked by a previous abort."""
 
+    # Keep the original exception type on the wire during rolling upgrades.
+    aborted = False
+
     @property
     def client_message(self) -> str:
         """Return the admission message without xoscar's actor prefix."""
         if self.args:
             return str(self.args[0])
         return "Request ID conflicts with an active request or abort block."
-
-
-class RequestIdAbortedError(RequestIdConflictError):
-    """An abort arrived before registration of this request ID."""
 
 
 class InvalidAudioInputError(ValueError):
