@@ -17,7 +17,7 @@ from vllm.utils.hashing import get_hash_fn_by_name
 from vllm.v1.core.kv_cache_utils import resolve_none_hash_seed
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.scheduler import Scheduler
-from vllm.v1.kv_cache_interface import FullAttentionSpec
+from vllm.v1.kv_cache_interface import FullAttentionSpec, SlidingWindowSpec
 from vllm.v1.worker import gpu_worker
 from vllm.v1.worker.gpu import attn_utils
 from vllm.v1.worker.gpu.eplb_utils import preserve_serving_state
@@ -34,6 +34,8 @@ from .kv_handoff import (
 
 
 def _supports_handoff(spec) -> bool:
+    if type(spec) is SlidingWindowSpec:
+        return not spec.extra_retained_tokens
     return (
         type(spec) is FullAttentionSpec
         and spec.sliding_window is None
@@ -180,15 +182,17 @@ class HandoffWorker(gpu_worker.Worker):
         if (self._path / "unsupported").exists():
             return super().initialize_from_config(kv_cache_config)
         groups = kv_cache_config.kv_cache_groups
-        spec = groups[0].kv_cache_spec if groups else None
         if (
-            len(groups) != 1
-            or not _supports_handoff(spec)
+            not groups
+            or any(
+                g.host_resident or not _supports_handoff(g.kv_cache_spec)
+                for g in groups
+            )
             or self.cache_config.enable_extensible_kv_cache
             or self.device.index != self.rank
         ):
             raise ValueError(
-                "KV handoff requires one full-attention group with fixed GPU placement"
+                "KV handoff requires supported attention groups with fixed GPU placement"
             )
         size = self._provision_kv(kv_cache_config)
         # Match by worker PID, not CUDA ordinal (visible devices can be remapped).
@@ -257,6 +261,8 @@ class HandoffWorker(gpu_worker.Worker):
 
     def _record(self) -> None:
         torch.cuda.synchronize(self.device)
+        runner = self.model_runner
+        groups = runner.kv_cache_config.kv_cache_groups
         views = {}
         for name, tensor in self.model_runner.kv_caches_by_layer.items():
             offset = tensor.data_ptr() - self._raw.data_ptr()
@@ -269,6 +275,13 @@ class HandoffWorker(gpu_worker.Worker):
                 list(tensor.stride()),
                 str(tensor.dtype),
             ]
+        # Different groups may alias the same allocation. Bind each view to
+        # its ordered group and page mapping while keeping full-only records
+        # compatible with previous engines.
+        if len(groups) > 1:
+            for group_id, group in enumerate(groups):
+                for name in group.layer_names:
+                    views[name].extend([group_id, runner.kernel_block_sizes[group_id]])
         write_record(
             self._path / f"{self.rank}.ready",
             {
@@ -293,10 +306,16 @@ class HandoffWorker(gpu_worker.Worker):
         # Graph capture uses padding slots, but the preceding kernel warmup
         # runs real batches. Redirect their writes to block 0 on every rank.
         runner = self.model_runner
-        spec = runner.kv_cache_config.kv_cache_groups[0].kv_cache_spec
-        pages = spec.block_size // runner.kernel_block_sizes[0]
         with torch.inference_mode():
-            reserved = [view[:pages] for view in runner.kv_caches_by_layer.values()]
+            reserved = []
+            for group, kernel in zip(
+                runner.kv_cache_config.kv_cache_groups,
+                runner.kernel_block_sizes,
+                strict=True,
+            ):
+                pages = group.kv_cache_spec.block_size // kernel
+                for name in group.layer_names:
+                    reserved.append(runner.kv_caches_by_layer[name][:pages])
             saved = [block.clone() for block in reserved]
         try:
             with preserve_serving_state(runner):
@@ -385,7 +404,8 @@ class HandoffScheduler(Scheduler):
             self.partition = None
             return
         pool = self.kv_cache_manager.block_pool
-        self._block_size = kwargs["block_size"]
+        specs = [g.kv_cache_spec for g in self.kv_cache_config.kv_cache_groups]
+        self._group_block_sizes = tuple(s.block_size for s in specs)
         parallel = vllm_config.parallel_config
         tp, pp = parallel.tensor_parallel_size, parallel.pipeline_parallel_size
         # EngineCore initializes NONE_HASH after constructing the scheduler.
@@ -404,7 +424,7 @@ class HandoffScheduler(Scheduler):
             tp=tp,
             pp=pp,
             blocks=len(pool.blocks),
-            block_size=self._block_size,
+            block_size=kwargs["block_size"],
             hash_block_size=pool.hash_block_size,
             seed=hashlib.sha256(seed.encode()).hexdigest(),
             lookahead=pool.num_hash_lookahead_tokens,
@@ -414,7 +434,13 @@ class HandoffScheduler(Scheduler):
         # The native MP process owns a single EngineCore. Register only
         # the scoped command used by this scheduler.
         setattr(EngineCore, "xinference_kv_overlap", _kv_operation)
-        minimum = (self.max_model_len + self._block_size - 1) // self._block_size
+        if len(specs) > 1:
+            self._geometry["groups"] = [[s.block_size, s.sliding_window] for s in specs]
+        # Full groups hold the context. Sliding groups recycle old pages
+        # and account for the scheduler's in-flight batches separately.
+        minimum = sum(
+            s.max_memory_usage_bytes(vllm_config) // s.page_size_bytes for s in specs
+        )
         minimum += self.kv_cache_manager.watermark_blocks
         self.partition = LivePartition(self._path, pool, self._geometry, minimum)
         write_record(
@@ -434,25 +460,30 @@ class HandoffScheduler(Scheduler):
         readers = {}
         # Until publication the lender can still receive a new prefix hit.
         # Keep room for its first writable block even when currently idle.
-        drain_blocks = 1
+        drain_blocks = len(self._group_block_sizes)
         for request in self.running:
             confirmed = request.num_computed_tokens - request.num_in_flight_tokens
-            complete = max(0, confirmed) // self._block_size
-            blocks = self.kv_cache_manager.get_blocks(request.request_id).blocks[0]
+            groups = self.kv_cache_manager.get_blocks(request.request_id).blocks
             # The final sampled token does not need another forward pass.
             limit = min(
                 self.max_model_len, request.num_prompt_tokens + request.max_tokens - 1
             )
-            required = (limit + self._block_size - 1) // self._block_size
-            drain_blocks += max(0, required - len(blocks))
-            for i, block in enumerate(blocks[:complete], 1):
-                if (
-                    not block.is_null
-                    and block.ref_cnt > 0
-                    and block.block_hash is not None
-                    and block.block_hash_num_tokens == i * self._block_size
-                ):
-                    readers[block.block_id] = block
+            for group_id, (blocks, size) in enumerate(
+                zip(groups, self._group_block_sizes, strict=True)
+            ):
+                required = (limit + size - 1) // size
+                drain_blocks += max(0, required - len(blocks))
+                # Sliding windows retain null placeholders at skipped positions.
+                complete = max(0, confirmed) // size
+                for i, block in enumerate(blocks[:complete], 1):
+                    if (
+                        not block.is_null
+                        and block.ref_cnt > 0
+                        and block.block_hash is not None
+                        and int.from_bytes(block.block_hash[-4:], "big") == group_id
+                        and block.block_hash_num_tokens == i * size
+                    ):
+                        readers[block.block_id] = block
         return readers.values(), drain_blocks
 
     def add_request(self, request):

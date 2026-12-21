@@ -80,7 +80,7 @@ def test_handoff_requires_empty_destination():
 def test_invalid_index_does_not_publish_earlier_blocks(invalid):
     pool = Pool()
     with pytest.raises(ValueError):
-        decode_entries(pool, [[1, KEY.hex(), 16], invalid], 16)
+        decode_entries(pool, [[1, KEY.hex(), 16], invalid], (16,))
     assert all(b.block_hash is None for b in idle_blocks(pool))
 
 
@@ -391,6 +391,43 @@ def test_unsupported_attention_never_joins_a_live_pool(
     assert not (tmp_path / "unsupported").exists()
 
 
+def test_aliased_layout_verifies_group_ownership(handoff_engine, tmp_path, monkeypatch):
+    import torch
+
+    worker = object.__new__(handoff_engine.HandoffWorker)
+    worker.rank = 0
+    worker.device = torch.device("cpu")
+    worker._path = tmp_path
+    worker._used = 64
+    worker._raw = torch.arange(worker._used, dtype=torch.uint8)
+    groups = [SimpleNamespace(layer_names=[name]) for name in ("full", "sliding")]
+    worker.model_runner = SimpleNamespace(
+        kv_cache_config=SimpleNamespace(kv_cache_groups=groups),
+        kernel_block_sizes=[16, 16],
+        kv_caches_by_layer={"full": worker._raw, "sliding": worker._raw},
+    )
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device: None)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda device: SimpleNamespace(uuid="gpu")
+    )
+    for fn in ("get_pp_group", "get_tp_group"):
+        monkeypatch.setattr(
+            handoff_engine, fn, lambda: SimpleNamespace(rank_in_group=0)
+        )
+
+    def layout():
+        worker._record()
+        return json.loads((tmp_path / "0.ready").read_text())["layout"]
+
+    original = layout()
+    groups.reverse()
+    assert layout() != original
+    groups.reverse()
+    assert layout() == original
+    worker.model_runner.kernel_block_sizes[1] = 8
+    assert layout() != original
+
+
 def test_explicit_budget_preserves_uneven_pp_plan(handoff_engine, tmp_path):
     gib = 1024**3
     cap = 12 * gib
@@ -488,18 +525,19 @@ def test_flashinfer_warmup_preserves_all_pages(
     import torch
     from vllm.v1.worker.gpu.block_table import BlockTables
 
-    # Exercise the installed block table's real write redirection with two
-    # kernel pages per manager block, using CPU storage for this test.
+    # Use different numbers of kernel pages for each group's null block.
     cache = torch.arange(32).reshape(4, 8).T
     original = cache.clone()
+    sliding = torch.arange(64).reshape(8, 8)
+    original_sliding = sliding.clone()
     ids = []
     table = SimpleNamespace(
         gpu=SimpleNamespace(shape=(1, 4)),
         stage_write=lambda row, start, blocks: ids.extend(blocks),
     )
     tables = object.__new__(BlockTables)
-    tables.num_kv_cache_groups = 1
-    tables.block_tables = [table]
+    tables.num_kv_cache_groups = 2
+    tables.block_tables = [table, table]
     tables.num_blocks = SimpleNamespace(np={})
     worker = object.__new__(handoff_engine.HandoffWorker)
     worker._path = tmp_path
@@ -510,17 +548,24 @@ def test_flashinfer_warmup_preserves_all_pages(
         req_states=SimpleNamespace(req_id_to_index={}),
         kv_cache_config=SimpleNamespace(
             kv_cache_groups=[
-                SimpleNamespace(kv_cache_spec=SimpleNamespace(block_size=32))
+                SimpleNamespace(
+                    layer_names=["layer"], kv_cache_spec=SimpleNamespace(block_size=32)
+                ),
+                SimpleNamespace(
+                    layer_names=["sliding"],
+                    kv_cache_spec=SimpleNamespace(block_size=64),
+                ),
             ]
         ),
-        kernel_block_sizes=[16],
-        kv_caches_by_layer={"layer": cache},
+        kernel_block_sizes=[16, 16],
+        kv_caches_by_layer={"layer": cache, "sliding": sliding},
     )
 
     def warmup(self):
-        tables.append_block_ids(0, ([1, 2],), overwrite=True)
+        tables.append_block_ids(0, ([1, 2], [1, 2]), overwrite=True)
         for block in ids:
             cache[2 * block : 2 * block + 2].fill_(-1)
+            sliding[4 * block : 4 * block + 4].fill_(-1)
         if fail:
             raise RuntimeError("warmup failed")
         return 42
@@ -533,14 +578,17 @@ def test_flashinfer_warmup_preserves_all_pages(
             worker.compile_or_warm_up_model()
     else:
         assert worker.compile_or_warm_up_model() == 42
-    assert ids == [0, 0] and not tables.redirect_writes_to_null_block
+    assert ids == [0, 0, 0, 0] and not tables.redirect_writes_to_null_block
     assert torch.equal(cache, original)
+    assert torch.equal(sliding, original_sliding)
 
 
-def _live_pair(root, minimum=1, tp=2, pp=2):
+def _live_pair(root, minimum=1, tp=2, pp=2, groups=None):
     old = generation(root, {}, None)
     new = generation(root, {}, old.name)
     geometry = dict(tp=tp, pp=pp, blocks=5, block_size=16)
+    if groups:
+        geometry["groups"] = groups
     write_record(new / "ready.json", dict(geometry=geometry, minimum=minimum))
     for rank in range(tp * pp):
         stage, shard = divmod(rank, tp)
@@ -1088,6 +1136,89 @@ def test_live_offer_validation_before_mutation(tmp_path, invalid):
     assert [b.block_id for b in idle_blocks(source.pool) if b.block_hash == KEY] == [3]
 
 
+@pytest.mark.parametrize("source_min,target_min", [(1, 3), (3, 1), (2, 3)])
+def test_hybrid_admission_and_group_hashes(
+    handoff_engine, tmp_path, source_min, target_min
+):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(
+        tmp_path, minimum=source_min, groups=[[16, None], [32, 512]]
+    )
+    target.minimum = target_min
+    write_record(
+        target.path / "ready.json",
+        dict(
+            geometry=target.geometry,
+            minimum=target_min,
+            supports_writable_prefixes=True,
+            supports_retired_prefixes=True,
+        ),
+    )
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    blocks = old.get_new_blocks(4)
+    # The same token digest must recover two distinct physical blocks.
+    old._insert_block_hash(KEY, blocks[0], num_tokens=32)
+    sliding_key = KEY[:32] + (1).to_bytes(4, "big")
+    old._insert_block_hash(sliding_key, blocks[3], num_tokens=32)
+    old.free_blocks(blocks)
+    if source_min + target_min > 4:
+        with pytest.raises(ValueError, match="Insufficient idle"):
+            source.lend(target.path.name)
+        assert old.get_num_free_blocks() == 4
+        assert old.get_cached_block(KEY[:32], [0, 1]) == [blocks[0], blocks[3]]
+        return
+    target.accept(source.lend(target.path.name))
+    assert old.get_num_free_blocks() == source_min
+    assert new.get_num_free_blocks() == target_min
+    source.publish_retired_prefixes()
+    target.reclaim()
+    assert new.get_cached_block(KEY[:32], [0, 1]) == [new.blocks[1], new.blocks[4]]
+    assert new.get_num_free_blocks() == 4
+
+
+@pytest.mark.parametrize("group,tokens", [(1, 16), (2, 32)])
+def test_hybrid_rejects_partial_or_unknown_group(group, tokens):
+    key = KEY[:32] + group.to_bytes(4, "big")
+    with pytest.raises(ValueError, match="Invalid prefix"):
+        decode_entries(Pool(), [[1, key.hex(), tokens]], (16, 32))
+
+
+def test_hybrid_active_prefix_skips_null_and_unconfirmed_blocks(handoff_engine):
+    def block(index, group, tokens):
+        return SimpleNamespace(
+            is_null=False,
+            ref_cnt=1,
+            block_id=index,
+            block_hash=KEY[:32] + group.to_bytes(4, "big"),
+            block_hash_num_tokens=tokens,
+        )
+
+    groups = (
+        [block(i, 0, i * 16) for i in range(1, 6)],
+        [SimpleNamespace(is_null=True), block(6, 1, 64), block(7, 1, 96)],
+    )
+    request = SimpleNamespace(
+        request_id="a",
+        num_prompt_tokens=64,
+        max_tokens=33,
+        num_computed_tokens=96,
+        num_in_flight_tokens=17,
+    )
+    scheduler = SimpleNamespace(
+        running=[request],
+        max_model_len=128,
+        _group_block_sizes=(16, 32),
+        kv_cache_manager=SimpleNamespace(
+            get_blocks=lambda uid: SimpleNamespace(blocks=groups)
+        ),
+    )
+    readers, drain = handoff_engine.HandoffScheduler.handoff_plan(scheduler)
+    assert [b.block_id for b in readers] == [1, 2, 3, 4, 6]
+    assert drain == 3
+
+
 def test_live_lend_refuses_missing_capacity_or_rank(tmp_path):
     source, target = _live_pair(tmp_path, minimum=2)
     source.pool.touch([source.pool.blocks[4]])
@@ -1151,7 +1282,7 @@ def test_overlap_only_shares_acknowledged_active_blocks(handoff_engine, tmp_path
     blocks = {"a": [first, tail], "b": [first]}
     scheduler = SimpleNamespace(
         running=requests,
-        _block_size=16,
+        _group_block_sizes=(16,),
         max_model_len=64,
         kv_cache_manager=SimpleNamespace(
             get_blocks=lambda uid: SimpleNamespace(blocks=(blocks[uid],))

@@ -1764,7 +1764,7 @@ class VLLMModel(WeightCachedModel, LLM):
 
     def _has_unsupported_kv_layout(self) -> bool:
         # The rank probe remains authoritative. Skip shared storage when
-        # checkpoint metadata already rules out a single full-attention group.
+        # checkpoint metadata already rules out the supported attention groups.
         config = self._model_config
         path = config.get("hf_config_path") or self.model_path
         saved = _read_checkpoint_config(self.model_family, "vllm", path)
@@ -1801,9 +1801,24 @@ class VLLMModel(WeightCachedModel, LLM):
         }.intersection(architectures):
             return True
         layers = text.get("layer_types")
-        if layers:
-            return any(layer != "full_attention" for layer in layers)
-        return "Gemma3ForCausalLM" in architectures or bool(
+        if layers and all(layer == "full_attention" for layer in layers):
+            return False
+        if layers or "Gemma3ForCausalLM" in architectures:
+            # Gemma 3 text checkpoints can generate layer_types at load time.
+            mixed = (
+                "full_attention" in layers
+                and all(
+                    layer in ("full_attention", "sliding_attention") for layer in layers
+                )
+                if layers
+                else bool(text.get("sliding_window"))
+            )
+            return (
+                not mixed
+                or bool(config.get("disable_sliding_window"))
+                or bool(config.get("disable_hybrid_kv_cache_manager"))
+            )
+        return bool(
             text.get("sliding_window")
             and config.get("disable_sliding_window") is not True
         )
