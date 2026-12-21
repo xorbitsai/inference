@@ -5,8 +5,11 @@
 import asyncio
 import hashlib
 import logging
+import os
 import time
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from concurrent.futures import wait
 from typing import TYPE_CHECKING, Iterable, Optional
 
 import numpy as np
@@ -65,6 +68,8 @@ class XavierOffloadTier(SecondaryTierManager):
         uid: bytes,
         model_hash: str,
         state_dtypes: list[str],
+        checkpoint_identity: Optional[str] = None,
+        prefix_hash_algorithm: Optional[str] = None,
         backpressure_detector: Optional["BackpressureDetector"] = None,
     ) -> None:
         super().__init__(
@@ -78,11 +83,18 @@ class XavierOffloadTier(SecondaryTierManager):
         self._rows = np.asarray(primary_kv_view)
         self._page_bytes = self._rows.shape[1]
         mapper = FileMapper.from_offloading_spec("", offloading_spec)
+        layout = mapper.get_run_config()
+        if checkpoint_identity is not None:
+            layout["model_name"] = checkpoint_identity
+            layout["prefix_keys"] = {
+                "algorithm": prefix_hash_algorithm,
+                "python_hash_seed": os.getenv("PYTHONHASHSEED"),
+            }
         self._namespace = fingerprint_metadata(
             {
                 "vllm": VLLM_VERSION,
                 "model": model_hash,
-                "layout": mapper.get_run_config(),
+                "layout": layout,
                 "cache_layout": offloading_spec.config.kv_cache_layout,
                 "worker_bytes": offloading_spec.config.worker_kv_bytes_per_block,
                 "chunk_bytes": self._page_bytes,
@@ -97,9 +109,19 @@ class XavierOffloadTier(SecondaryTierManager):
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._ref = None
         self._jobs: dict[Future[JobResult], TransferJob] = {}
+        if checkpoint_identity is not None:
+            # Reject a mismatched deployment namespace before the replica is READY.
+            try:
+                self._scale_in_rpc("contains", time.monotonic() + _RPC_TIMEOUT, [])
+            except Exception:
+                # Never join a timed-out probe here. Release its loop on the
+                # owning thread after the bounded transport wait unwinds.
+                self._executor.submit(self._release_loop)
+                self._executor.shutdown(wait=False)
+                raise
         self._lookup = _XavierLookup(self)
 
-    def _rpc(self, method: str, *args):
+    def _rpc(self, method: str, *args, deadline: Optional[float] = None):
         # Actor refs and clients belong to the executor thread and its loop.
         async def call():
             if self._ref is None:
@@ -112,8 +134,13 @@ class XavierOffloadTier(SecondaryTierManager):
 
         if self._loop is None:
             self._loop = acquire_actor_loop()
+        timeout: float = _RPC_TIMEOUT
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                raise TimeoutError("Replica KV storage handoff timed out")
         try:
-            return self._loop.run_until_complete(asyncio.wait_for(call(), _RPC_TIMEOUT))
+            return self._loop.run_until_complete(xo.wait_for(call(), timeout))
         except Exception:
             self._ref = None
             raise
@@ -171,6 +198,64 @@ class XavierOffloadTier(SecondaryTierManager):
 
     submit_load = submit_store
 
+    @property
+    def scale_in_batch_size(self) -> int:
+        return self._batch_size
+
+    def _scale_in_rpc(self, method: str, deadline: float, *args):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Replica KV storage handoff timed out")
+        future = self._executor.submit(self._rpc, method, *args, deadline=deadline)
+        try:
+            return future.result(timeout=remaining)
+        except FutureTimeoutError as exc:
+            future.cancel()
+            raise TimeoutError("Replica KV storage handoff timed out") from exc
+
+    def scale_in_missing(
+        self, keys: list[OffloadKey], deadline: float
+    ) -> list[OffloadKey]:
+        hashes = [self._key(key) for key in keys]
+        found = self._scale_in_rpc("verified_pages", deadline, hashes)
+        return [key for key, present in zip(keys, found, strict=True) if not present]
+
+    def scale_in_publish(self, keys, slots, deadline: float) -> None:
+        pending = [(self._key(key), row) for key, row in zip(keys, slots, strict=True)]
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    "Shared LMCache could not store every replica KV block"
+                )
+            accepted = self._scale_in_rpc(
+                "put",
+                deadline,
+                [key for key, _ in pending],
+                [self._rows[row].tobytes() for _, row in pending],
+            )
+            pending = [
+                entry
+                for entry, saved in zip(pending, accepted, strict=True)
+                if not saved
+            ]
+            if pending:
+                # L1 eviction and cascades to disk run asynchronously. Keep the
+                # vLLM staging rows pinned while retrying only rejected writes.
+                time.sleep(max(0.0, min(0.1, deadline - time.monotonic())))
+
+    def scale_in_confirm(
+        self, keys: list[OffloadKey], lease: str, deadline: float
+    ) -> None:
+        for offset in range(0, len(keys), 4096):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Replica KV handoff timed out")
+            hashes = [self._key(key) for key in keys[offset : offset + 4096]]
+            if not self._scale_in_rpc("reserve_scale_in", deadline, hashes, lease):
+                raise RuntimeError(
+                    "Shared LMCache could not reserve every replica KV block"
+                )
+
     def _transfer(self, job: TransferJob) -> JobResult:
         started = time.monotonic()
         keys = [self._key(key) for key in job.keys]
@@ -219,11 +304,15 @@ class XavierOffloadTier(SecondaryTierManager):
     def drain_jobs(self) -> None:
         wait(self._jobs)
 
+    def _release_loop(self) -> None:
+        if self._loop is not None:
+            release_actor_loop(self._loop)
+            self._loop = None
+
     def shutdown(self) -> None:
         self._lookup.shutdown()
         self.drain_jobs()
-        if self._loop is not None:
-            self._executor.submit(release_actor_loop, self._loop).result()
+        self._executor.submit(self._release_loop).result()
         self._executor.shutdown()
         # Release the NumPy view before vLLM unmaps the primary cache.
         del self._rows

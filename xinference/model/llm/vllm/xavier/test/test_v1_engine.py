@@ -570,6 +570,112 @@ def hybrid_prefix_config():
     }
 
 
+@pytest.mark.parametrize("tp, pp", [(1, 1), (2, 1), (1, 2)])
+def test_autoscaled_lmcache_uses_only_shared_offload(
+    engine, hybrid_prefix_config, monkeypatch, tp, pp
+):
+    module, factory = engine
+    module.VLLM_VERSION = "0.34.0"
+    executors = SimpleNamespace(
+        ScaleInMultiprocExecutor=object(), ScaleInUniProcExecutor=object()
+    )
+    monkeypatch.setattr(module, "import_module", lambda _: executors)
+    args = SimpleNamespace(
+        tensor_parallel_size=tp,
+        pipeline_parallel_size=pp,
+        create_model_config=lambda: SimpleNamespace(
+            is_hybrid=False, compute_hash=lambda: "model-hash"
+        ),
+    )
+    config = {
+        **hybrid_prefix_config,
+        "autoscaling_lmcache": True,
+        "scale_in_path": "/test/scale-in",
+    }
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+
+    assert args.enable_prefix_caching is True
+    assert args.shutdown_timeout > 0
+    assert args.distributed_executor_backend is (
+        executors.ScaleInMultiprocExecutor
+        if tp * pp > 1
+        else executors.ScaleInUniProcExecutor
+    )
+    transfer = args.kv_transfer_config
+    assert transfer.kv_connector == "OffloadingConnector"
+    assert transfer.kv_load_failure_policy == "recompute"
+    assert (
+        transfer.kv_connector_extra_config["xavier_scale_in_path"] == "/test/scale-in"
+    )
+    (tier,) = transfer.kv_connector_extra_config["secondary_tiers"]
+    assert tier["uid"] == b"shared-cache"
+    assert tier["model_hash"] == "model-hash"
+    factory.assert_called_once()
+
+
+def test_scale_in_checkpoint_identity_survives_local_path_changes(
+    engine, monkeypatch, tmp_path
+):
+    module, _ = engine
+    monkeypatch.setattr(module, "XINFERENCE_CACHE_DIR", str(tmp_path / "fingerprints"))
+
+    class ModelConfig:
+        def __init__(self, path):
+            self.model = self.tokenizer = str(path)
+            self.hf_config = SimpleNamespace(_name_or_path=str(path))
+
+        def compute_hash(self):
+            return self.model, self.tokenizer, self.hf_config._name_or_path
+
+    first, second = tmp_path / "worker-a", tmp_path / "worker-b"
+    for root in (first, second):
+        root.mkdir()
+        (root / "model.safetensors").write_bytes(b"identical checkpoint")
+        (root / "tokenizer.json").write_text("{}")
+
+    left = ModelConfig(first)
+    right = ModelConfig(second)
+    expected = module._checkpoint_hashes(left)
+    assert module._checkpoint_hashes(right) == expected
+    assert right.hf_config._name_or_path == str(second)
+    (second / "model.safetensors").write_bytes(b"different checkpoint")
+    assert module._checkpoint_hashes(right) != expected
+
+    a, b = first / "a.gguf", second / "renamed.gguf"
+    a.write_bytes(b"same GGUF")
+    b.write_bytes(a.read_bytes())
+    link = second / "model.gguf"
+    link.symlink_to(b)
+    expected = module._checkpoint_hashes(ModelConfig(a))
+    assert module._checkpoint_hashes(ModelConfig(link)) == expected
+    b.write_bytes(b"different GGUF")
+    assert module._checkpoint_hashes(ModelConfig(link)) != expected
+
+
+@pytest.mark.parametrize(
+    "vllm_version, overrides, error",
+    [
+        ("0.31.0", {}, "requires vLLM >= 0.34.0"),
+        ("0.33.0", {}, "requires vLLM >= 0.34.0"),
+        ("0.34.0", {"enable_prefix_caching": False}, "requires prefix caching"),
+        ("0.34.0", {"data_parallel_size": 2}, "DP=PCP=DCP=1"),
+        ("0.34.0", {"prefix_caching_hash_algo": "xxhash"}, "sha256 or sha256_cbor"),
+        ("0.34.0", {"kv_transfer_config": {}}, "separate KV offloading or transfer"),
+    ],
+)
+def test_autoscaled_lmcache_rejects_incompatible_engine(
+    engine, hybrid_prefix_config, vllm_version, overrides, error
+):
+    module, factory = engine
+    module.VLLM_VERSION = vllm_version
+    with pytest.raises(ValueError, match=error):
+        module.XavierEngine.from_engine_args(
+            SimpleNamespace(**overrides),
+            xavier_config={**hybrid_prefix_config, "autoscaling_lmcache": True},
+        )
+    factory.assert_not_called()
+
+
 def test_hybrid_prefix_uses_vllm_offloading(engine, hybrid_prefix_config):
     module, factory = engine
     module.VLLM_VERSION = "0.32.0"

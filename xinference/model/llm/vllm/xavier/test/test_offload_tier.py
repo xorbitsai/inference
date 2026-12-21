@@ -2,13 +2,15 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 import asyncio
+import json
+import threading
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 
-def _make_tier(rows, address, uid):
+def _make_tier(rows, address, uid, **options):
     from ..offload_tier import XavierOffloadTier
 
     config = SimpleNamespace(
@@ -31,6 +33,7 @@ def _make_tier(rows, address, uid):
         uid,
         "model",
         ["auto", "auto"],
+        **options,
     )
 
 
@@ -90,6 +93,138 @@ def test_eviction_during_promotion_does_not_publish_rows(offload_runtime):
     result = transfer([2, 3], promote=True)
     assert not result.success
     np.testing.assert_array_equal(rows[2:], before)
+
+
+def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime, monkeypatch):
+    from .. import offload_tier
+
+    tier, _, keys, _, _ = offload_runtime
+    calls = []
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(
+        offload_tier, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
+
+    def reject(method, deadline, hashes, pages):
+        calls.append((method, hashes, deadline))
+        return [False] * len(pages)
+
+    # Run the RPC inline so Future.result cannot use a wall-clock deadline.
+    tier._scale_in_rpc = reject
+    deadline = 0.25
+    with pytest.raises(TimeoutError, match="Shared LMCache could not store"):
+        tier.scale_in_publish(keys, [0, 1], deadline)
+    assert calls == [("put", [tier._key(key) for key in keys], deadline)] * 3
+    assert now == deadline
+
+
+@pytest.mark.parametrize("outcome", ["success", "refused", "unsettled"])
+def test_scale_in_scheduler_records_outcome_before_barrier(
+    monkeypatch, tmp_path, outcome
+):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from .. import scale_in
+
+    marker = tmp_path / "handoff"
+    marker.write_text(json.dumps(["lease", 100]))
+    scheduler = scale_in.ScaleInScheduler.__new__(scale_in.ScaleInScheduler)
+    scheduler._handoff_path = marker
+    monkeypatch.setattr(scale_in.Scheduler, "set_pause_state", lambda *_: None)
+
+    def handoff(lease, deadline):
+        assert (lease, deadline) == ("lease", 100)
+        if outcome == "refused":
+            raise TimeoutError("storage full")
+        if outcome == "unsettled":
+            raise scale_in._UnsettledCopy("rank unavailable")
+
+    scheduler._handoff = handoff
+    if outcome == "unsettled":
+        with pytest.raises(scale_in._UnsettledCopy):
+            scheduler.set_pause_state(scale_in.PauseState.PAUSED_NEW)
+        assert json.loads(marker.read_text()) == ["lease", 100]
+    else:
+        scheduler.set_pause_state(scale_in.PauseState.PAUSED_NEW)
+        assert json.loads(marker.read_text()) == {
+            "lease": "lease",
+            "error": "storage full" if outcome == "refused" else None,
+        }
+
+
+def test_scale_in_namespace_uses_algorithm_and_seed_before_serving(monkeypatch):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from ..offload_tier import XavierOffloadTier
+
+    namespace = None
+
+    def register(tier, method, keys, *, deadline):
+        nonlocal namespace
+        assert deadline > 0
+        assert (method, keys) == ("contains", [])
+        if namespace is None:
+            namespace = tier._namespace
+        if tier._namespace != namespace:
+            raise ValueError("Xavier cache namespace differs between replicas")
+
+    monkeypatch.setattr(XavierOffloadTier, "_rpc", register)
+    monkeypatch.delenv("PYTHONHASHSEED", raising=False)
+    rows = np.zeros((4, 8), dtype=np.uint8)
+
+    def replica(algorithm):
+        return _make_tier(
+            rows,
+            "unused",
+            b"cache",
+            checkpoint_identity="verified",
+            prefix_hash_algorithm=algorithm,
+        )
+
+    replica("sha256").shutdown()
+    replica("sha256").shutdown()
+    with pytest.raises(ValueError, match="namespace differs"):
+        replica("sha256_cbor")
+    monkeypatch.setenv("PYTHONHASHSEED", "7")
+    with pytest.raises(ValueError, match="namespace differs"):
+        replica("sha256")
+
+
+def test_scale_in_startup_bounds_unresponsive_cache(monkeypatch):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from .. import offload_tier
+
+    started, closed = threading.Event(), threading.Event()
+    release = offload_tier.release_actor_loop
+
+    async def stuck(**kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # A remote CancelMessage can itself hang until loop teardown.
+            await asyncio.Event().wait()
+
+    def close(loop):
+        release(loop)
+        if loop.is_closed():
+            closed.set()
+
+    monkeypatch.setattr(offload_tier.xo, "actor_ref", stuck)
+    monkeypatch.setattr(offload_tier, "release_actor_loop", close)
+    monkeypatch.setattr(offload_tier, "_RPC_TIMEOUT", 1)
+    with pytest.raises(TimeoutError):
+        _make_tier(
+            np.zeros((4, 8), dtype=np.uint8),
+            "unused",
+            b"cache",
+            checkpoint_identity="verified",
+        )
+    assert started.is_set()
+    assert closed.wait(10)
 
 
 @pytest.mark.asyncio
@@ -167,3 +302,134 @@ async def test_offload_republishes_partially_evicted_disk_prefix(tmp_path):
             await asyncio.to_thread(writer.shutdown)
             await asyncio.to_thread(reader.shutdown)
             await xo.destroy_actor(actor)
+
+
+@pytest.mark.asyncio
+async def test_scale_in_renews_cpu_only_reservation_past_native_ttl(tmp_path):
+    from ....xavier.backends.lmcache import check_lmcache_scale_in_available
+    from ....xavier.tests.test_backends import _require_real_lmcache
+    from ....xavier.tests.utils import DiskHistoryCacheActor
+
+    _require_real_lmcache()
+    try:
+        check_lmcache_scale_in_available()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    from lmcache.v1.distributed.error import L1Error
+
+    actor = DiskHistoryCacheActor(
+        dict(
+            name="lmcache",
+            namespace="scale-in-cpu-hold",
+            config=dict(
+                cpu_bytes=16 << 20, disk_bytes=64 << 20, disk_path=str(tmp_path)
+            ),
+        )
+    )
+    actor.enable_scale_in()
+    namespace, lease, key = "a" * 64, "b" * 32, "c" * 64
+    actor.configure_pages(namespace, 2 << 20)
+    try:
+        store = actor._store
+        storage = store._storage
+        (l1,) = storage.manager.l1_managers()
+        (number,) = actor._keys(namespace, [key])
+        obj = storage._key(number)
+        # Temporary objects never go to L2 and disappear on the last unlock.
+        # Shorten the native lock lifetime to exercise several renewals.
+        l1._read_ttl_seconds = 3
+        status, page = l1.reserve_write([obj], [True], storage._layout)[obj]
+        assert status == L1Error.SUCCESS
+        page.tensor.zero_()
+        assert l1.finish_write([obj])[obj] == L1Error.SUCCESS
+        store._known[number] = None
+        assert await actor.reserve_scale_in(namespace, [key], lease)
+        for _ in range(4):
+            await asyncio.sleep(1)
+            assert l1.delete([obj])[obj] == L1Error.KEY_IS_LOCKED
+            await actor.renew_scale_in(lease)
+        await actor.release_scale_in(lease)
+        assert l1.delete([obj])[obj] == L1Error.KEY_NOT_EXIST
+        assert not store._scale_in_protected
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
+    from ....xavier.backends.lmcache import check_lmcache_scale_in_available
+    from ....xavier.tests.test_backends import _require_real_lmcache
+    from ....xavier.tests.utils import DiskHistoryCacheActor
+
+    _require_real_lmcache()
+    try:
+        check_lmcache_scale_in_available()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+
+    actor = DiskHistoryCacheActor(
+        dict(
+            name="lmcache",
+            namespace="scale-in-disk-eviction",
+            config=dict(
+                cpu_bytes=16 << 20, disk_bytes=64 << 20, disk_path=str(tmp_path)
+            ),
+        )
+    )
+    actor.enable_scale_in()
+    namespace, lease = "a" * 64, "b" * 32
+    keys = ["c" * 64, "d" * 64]
+    page = bytes([17]) * (2 << 20)
+    actor.configure_pages(namespace, len(page))
+    try:
+        assert actor.put(namespace, keys, [page, page]) == [True, True]
+        await actor.force_disk_reads()
+        assert not await actor.reserve_scale_in(namespace, [keys[0], "f" * 64], lease)
+        assert await actor.reserve_scale_in(namespace, keys[:1], lease)
+
+        storage = actor._store._storage
+        (state,) = storage.manager._l2_eviction_controller._adapter_states
+        actions = state.eviction_policy.get_eviction_actions(1.0)
+        assert [key for action in actions for key in action.keys] == [
+            storage._key(actor._keys(namespace, keys[1:])[0])
+        ]
+
+        # Exercise the same native adapter deletion that the LRU calls.
+        await actor.evict_l2_pages(namespace, keys)
+        assert await actor.verified_pages(namespace, keys) == [True, False]
+
+        await actor.release_scale_in(lease)
+        await actor.evict_l2_pages(namespace, keys[:1])
+        assert await actor.verified_pages(namespace, keys) == [False, False]
+    finally:
+        await actor.__pre_destroy__()
+
+
+def test_filesystem_handoff_waits_for_native_delete_completion():
+    pytest.importorskip(
+        "lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter"
+    )
+    from lmcache.v1.distributed.api import ObjectKey
+    from lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter import (
+        _object_key_to_string,
+    )
+
+    from ....xavier.backends.lmcache import _FilesystemHandoffGuard
+
+    page = ObjectKey(chunk_hash=b"a" * 32, model_name="model", kv_rank=0)
+    native = SimpleNamespace(
+        submit_batch_delete=lambda _: 1,
+        drain_completions=lambda: [(1, True, None, [True])],
+    )
+    adapter = SimpleNamespace(_client=native)
+    # Model the adapter returning before its native delete has completed.
+    adapter.delete = lambda keys: adapter._client.submit_batch_delete(
+        [_object_key_to_string(key) for key in keys]
+    )
+    guard = _FilesystemHandoffGuard(adapter)
+    adapter.delete([page])
+    assert guard.hold([page]) is None
+    adapter._client.drain_completions()
+    release = guard.hold([page])
+    assert release is not None
+    release()

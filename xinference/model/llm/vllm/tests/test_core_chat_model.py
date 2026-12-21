@@ -13,6 +13,7 @@
 # limitations under the License.
 
 # CI: linux
+import asyncio
 import base64
 import copy
 import json
@@ -28,6 +29,142 @@ from packaging import version
 
 from ...llm_family import match_llm
 from ...tool_parsers.qwen_tool_parser import QwenToolParser
+
+
+@pytest.mark.parametrize("error", [False, True])
+def test_fatal_cache_handoff_removes_directory_before_exit(
+    monkeypatch, tmp_path, error
+):
+    import psutil
+
+    from .. import core
+
+    model = core.VLLMModel.__new__(core.VLLMModel)
+    directory = model._scale_in_directory = tempfile.TemporaryDirectory(dir=tmp_path)
+    marker = Path(directory.name) / "handoff"
+    marker.touch()
+    monkeypatch.setattr(psutil, "Process", MagicMock())
+    monkeypatch.setattr(core.os, "_exit", MagicMock(side_effect=SystemExit(1)))
+    if error:
+        monkeypatch.setattr(directory, "cleanup", MagicMock(side_effect=OSError))
+    with pytest.raises(SystemExit) as stopped:
+        model._exit_unsettled_cache_handoff()
+    assert stopped.value.code == 1
+    if not error:
+        assert not marker.parent.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "success",
+        "storage_error",
+        "storage_budget",
+        "initial_pause",
+        "copy",
+        "unknown_copy",
+        "missing_outcome",
+        "stale_outcome",
+        "barrier_after_copy",
+        "barrier_after_refusal",
+        "barrier_missing_marker",
+        "barrier_cancelled",
+        "resume",
+    ],
+)
+async def test_replica_cache_handoff_settles_before_return(
+    monkeypatch, tmp_path, outcome
+):
+    from .. import core
+
+    class RestartReplica(Exception):
+        pass
+
+    def restart():
+        raise RestartReplica()
+
+    marker = tmp_path / "scale-in"
+    model = core.VLLMModel.__new__(core.VLLMModel)
+    model._xavier_config = {"scale_in_path": str(marker)}
+    now = 100.0
+    waits = []
+
+    async def wait_for(call, timeout):
+        waits.append(timeout)
+        return await call
+
+    monkeypatch.setattr(core, "time", types.SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(
+        core,
+        "asyncio",
+        types.SimpleNamespace(wait_for=wait_for, CancelledError=asyncio.CancelledError),
+    )
+    monkeypatch.setattr(model, "_exit_unsettled_cache_handoff", restart)
+
+    async def pause(**kwargs):
+        nonlocal now
+        if not marker.exists():
+            if outcome == "initial_pause":
+                raise asyncio.TimeoutError
+            return
+        lease, deadline = json.loads(marker.read_text())
+        assert lease == "lease"
+        assert deadline == 210.0
+        if outcome == "copy":
+            raise asyncio.TimeoutError
+        if outcome == "unknown_copy":
+            raise RuntimeError("rank RPC failed")
+        if outcome == "missing_outcome":
+            return
+        if outcome == "storage_budget":
+            now = deadline
+        refusal = outcome in {
+            "storage_error",
+            "storage_budget",
+            "barrier_after_refusal",
+        }
+        marker.write_text(
+            json.dumps(
+                {
+                    "lease": "old" if outcome == "stale_outcome" else lease,
+                    "error": "storage full" if refusal else None,
+                }
+            )
+        )
+        if outcome == "barrier_missing_marker":
+            marker.unlink()
+        if outcome == "barrier_cancelled":
+            raise asyncio.CancelledError
+        if outcome.startswith("barrier_"):
+            raise RuntimeError("non-last rank failed synchronize_device")
+
+    async def resume():
+        if outcome == "resume":
+            raise asyncio.TimeoutError
+
+    model._engine = types.SimpleNamespace(
+        pause_generation=AsyncMock(side_effect=pause),
+        resume_generation=AsyncMock(side_effect=resume),
+    )
+    if outcome == "success":
+        await model.preserve_replica_prefix_cache("lease")
+    elif outcome in {"storage_error", "storage_budget"}:
+        with pytest.raises(RuntimeError, match="storage full"):
+            await model.preserve_replica_prefix_cache("lease")
+    else:
+        with pytest.raises(RestartReplica):
+            await model.preserve_replica_prefix_cache("lease")
+    pauses = 1 if outcome == "initial_pause" else 2
+    assert model._engine.pause_generation.await_count == pauses
+    expected = [115.0] * pauses
+    if outcome in {"success", "storage_error", "storage_budget", "resume"}:
+        model._engine.resume_generation.assert_awaited_once()
+        expected.append(10.0 if outcome == "storage_budget" else 120.0)
+    else:
+        model._engine.resume_generation.assert_not_awaited()
+    assert waits == expected
+    assert not marker.exists()
 
 
 class TestVLLMFP8Quantization:
