@@ -432,7 +432,9 @@ class HandoffScheduler(Scheduler):
         # Async scheduling and PP count tokens optimistically. Publish only
         # full blocks acknowledged by the model, never the in-flight tail.
         readers = {}
-        drain_blocks = 0
+        # Until publication the lender can still receive a new prefix hit.
+        # Keep room for its first writable block even when currently idle.
+        drain_blocks = 1
         for request in self.running:
             confirmed = request.num_computed_tokens - request.num_in_flight_tokens
             complete = max(0, confirmed) // self._block_size

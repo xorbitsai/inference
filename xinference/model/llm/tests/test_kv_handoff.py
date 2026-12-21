@@ -1158,7 +1158,9 @@ def test_overlap_only_shares_acknowledged_active_blocks(handoff_engine, tmp_path
         ),
     )
     readers, drain = handoff_engine.HandoffScheduler.handoff_plan(scheduler)
-    assert drain == 2
+    assert drain == 3
+    scheduler.running = []
+    assert handoff_engine.HandoffScheduler.handoff_plan(scheduler)[1] == 1
     assert target.accept(source.lend(target.path.name, readers)) == 1
     assert first.ref_cnt == 3 and tail.ref_cnt == 1
     original = new.blocks[first.block_id]
