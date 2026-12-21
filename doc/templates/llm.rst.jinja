@@ -94,7 +94,7 @@ Model Spec {{ loop.index }} ({{ spec.model_format }}, {{ spec.model_size_in_bill
 - **Model Hubs**:  {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
 
 {% if model_name == "Muse-Spark-Open" -%}
-For SGLang, Xinference defaults expert parallelism to tensor parallelism (EP = TP).
+For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP.
 Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::
 
    xinference launch --model-engine SGLang --model-name {{ model_name }} --size-in-billions 816 --model-format {{ spec.model_format }} --quantization {{ spec.quantizations[0] }} --n-worker {{ 2 if spec.model_format == 'pytorch' else 1 }} --n-gpu 8 --tp_size {{ 16 if spec.model_format == 'pytorch' else 8 }} --ep_size {{ 16 if spec.model_format == 'pytorch' else 8 }}

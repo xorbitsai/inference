@@ -35,7 +35,7 @@ Model Spec 1 (pytorch, 816 Billion)
 - **Model ID:** meta-models/Muse-Spark-Open-816B-A42B
 - **Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__
 
-For SGLang, Xinference defaults expert parallelism to tensor parallelism (EP = TP).
+For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP.
 Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::
 
    xinference launch --model-engine SGLang --model-name Muse-Spark-Open --size-in-billions 816 --model-format pytorch --quantization none --n-worker 2 --n-gpu 8 --tp_size 16 --ep_size 16
@@ -51,7 +51,7 @@ Model Spec 2 (fp4, 816 Billion)
 - **Model ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4
 - **Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__
 
-For SGLang, Xinference defaults expert parallelism to tensor parallelism (EP = TP).
+For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP.
 Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::
 
    xinference launch --model-engine SGLang --model-name Muse-Spark-Open --size-in-billions 816 --model-format fp4 --quantization FP4 --n-worker 1 --n-gpu 8 --tp_size 8 --ep_size 8

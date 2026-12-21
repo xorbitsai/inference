@@ -37,11 +37,12 @@ def muse_python_error(family: Any) -> Optional[str]:
 
 
 def muse_anthropic_config(config: Dict[str, Any]) -> Dict[str, Any]:
-    """Constrained Anthropic decoding starts at token zero unless thinking was requested."""
+    """Muse requires constrained Anthropic decoding to start at token zero."""
     from ..tool_controls import is_forced_tool_choice
 
     if not (
         is_forced_tool_choice(config)
+        or config.get("_require_structured_output")
         or (config.get("response_format") or {}).get("type")
         in ("json_schema", "json_object")
     ):
@@ -51,10 +52,16 @@ def muse_anthropic_config(config: Dict[str, Any]) -> Dict[str, Any]:
         kwargs = json.loads(kwargs)
     if kwargs is None:
         kwargs = {}
-    if not isinstance(kwargs, dict) or any(
-        key in kwargs for key in ("thinking", "enable_thinking", "thinking_budget")
+    if not isinstance(kwargs, dict):
+        raise InvalidModelRequestError("chat_template_kwargs must be an object")
+    if (
+        kwargs.get("enable_thinking")
+        or kwargs.get("thinking")
+        or kwargs.get("thinking_budget") is not None
     ):
-        return config
+        raise InvalidModelRequestError(
+            "Muse-Spark-Open cannot combine thinking with structured output or forced tool choice. Disable thinking for this request."
+        )
     return {**config, "chat_template_kwargs": {**kwargs, "enable_thinking": False}}
 
 
@@ -258,8 +265,13 @@ def _object_constraints(root: Dict[str, Any]):
                 )
 
 
-def _prefer_enum_string(
-    root: Dict[str, Any], schema: Dict[str, Any], raw: str, fallback: bool
+def _prefer_string_parameter(
+    root: Dict[str, Any],
+    schema: Dict[str, Any],
+    raw: str,
+    fallback: bool,
+    *,
+    has_enum: bool,
 ) -> bool:
     """Resolve ambiguous bare ATEM values against the entire property schema."""
     from jsonschema import Draft202012Validator
@@ -276,6 +288,12 @@ def _prefer_enum_string(
         validator = Draft202012Validator(root, registry=Registry()).evolve(
             schema=schema
         )
+        # ATEM emits strings verbatim, including any literal quotes.
+        # For non-enum unions keep the original string when both readings fit.
+        if (
+            isinstance(decoded, str) or (fallback and not has_enum)
+        ) and validator.is_valid(raw):
+            return True
         if validator.is_valid(decoded):
             return False
         return validator.is_valid(raw) or fallback
@@ -297,6 +315,7 @@ def _prefer_enum_string(
 def _schema_includes_string(
     root: Dict[str, Any], schema: Any, raw: Optional[str] = None
 ) -> bool:
+    ambiguous = False
     has_enum = False
     includes_string = False
     # Combinators may refer back to themselves through local definitions.
@@ -310,6 +329,10 @@ def _schema_includes_string(
                 continue
             seen.add(id(layer))
             kind = layer.get("type")
+            if isinstance(kind, list) or any(
+                k in layer for k in ("anyOf", "oneOf", "allOf")
+            ):
+                ambiguous = True
             enum = layer.get("enum")
             if isinstance(enum, list) and enum:
                 has_enum = True
@@ -327,8 +350,10 @@ def _schema_includes_string(
                     pending.extend(
                         option for option in options if isinstance(option, dict)
                     )
-    if has_enum and raw is not None:
-        return _prefer_enum_string(root, schema, raw, includes_string)
+    if (ambiguous or has_enum) and raw is not None:
+        return _prefer_string_parameter(
+            root, schema, raw, includes_string, has_enum=has_enum
+        )
     return includes_string
 
 

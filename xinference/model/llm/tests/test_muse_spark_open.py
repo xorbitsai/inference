@@ -2152,6 +2152,21 @@ def test_muse_engine_terminal_logprobs(engine, terminal, tools_enabled):
         ({"enum": ["[true]", [True]]}, "[true]", [True]),
         ({"enum": ['{"x":[false]}', {"x": [0]}]}, '{"x":[false]}', '{"x":[false]}'),
         ({"enum": ['{"x":[false]}', {"x": [False]}]}, '{"x":[false]}', {"x": [False]}),
+        ({"enum": ["red", '"red"']}, '"red"', '"red"'),
+        ({"enum": ["red", '"red"']}, "red", "red"),
+        (
+            {"anyOf": [{"type": "string", "pattern": "^[A-Z]+$"}, {"type": "integer"}]},
+            "42",
+            42,
+        ),
+        (
+            {"oneOf": [{"type": "string", "pattern": "^[A-Z]+$"}, {"type": "integer"}]},
+            "ABC",
+            "ABC",
+        ),
+        ({"anyOf": [{"type": "string"}, {"type": "integer"}]}, "42", "42"),
+        ({"oneOf": [{"type": "boolean"}, {"type": "string"}]}, "true", "true"),
+        ({"type": ["string", "integer"]}, "42", "42"),
         ({"enum": ["true", None]}, "true", "true"),
         ({"enum": ["true", None]}, "null", None),
         ({"enum": ["1", True]}, "1", "1"),
@@ -2336,3 +2351,21 @@ def test_muse_caller_stop_logprobs(matched):
         assert [entry["token"] for entry in probs["content"]] == ["answer"]
     else:
         assert probs is None
+
+
+@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+@pytest.mark.parametrize("forced", [True, False])
+def test_muse_constrained_thinking_preflight(engine, forced):
+    import asyncio
+
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = _muse_engine(engine)
+    config = (
+        {"tool_choice": "required"}
+        if forced
+        else {"response_format": {"type": "json_schema"}}
+    )
+    config["chat_template_kwargs"] = {"thinking": True, "enable_thinking": True}
+    with pytest.raises(InvalidModelRequestError, match="cannot combine thinking"):
+        asyncio.run(model.async_prepare_anthropic_request([], config))

@@ -84,8 +84,8 @@ msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-S
 msgstr "**模型來源**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
 
 #: models/builtin/llm/muse-spark-open.rst:38 models/builtin/llm/muse-spark-open.rst:54
-msgid "For SGLang, Xinference defaults expert parallelism to tensor parallelism (EP = TP). Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::"
-msgstr "使用 SGLang 時，Xinference 預設將專家並行度設為張量並行度（EP = TP）。請為模型權重與 KV 快取預留足夠顯示記憶體，並依工作節點及 GPU 數量調整 TP 和 EP。::"
+msgid "For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP. Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::"
+msgstr "EP 和 TP 必須相等，且均為 256 的正因數。 使用 SGLang 時，Xinference 預設將專家並行度設為張量並行度（EP = TP）。請為模型權重與 KV 快取預留足夠顯示記憶體，並依工作節點及 GPU 數量調整 TP 和 EP。::"
 
 #: models/builtin/llm/muse-spark-open.rst:44
 msgid "Model Spec 2 (fp4, 816 Billion)"

@@ -84,8 +84,8 @@ msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-S
 msgstr "**モデルの配布元**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
 
 #: models/builtin/llm/muse-spark-open.rst:38 models/builtin/llm/muse-spark-open.rst:54
-msgid "For SGLang, Xinference defaults expert parallelism to tensor parallelism (EP = TP). Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::"
-msgstr "SGLang では既定で EP = TP です。モデルと KV キャッシュに十分な GPU メモリを確保し、ワーカー数と GPU 数に合わせて TP と EP を調整してください。::"
+msgid "For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP. Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::"
+msgstr "EP と TP は同じ値で、256 の正の約数である必要があります。 SGLang では既定で EP = TP です。モデルと KV キャッシュに十分な GPU メモリを確保し、ワーカー数と GPU 数に合わせて TP と EP を調整してください。::"
 
 #: models/builtin/llm/muse-spark-open.rst:44
 msgid "Model Spec 2 (fp4, 816 Billion)"
