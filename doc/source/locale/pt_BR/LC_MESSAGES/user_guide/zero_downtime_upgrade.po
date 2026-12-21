@@ -385,22 +385,16 @@ msgstr ""
 "e expansão."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:149
-msgid ""
-"The current engine serves until its replacement is healthy, then existing requests "
-"finish on the old engine. Compatible engine and PyTorch versions can share retained "
-"weights, but each engine needs its own KV cache and CUDA graphs. Reserve extra GPU "
-"memory; incompatible versions also need a separate weight cache. Insufficient memory "
-"rejects the upgrade while the current engine keeps serving. See "
-":ref:`launch_weight_cache_reload` for supported changes and limitations."
-msgstr ""
-"O mecanismo atual atende às solicitações até que o substituto passe na verificação de "
-"integridade; depois, as solicitações existentes terminam no mecanismo antigo. Versões "
-"compatíveis do mecanismo e do PyTorch podem compartilhar os pesos retidos, mas cada "
-"mecanismo precisa de seu próprio cache KV e de seus próprios grafos CUDA. Reserve "
-"memória GPU adicional; versões incompatíveis também precisam de um cache de pesos "
-"separado. Memória insuficiente faz a atualização ser rejeitada enquanto o mecanismo "
-"atual continua atendendo. Consulte :ref:`launch_weight_cache_reload` para ver as "
-"alterações compatíveis e as limitações."
+msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV pool. New requests switch to the replacement after its health check. Existing requests finish on the old engine. If the pool is unavailable or memory is insufficient, the upgrade fails and the current engine keeps serving. See :ref:`launch_weight_cache_reload` for requirements."
+msgstr "As atualizações no local do vLLM reutilizam os pesos retidos e o pool KV compartilhado na GPU. Após a verificação de integridade, o novo mecanismo recebe as novas solicitações. As solicitações em andamento terminam no mecanismo anterior. Se o pool estiver indisponível ou a memória for insuficiente, a atualização falhará e o mecanismo atual continuará atendendo às solicitações. Confira os requisitos em :ref:`launch_weight_cache_reload`."
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "O Xinference ignora o parâmetro removido ``enable_kv_cache_handoff``, mesmo quando uma configuração de inicialização salva o define como ``false``. As configurações compatíveis do vLLM usam automaticamente o pool de KV compartilhado. Definir ``enable_weight_cache=False`` na inicialização desativa a retenção de pesos, o pool compartilhado e a substituição do mecanismo no local."
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "Se o mecanismo vLLM original não conseguir sincronizar todos os ranks de KV durante a transferência, ele será encerrado para proteger o cache. As solicitações em andamento serão interrompidas e o estado da recarga indicará ``restored=false``."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:151
 msgid ""

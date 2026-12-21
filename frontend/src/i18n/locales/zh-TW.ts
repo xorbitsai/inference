@@ -932,8 +932,12 @@ const zhTW = {
     reload: {
       title: '重新設定 / 升級模型',
       description: '準備新設定期間模型持續提供服務，多個副本逐一更新。',
+      vllmWorkerIncompatible:
+        '請先檢查各副本所在的 Worker 版本。升級或還原至相容版本後再檢查。只有在模型未保留 GPU 權重或缺少相容的共用 KV 快取池時，才需重新啟動模型。',
+      vllmDisabled:
+        '原地替換 vLLM 引擎需要保留 GPU 權重並使用相容的共用 KV 快取池。升級 Worker 無法為執行中的模型新增快取池。請在支援的設定下重新啟動一次模型以建立快取池。',
       handoffDescription:
-        '副本逐一更新。替換引擎時，新請求需等待既有請求完成且新引擎接管 KV 快取。',
+        '如果變更需要替換引擎，目前的引擎會在新引擎啟動期間繼續提供服務。新引擎就緒後接收新請求，現有請求在舊引擎上完成。兩套引擎同時執行需要額外顯示記憶體。',
       replicaProgress: '副本更新進度：{{completed}} / {{total}}',
       mixed: '各副本的值不同',
       partial: '{{completed}}/{{total}} 個副本已完成並保留新設定。請檢查失敗的副本後重試。',

@@ -359,3 +359,71 @@ async def test_replica_prefill_gauges_are_not_duplicated_per_engine(monkeypatch)
     assert values[0] == ("replica", 40960)
     assert values[-1] == ("replica", 0)
     assert all(index == "replica" for index, _ in values)
+
+
+def test_prefill_recovery_requires_complete_recent_unblocked_samples(recovery_clock):
+    from ..llm.vllm.prefill import RECOVERY_SECONDS
+
+    model = VLLMModel.__new__(VLLMModel)
+    model._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            parallel_config=SimpleNamespace(data_parallel_size=2)
+        )
+    )
+    one, two = VLLMSchedulerLoad(), VLLMSchedulerLoad()
+    one.update(0, 1)
+    one.kv_cache_usage = 0.2
+    model._scheduler_stats = {0: one}
+    assert model._prefill_pressure().peak_kv_usage is None
+    model._scheduler_stats[1] = two
+    two.update(0, 2)
+    assert model._prefill_pressure().peak_kv_usage is None
+    two.kv_cache_usage = 0.8
+    load = model._prefill_pressure()
+    assert load.peak_kv_usage == 0.8
+    assert load.running == 3
+    two.update(1, 2)
+    assert model._prefill_pressure().peak_kv_usage is None
+    two.update(0, 2)
+    recovery_clock.now += RECOVERY_SECONDS + 1
+    one.update(0, 1)
+    assert model._prefill_pressure().peak_kv_usage is None
+    assert model._prefill_pressure().kv_usage == 0.5
+
+
+@pytest.mark.asyncio
+async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
+    from ...core.metrics import PREFILL_GAUGES
+    from ..llm.vllm.prefill import EnginePressure, PrefillAdmission, PrefillPolicy
+
+    actor, recorder = _actor([_sample(0, True), _sample(1, True)])
+    gate = PrefillAdmission(PrefillPolicy(), lambda: EnginePressure(waiting=1))
+    gate._window(time.monotonic())
+    actor._model.prefill_metrics = gate.snapshot
+    assert set(gate.snapshot()) == set(PREFILL_GAUGES)
+    await _run_once(actor, monkeypatch)
+    values = [
+        (index, value)
+        for name, _, index, value in recorder.calls
+        if name == "vllm_prefill_budget_backlog_cuts"
+    ]
+    assert values[0] == ("replica", 1)
+    assert values[-1] == ("replica", 0)
+    assert all(index == "replica" for index, _ in values)
+
+
+@pytest.mark.asyncio
+async def test_older_replacement_clears_missing_prefill_counters():
+    actor, recorder = _actor([])
+    actor._model.prefill_metrics = lambda: {"long_prefill_admissions": 5}
+    await actor._export_scheduler_metrics()
+    assert ("vllm_long_prefill_admissions", "set", "replica", 5) in recorder.calls
+
+    async def older_snapshot():
+        return 1, [{"engine_index": -1, "fresh": True, "pending_prefill_tokens": 123}]
+
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=older_snapshot)
+    recorder.calls.clear()
+    await actor._export_scheduler_metrics()
+    assert ("vllm_long_prefill_admissions", "set", "replica", 0) in recorder.calls
+    assert ("vllm_pending_prefill_tokens", "set", "replica", 123) in recorder.calls

@@ -1,5 +1,7 @@
 # CI: linux
-"""Check the standalone serving benchmark's streaming summary."""
+"""Check the standalone serving benchmark's summary."""
+
+from contextlib import nullcontext
 
 import pytest
 
@@ -49,3 +51,29 @@ def test_streaming_stats_use_only_observed_token_times(
     assert float(stats["Mean TPOT (ms)"]) == pytest.approx(expected_tpot)
     assert float(stats["Mean TTFT (ms)"]) == pytest.approx(200.0)
     assert float(stats["Mean ITL (ms)"]) == pytest.approx(300.0)
+
+
+@pytest.mark.parametrize(
+    "successful, duration, expected",
+    [(2, 4.0, "0.50"), (1, 4.0, "0.25"), (0, 4.0, "0.00"), (1, 0.0, "0.00")],
+)
+def test_non_streaming_request_throughput(capsys, successful, duration, expected):
+    runner = BenchmarkRunner("http://localhost", "test", [], stream=False)
+    runner.benchmark_time = duration
+    runner.outputs = [
+        RequestOutput(success=i < successful, prompt_len=4, completion_tokens=2)
+        for i in range(2)
+    ]
+
+    warning = pytest.warns(UserWarning, match="All requests failed")
+    with nullcontext() if successful else warning:
+        runner.print_stats()
+
+    stats = dict(
+        line.split(":", 1)
+        for line in capsys.readouterr().out.splitlines()
+        if ":" in line
+    )
+    assert int(stats["Successful requests"]) == successful
+    assert stats["Request throughput (req/s)"].strip() == expected
+    assert stats["Throughput"].strip() == f"{expected} requests/s"

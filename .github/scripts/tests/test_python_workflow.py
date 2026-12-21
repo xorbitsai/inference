@@ -500,6 +500,8 @@ class TestPythonWorkflow(unittest.TestCase):
         paths = [
             "README.md",
             "README_zh_CN.md",
+            "READMES/README_ar.md",
+            "READMES/README_zh_TW.md",
             "doc/source/models/model_abilities/video.rst",
             "doc/source/locale/zh_CN/LC_MESSAGES/models/video.po",
             "doc/source/locale/models/video.pot",
@@ -517,6 +519,7 @@ class TestPythonWorkflow(unittest.TestCase):
         for path in (
             "xinference/api/restful_api.py",
             "frontend/README.md",
+            "READMES/README_update.py",
             "doc/source/conf.py",
             "doc/source/gen_docs.py",
             "doc/build_i18n.py",

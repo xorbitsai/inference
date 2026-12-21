@@ -39,10 +39,20 @@ def make_actor():
 
 
 def make_pipeline(actor):
+    def metadata():
+        config = actor.get_reload_config()
+        # This fixture replaces the cross-process transport with a local
+        # engine double. Advertise a current serving generation by default.
+        if config["engine"] == "vllm" and config["enabled"]:
+            config.update(
+                kv_cache_handoff=True, kv_handoff_protocol=actor.kv_handoff_protocol
+            )
+        return config
+
     ref = SimpleNamespace(
         reload=actor.reload,
         validate_reload=actor.validate_reload,
-        get_reload_config=AsyncMock(side_effect=actor.get_reload_config),
+        get_reload_config=AsyncMock(side_effect=metadata),
         get_reload_status=AsyncMock(side_effect=actor.get_reload_status),
     )
     worker = WorkerActor.__new__(WorkerActor)

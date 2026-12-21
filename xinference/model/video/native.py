@@ -113,6 +113,8 @@ class _NativeVideoModel:
             config["num_inference_steps"] = num_inference_steps
         width, height = config.pop("width", 832), config.pop("height", 480)
         fps = config.pop("fps", 16)
+        # fps is only read by the exporter, so check it before generating.
+        DiffusersVideoModel._check_fps(fps, from_request=kwargs.get("fps") is not None)
         videos = await self._generate_videos(prompt, n, width, height, config)
         if len(videos) != n:
             raise RuntimeError(f"Expected {n} videos, received {len(videos)}")

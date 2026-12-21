@@ -220,13 +220,59 @@ are starting points to check against the actual model and traffic.
   twice the smoothed short TTFT. The first sample and subsequent updates
   require an empty long queue and no active long prefills.
   Slow samples reduce the window to at most half the current token load for
-  a target interval. Recovery adds one long threshold per long first token
-  or second without progress. An empty idle queue resets the limit.
+  a target interval. Recovery probes on each long first token or after
+  one second without progress. The default step is one long threshold.
+  With no pending short prompt and no slow-prompt penalty, a probe can
+  grow by up to one second of recently measured uncached throughput.
+  Extra credit can accumulate between probes while the current fair head
+  waits. Each admission check revalidates it against the current head.
+  Only the checked head can use extra credit in that scheduling pass.
+  A later pass can reuse the remaining room after a fresh capacity check.
+  An accelerated grant cannot raise the base for the next regular step.
+  If a check fails, the regular fixed-step budget still applies.
+  Larger steps require a throughput sample within 30 seconds, no live
+  decoder, and queue-free samples within the last second from every core
+  managed by this client. Each sample must follow the latest long submission.
+  Native request IDs must match the outstanding long prefills, and the
+  running count must agree. Each destination needs a spare running slot
+  (`max_num_active_seqs` when set, otherwise `max_num_seqs`) and KV room
+  for the full input after reserving the engine's `watermark`.
+  Recovery uses the fixed step unless the engine's per-rank capacity
+  across KV groups agrees with a single full-attention allocation.
+  Only uncached tokens count toward the work budget. Ordinary admission
+  still uses `max_num_seqs`.
+  Recovery uses the fixed step if either `max_num_queued_reqs` or
+  `max_num_queued_tokens` is configured. A scheduler sample cannot predict
+  how many slots the next short request needs or see every frontend arrival.
+  The fixed step also applies if the watermark is unknown or the head or
+  an active prefill has multiple samples or an unknown input footprint.
+  Multiple ranks require a per-rank block override
+  consistent with the aggregate. Older external-DP clients can report
+  fleet-wide blocks, so an unverified local capacity also uses the fixed step.
+  An empty idle queue resets the limit.
 - Among queued prompts, prefer the scope with the fewest admitted tokens
   during its busy period. A trusted gateway supplies an organization cache
   salt. Without a salt all requests share one FIFO. At half the queue
   deadline older requests take precedence. Queue limits default to 64
   waiters and 30 seconds. A full queue or timeout fails the request.
+
+The following `xinference:vllm_` gauges accumulate per replica and reset
+on replacement. Compare changes over the same interval within one replica
+lifetime. All series use `engine_index="replica"`.
+
+- Divide the increase in `long_prefill_admission_wait_seconds` by the increase
+  in `long_prefill_admissions` for the mean delay from the admission check
+  to engine submission for admitted large requests. Classification uses
+  the uncached estimate at admission.
+- Divide the increase in `long_prefill_engine_queue_seconds` by the increase
+  in `long_prefill_engine_queue_samples` for mean queue time reported by vLLM.
+  Each request contributes at most one sample. A zero sample count means
+  the mean is unavailable.
+- `prefill_budget_backlog_cuts`, `prefill_budget_kv_cuts` and
+  `prefill_budget_short_cuts` count reductions of the adaptive budget.
+  `prefill_budget_fast_recoveries` counts the subset of
+  `prefill_budget_recoveries` that used a larger step. Neither counts
+  idle resets.
 
 Short prompts bypass the long queue but remain subject to total concurrency
 and GPU availability. Missing scheduler statistics leave only the available
