@@ -8669,11 +8669,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return False
         if state == "retired":
             await self._finalize_replica_termination(model_uid, replica_id)
-        elif state == "ready":
-            # The token was fenced. A lost rejection or a request that never
-            # reached the Worker can no longer start teardown. Dispatch against
-            # the checked registration before yielding to cache cleanup.
-            await xo.wait_for(model.cancel_replica_drain(), 5)
+        elif state in ("ready", "fenced"):
+            # Only the original, now fenced donor needs admission restored.
+            # A replacement cannot accept the old token or own its lease.
+            if state == "ready":
+                await xo.wait_for(model.cancel_replica_drain(), 5)
             if handoff.termination_dispatched:
                 handoff.termination_dispatched = False
                 await self._release_replica_cache_scale_in(handoff)

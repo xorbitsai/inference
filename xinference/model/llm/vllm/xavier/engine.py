@@ -549,10 +549,11 @@ class XavierEngine:
             and version.parse(VLLM_VERSION) < version.parse("0.21.0")
         ):
             raise RuntimeError("Xavier GPU transfer requires vLLM >= 0.21.0")
-        if (xavier_config or {}).get("autoscaling_lmcache") and version.parse(
-            VLLM_VERSION
-        ) < version.parse("0.34.0"):
-            raise ValueError("Autoscaled LMCache requires vLLM >= 0.34.0")
+        if (xavier_config or {}).get("autoscaling_lmcache"):
+            # vLLM 0.35 replaces FullAttentionSpec and the per-group KV API.
+            installed = version.parse(VLLM_VERSION)
+            if installed < version.parse("0.34.0") or installed.release[:2] != (0, 34):
+                raise ValueError("Autoscaled LMCache requires vLLM >= 0.34.0, < 0.35")
         if (
             xavier_config
             and xavier_config.get("cache_backend", {}).get("name") == "lmcache"

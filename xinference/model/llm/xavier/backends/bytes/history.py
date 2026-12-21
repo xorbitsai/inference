@@ -163,13 +163,15 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
         return [key in ready for key in storage_keys]
 
     async def verified_pages(self, namespace: str, keys: list[str]) -> list[bool]:
-        # The LMCache directory is optimistic. Only the background writer needs
-        # to confirm residency before skipping publication; reuse the bounded
-        # read path to reconcile L2 eviction without transferring payloads by RPC.
-        self._keys(namespace, keys)
+        storage_keys = self._keys(namespace, keys)
         if not keys:
             return []
         assert self._store is not None
+        if self._protect_scale_in:
+            from ..lmcache import LMCacheSnapshotBackend
+
+            assert isinstance(self._store, LMCacheSnapshotBackend)
+            return await self._store.scale_in_presence(storage_keys)
         # Reconcile the entire candidate suffix as well: a later missing page
         # must not retain an optimistic directory entry that skips its rewrite.
         present: list[bool] = []

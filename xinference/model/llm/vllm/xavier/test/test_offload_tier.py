@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
+from packaging.version import Version
 
 
 def _make_tier(rows, address, uid, **options):
@@ -127,12 +128,20 @@ def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime, monkeyp
     assert now == deadline
 
 
+def _scale_in_module():
+    vllm = pytest.importorskip("vllm")
+    if Version(vllm.__version__).release[:2] != (0, 34):
+        pytest.skip("native Xavier scale-in uses the vLLM 0.34 scheduler")
+    from .. import scale_in
+
+    return scale_in
+
+
 @pytest.mark.parametrize("outcome", ["success", "refused", "unsettled"])
 def test_scale_in_scheduler_records_outcome_before_barrier(
     monkeypatch, tmp_path, outcome
 ):
-    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
-    from .. import scale_in
+    scale_in = _scale_in_module()
 
     marker = tmp_path / "handoff"
     marker.write_text(json.dumps(["lease", 100]))
@@ -161,8 +170,7 @@ def test_scale_in_scheduler_records_outcome_before_barrier(
 
 
 def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):
-    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
-    from .. import scale_in
+    scale_in = _scale_in_module()
 
     executor = scale_in.ScaleInMultiprocExecutor.__new__(
         scale_in.ScaleInMultiprocExecutor
@@ -400,6 +408,7 @@ async def test_scale_in_renews_cpu_only_reservation_past_native_ttl(tmp_path):
         page.tensor.zero_()
         assert l1.finish_write([obj])[obj] == L1Error.SUCCESS
         store._known[number] = None
+        assert await actor.verified_pages(namespace, [key]) == [True]
         lease = actor.begin_scale_in()
         assert await actor.reserve_scale_in(namespace, [key], lease)
         for _ in range(4):
@@ -414,7 +423,7 @@ async def test_scale_in_renews_cpu_only_reservation_past_native_ttl(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
+async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path, monkeypatch):
     from ....xavier.backends.lmcache import check_lmcache_scale_in_available
     from ....xavier.tests.test_backends import _require_real_lmcache
     from ....xavier.tests.utils import DiskHistoryCacheActor
@@ -442,6 +451,12 @@ async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
     try:
         assert actor.put(namespace, keys, [page, page]) == [True, True]
         await actor.force_disk_reads()
+        storage = actor._store._storage
+        with monkeypatch.context() as patch:
+            load = Mock(side_effect=AssertionError("unexpected payload read"))
+            patch.setattr(storage, "load", load)
+            assert await actor.verified_pages(namespace, keys) == [True, True]
+            load.assert_not_called()
         cancelled = actor.begin_scale_in()
         await actor.release_scale_in(cancelled)
         assert not await actor.reserve_scale_in(namespace, keys[:1], cancelled)
@@ -449,7 +464,6 @@ async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
         assert not await actor.reserve_scale_in(namespace, [keys[0], "f" * 64], lease)
         assert await actor.reserve_scale_in(namespace, keys[:1], lease)
 
-        storage = actor._store._storage
         # A second handoff can see this disk page in L1 too. Its duplicate
         # must remain evictable so a survivor can stage another disk read.
         assert await actor.get(namespace, keys[:1]) == [page]
@@ -465,6 +479,8 @@ async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
         # Exercise the same native adapter deletion that the LRU calls.
         await actor.evict_l2_pages(namespace, keys)
         assert await actor.verified_pages(namespace, keys) == [True, False]
+        assert actor.contains(namespace, keys) == [True, False]
+        assert not await actor.reserve_scale_in(namespace, keys, lease)
 
         await actor.release_scale_in(lease)
         # A delayed donor RPC cannot reacquire a released reservation.

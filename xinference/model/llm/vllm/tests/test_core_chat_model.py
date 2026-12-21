@@ -31,27 +31,20 @@ from ...llm_family import match_llm
 from ...tool_parsers.qwen_tool_parser import QwenToolParser
 
 
-@pytest.mark.parametrize("error", [False, True])
-def test_fatal_cache_handoff_removes_directory_before_exit(
-    monkeypatch, tmp_path, error
-):
+def test_fatal_cache_handoff_stops_engine_before_exit(monkeypatch):
     import psutil
 
     from .. import core
 
     model = core.VLLMModel.__new__(core.VLLMModel)
-    directory = model._scale_in_directory = tempfile.TemporaryDirectory(dir=tmp_path)
-    marker = Path(directory.name) / "handoff"
-    marker.touch()
-    monkeypatch.setattr(psutil, "Process", MagicMock())
+    process, child = MagicMock(), MagicMock()
+    process.return_value.children.return_value = [child]
+    monkeypatch.setattr(psutil, "Process", process)
     monkeypatch.setattr(core.os, "_exit", MagicMock(side_effect=SystemExit(1)))
-    if error:
-        monkeypatch.setattr(directory, "cleanup", MagicMock(side_effect=OSError))
     with pytest.raises(SystemExit) as stopped:
         model._exit_unsettled_cache_handoff()
     assert stopped.value.code == 1
-    if not error:
-        assert not marker.parent.exists()
+    child.kill.assert_called_once_with()
 
 
 @pytest.mark.asyncio

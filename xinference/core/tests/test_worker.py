@@ -6422,7 +6422,9 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exited", [True, False])
-async def test_scale_in_bounds_sibling_config_sync(monkeypatch, exited):
+async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited):
+    from tempfile import TemporaryDirectory
+
     uid = "demo-rep1"
     donor = SimpleNamespace(returncode=None, pid=os.getpid())
     sibling = SimpleNamespace(returncode=None)
@@ -6457,6 +6459,9 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, exited):
     worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
     worker._model_uid_to_addr[uid] = "target"
     worker._model_uid_to_subpool_addresses[uid] = {"target"}
+    directory = worker._scale_in_directories[uid] = TemporaryDirectory(dir=tmp_path)
+    marker = Path(directory.name) / "handoff"
+    marker.touch()
     worker._model_uid_to_launch_args[uid] = {"model_uid": uid}
     worker._gpu_to_model_uids[0].update({uid, "survivor"})
     worker._gpu_to_model_uids[1].add(uid)
@@ -6489,6 +6494,7 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, exited):
         donor.returncode = -9
         assert await asyncio.to_thread(stopping.wait, 3)
         capture.assert_called_once_with(donor)
+        assert marker.exists()
         assert not terminate.done() and uid in worker._drained_model_terminations
         assert all(uid in worker._gpu_to_model_uids[dev] for dev in (0, 1))
         cache.renew_scale_in.assert_awaited_once_with("lease")
@@ -6497,6 +6503,7 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, exited):
         child_exited.set()
         donor.returncode = -9
         await asyncio.wait_for(terminate, 5)
+    assert not marker.parent.exists() and uid not in worker._scale_in_directories
     cache.release_scale_in.assert_awaited_once_with("lease")
     assert worker._gpu_to_model_uids == {0: {"survivor"}}
     assert worker.controller_resource_state(uid)["empty"]
@@ -6589,7 +6596,7 @@ async def test_scale_in_waits_for_crashed_donor_recovery_before_claim(monkeypatc
     finally:
         resume.set()
         await recovery
-    assert await worker.reconcile_scaled_in_model(uid, token) == "changed"
+    assert await worker.reconcile_scaled_in_model(uid, token) == "fenced"
     assert worker.get_model(uid) is not target
     worker._pending_control_faults["source"] = {uid: object()}
     assert await worker.reconcile_scaled_in_model(uid, token) == "retiring"
@@ -6610,6 +6617,9 @@ async def test_reconcile_scale_in_fences_a_delayed_termination():
     assert await worker.reconcile_scaled_in_model(uid, token) == "ready"
     replacement = worker.get_drain_replica_tokens({uid: original})
     assert replacement[uid] != token
+    assert await worker.reconcile_scaled_in_model(uid, token) == "fenced"
+    worker._check_drain_replica_tokens(replacement)
+    worker._model_uid_to_model_status[uid].model_state = "error"
     assert await worker.reconcile_scaled_in_model(uid, token) == "changed"
 
 

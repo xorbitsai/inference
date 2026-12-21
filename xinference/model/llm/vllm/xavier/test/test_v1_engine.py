@@ -657,6 +657,8 @@ def test_scale_in_checkpoint_identity_survives_local_path_changes(
     [
         ("0.31.0", {}, "requires vLLM >= 0.34.0"),
         ("0.33.0", {}, "requires vLLM >= 0.34.0"),
+        ("0.35.0", {}, "requires vLLM >= 0.34.0, < 0.35"),
+        ("0.35.0rc1", {}, "requires vLLM >= 0.34.0, < 0.35"),
         ("0.34.0", {"enable_prefix_caching": False}, "requires prefix caching"),
         ("0.34.0", {"data_parallel_size": 2}, "DP=PCP=DCP=1"),
         ("0.34.0", {"prefix_caching_hash_algo": "xxhash"}, "sha256 or sha256_cbor"),

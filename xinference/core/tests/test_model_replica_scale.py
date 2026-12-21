@@ -1735,7 +1735,7 @@ async def test_scale_in_rechecks_fenced_token_after_worker_replay(replace):
         model.cancel_replica_drain.assert_not_awaited()
     else:
         model.cancel_replica_drain.assert_awaited_once()
-        cache.release_scale_in.assert_awaited_once_with("lease")
+    cache.release_scale_in.assert_awaited_once_with("lease")
 
 
 @pytest.mark.asyncio

@@ -156,16 +156,18 @@ class ScaleInScheduler(Scheduler):
             primary = manager.primary_tier
             batch_size = max(1, min(tier.scale_in_batch_size, primary._num_chunks))
             try:
-                for offset in range(0, len(keys), batch_size):
+                # Presence checks transfer hashes only. Keep CPU staging
+                # bounded separately for the blocks that actually need a copy.
+                for offset in range(0, len(keys), 4096):
                     if time.monotonic() >= deadline:
                         raise TimeoutError("Replica KV handoff timed out")
-                    batch = keys[offset : offset + batch_size]
-                    missing = tier.scale_in_missing(batch, deadline)
-                    if missing:
-                        self._publish(
-                            primary, tier, context, missing, entries, deadline
-                        )
-                        published += len(missing)
+                    missing = tier.scale_in_missing(
+                        keys[offset : offset + 4096], deadline
+                    )
+                    for start in range(0, len(missing), batch_size):
+                        batch = missing[start : start + batch_size]
+                        self._publish(primary, tier, context, batch, entries, deadline)
+                        published += len(batch)
                 tier.scale_in_confirm(keys, lease, deadline)
             finally:
                 primary.on_request_finished(context)

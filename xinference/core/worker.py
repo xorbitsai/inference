@@ -31,6 +31,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -1436,6 +1437,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._replica_memory_lock = asyncio.Lock()
         self._pending_replica_memory: Dict[str, Tuple[List[int], int]] = {}
         self._model_uid_to_addr: Dict[str, str] = {}
+        self._scale_in_directories: Dict[str, tempfile.TemporaryDirectory] = {}
         self._model_uid_to_recover_count: Dict[str, Optional[int]] = {}
         self._model_uid_to_launch_args: Dict[str, Dict] = {}
         self._pending_recovery_launch_args: Dict[str, Dict] = {}
@@ -6933,6 +6935,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     # model instantiation, so they still spawn immediately.
                     subpool_address: Optional[str] = None
                     all_subpool_addresses: List[str] = []
+                    handoff_dir = None
                     try:
                         # Multi-worker/sharded launches spawn the subpool up
                         # front (the address is needed in model_kwargs before
@@ -7339,6 +7342,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             all_subpool_addresses.append(subpool_address)
                         if xavier_config is not None:
                             xavier_config["rank_address"] = subpool_address
+                            if xavier_config.get("autoscaling_lmcache"):
+                                # The Worker survives forced model exits. Never
+                                # persist or reuse a previous launch's path.
+                                handoff_dir = tempfile.TemporaryDirectory(
+                                    prefix="xinference-scale-in-"
+                                )
+                                xavier_config = dict(
+                                    xavier_config,
+                                    scale_in_path=os.path.join(
+                                        handoff_dir.name, "handoff"
+                                    ),
+                                )
                         model.model_family.address = subpool_address
                         model.model_family.accelerators = devices
 
@@ -7432,7 +7447,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 await self._main_pool.remove_sub_pool(addr)
                             except KeyError:
                                 continue
+                        if handoff_dir is not None:
+                            with suppress(OSError):
+                                handoff_dir.cleanup()
                         raise
+                    if handoff_dir is not None:
+                        self._scale_in_directories[model_uid] = handoff_dir
                     self._model_uid_to_model[model_uid] = model_ref
                     try:
                         self._model_uid_to_pid[model_uid] = await model_ref.get_pid()
@@ -8245,6 +8265,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             and status.cancelled_scale_in_token == token
         ):
             return "ready"
+        if state["ready"] and state["present"] and status is not None:
+            # The ready registration cannot accept the old token, and no
+            # termination owns it. Never reopen admission on its behalf.
+            return "fenced"
         return "changed"
 
     async def _terminate_confirmed_replica(
@@ -8410,6 +8434,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 for records in self._pending_control_faults.values():
                     records.pop(model_uid, None)
         model_status = self._model_uid_to_model_status.get(model_uid)
+        handoff_dir = getattr(self, "_scale_in_directories", {}).get(model_uid)
         was_reloading = (
             model_status is not None and model_status.model_state == "reloading"
         ) or model_uid in self.__dict__.get("_model_reload_active", ())
@@ -8639,6 +8664,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     pass
             if reload_children:
                 await asyncio.to_thread(_stop_reload_children, reload_children)
+            if (
+                handoff_dir is not None
+                and self._scale_in_directories.get(model_uid) is handoff_dir
+            ):
+                del self._scale_in_directories[model_uid]
+                with suppress(OSError):
+                    handoff_dir.cleanup()
             self._release_virtual_env_usage(model_uid)
             await WorkerActor._finish_launch_progress(self, model_uid, False)
 

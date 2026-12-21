@@ -363,8 +363,10 @@ class _LMCacheStorage:
         digest = hashlib.sha256(str(key).encode("ascii")).digest()
         return self._key_type(chunk_hash=digest, model_name=self._namespace, kv_rank=0)
 
-    async def reserve_scale_in(self, keys: List[int]) -> Optional[ScaleInReservation]:
-        """Hold actual CPU or L2 objects until the source replica has exited."""
+    async def lock_scale_in_pages(
+        self, keys: List[int], *, probe_only: bool = False
+    ) -> Optional[Tuple[Set[int], ScaleInReservation]]:
+        """Lock the resident subset using only filesystem and CPU metadata."""
         from lmcache.v1.distributed.error import L1Error
 
         if self._pending_scale_in_lookup and not self._pending_scale_in_lookup.done():
@@ -451,18 +453,24 @@ class _LMCacheStorage:
                 raise
             disk = set(held_l2)
             missing = [key for key in objects if key not in disk]
-            held_l1 = [
-                key
-                for key, (status, _) in l1.reserve_read(missing).items()
-                if status == L1Error.SUCCESS
-            ]
+            if probe_only:
+                # Releasing a read lock can consume a temporary CPU page.
+                # Inspect only committed metadata until final reservation.
+                present = disk.union(
+                    key for key in missing if l1.get_object_state(key) is not None
+                )
+            else:
+                held_l1 = [
+                    key
+                    for key, (status, _) in l1.reserve_read(missing).items()
+                    if status == L1Error.SUCCESS
+                ]
+                present = disk.union(held_l1)
+            found = {key for key, obj in zip(keys, objects) if obj in present}
         except BaseException:
             release()
             raise
-        if len(held_l1) != len(missing):
-            release()
-            return None
-        return ScaleInReservation(renew, release)
+        return found, ScaleInReservation(renew, release)
 
     def finish_write(self, reserved: Dict) -> None:
         """Admit objects returned by ``reserve_write`` on every supported LMCache."""
@@ -879,11 +887,30 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 self._known.move_to_end(key)
         return ready
 
+    async def scale_in_presence(self, keys: List[int]) -> List[bool]:
+        publications = {key: self._known[key] for key in keys if key in self._known}
+        if not publications:
+            return [False] * len(keys)
+        locked = await self._storage.lock_scale_in_pages(
+            list(publications), probe_only=True
+        )
+        if locked is None:
+            raise RuntimeError("LMCache eviction is still in progress")
+        found, reservation = locked
+        reservation.release()
+        for key in publications.keys() - found:
+            # An eviction must not invalidate a concurrent republication.
+            if self._known.get(key) is publications[key]:
+                del self._known[key]
+                self.evicted.add(key)
+        return [key in self._known for key in keys]
+
     async def reserve_scale_in(self, keys: List[int]) -> Optional[ScaleInReservation]:
-        reservation = await self._storage.reserve_scale_in(keys)
-        if reservation is None:
+        locked = await self._storage.lock_scale_in_pages(keys)
+        if locked is None:
             return None
-        if any(key not in self._known for key in keys):
+        found, reservation = locked
+        if len(found) != len(keys) or any(key not in self._known for key in keys):
             reservation.release()
             return None
         self._scale_in_protected.update(keys)
