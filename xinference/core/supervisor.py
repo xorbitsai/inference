@@ -8616,7 +8616,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         tokens = await xo.wait_for(
             worker.get_drain_replica_tokens({replica_uid: model}), 5
         )
-        lease = uuid.uuid4().hex
+        lease = await xo.wait_for(cache.begin_scale_in(), 5)
         handoff = ReplicaCacheHandoff(cache, lease, worker, tokens[replica_uid])
         try:
             await xo.wait_for(model.preserve_replica_prefix_cache(lease), 125)

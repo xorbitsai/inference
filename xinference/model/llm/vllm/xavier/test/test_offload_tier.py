@@ -3,8 +3,12 @@
 # CI: linux
 import asyncio
 import json
+import os
 import threading
+from contextlib import ExitStack
 from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import uuid4
 
 import numpy as np
 import pytest
@@ -26,7 +30,7 @@ def _make_tier(rows, address, uid, **options):
         worker_kv_bytes_per_block=rows.shape[1],
     )
     return XavierOffloadTier(
-        SimpleNamespace(config=config),
+        SimpleNamespace(config=config, _scheduler_mmap=options.pop("region", Mock())),
         memoryview(rows),
         "test",
         address,
@@ -154,6 +158,59 @@ def test_scale_in_scheduler_records_outcome_before_barrier(
             "lease": "lease",
             "error": "storage full" if outcome == "refused" else None,
         }
+
+
+def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from .. import scale_in
+
+    executor = scale_in.ScaleInMultiprocExecutor.__new__(
+        scale_in.ScaleInMultiprocExecutor
+    )
+    executor.vllm_config = Mock()
+    initialize = Mock()
+    monkeypatch.setattr(
+        scale_in.MultiprocExecutor, "initialize_from_config", initialize
+    )
+    monkeypatch.setattr(
+        scale_in,
+        "build_offloading_config",
+        lambda _, layers: SimpleNamespace(worker_kv_bytes_per_block=layers * 256),
+    )
+    # Both widths can round up to the same aligned stride.
+    with pytest.raises(ValueError, match="equal KV bytes"):
+        executor.initialize_from_config([11, 13])
+    initialize.assert_not_called()
+    executor.initialize_from_config([12, 12])
+    initialize.assert_called_once_with([12, 12])
+
+
+def test_scale_in_unlinks_native_region_before_forced_exit(monkeypatch):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from vllm.v1.kv_offload.cpu.shared_offload_region import SharedOffloadRegion
+
+    from ..offload_tier import XavierOffloadTier
+
+    monkeypatch.setattr(XavierOffloadTier, "_rpc", lambda *a, **kw: [])
+    engine = uuid4().hex
+    with ExitStack() as stack:
+        worker = SharedOffloadRegion(engine, 2, 0, 4096, 4096)
+        stack.callback(worker.cleanup)
+        scheduler = SharedOffloadRegion(engine, 2, None, 4096, 4096)
+        stack.callback(scheduler.cleanup)
+        tier = _make_tier(
+            scheduler.create_kv_memoryview(),
+            "unused",
+            b"cache",
+            region=scheduler,
+            checkpoint_identity="verified",
+        )
+        stack.callback(tier.shutdown)
+        # A killed creator will never run cleanup. The open mappings
+        # must already be anonymous and still share their contents.
+        assert os.fstat(worker.fd).st_nlink == 0
+        worker.mmap_obj[0] = 17
+        assert tier._rows[0, 0] == 17
 
 
 def test_scale_in_namespace_uses_algorithm_and_seed_before_serving(monkeypatch):
@@ -327,7 +384,7 @@ async def test_scale_in_renews_cpu_only_reservation_past_native_ttl(tmp_path):
         )
     )
     actor.enable_scale_in()
-    namespace, lease, key = "a" * 64, "b" * 32, "c" * 64
+    namespace, key = "a" * 64, "c" * 64
     actor.configure_pages(namespace, 2 << 20)
     try:
         store = actor._store
@@ -343,6 +400,7 @@ async def test_scale_in_renews_cpu_only_reservation_past_native_ttl(tmp_path):
         page.tensor.zero_()
         assert l1.finish_write([obj])[obj] == L1Error.SUCCESS
         store._known[number] = None
+        lease = actor.begin_scale_in()
         assert await actor.reserve_scale_in(namespace, [key], lease)
         for _ in range(4):
             await asyncio.sleep(1)
@@ -377,13 +435,17 @@ async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
         )
     )
     actor.enable_scale_in()
-    namespace, lease = "a" * 64, "b" * 32
+    namespace = "a" * 64
     keys = ["c" * 64, "d" * 64]
     page = bytes([17]) * (2 << 20)
     actor.configure_pages(namespace, len(page))
     try:
         assert actor.put(namespace, keys, [page, page]) == [True, True]
         await actor.force_disk_reads()
+        cancelled = actor.begin_scale_in()
+        await actor.release_scale_in(cancelled)
+        assert not await actor.reserve_scale_in(namespace, keys[:1], cancelled)
+        lease = actor.begin_scale_in()
         assert not await actor.reserve_scale_in(namespace, [keys[0], "f" * 64], lease)
         assert await actor.reserve_scale_in(namespace, keys[:1], lease)
 
@@ -405,6 +467,8 @@ async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
         assert await actor.verified_pages(namespace, keys) == [True, False]
 
         await actor.release_scale_in(lease)
+        # A delayed donor RPC cannot reacquire a released reservation.
+        assert not await actor.reserve_scale_in(namespace, keys[:1], lease)
         await actor.evict_l2_pages(namespace, keys[:1])
         assert await actor.verified_pages(namespace, keys) == [False, False]
     finally:

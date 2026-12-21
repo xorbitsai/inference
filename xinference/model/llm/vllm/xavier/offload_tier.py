@@ -85,6 +85,10 @@ class XavierOffloadTier(SecondaryTierManager):
         mapper = FileMapper.from_offloading_spec("", offloading_spec)
         layout = mapper.get_run_config()
         if checkpoint_identity is not None:
+            # EngineCore finishes all worker mappings before constructing
+            # the scheduler's secondary tier. Drop the names now so even a
+            # forced exit releases the region with its last mapping.
+            offloading_spec._scheduler_mmap._unlink()
             layout["model_name"] = checkpoint_identity
             layout["prefix_keys"] = {
                 "algorithm": prefix_hash_algorithm,

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 from typing import TYPE_CHECKING, Optional
+from uuid import uuid4
 
 import torch
 
@@ -183,6 +184,12 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
         present = await self.verified_pages(namespace, keys)
         return next((i for i, found in enumerate(present) if not found), len(present))
 
+    def begin_scale_in(self) -> str:
+        """Issue a lease before the donor starts copying, even for an empty cache."""
+        lease = uuid4().hex
+        self._renew_scale_in(lease, [])
+        return lease
+
     async def reserve_scale_in(
         self, namespace: str, keys: list[str], lease: str
     ) -> bool:
@@ -190,6 +197,10 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
         if not isinstance(lease, str) or not re.fullmatch(r"[0-9a-f]{32}", lease):
             raise ValueError("Invalid Xavier scale-in lease")
         async with self._scale_in_lock:
+            current = self._scale_in_leases.get(lease)
+            if current is None:
+                # Rollback can reach storage before a delayed donor RPC.
+                return False
             assert self._store is not None
             reserve = getattr(self._store, "reserve_scale_in", None)
             if reserve is None:
@@ -199,9 +210,7 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
             reservation = await reserve(storage_keys)
             if reservation is None:
                 return False
-            current = self._scale_in_leases.get(lease)
-            batches = current[0] if current is not None else []
-            self._renew_scale_in(lease, batches + [reservation])
+            self._renew_scale_in(lease, current[0] + [reservation])
             return True
 
     def _renew_scale_in(self, lease, batches):

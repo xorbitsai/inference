@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
+from vllm.distributed.kv_transfer.kv_connector.v1.offloading.config import (
+    build_offloading_config,
+)
 from vllm.distributed.kv_transfer.kv_transfer_state import get_kv_transfer_group
 from vllm.logger import init_logger
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
@@ -15,7 +18,7 @@ from vllm.v1.core.sched.interface import PauseState
 from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.executor.multiproc_executor import MultiprocExecutor
 from vllm.v1.executor.uniproc_executor import UniProcExecutor
-from vllm.v1.kv_cache_interface import FullAttentionSpec
+from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig
 from vllm.v1.kv_offload.base import GPULoadStoreSpec, ReqContext
 from vllm.v1.kv_offload.cpu.common import CPULoadStoreSpec
 from vllm.v1.kv_offload.pointer_utils import resolve_device_pointers
@@ -46,7 +49,18 @@ class _RegisterExecutor:
 
 
 class ScaleInMultiprocExecutor(_RegisterExecutor, MultiprocExecutor):
-    pass
+    def initialize_from_config(self, kv_cache_configs: list[KVCacheConfig]) -> None:
+        # vLLM aligns whole rows but computes each rank's offset from its
+        # own unaligned width. Check the projected allocations before attach.
+        widths = {
+            build_offloading_config(self.vllm_config, config).worker_kv_bytes_per_block
+            for config in kv_cache_configs
+        }
+        if len(widths) != 1 or 0 in widths:
+            raise ValueError(
+                "Xavier LMCache requires equal KV bytes per block on every rank"
+            )
+        super().initialize_from_config(kv_cache_configs)
 
 
 class ScaleInUniProcExecutor(_RegisterExecutor, UniProcExecutor):
