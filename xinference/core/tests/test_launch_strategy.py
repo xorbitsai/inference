@@ -1100,6 +1100,8 @@ async def test_mlx_launch_resolves_checkpoint_download_hub(
         )
 
     detect = MagicMock(return_value="huggingface")
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     monkeypatch.setenv("XINFERENCE_MODEL_SRC", "huggingface")
     monkeypatch.setattr("xinference.model.utils.auto_detect_download_hub", detect)
     worker = DummyWorkerRef("w1:1000", 0, [])
@@ -1153,6 +1155,8 @@ async def test_mlx_launch_uses_legacy_worker_hub_resolution(requested_hub):
 async def test_mixed_mlx_workers_use_one_hub_resolution_policy(monkeypatch):
     from xinference.core.worker import WorkerActor
 
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     monkeypatch.setattr(
         "xinference.model.utils.auto_detect_download_hub", lambda: "modelscope"
     )

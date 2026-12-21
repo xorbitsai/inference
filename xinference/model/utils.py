@@ -906,8 +906,8 @@ def resolve_download_hub(
     Resolve the "auto" download hub to a concrete hub before matching specs.
 
     An omitted hub respects a concrete ``XINFERENCE_MODEL_SRC``. Automatic
-    selection uses the only registered MLX source if there is one, or checks
-    connectivity otherwise. An omitted hub with a local path stays unset.
+    selection honors offline mode before choosing a sole MLX source or
+    checking connectivity. An omitted hub with a local path stays unset.
     """
     if download_hub is None and model_path is None:
         download_hub = os.environ.get(XINFERENCE_ENV_MODEL_SRC) or "auto"
@@ -921,6 +921,8 @@ def resolve_download_hub(
             return None
     if download_hub == "auto":
         if mlx_model is not None and not model_path:
+            if _hf_offline_mode_enabled():
+                return "huggingface"
             from .llm.llm_family import get_mlx_download_hub
 
             hub = get_mlx_download_hub(*mlx_model)
