@@ -31,6 +31,10 @@ JINA_V3_TASK_TO_PROMPT_NAME: Dict[str, str] = {
     "query": "retrieval.query",
     # v3 has no "document" adapter or prompt; documents use the passage one.
     "document": "retrieval.passage",
+    # The other LoRA adaptations; their prompts are empty.
+    "separation": "separation",
+    "classification": "classification",
+    "text-matching": "text-matching",
 }
 
 # jina-embeddings-v4: custom forward() consumes task param directly, bypasses prompt_name

@@ -117,19 +117,18 @@ def test_all_tensor_and_pipeline_ranks_required(tmp_path, error):
         assert partition.lend(target.name)["blocks"] == 0
 
 
-def test_only_fixed_eager_engine_supported(monkeypatch):
+def test_handoff_preserves_native_execution_defaults(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     config = {}
     configure(config, "0.34.0")
     assert "kv_cache_memory_bytes" not in config
     assert "enable_extensible_kv_cache" not in config
-    assert config["enforce_eager"] and config["enable_prefix_caching"]
+    assert config["enable_prefix_caching"]
     assert config["distributed_executor_backend"] == "mp"
-    assert not config["async_scheduling"]
+    assert "enforce_eager" not in config and "async_scheduling" not in config
     for key, value in dict(
         kv_cache_memory_bytes=1025,
         enable_prefix_caching=False,
-        enforce_eager=False,
         enable_extensible_kv_cache=True,
         enable_lora=True,
         kv_cache_dtype="fp8",
@@ -179,15 +178,197 @@ def test_profiled_pool_never_publishes_partial_allocation(tmp_path):
 
 
 @pytest.fixture
-def handoff_engine():
+def handoff_engine(monkeypatch):
     if (
         sys.platform != "linux"
         or pytest.importorskip("vllm").__version__.split("+")[0] != "0.34.0"
     ):
         pytest.skip("Requires the Linux vLLM 0.34.0 worker API")
+    from vllm.compilation.backends import CompilerManager
+
     from ..vllm import kv_handoff_engine
 
+    # Worker construction normally runs in a dedicated MP rank.
+    monkeypatch.setattr(CompilerManager, "save_to_file", CompilerManager.save_to_file)
     return kv_handoff_engine
+
+
+@pytest.mark.parametrize("asynchronous", [True, False])
+def test_handoff_uses_resolved_scheduler(
+    handoff_engine, monkeypatch, tmp_path, asynchronous
+):
+    from vllm.config import SchedulerConfig
+    from vllm.v1.core.sched.async_scheduler import AsyncScheduler
+    from vllm.v1.core.sched.scheduler import Scheduler
+
+    launch = {}
+    path = generation(tmp_path, launch, None)
+    (path / "unsupported").touch()
+    config = SchedulerConfig(
+        scheduler_cls=launch["scheduler_cls"],
+        async_scheduling=asynchronous,
+        max_model_len=4096,
+        is_encoder_decoder=False,
+    )
+    engine = SimpleNamespace(
+        additional_config=launch["additional_config"],
+        scheduler_config=config,
+    )
+
+    def init(self, **kwargs):
+        self.parallel_config = SimpleNamespace(pipeline_parallel_size=2)
+
+    monkeypatch.setattr(Scheduler, "__init__", init)
+    scheduler = config.get_scheduler_cls()(vllm_config=engine)
+    assert isinstance(scheduler, AsyncScheduler) is asynchronous
+    assert isinstance(scheduler, handoff_engine.HandoffScheduler)
+    assert scheduler.partition is None
+    if asynchronous:
+        assert scheduler.decode_stagger == 2
+
+
+@pytest.fixture
+def handoff_worker_cls(handoff_engine, monkeypatch):
+    monkeypatch.setenv("VLLM_ENABLE_STARTUP_PLAN", "0")
+
+    def init(self, vllm_config):
+        self.vllm_config = vllm_config
+
+    monkeypatch.setattr(handoff_engine.gpu_worker.Worker, "__init__", init)
+    return handoff_engine.HandoffWorker
+
+
+@pytest.mark.parametrize("save_format", ["binary", "unpacked"])
+def test_handoff_compile_cache_isolation(
+    handoff_worker_cls, tmp_path, save_format, monkeypatch
+):
+    from vllm import envs
+    from vllm.config import CompilationConfig, DeviceConfig, VllmConfig
+    from vllm.config.utils import hash_factors
+
+    def config(extra):
+        return VllmConfig(
+            device_config=DeviceConfig(device="cpu"),
+            compilation_config=CompilationConfig(compile_cache_save_format=save_format),
+            additional_config=extra.copy(),
+        )
+
+    shared = str(tmp_path / "shared")
+    monkeypatch.setenv("VLLM_CACHE_ROOT", shared)
+    options = {"custom_option": 42}
+    native = hash_factors(config(options).compile_factors())
+    keys = []
+    source = None
+    for _ in range(2):
+        launch = {"additional_config": options}
+        path = generation(tmp_path, launch, source)
+        rank = config(launch["additional_config"])
+        if source and save_format == "unpacked":
+            rank.compilation_config.cache_dir = shared
+        worker = handoff_worker_cls(vllm_config=rank)
+        assert worker._path == path
+        if save_format == "unpacked":
+            assert envs.VLLM_CACHE_ROOT == str(path / "vllm")
+            assert not rank.compilation_config.cache_dir
+        else:
+            assert envs.VLLM_CACHE_ROOT == shared
+        assert rank.additional_config["custom_option"] == 42
+        assert launch["additional_config"]["xinference_kv_generation"] == str(path)
+        keys.append(hash_factors(rank.compile_factors()))
+        source = path.name
+    assert native not in keys
+    assert (keys[0] == keys[1]) == (save_format == "binary")
+
+
+def test_shared_compiler_index_is_published_atomically(
+    handoff_worker_cls, monkeypatch, tmp_path
+):
+    from unittest.mock import Mock
+
+    from vllm.compilation import backends
+    from vllm.config.utils import Range
+
+    launch = {}
+    generation(tmp_path, launch, None)
+    handoff_worker_cls(
+        vllm_config=SimpleNamespace(
+            **launch,
+            compilation_config=SimpleNamespace(compile_cache_save_format="binary"),
+        )
+    )
+
+    def replica():
+        manager = object.__new__(backends.CompilerManager)
+        manager.compiler = Mock()
+        manager.use_aot_compile = True
+        manager.initialize_cache(str(tmp_path))
+        return manager
+
+    writer = replica()
+    key = (Range(start=1, end=8), 0, "inductor")
+    writer.is_cache_updated = True
+    writer.cache = {key: "old"}
+    writer.save_to_file()
+    writer.cache = {key: "new"}
+
+    # Pause the second replica between opening the index and parsing it.
+    def open_during_publish(path, mode="r"):
+        stream = open(path, mode)
+        if mode == "r":
+            writer.save_to_file()
+        return stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backends, "open", open_during_publish, raising=False)
+        assert replica().cache == {key: "old"}
+    assert replica().cache == {key: "new"}
+
+
+def test_lower_budget_ignores_persisted_startup_plan(
+    handoff_engine, monkeypatch, tmp_path
+):
+    from vllm.config import CacheConfig
+    from vllm.config.utils import hash_config
+    from vllm.v1.worker import startup_plan
+
+    monkeypatch.setenv("VLLM_ENABLE_STARTUP_PLAN", "1")
+    monkeypatch.setattr(startup_plan.envs, "VLLM_CACHE_ROOT", str(tmp_path))
+    # Keep hardware and the other compile factors constant across launches.
+    monkeypatch.setattr(
+        startup_plan,
+        "compute_plan_fingerprint",
+        lambda config, rank, world: hash_config(config.cache_config),
+    )
+
+    def init(self, vllm_config):
+        self.vllm_config = vllm_config
+        self.cache_config = vllm_config.cache_config
+        self.rank = 0
+        self.parallel_config = SimpleNamespace(world_size=1)
+        self.init_snapshot = SimpleNamespace(free_memory=24 * 1024**3)
+
+    monkeypatch.setattr(handoff_engine.gpu_worker.Worker, "__init__", init)
+    previous = SimpleNamespace()
+    init(
+        previous, SimpleNamespace(cache_config=CacheConfig(gpu_memory_utilization=0.9))
+    )
+    startup_plan.maybe_save_startup_plan(previous, 18 * 1024**3)
+
+    launch = {}
+    generation(tmp_path, launch, None)
+    config = SimpleNamespace(
+        cache_config=CacheConfig(gpu_memory_utilization=0.3),
+        compilation_config=SimpleNamespace(compile_cache_save_format="binary"),
+        additional_config=launch["additional_config"],
+    )
+    # vLLM 0.34 omits the fraction from its key and would skip profiling.
+    init(previous, config)
+    startup_plan.maybe_apply_startup_plan(previous)
+    assert config.cache_config.kv_cache_memory_bytes == 18 * 1024**3
+    config.cache_config.kv_cache_memory_bytes = None
+    worker = handoff_engine.HandoffWorker(vllm_config=config)
+    startup_plan.maybe_apply_startup_plan(worker)
+    assert worker.cache_config.kv_cache_memory_bytes is None
 
 
 def test_unsupported_attention_never_joins_a_live_pool(
@@ -195,9 +376,7 @@ def test_unsupported_attention_never_joins_a_live_pool(
 ):
     base = handoff_engine.gpu_worker.Worker
     worker = object.__new__(handoff_engine.HandoffWorker)
-    worker.vllm_config = SimpleNamespace(
-        additional_config={"xinference_kv_generation": str(tmp_path)}
-    )
+    worker._path = tmp_path
     specs = {"layer": object()}
     monkeypatch.setattr(base, "get_kv_cache_spec", lambda self: specs)
     monkeypatch.setattr(base, "determine_available_memory", lambda self: 8192)
@@ -268,9 +447,7 @@ def test_fixed_pool_preserves_vllm_memory_check(
     path = tmp_path / "generation"
     path.mkdir()
     worker.rank = 0
-    worker.vllm_config = SimpleNamespace(
-        additional_config={"xinference_kv_generation": str(path)}
-    )
+    worker._path = path
     with pytest.raises(ValueError, match="Free memory"):
         worker.init_device()
     # A native launch with an extensible cache can still serve. Every
@@ -360,14 +537,14 @@ def test_flashinfer_warmup_preserves_all_pages(
     assert torch.equal(cache, original)
 
 
-def _live_pair(root, minimum=1):
+def _live_pair(root, minimum=1, tp=2, pp=2):
     old = generation(root, {}, None)
     new = generation(root, {}, old.name)
-    geometry = dict(tp=2, pp=2, blocks=5, block_size=16)
+    geometry = dict(tp=tp, pp=pp, blocks=5, block_size=16)
     write_record(new / "ready.json", dict(geometry=geometry, minimum=minimum))
-    for rank in range(4):
-        pp, tp = divmod(rank, 2)
-        record = dict(rank=[pp, tp, rank], layers=[str(pp)], layout="test")
+    for rank in range(tp * pp):
+        stage, shard = divmod(rank, tp)
+        record = dict(rank=[stage, shard, rank], layers=[str(stage)], layout="test")
         for path in (old, new):
             write_record(path / f"{rank}.ready", record)
     return (
@@ -442,6 +619,64 @@ def test_failed_fence_stops_executor_and_engine_loop(
     replies[-1].dequeue.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "failure,index",
+    [(stage, i) for stage in ("execute", "sample", "missing") for i in (0, 1)]
+    + [(None, None)],
+)
+def test_lend_checks_outstanding_batch_after_prompt_abort(
+    handoff_engine, tmp_path, failure, index
+):
+    from collections import deque
+
+    from vllm.v1.core.block_pool import BlockPool
+    from vllm.v1.executor.multiproc_executor import FutureWrapper
+
+    source, target = _live_pair(tmp_path, tp=1, pp=2)
+    pool = source.pool = BlockPool(5, True, 16)
+    blocks = pool.get_new_blocks(1)
+    pool.cache_full_blocks(
+        SimpleNamespace(block_hashes=[KEY[:32]]), blocks, 0, 1, 16, 0
+    )
+    replies = deque()
+
+    def batch(error):
+        def reply(stage, value):
+            if error == stage:
+                raise RuntimeError(f"{stage} failed")
+            return value
+
+        execute = FutureWrapper(replies, lambda: reply("execute", None))
+        output = FutureWrapper(
+            replies, lambda: reply("sample", None if error else object())
+        )
+        return output, object(), execute
+
+    batches = [batch(failure if i == index else None) for i in (0, 1)]
+    # Abort frees the hashed block before the scheduler sees the batch result.
+    pool.free_blocks(blocks)
+    assert blocks[0].ref_cnt == 0 and blocks[0].block_hash == KEY
+    core = SimpleNamespace(
+        batch_queue=deque(batches),
+        scheduler=SimpleNamespace(partition=source, completed_prefixes=lambda: ()),
+        model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
+        collective_rpc=lambda *a, **kw: FutureWrapper(replies, lambda: [0, 1]).result(),
+    )
+    grant = handoff_engine._kv_operation(core, "lend", target.path.name)
+    assert not replies and list(core.batch_queue) == batches
+    for i, (output, _, execute) in enumerate(batches):
+        if i != index:
+            assert execute.result() is None and output.result() is not None
+    if failure:
+        reason = (
+            "Missing vLLM batch output" if failure == "missing" else f"{failure} failed"
+        )
+        assert reason in grant["fence_error"] and core.model_executor.is_failed
+        assert source.peer is None and not (target.path / "partition.json").exists()
+    else:
+        assert target.accept(grant) == 1
+
+
 def test_live_prefix_readers_and_disjoint_writers(tmp_path):
     source, target = _live_pair(tmp_path)
     old, new = source.pool, target.pool
@@ -471,6 +706,262 @@ def test_live_prefix_readers_and_disjoint_writers(tmp_path):
     assert len(new.free) == 4 and new.blocks[3].block_hash == KEY
     target.reclaim()
     assert len(new.free) == 4
+
+
+@pytest.mark.parametrize("legacy_target", [False, True])
+def test_full_pool_keeps_donated_prefixes_evictable(tmp_path, legacy_target):
+    source, target = _live_pair(tmp_path, minimum=2)
+    if not legacy_target:
+        write_record(
+            target.path / "ready.json",
+            dict(geometry=target.geometry, minimum=2, supports_writable_prefixes=True),
+        )
+    old, new = source.pool, target.pool
+    for i in range(1, 5):
+        old._insert_block_hash(bytes([i]) * 32 + bytes(4), old.blocks[i], 16)
+    grant = source.lend(target.path.name)
+    assert target.accept(grant) == grant["blocks"] == (0 if legacy_target else 2)
+    assert [b.block_id for b in old.free] == [3, 4]
+    assert [b.block_id for b in new.free] == [1, 2]
+    for i in (1, 2):
+        assert old.blocks[i].block_hash is None and old.blocks[i].ref_cnt == 1
+        expected = None if legacy_target else bytes([i]) * 32 + bytes(4)
+        assert new.blocks[i].block_hash == expected and new.blocks[i].ref_cnt == 0
+    assert all(new.blocks[i].block_hash is None for i in (3, 4))
+
+
+def test_accept_legacy_offer_without_writable_prefixes(tmp_path):
+    source, target = _live_pair(tmp_path)
+    index = target.path / "partition.json"
+    write_record(
+        index,
+        dict(
+            source=source.path.name,
+            target=target.path.name,
+            geometry=target.geometry,
+            writable=[1],
+            entries=[[3, KEY.hex(), 16]],
+        ),
+    )
+    grant = dict(digest=hashlib.sha256(index.read_bytes()).hexdigest(), blocks=1)
+    assert target.accept(grant) == 1
+    assert target.pool.blocks[3].block_hash == KEY
+    assert target.pool.blocks[3].ref_cnt == 1
+    assert target.pool.free == [target.pool.blocks[1]]
+
+
+@pytest.mark.parametrize("pp,index", [(2, 0), (3, 0), (3, 1)])
+@pytest.mark.parametrize("failure", ["execute", "sample", "missing", None])
+def test_donation_checks_pending_sync_pp_batch(
+    handoff_engine, tmp_path, failure, pp, index
+):
+    from collections import deque
+
+    from vllm.v1.core.block_pool import BlockPool
+    from vllm.v1.executor.multiproc_executor import FutureWrapper
+
+    source, target = _live_pair(tmp_path, minimum=2, tp=1, pp=pp)
+    write_record(
+        target.path / "ready.json",
+        dict(geometry=target.geometry, minimum=2, supports_writable_prefixes=True),
+    )
+    pool = source.pool = BlockPool(5, True, 16)
+    blocks = pool.get_new_blocks(4)
+    keys = [bytes([i]) * 32 for i in range(4)]
+    for key, block in zip(keys, blocks):
+        pool.cache_full_blocks(
+            SimpleNamespace(block_hashes=[key]), [block], 0, 1, 16, 0
+        )
+
+    # Synchronous PP can leave pp - 1 batches pending. Aborting the requests
+    # returns exactly 2 * minimum pages, with no read-only pins.
+    replies = deque()
+
+    def batch(error):
+        def reply(stage, value):
+            if stage == error:
+                raise RuntimeError(f"{stage} failed")
+            return value
+
+        execute = FutureWrapper(replies, lambda: reply("execute", None))
+        output = FutureWrapper(
+            replies, lambda: reply("sample", None if error else object())
+        )
+        return output, object(), execute
+
+    batches = [batch(failure if i == index else None) for i in range(pp - 1)]
+    pool.free_blocks(blocks)
+    core = SimpleNamespace(
+        batch_queue=deque(batches),
+        scheduler=SimpleNamespace(partition=source, completed_prefixes=lambda: ()),
+        model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
+        collective_rpc=lambda *a, **kw: FutureWrapper(
+            replies, lambda: list(range(pp))
+        ).result(),
+    )
+    grant = handoff_engine._kv_operation(core, "lend", target.path.name)
+    assert not replies and list(core.batch_queue) == batches
+    if failure:
+        reason = (
+            "Missing vLLM batch output" if failure == "missing" else f"{failure} failed"
+        )
+        assert reason in grant["fence_error"] and core.model_executor.is_failed
+        assert source.peer is None and not (target.path / "partition.json").exists()
+        assert pool.get_num_free_blocks() == 4
+    else:
+        assert target.accept(grant) == 2
+        assert target.pool.blocks[1].block_hash == keys[0] + bytes(4)
+        assert all(output.result() is not None for output, _, _ in batches)
+
+
+def test_reject_writable_prefix_outside_grant(tmp_path):
+    source, target = _live_pair(tmp_path, minimum=2)
+    grant = source.lend(target.path.name)
+    index = target.path / "partition.json"
+    offer = json.loads(index.read_bytes())
+    offer["writable_prefixes"] = [[3, KEY.hex(), 16]]
+    write_record(index, offer)
+    grant.update(digest=hashlib.sha256(index.read_bytes()).hexdigest(), blocks=1)
+    with pytest.raises(ValueError):
+        target.accept(grant)
+    assert not target.active and len(idle_blocks(target.pool)) == 4
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_donated_prefix_follows_native_eviction(handoff_engine, tmp_path, rollback):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path, minimum=2)
+    write_record(
+        target.path / "ready.json",
+        dict(geometry=target.geometry, minimum=2, supports_writable_prefixes=True),
+    )
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    # Reverse physical order. The only uncached block must be reused first.
+    blocks = old.get_new_blocks(4)
+    old._insert_block_hash(KEY, blocks[2], num_tokens=16)
+    old._insert_block_hash(b"y" * 32 + bytes(4), blocks[1], num_tokens=32)
+    old._insert_block_hash(b"z" * 32 + bytes(4), blocks[0], num_tokens=48)
+    old.free_blocks(reversed(blocks))
+    assert target.accept(source.lend(target.path.name)) == 1
+    assert old.get_cached_block(KEY[:32], [0]) is None
+    hit = new.get_cached_block(KEY[:32], [0])
+    assert hit == [new.blocks[3]] and new.get_num_free_blocks() == 2
+    assert new.get_new_blocks(1) == [new.blocks[4]]
+    new.touch(hit)
+    new.free_blocks(hit)
+    assert new.get_new_blocks(1) == hit
+    assert new.get_cached_block(KEY[:32], [0]) is None
+    survivor = source if rollback else target
+    survivor.reclaim(target.path.name if rollback else None)
+    assert survivor.pool.get_cached_block(KEY[:32], [0]) is None
+    assert survivor.pool.get_num_free_blocks() == (4 if rollback else 2)
+
+
+@pytest.mark.parametrize(
+    "case", ["idle", "rewrite", "missing", "corrupt", "stale", "rollback"]
+)
+def test_retirement_only_restores_untouched_prefixes(handoff_engine, tmp_path, case):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path, minimum=2)
+    write_record(
+        target.path / "ready.json",
+        dict(
+            geometry=target.geometry,
+            minimum=2,
+            supports_writable_prefixes=True,
+            supports_retired_prefixes=True,
+        ),
+    )
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    blocks = old.get_new_blocks(4)
+    keys = [bytes([n]) * 32 for n in range(1, 5)]
+    for key, block in zip(keys, blocks):
+        old._insert_block_hash(key + bytes(4), block, num_tokens=16)
+    old.free_blocks(blocks)
+    grant = source.lend(target.path.name)
+    if case == "stale":
+        # An intact retirement record from another grant must be ignored.
+        grant["return_key"] = "00" * 32
+    assert target.accept(grant) == 2
+    assert new.get_cached_block(keys[2], [0]) is None
+    if case == "rewrite":
+        # A scheduled but aborted batch may even put the same hash back.
+        reused = old.get_new_blocks(1)
+        assert reused == [blocks[2]]
+        old._insert_block_hash(keys[2] + bytes(4), reused[0], num_tokens=16)
+        old.free_blocks(reused)
+    if case == "rollback":
+        source.reclaim(target.path.name)
+        source.publish_retired_prefixes()
+        assert not (target.path / "retired").exists()
+        assert old.get_num_free_blocks() == 4
+        return
+    if case != "missing":
+        core = SimpleNamespace(scheduler=SimpleNamespace(partition=source))
+        handoff_engine._kv_operation(core, "retire", None)
+        assert old.get_num_free_blocks() == (1 if case == "rewrite" else 0)
+    if case == "corrupt":
+        path = target.path / "retired"
+        path.write_bytes(path.read_bytes()[:-1])
+    with writer_lease(tmp_path, read_slot(source.path), 3):
+        with pytest.raises(BlockingIOError):
+            target.reclaim()
+        assert new.get_cached_block(keys[3], [0]) is None
+    target.reclaim()
+    assert new.get_num_free_blocks() == 4
+    assert bool(new.get_cached_block(keys[2], [0])) == (case == "idle")
+    assert bool(new.get_cached_block(keys[3], [0])) == (case in ("idle", "rewrite"))
+    assert len(new.get_new_blocks(4)) == 4
+    assert all(new.get_cached_block(k, [0]) is None for k in keys)
+
+
+@pytest.mark.parametrize("donated", [False, True])
+def test_retired_prefix_evicts_tail_before_head(handoff_engine, tmp_path, donated):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path, minimum=2)
+    write_record(
+        target.path / "ready.json",
+        dict(
+            geometry=target.geometry,
+            minimum=2,
+            supports_retired_prefixes=True,
+            supports_writable_prefixes=True,
+        ),
+    )
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    blocks = old.get_new_blocks(4)
+    if donated:
+        for key, block in zip((b"a", b"b"), blocks[:2]):
+            old._insert_block_hash(key * 32 + bytes(4), block, num_tokens=16)
+    head, tail = blocks[2:]
+    keys = [b"h" * 32, b"t" * 32]
+    old.cache_full_blocks(SimpleNamespace(block_hashes=keys), [head, tail], 0, 2, 16, 0)
+    old.free_blocks(blocks)
+    assert target.accept(source.lend(target.path.name)) == (2 if donated else 0)
+    # The successor warms a disjoint prefix before the lender retires.
+    warm = new.get_new_blocks(1)
+    new._insert_block_hash(KEY, warm[0], num_tokens=16)
+    new.free_blocks(warm)
+    # A hit on the lender moves the head behind the tail before retirement.
+    old.touch([head])
+    old.free_blocks([head])
+    source.publish_retired_prefixes()
+    target.reclaim()
+    assert new.get_cached_block(keys[1], [0]) == [new.blocks[tail.block_id]]
+    # Use the uncached or untouched donated page first, then the returned
+    # tail and head, preserving the newly warmed prefix until last.
+    assert new.get_new_blocks(1) == [new.blocks[2]]
+    assert new.get_new_blocks(1) == [new.blocks[tail.block_id]]
+    assert new.get_cached_block(keys[1], [0]) is None
+    assert new.get_cached_block(keys[0], [0]) == [new.blocks[head.block_id]]
+    assert new.get_new_blocks(1) == [new.blocks[head.block_id]]
+    assert new.get_cached_block(KEY[:32], [0]) == warm
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux flock leases")

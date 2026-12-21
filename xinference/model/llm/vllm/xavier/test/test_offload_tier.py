@@ -2,13 +2,20 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 import asyncio
+import json
+import os
+import threading
+from contextlib import ExitStack
 from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+from uuid import uuid4
 
 import numpy as np
 import pytest
+from packaging.version import Version
 
 
-def _make_tier(rows, address, uid):
+def _make_tier(rows, address, uid, **options):
     from ..offload_tier import XavierOffloadTier
 
     config = SimpleNamespace(
@@ -24,13 +31,14 @@ def _make_tier(rows, address, uid):
         worker_kv_bytes_per_block=rows.shape[1],
     )
     return XavierOffloadTier(
-        SimpleNamespace(config=config),
+        SimpleNamespace(config=config, _scheduler_mmap=options.pop("region", Mock())),
         memoryview(rows),
         "test",
         address,
         uid,
         "model",
         ["auto", "auto"],
+        **options,
     )
 
 
@@ -90,6 +98,252 @@ def test_eviction_during_promotion_does_not_publish_rows(offload_runtime):
     result = transfer([2, 3], promote=True)
     assert not result.success
     np.testing.assert_array_equal(rows[2:], before)
+
+
+def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime, monkeypatch):
+    from .. import offload_tier
+
+    tier, _, keys, _, _ = offload_runtime
+    calls = []
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(
+        offload_tier, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
+
+    def reject(method, deadline, hashes, pages):
+        calls.append((method, hashes, deadline))
+        return [False] * len(pages)
+
+    # Run the RPC inline so Future.result cannot use a wall-clock deadline.
+    tier._scale_in_rpc = reject
+    deadline = 0.25
+    with pytest.raises(TimeoutError, match="Shared LMCache could not store"):
+        tier.scale_in_publish(keys, [0, 1], deadline)
+    assert calls == [("put", [tier._key(key) for key in keys], deadline)] * 3
+    assert now == deadline
+
+
+def _scale_in_module():
+    vllm = pytest.importorskip("vllm")
+    if Version(vllm.__version__).release[:2] != (0, 34):
+        pytest.skip("native Xavier scale-in uses the vLLM 0.34 scheduler")
+    from .. import scale_in
+
+    return scale_in
+
+
+@pytest.mark.parametrize("outcome", ["success", "refused", "unsettled"])
+def test_scale_in_scheduler_records_outcome_before_barrier(
+    monkeypatch, tmp_path, outcome
+):
+    scale_in = _scale_in_module()
+
+    marker = tmp_path / "handoff"
+    marker.write_text(json.dumps(["lease", 100]))
+    scheduler = scale_in.ScaleInScheduler.__new__(scale_in.ScaleInScheduler)
+    scheduler._handoff_path = marker
+    monkeypatch.setattr(scale_in.Scheduler, "set_pause_state", lambda *_: None)
+
+    def handoff(lease, deadline):
+        assert (lease, deadline) == ("lease", 100)
+        if outcome == "refused":
+            raise TimeoutError("storage full")
+        if outcome == "unsettled":
+            raise scale_in._UnsettledCopy("rank unavailable")
+
+    scheduler._handoff = handoff
+    if outcome == "unsettled":
+        with pytest.raises(scale_in._UnsettledCopy):
+            scheduler.set_pause_state(scale_in.PauseState.PAUSED_NEW)
+        assert json.loads(marker.read_text()) == ["lease", 100]
+    else:
+        scheduler.set_pause_state(scale_in.PauseState.PAUSED_NEW)
+        assert json.loads(marker.read_text()) == {
+            "lease": "lease",
+            "error": "storage full" if outcome == "refused" else None,
+        }
+
+
+def test_scale_in_batches_only_misses_and_reserves_all_pages(offload_runtime):
+    scale_in = _scale_in_module()
+    tier, rows, *_ = offload_runtime
+    scheduler = scale_in.ScaleInScheduler.__new__(scale_in.ScaleInScheduler)
+    scheduler.has_requests = lambda: False
+    scheduler.connector = MagicMock()
+    manager = scheduler.connector.scheduler.manager
+    manager.secondary_tiers = [tier]
+    primary = manager.primary_tier
+    primary._num_chunks = len(rows)
+    primary.prepare_write.side_effect = lambda keys, ctx: Mock(keys_to_store=keys)
+    primary.prepare_read.side_effect = lambda keys, ctx: Mock(
+        chunk_ids=range(len(keys))
+    )
+    scheduler._executor = Mock()
+    scheduler._executor.collective_rpc.return_value = [True]
+    scheduler.kv_cache_manager = Mock()
+    pool = scheduler.kv_cache_manager.block_pool
+    pool.hash_block_size = 16
+    keys = [i.to_bytes(8, "big") for i in range(4100)]
+    blocks = [
+        SimpleNamespace(block_hash=key, block_id=i, block_hash_num_tokens=16, ref_cnt=0)
+        for i, key in enumerate(keys)
+    ]
+    pool.blocks = [None, *blocks]
+    pool.free_block_queue.get_all_free_blocks.return_value = blocks
+    hashes = [tier._key(key) for key in keys]
+    missing = {0, 3, 5, 8, 4095, 4096, 4099}
+    misses = {hashes[i] for i in missing}
+    probes, published, reserved = [], [], []
+
+    def rpc(method, deadline, batch, *args):
+        if method == "verified_pages":
+            probes.append(batch)
+            return [key not in misses for key in batch]
+        if method == "put":
+            published.extend(batch)
+            return [True] * len(batch)
+        assert method == "reserve_scale_in" and args == ("lease",)
+        reserved.append(batch)
+        return True
+
+    tier._scale_in_rpc = rpc
+    scheduler._handoff("lease", float("inf"))
+    assert probes == reserved == [hashes[:4096], hashes[4096:]]
+    assert published == [hashes[i] for i in sorted(missing)]
+    calls = scheduler._executor.collective_rpc.call_args_list
+    assert [call.kwargs["args"][0] for call in calls] == [
+        [0, 3, 5, 8],
+        [4095],
+        [4096, 4099],
+    ]
+
+
+def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):
+    scale_in = _scale_in_module()
+
+    executor = scale_in.ScaleInMultiprocExecutor.__new__(
+        scale_in.ScaleInMultiprocExecutor
+    )
+    executor.vllm_config = Mock()
+    initialize = Mock()
+    monkeypatch.setattr(
+        scale_in.MultiprocExecutor, "initialize_from_config", initialize
+    )
+    monkeypatch.setattr(
+        scale_in,
+        "build_offloading_config",
+        lambda _, layers: SimpleNamespace(worker_kv_bytes_per_block=layers * 256),
+    )
+    # Both widths can round up to the same aligned stride.
+    with pytest.raises(ValueError, match="equal KV bytes"):
+        executor.initialize_from_config([11, 13])
+    initialize.assert_not_called()
+    executor.initialize_from_config([12, 12])
+    initialize.assert_called_once_with([12, 12])
+
+
+def test_scale_in_unlinks_native_region_before_forced_exit(monkeypatch):
+    _scale_in_module()
+    from vllm.v1.kv_offload.cpu.shared_offload_region import SharedOffloadRegion
+
+    from ..offload_tier import XavierOffloadTier
+
+    monkeypatch.setattr(XavierOffloadTier, "_rpc", lambda *a, **kw: [])
+    engine = uuid4().hex
+    with ExitStack() as stack:
+        worker = SharedOffloadRegion(engine, 2, 0, 4096, 4096)
+        stack.callback(worker.cleanup)
+        scheduler = SharedOffloadRegion(engine, 2, None, 4096, 4096)
+        stack.callback(scheduler.cleanup)
+        tier = _make_tier(
+            scheduler.create_kv_memoryview(),
+            "unused",
+            b"cache",
+            region=scheduler,
+            checkpoint_identity="verified",
+        )
+        stack.callback(tier.shutdown)
+        # A killed creator will never run cleanup. The open mappings
+        # must already be anonymous and still share their contents.
+        assert os.fstat(worker.fd).st_nlink == 0
+        worker.mmap_obj[0] = 17
+        assert tier._rows[0, 0] == 17
+
+
+def test_scale_in_namespace_uses_algorithm_and_seed_before_serving(monkeypatch):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from ..offload_tier import XavierOffloadTier
+
+    namespace = None
+
+    def register(tier, method, keys, *, deadline):
+        nonlocal namespace
+        assert deadline > 0
+        assert (method, keys) == ("contains", [])
+        if namespace is None:
+            namespace = tier._namespace
+        if tier._namespace != namespace:
+            raise ValueError("Xavier cache namespace differs between replicas")
+
+    monkeypatch.setattr(XavierOffloadTier, "_rpc", register)
+    monkeypatch.delenv("PYTHONHASHSEED", raising=False)
+    rows = np.zeros((4, 8), dtype=np.uint8)
+
+    def replica(algorithm):
+        return _make_tier(
+            rows,
+            "unused",
+            b"cache",
+            checkpoint_identity="verified",
+            prefix_hash_algorithm=algorithm,
+        )
+
+    replica("sha256").shutdown()
+    replica("sha256").shutdown()
+    with pytest.raises(ValueError, match="namespace differs"):
+        replica("sha256_cbor")
+    monkeypatch.setenv("PYTHONHASHSEED", "7")
+    with pytest.raises(ValueError, match="namespace differs"):
+        replica("sha256")
+
+
+def test_scale_in_startup_bounds_unresponsive_cache(monkeypatch):
+    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    from .. import offload_tier
+
+    started, closed = threading.Event(), threading.Event()
+    release = offload_tier.release_actor_loop
+
+    async def stuck(**kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # A remote CancelMessage can itself hang until loop teardown.
+            await asyncio.Event().wait()
+
+    def close(loop):
+        release(loop)
+        if loop.is_closed():
+            closed.set()
+
+    monkeypatch.setattr(offload_tier.xo, "actor_ref", stuck)
+    monkeypatch.setattr(offload_tier, "release_actor_loop", close)
+    monkeypatch.setattr(offload_tier, "_RPC_TIMEOUT", 1)
+    with pytest.raises(TimeoutError):
+        _make_tier(
+            np.zeros((4, 8), dtype=np.uint8),
+            "unused",
+            b"cache",
+            checkpoint_identity="verified",
+        )
+    assert started.is_set()
+    assert closed.wait(10)
 
 
 @pytest.mark.asyncio
@@ -167,3 +421,156 @@ async def test_offload_republishes_partially_evicted_disk_prefix(tmp_path):
             await asyncio.to_thread(writer.shutdown)
             await asyncio.to_thread(reader.shutdown)
             await xo.destroy_actor(actor)
+
+
+@pytest.mark.asyncio
+async def test_scale_in_renews_cpu_only_reservation_past_native_ttl(tmp_path):
+    from ....xavier.backends.lmcache import check_lmcache_scale_in_available
+    from ....xavier.tests.test_backends import _require_real_lmcache
+    from ....xavier.tests.utils import DiskHistoryCacheActor
+
+    _require_real_lmcache()
+    try:
+        check_lmcache_scale_in_available()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    from lmcache.v1.distributed.error import L1Error
+
+    actor = DiskHistoryCacheActor(
+        dict(
+            name="lmcache",
+            namespace="scale-in-cpu-hold",
+            config=dict(
+                cpu_bytes=16 << 20, disk_bytes=64 << 20, disk_path=str(tmp_path)
+            ),
+        )
+    )
+    actor.enable_scale_in()
+    namespace, key = "a" * 64, "c" * 64
+    actor.configure_pages(namespace, 2 << 20)
+    try:
+        store = actor._store
+        storage = store._storage
+        (l1,) = storage.manager.l1_managers()
+        (number,) = actor._keys(namespace, [key])
+        obj = storage._key(number)
+        # Temporary objects never go to L2 and disappear on the last unlock.
+        # Shorten the native lock lifetime to exercise several renewals.
+        l1._read_ttl_seconds = 3
+        status, page = l1.reserve_write([obj], [True], storage._layout)[obj]
+        assert status == L1Error.SUCCESS
+        page.tensor.zero_()
+        assert l1.finish_write([obj])[obj] == L1Error.SUCCESS
+        store._known[number] = None
+        assert await actor.verified_pages(namespace, [key]) == [True]
+        lease = actor.begin_scale_in()
+        assert await actor.reserve_scale_in(namespace, [key], lease)
+        for _ in range(4):
+            await asyncio.sleep(1)
+            assert l1.delete([obj])[obj] == L1Error.KEY_IS_LOCKED
+            assert await actor.renew_scale_in(lease) is True
+        await actor.release_scale_in(lease)
+        assert await actor.renew_scale_in(lease) is False
+        assert l1.delete([obj])[obj] == L1Error.KEY_NOT_EXIST
+        assert not store._scale_in_protected
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path, monkeypatch):
+    from ....xavier.backends.lmcache import check_lmcache_scale_in_available
+    from ....xavier.tests.test_backends import _require_real_lmcache
+    from ....xavier.tests.utils import DiskHistoryCacheActor
+
+    _require_real_lmcache()
+    try:
+        check_lmcache_scale_in_available()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+
+    actor = DiskHistoryCacheActor(
+        dict(
+            name="lmcache",
+            namespace="scale-in-disk-eviction",
+            config=dict(
+                cpu_bytes=16 << 20, disk_bytes=64 << 20, disk_path=str(tmp_path)
+            ),
+        )
+    )
+    actor.enable_scale_in()
+    namespace = "a" * 64
+    keys = ["c" * 64, "d" * 64]
+    page = bytes([17]) * (2 << 20)
+    actor.configure_pages(namespace, len(page))
+    try:
+        assert actor.put(namespace, keys, [page, page]) == [True, True]
+        await actor.force_disk_reads()
+        storage = actor._store._storage
+        with monkeypatch.context() as patch:
+            load = Mock(side_effect=AssertionError("unexpected payload read"))
+            patch.setattr(storage, "load", load)
+            assert await actor.verified_pages(namespace, keys) == [True, True]
+            load.assert_not_called()
+        cancelled = actor.begin_scale_in()
+        await actor.release_scale_in(cancelled)
+        assert not await actor.reserve_scale_in(namespace, keys[:1], cancelled)
+        lease = actor.begin_scale_in()
+        assert not await actor.reserve_scale_in(namespace, [keys[0], "f" * 64], lease)
+        assert await actor.reserve_scale_in(namespace, keys[:1], lease)
+
+        # A second handoff can see this disk page in L1 too. Its duplicate
+        # must remain evictable so a survivor can stage another disk read.
+        assert await actor.get(namespace, keys[:1]) == [page]
+        assert await actor.reserve_scale_in(namespace, keys[:1], lease)
+        obj = storage._key(actor._keys(namespace, keys[:1])[0])
+        assert storage.manager.delete_l1_keys([obj]) == (1, 0)
+        (state,) = storage.manager._l2_eviction_controller._adapter_states
+        actions = state.eviction_policy.get_eviction_actions(1.0)
+        assert [key for action in actions for key in action.keys] == [
+            storage._key(actor._keys(namespace, keys[1:])[0])
+        ]
+
+        # Exercise the same native adapter deletion that the LRU calls.
+        await actor.evict_l2_pages(namespace, keys)
+        assert await actor.verified_pages(namespace, keys) == [True, False]
+        assert actor.contains(namespace, keys) == [True, False]
+        assert not await actor.reserve_scale_in(namespace, keys, lease)
+
+        await actor.release_scale_in(lease)
+        # A delayed donor RPC cannot reacquire a released reservation.
+        assert not await actor.reserve_scale_in(namespace, keys[:1], lease)
+        await actor.evict_l2_pages(namespace, keys[:1])
+        assert await actor.verified_pages(namespace, keys) == [False, False]
+    finally:
+        await actor.__pre_destroy__()
+
+
+def test_filesystem_handoff_waits_for_native_delete_completion():
+    pytest.importorskip(
+        "lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter"
+    )
+    from lmcache.v1.distributed.api import ObjectKey
+    from lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter import (
+        _object_key_to_string,
+    )
+
+    from ....xavier.backends.lmcache import _FilesystemHandoffGuard
+
+    page = ObjectKey(chunk_hash=b"a" * 32, model_name="model", kv_rank=0)
+    native = SimpleNamespace(
+        submit_batch_delete=lambda _: 1,
+        drain_completions=lambda: [(1, True, None, [True])],
+    )
+    adapter = SimpleNamespace(_client=native)
+    # Model the adapter returning before its native delete has completed.
+    adapter.delete = lambda keys: adapter._client.submit_batch_delete(
+        [_object_key_to_string(key) for key in keys]
+    )
+    guard = _FilesystemHandoffGuard(adapter)
+    adapter.delete([page])
+    assert guard.hold([page]) is None
+    adapter._client.drain_completions()
+    release = guard.hold([page])
+    assert release is not None
+    release()

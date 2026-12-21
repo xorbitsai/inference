@@ -2633,6 +2633,35 @@ class FailedFenceGeneration(KVGeneration):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "return", "error", "timeout"])
+async def test_retire_seals_prefixes_before_stopping_old_engine(mode):
+    source = FailedFenceGeneration("source")
+    events = []
+    reply = asyncio.get_running_loop().create_future()
+
+    async def utility(method, operation, payload):
+        assert method == "xinference_kv_overlap"
+        events.append(operation)
+        if operation == "lend":
+            return {} if mode == "legacy" else {"return_key": "01" * 32}
+        if mode == "error":
+            raise RuntimeError("EngineCore is exiting")
+        if mode == "timeout":
+            await reply
+
+    source._model._engine.engine_core.call_utility_async = utility
+    source._model._stop_engine = lambda: events.append("stop")
+    await source.kv_overlap_operation("lend", "candidate")
+    # Bound the test independently in case the retirement deadline is lost.
+    await asyncio.wait_for(source.retire_generation_engine(), timeout=5)
+    if mode == "timeout":
+        assert reply.cancelled()
+    assert events == (
+        ["lend", "stop"] if mode == "legacy" else ["lend", "retire", "stop"]
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("forwarded", [False, True])
 async def test_failed_source_fence_is_not_reported_as_restored(forwarded):
     from ...model.llm.weight_cache import ModelReloadError

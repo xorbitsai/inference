@@ -219,3 +219,28 @@ async def test_qwen3_asr_rejects_unknown_language_as_invalid_input():
     finally:
         await _shutdown_batch_processor(model)
     assert model._model.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,match",
+    [
+        ({"response_format": "srt"}, "Unsupported response format"),
+        ({"response_format": "text"}, "Unsupported response format"),
+        (
+            {"response_format": "verbose_json", "timestamp_granularities": ["word"]},
+            "timestamp_granularities",
+        ),
+    ],
+    ids=["srt", "text", "word-timestamps"],
+)
+async def test_qwen3_asr_rejects_unsupported_options_as_invalid_request(options, match):
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = _new_model()
+    try:
+        with pytest.raises(InvalidModelRequestError, match=match):
+            await model.transcriptions(b"audio", **options)
+        assert model._model.calls == []
+    finally:
+        await _shutdown_batch_processor(model)

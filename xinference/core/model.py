@@ -3631,6 +3631,16 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def begin_embedding_drain(self, idle_seconds: float) -> bool:
         return await self.begin_replica_drain(idle_seconds)
 
+    async def preserve_replica_prefix_cache(self, lease: str) -> None:
+        if not self.__dict__.get("_replica_draining"):
+            raise RuntimeError(
+                "Replica must be draining before handing off its KV cache"
+            )
+        preserve = getattr(self._model, "preserve_replica_prefix_cache", None)
+        if preserve is None:
+            raise RuntimeError("Replica engine does not support KV cache handoff")
+        await preserve(lease)
+
     def _replica_is_idle(self, idle_seconds: float) -> bool:
         return (
             self._can_report_replica_load()

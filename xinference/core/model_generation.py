@@ -782,6 +782,7 @@ class ModelGenerationMixin:
                 raise ModelReloadError(
                     f"KV rank synchronization failed, serving engine is terminating: {result['fence_error']}"
                 )
+            model._kv_return_pending = "return_key" in result
             return result
         result = await call("xinference_kv_overlap", operation, payload)
         if operation != "reclaim":
@@ -1132,6 +1133,13 @@ class ModelGenerationMixin:
         return True
 
     async def retire_generation_engine(self):
+        if getattr(self._model, "_kv_return_pending", False):
+            # The actor has drained. Ask the scheduler before shutdown, which
+            # can force-kill EngineCore while it waits for the MP workers.
+            try:
+                await asyncio.wait_for(self.kv_overlap_operation("retire"), timeout=2)
+            except Exception:
+                logger.warning("Could not return retired KV prefixes", exc_info=True)
         await asyncio.to_thread(self._model._stop_engine)
         if getattr(self._model, "_kv_generation", None) is not None:
             # The survivor removes the records only after fencing every rank.

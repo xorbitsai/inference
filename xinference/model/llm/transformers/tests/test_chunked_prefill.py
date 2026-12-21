@@ -728,6 +728,63 @@ async def test_stream_leaves_out_stop_token(monkeypatch, tmp_path, chunked):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_scalar_stop_token_id_keeps_batch_alive(monkeypatch, tmp_path, chunked):
+    """The API takes a single stop token id as well as a list. One request
+    sending it must not fail the requests batched with it."""
+    torch.manual_seed(2)
+    model = _make_model(monkeypatch, tmp_path, _config(enable_chunked_prefill=chunked))
+    config = {"max_tokens": 8, "temperature": 0.0}
+    tokens = (await _chat(model, "stop test", config))["choices"][0]["message"][
+        "content"
+    ].split()
+    index = next(i for i in range(2, len(tokens)) if tokens[i] not in tokens[:i])
+
+    plain, scalar, other = await asyncio.gather(
+        _chat(model, "stop test", config),
+        _chat(model, "stop test", dict(config, stop_token_ids=int(tokens[index]))),
+        _chat(model, "stop test", config),
+    )
+
+    assert scalar["choices"][0]["message"]["content"] == " ".join(tokens[:index])
+    assert scalar["choices"][0]["finish_reason"] == "stop"
+    for result in (plain, other):
+        assert result["choices"][0]["message"]["content"] == " ".join(tokens)
+        assert result["choices"][0]["finish_reason"] == "length"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_ignore_eos_generates_past_end_tokens(monkeypatch, tmp_path, chunked):
+    """ignore_eos keeps generating past the EOS token and the family's stop
+    token ids, up to max_tokens."""
+    torch.manual_seed(2)
+    model = _make_model(monkeypatch, tmp_path, _config(enable_chunked_prefill=chunked))
+    config = {"max_tokens": 8, "temperature": 0.0, "stream_interval": 1}
+    tokens = (await _chat(model, "stop test", config))["choices"][0]["message"][
+        "content"
+    ].split()
+    index = next(i for i in range(2, len(tokens)) if tokens[i] not in tokens[:i])
+    end_token = int(tokens[index])
+    model._tokenizer.eos_token_id = end_token
+    model.model_family.stop_token_ids = [end_token]
+
+    stopped = await _chat(model, "stop test", config)
+    assert stopped["choices"][0]["message"]["content"] == " ".join(tokens[:index])
+    assert stopped["choices"][0]["finish_reason"] == "stop"
+
+    config["ignore_eos"] = True
+    result = await _chat(model, "stop test", config)
+    text, finish_reason = await _stream_text_and_reason(model, "stop test", config)
+
+    assert result["choices"][0]["message"]["content"] == " ".join(tokens)
+    assert result["choices"][0]["finish_reason"] == "length"
+    assert result["usage"]["completion_tokens"] == len(tokens)
+    assert text == " ".join(tokens)
+    assert finish_reason == "length"
+
+
+@pytest.mark.asyncio
 async def test_chunked_abort(monkeypatch, tmp_path):
     torch.manual_seed(3)
     model = _make_model(
