@@ -147,8 +147,8 @@ msgstr ""
 "`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:33
-msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual environment. The ``-text`` checkpoints accept text only. Use ``--download-hub modelscope`` to download the additional MLX quantizations. The oQh checkpoints require the oMLX runtime."
-msgstr "在 Apple Silicon 上，Xinference 会在模型虚拟环境中安装 ``mlx-vlm>=0.8.5``。``-text`` 权重仅接受文本输入。使用 ``--download-hub modelscope`` 下载新增的 MLX 量化权重。oQh 权重需要 oMLX 运行时。"
+msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual environment. The ``-text`` checkpoints accept text only. Xinference defaults to ModelScope for checkpoints available only on ModelScope. The oQh checkpoints require the oMLX runtime."
+msgstr "在 Apple Silicon 上，Xinference 会在模型虚拟环境中安装 ``mlx-vlm>=0.8.5``。``-text`` 权重仅接受文本输入。仅在 ModelScope 提供的权重默认从 ModelScope 下载。oQh 权重需要 oMLX 运行时。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:76
 msgid "Model Spec 3 (mlx, 35 Billion)"

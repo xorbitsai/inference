@@ -671,6 +671,34 @@ def convert_model_size_to_float(
     return model_size_in_billions
 
 
+def get_mlx_download_hub(
+    model_name: str,
+    model_size_in_billions: Optional[Union[int, str]],
+    quantization: Optional[str],
+) -> Optional[str]:
+    """Return the sole registered hub for the requested MLX checkpoint."""
+    from . import _metadata_lock
+    from .custom import get_user_defined_llm_families
+
+    custom_families = get_user_defined_llm_families()
+    with _metadata_lock:
+        families = BUILTIN_LLM_FAMILIES + custom_families
+    hubs = {
+        spec.model_hub
+        for family in families
+        if family.model_name == model_name
+        for spec in family.model_specs
+        if isinstance(spec, MLXLLMSpecV2)
+        and spec.model_id
+        and (
+            model_size_in_billions is None
+            or match_model_size(model_size_in_billions, spec.model_size_in_billions)
+        )
+        and (quantization is None or quantization.lower() == spec.quantization.lower())
+    }
+    return next(iter(hubs)) if len(hubs) == 1 else None
+
+
 def match_llm(
     model_name: str,
     model_format: Optional[str] = None,

@@ -47,7 +47,15 @@ def create_model_instance(
     # resolve_download_hub never returns "auto", so the narrowing cast is safe
     resolved_download_hub = cast(
         Optional[Literal["huggingface", "modelscope", "openmind_hub", "csghub"]],
-        resolve_download_hub(download_hub, model_path),
+        resolve_download_hub(
+            download_hub,
+            model_path,
+            mlx_model=(
+                (model_name, model_size_in_billions, quantization)
+                if model_type == "LLM" and (model_engine or "").lower() == "mlx"
+                else None
+            ),
+        ),
     )
 
     # enable_thinking is only meaningful for LLMs; drop it for other model types.

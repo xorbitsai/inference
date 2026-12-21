@@ -84,6 +84,7 @@ from ..core.status_guard import InstanceInfo, LaunchStatus
 from ..extensions import resolve_replica_policy_provider
 from ..model.llm.xavier.prefill import PrefillFlights
 from ..model.utils import (
+    MLXModelSelection,
     get_engine_params_by_name,
     get_engine_params_by_name_with_virtual_env,
 )
@@ -4150,6 +4151,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         worker_refs: List[xo.ActorRefType["WorkerActor"]],
         download_hub: Optional[str],
         model_path: Optional[str],
+        *,
+        mlx_model: Optional[MLXModelSelection] = None,
     ) -> Optional[str]:
         """Resolve one concrete hub from the selected workers' environments."""
         unique_workers = {worker_ref.address: worker_ref for worker_ref in worker_refs}
@@ -4157,9 +4160,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise RuntimeError("No workers selected for download hub resolution")
 
         addresses = sorted(unique_workers)
+        kwargs = {}
+        if mlx_model is not None and not model_path and download_hub in (None, "auto"):
+            kwargs["mlx_model"] = mlx_model
         resolved_hubs = await asyncio.gather(
             *[
-                unique_workers[address].resolve_download_hub(download_hub, model_path)
+                unique_workers[address].resolve_download_hub(
+                    download_hub, model_path, **kwargs
+                )
                 for address in addresses
             ]
         )
@@ -4287,7 +4295,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         download_hub = typing.cast(
             Optional[Literal["huggingface", "modelscope", "openmind_hub", "csghub"]],
             await self._resolve_download_hub_from_workers(
-                [worker_ref], download_hub, model_path
+                [worker_ref],
+                download_hub,
+                model_path,
+                mlx_model=(
+                    (model_name, model_size_in_billions, quantization)
+                    if model_type == "LLM" and (model_engine or "").lower() == "mlx"
+                    else None
+                ),
             ),
         )
 
@@ -5647,6 +5662,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         [placement[2] for placement in placements],
                         download_hub,
                         model_path,
+                        mlx_model=(
+                            (model_name, model_size_in_billions, quantization)
+                            if model_type == "LLM"
+                            and (model_engine or "").lower() == "mlx"
+                            else None
+                        ),
                     ),
                 )
 
@@ -5969,6 +5990,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         ],
                         download_hub,
                         model_path,
+                        mlx_model=(
+                            (model_name, model_size_in_billions, quantization)
+                            if (model_type or "LLM") == "LLM"
+                            and (model_engine or "").lower() == "mlx"
+                            else None
+                        ),
                     ),
                 )
                 model_type = model_type or "LLM"

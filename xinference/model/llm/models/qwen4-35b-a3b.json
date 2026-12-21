@@ -163,9 +163,14 @@
             ]
           },
           "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+            "model_id": "mlx-community/Qwen4-35B-A3B-{quantization}-mtp",
             "quantizations": [
-              "oQ4e"
+              "oQ4e",
+              "oQ3e",
+              "oQ5e",
+              "oQ6e",
+              "oQ8e",
+              "affine8"
             ]
           }
         }
@@ -176,47 +181,11 @@
         "model_format": "mlx",
         "model_src": {
           "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-3bit",
+            "model_id": "mlx-community/Qwen4-35B-A3B-{quantization}",
             "quantizations": [
-              "3bit"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-4bit",
-            "quantizations": [
-              "4bit"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-6bit",
-            "quantizations": [
-              "6bit"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-8bit",
-            "quantizations": [
+              "3bit",
+              "4bit",
+              "6bit",
               "8bit"
             ]
           }
@@ -229,36 +198,10 @@
         "language_model_only": true,
         "model_src": {
           "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-3bit-text",
+            "model_id": "mlx-community/Qwen4-35B-A3B-{quantization}",
             "quantizations": [
-              "3bit-text"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "language_model_only": true,
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-4bit-text",
-            "quantizations": [
-              "4bit-text"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "language_model_only": true,
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-6bit-text",
-            "quantizations": [
+              "3bit-text",
+              "4bit-text",
               "6bit-text"
             ]
           }
@@ -273,86 +216,6 @@
             "model_id": "mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp",
             "quantizations": [
               "oQ2.5e"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "environment_variables": {
-          "XINFERENCE_TRUST_REMOTE_CODE": "1"
-        },
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-oQ3e-mtp",
-            "quantizations": [
-              "oQ3e"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "environment_variables": {
-          "XINFERENCE_TRUST_REMOTE_CODE": "1"
-        },
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-oQ5e-mtp",
-            "quantizations": [
-              "oQ5e"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "environment_variables": {
-          "XINFERENCE_TRUST_REMOTE_CODE": "1"
-        },
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-oQ6e-mtp",
-            "quantizations": [
-              "oQ6e"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "environment_variables": {
-          "XINFERENCE_TRUST_REMOTE_CODE": "1"
-        },
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-oQ8e-mtp",
-            "quantizations": [
-              "oQ8e"
-            ]
-          }
-        }
-      },
-      {
-        "model_size_in_billions": 35,
-        "activated_size_in_billions": 3,
-        "model_format": "mlx",
-        "environment_variables": {
-          "XINFERENCE_TRUST_REMOTE_CODE": "1"
-        },
-        "model_src": {
-          "modelscope": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-affine8-mtp",
-            "quantizations": [
-              "affine8"
             ]
           }
         }

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from ....core.worker import _apply_model_environment_defaults
+from ...core import create_model_instance
 from ...utils import (
     generate_model_file_names_with_quantization_parts,
     get_engine_params_by_name_with_virtual_env,
@@ -96,6 +97,27 @@ def test_mlx_registration_matches_vision_engine(
         )
         is mlx.MLXVisionModel
     )
+
+
+def test_mlx_cache_only_uses_registered_source_by_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("XINFERENCE_MODEL_SRC", "huggingface")
+    monkeypatch.setattr(mlx.sys, "platform", "darwin")
+    monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(LLMCacheManager, "cache", cache)
+    model = create_model_instance(
+        model_uid=MODEL,
+        model_type="LLM",
+        model_name=MODEL,
+        model_engine="MLX",
+        model_format="mlx",
+        model_size_in_billions=35,
+        quantization="4bit-text",
+        enable_virtual_env=True,
+        _xinference_cache_only=True,
+    )
+    assert model.model_spec.model_hub == "modelscope"
+    cache.assert_called_once()
 
 
 def test_mlx_text_checkpoint_rejects_images():

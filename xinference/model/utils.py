@@ -893,17 +893,28 @@ def auto_detect_download_hub() -> str:
     return _auto_detected_hub
 
 
+MLXModelSelection = Tuple[str, Optional[Union[int, str]], Optional[str]]
+
+
 def resolve_download_hub(
-    download_hub: Optional[str], model_path: Optional[str] = None
+    download_hub: Optional[str],
+    model_path: Optional[str] = None,
+    *,
+    mlx_model: Optional[MLXModelSelection] = None,
 ) -> Optional[str]:
     """
     Resolve the "auto" download hub to a concrete hub before matching specs.
 
-    Explicit "auto" always triggers connectivity detection. When no hub is
-    specified at all, a concrete source pinned via ``XINFERENCE_MODEL_SRC`` is
-    returned directly; otherwise detection runs unless a local ``model_path``
-    was provided (in which case no download is needed).
+    An MLX checkpoint with a single registered source uses that source by
+    default. Otherwise "auto" triggers connectivity detection, and an omitted
+    hub uses ``XINFERENCE_MODEL_SRC`` when set. A local path needs no download.
     """
+    if mlx_model is not None and not model_path and download_hub in (None, "auto"):
+        from .llm.llm_family import get_mlx_download_hub
+
+        hub = get_mlx_download_hub(*mlx_model)
+        if hub is not None:
+            return hub
     if download_hub == "auto":
         return auto_detect_download_hub()
     if download_hub is None and model_path is None:

@@ -10,9 +10,9 @@
 - **Abilities:** {{ model_ability | join(', ') }}
 - **Description:** {{ model_description }}
 
-{% set qwen4_modelscope_mlx = [] -%}
+{% set qwen4_mlx = [] -%}
 {% if model_name == "qwen4-35b-a3b" %}
-{% set qwen4_modelscope_mlx = model_specs | selectattr('model_format', 'equalto', 'mlx') | selectattr('model_src.modelscope', 'defined') | rejectattr('model_src.huggingface', 'defined') | list %}
+{% set qwen4_mlx = model_specs | selectattr('model_format', 'equalto', 'mlx') | selectattr('model_src.modelscope', 'defined') | list %}
 Runtime requirements
 ^^^^^^^^^^^^^^^^^^^^
 
@@ -40,22 +40,26 @@ text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 Use ``--enable-thinking`` when launching from the CLI.
 
 On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual
-environment. The ``-text`` checkpoints accept text only. Use
-``--download-hub modelscope`` to download the additional MLX quantizations.
-The oQh checkpoints require the oMLX runtime.
+environment. The ``-text`` checkpoints accept text only. Xinference defaults
+to ModelScope for checkpoints available only on ModelScope. The oQh
+checkpoints require the oMLX runtime.
 
 .. list-table::
    :header-rows: 1
 
    * - Quantization
      - ModelScope checkpoint
-{% for spec in qwen4_modelscope_mlx -%}
-{{ '   ' }}* - ``{{ spec.quantizations | join(', ') }}``
-     - `{{ spec.model_id }} <{{ spec.model_hubs[0].url }}>`__
+{% for spec in qwen4_mlx -%}
+{% set hf_quantizations = spec.model_src.huggingface.quantizations if spec.model_src.huggingface is defined else [] -%}
+{% for quantization in spec.model_src.modelscope.quantizations if quantization not in hf_quantizations -%}
+{% set checkpoint = spec.model_src.modelscope.model_id | replace('{quantization}', quantization) -%}
+{{ '   ' }}* - ``{{ quantization }}``
+     - `{{ checkpoint }} <https://modelscope.cn/models/{{ checkpoint }}>`__
+{% endfor -%}
 {% endfor %}
 .. code-block:: bash
 
-   xinference launch --model-engine MLX --model-name qwen4-35b-a3b --size-in-billions 35 --model-format mlx --quantization 4bit --download-hub modelscope
+   xinference launch --model-engine MLX --model-name qwen4-35b-a3b --size-in-billions 35 --model-format mlx --quantization 4bit
 
 Strata
 ^^^^^^
@@ -78,7 +82,7 @@ package.
 Specifications
 ^^^^^^^^^^^^^^
 
-{% for spec in model_specs if spec not in qwen4_modelscope_mlx %}
+{% for spec in model_specs if spec not in qwen4_mlx or spec.model_src.huggingface is defined %}
 Model Spec {{ loop.index }} ({{ spec.model_format }}, {{ spec.model_size_in_billions }} Billion)
 {{ "+" * 40 }}
 
@@ -99,7 +103,7 @@ Model Spec {{ loop.index }} ({{ spec.model_format }}, {{ spec.model_size_in_bill
 
 {% endif %}{% else -%}
 - **Model ID:** {{ spec.model_id }}
-- **Model Hubs**:  {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
+- **Model Hubs**:  {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url | replace('{quantization}', spec.quantizations[0]) if spec in qwen4_mlx else hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
 
 Execute the following command to launch the model, remember to replace ``${{ '{' }}quantization{{ '}' }}`` with your
 chosen quantization method from the options listed above::

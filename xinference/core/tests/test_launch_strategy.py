@@ -1071,6 +1071,45 @@ async def test_download_hub_resolved_from_selected_workers_before_fanout(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "quantization,requested_hub,expected_hub",
+    [
+        ("4bit", None, "modelscope"),
+        ("oQ3e", "auto", "modelscope"),
+        ("oQ4e", "auto", "huggingface"),
+        ("4bit", "huggingface", "huggingface"),
+    ],
+)
+async def test_mlx_launch_resolves_checkpoint_download_hub(
+    monkeypatch, quantization, requested_hub, expected_hub
+):
+    from xinference.core.worker import WorkerActor
+
+    detect = MagicMock(return_value="huggingface")
+    monkeypatch.setenv("XINFERENCE_MODEL_SRC", "huggingface")
+    monkeypatch.setattr("xinference.model.utils.auto_detect_download_hub", detect)
+    worker = DummyWorkerRef("w1:1000", 0, [])
+    worker.resolve_download_hub = WorkerActor.resolve_download_hub.__get__(worker)
+    supervisor = DummySupervisor({worker.address: worker})
+
+    await supervisor.launch_builtin_model(
+        model_uid="qwen4-test",
+        model_name="qwen4-35b-a3b",
+        model_size_in_billions=35,
+        model_format="mlx",
+        quantization=quantization,
+        model_engine="MLX",
+        model_type="LLM",
+        download_hub=requested_hub,
+        n_gpu=None,
+        wait_ready=True,
+    )
+
+    assert worker.launch_kwargs[0]["download_hub"] == expected_hub
+    assert detect.call_count == int(quantization == "oQ4e" and requested_hub == "auto")
+
+
+@pytest.mark.asyncio
 async def test_distributed_launch_rejects_worker_hub_disagreement_before_fanout():
     launched = []
     worker1 = DummyWorkerRef(

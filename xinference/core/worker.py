@@ -104,6 +104,7 @@ from ..model.core import VirtualEnvSettings, create_model_instance
 from ..model.utils import (
     CACHE_SOURCE_MANIFEST,
     CancellableDownloader,
+    MLXModelSelection,
     get_cache_source_paths,
     get_engine_params_by_name,
     get_engine_params_by_name_with_virtual_env,
@@ -3658,10 +3659,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         return memory
 
     async def resolve_download_hub(
-        self, download_hub: Optional[str], model_path: Optional[str] = None
+        self,
+        download_hub: Optional[str],
+        model_path: Optional[str] = None,
+        *,
+        mlx_model: Optional[MLXModelSelection] = None,
     ) -> Optional[str]:
         """Resolve a launch's hub using this worker's local environment."""
-        return resolve_model_download_hub(download_hub, model_path)
+        return resolve_model_download_hub(download_hub, model_path, mlx_model=mlx_model)
 
     async def resolve_decision_model_version(self, model_version: str) -> Tuple:
         from .utils import parse_model_version
