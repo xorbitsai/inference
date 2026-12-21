@@ -645,7 +645,7 @@ msgstr "``restore_worker(..., coordinators=...)`` 는 ``-rank0`` UID 목록이�
 
 
 msgid "Providers must await ``call()`` directly in the callback task. Task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Call ``restore_worker`` while management is paused. Once admission is active, ``restore_model_routes`` takes the model lock and checks each replica's registration on a single Worker. A busy lock or a changed registration raises ``ControlSessionRejected``. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
-msgstr "제공자는 콜백과 같은 작업에서 ``call()`` 을 직접 await해야 합니다. 관리 작업이 일시 중지된 동안 ``restore_worker`` 를 호출합니다. 관리 요청 수락을 재개하면 ``restore_model_routes`` 는 모델 잠금을 획득하고 각 복제본이 단일 Worker에 등록되어 있는지 확인합니다. 잠금이 사용 중이거나 등록이 변경되면 ``ControlSessionRejected`` 예외가 발생합니다. 관리 작업이 일시 중지된 동안 로컬 포트 복원 메서드의 순서는 제공자가 관리합니다. Worker가 coordinator만 호스팅할 수 있으므로 명시적 coordinator UID는 복제본 필터링과 별도로 호출자가 선택합니다."
+msgstr "제공자는 콜백과 같은 작업에서 ``call()`` 을 직접 await해야 합니다. ``asyncio.wait_for``, ``asyncio.shield`` 등 작업을 만드는 래퍼는 지원하지 않습니다. 관리 작업이 일시 중지된 동안 ``restore_worker`` 를 호출합니다. 관리 요청 수락을 재개하면 ``restore_model_routes`` 는 모델 잠금을 획득하고 각 복제본이 단일 Worker에 등록되어 있는지 확인합니다. 잠금이 사용 중이거나 등록이 변경되면 ``ControlSessionRejected`` 예외가 발생합니다. Worker가 coordinator만 호스팅할 수 있으므로 명시적 coordinator UID는 복제본 필터링과 별도로 호출자가 선택합니다."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."

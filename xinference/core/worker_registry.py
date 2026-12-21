@@ -299,7 +299,17 @@ class SupervisorHandoffMixin(SupervisorRelaunchMixin):
             )
             return await asyncio.wrap_future(future)
         registry = self._ownership_registry()
-        async with registry.lock(address):
+        lock = registry.lock(address)
+        control = getattr(self, "_controller_control", None)
+        if (
+            lock.locked()
+            and control is not None
+            and control.worker_registration_timeout > 60
+        ):
+            # A multi-minute registration must not stall the serial health
+            # scan. Reconsider this address with fresh ownership next sweep.
+            return False
+        async with lock:
             if (
                 (
                     self._worker_address_to_worker.get(address) is not None

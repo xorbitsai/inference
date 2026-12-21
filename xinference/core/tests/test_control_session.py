@@ -447,13 +447,22 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
 
         async def recover(args):
             removed.set()
-            await resume.wait()
+            await asyncio.wait_for(resume.wait(), 3)
             worker._model_uid_to_model[uid] = object()
             worker._model_uid_to_model_spec[uid] = {}
             worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
 
         monkeypatch.setitem(sys.modules, "pynvml", None)
         worker.recover_model = recover
+        # add_worker can install the current session while it still owns
+        # the lock that cold recovery needs for its Supervisor lookup.
+        async with worker._supervisor_init_lock:
+            await asyncio.wait_for(
+                worker.install_controller_session(authority.owner.to_dict()), 2
+            )
+            assert (
+                not removed.is_set() and uid in worker._pending_control_faults["actor"]
+            )
         await asyncio.wait_for(worker.report_status(**context), 2)
         await asyncio.wait_for(removed.wait(), 2)
         retry = worker._control_fault_task

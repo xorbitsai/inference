@@ -836,6 +836,44 @@ async def test_failed_initial_launch_stale_inventory(
 
 
 @pytest.mark.asyncio
+async def test_extended_registration_does_not_block_health_scan(
+    failed_launch_runtime, monkeypatch
+):
+    from .. import supervisor as module
+
+    rt = failed_launch_runtime
+    owner, (slow, dead) = rt.owner, rt.workers
+    owner._actor_loop = asyncio.get_running_loop()
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def hold(ref):
+        entered.set()
+        await resume.wait()
+
+    rt.authority.worker_registration_timeout = 300
+    rt.authority.worker_registered = hold
+    slow.ping = AsyncMock()
+    for worker in rt.workers:
+        owner._worker_status[worker.address] = WorkerStatus(0, 1, {})
+    registration = asyncio.create_task(owner.add_worker(slow.address))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        with monkeypatch.context() as scan:
+            scan.setattr(
+                module.asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError)
+            )
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(owner._check_dead_nodes(), 2)
+        assert not registration.done()
+        assert dead.address not in owner._worker_address_to_worker
+        assert slow.address in owner._worker_address_to_worker
+        slow.ping.assert_awaited_once()
+    finally:
+        resume.set()
+        await registration
+
+
+@pytest.mark.asyncio
 async def test_failed_initial_launch_stale_retirement(
     failed_launch_runtime, monkeypatch
 ):

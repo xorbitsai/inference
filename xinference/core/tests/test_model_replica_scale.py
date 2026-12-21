@@ -1851,7 +1851,8 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome", ["ready", "retired", "gone", "replay", "gone_replay", "late", "failed"]
+    "outcome",
+    ["ready", "retired", "gone", "replay", "gone_replay", "late", "failed", "fenced"],
 )
 async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
@@ -1889,9 +1890,10 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
 
     async def settle(owner, model_uid):
         if outcome not in {"gone", "gone_replay", "late", "failed"}:
-            assert await owner._reconcile_replica_cache_scale_in(
+            if not await owner._reconcile_replica_cache_scale_in(
                 model_uid, 1, model, handoff
-            )
+            ):
+                return
         state.draining.clear()
 
     state = owner._replica_autoscalers["demo"] = SimpleNamespace(
@@ -1906,6 +1908,20 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     assert not info.active_replica_ids
     owner._cleanup_distributed_actors.assert_not_awaited()
     owner._schedule_autostart.assert_not_called()
+    if outcome == "fenced":
+        # A cold replacement is ready, but its full report has not run.
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert state.draining == {1} and not state.closed
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        await owner._restore_worker_inventory(
+            donor, replica_states=[{"replica_model_uid": uid}]
+        )
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert not state.draining and info.active_replica_ids == [1]
+        assert owner._xavier_cache_mapping["demo"] is cache
+        model.settle_scale_in_drain.assert_not_awaited()
+        owner._schedule_autostart.assert_not_called()
+        return
     if outcome == "failed":
         guard = owner._status_guard_ref
         with patch.object(guard, "update_instance_info", side_effect=ConnectionError()):

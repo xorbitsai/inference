@@ -8902,6 +8902,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return False
         if state == "retiring":
             return False
+        # A fenced token can belong to a donor whose replacement is ready
+        # before its next full Worker report. Only retirement proves absence.
+        if (
+            handoff.drain_ticket is not None
+            and state not in ("retired", "ready")
+            and replica_uid not in self._replica_model_uid_to_worker
+        ):
+            return False
         if state == "retired":
             await self._finalize_replica_termination(model_uid, replica_id)
         elif state in ("ready", "fenced"):
@@ -8919,6 +8927,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 await self._restore_scale_in_route(
                     model_uid, replica_id, handoff.worker, model, handoff.drain_ticket
                 )
+                if replica_uid not in self._replica_model_uid_to_worker:
+                    return False
             if handoff.termination_dispatched:
                 handoff.termination_dispatched = False
                 await self._release_replica_cache_scale_in(handoff)

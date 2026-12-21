@@ -1694,7 +1694,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # retry of this same RPC after activation resumes pending recovery.
             try:
                 async with fence.command(ControlContext(parsed, uuid.uuid4().hex)):
-                    await self._retry_control_faults()
+                    # An add_worker callback already holds the lookup lock
+                    # needed by cold recovery. The next report retries it.
+                    lock = getattr(self, "_supervisor_init_lock", None)
+                    if lock is None or not lock.locked():
+                        await self._retry_control_faults()
                     if self._pending_cache_inventory_ref is not None:
                         await self._record_model_versions_best_effort(
                             self._pending_cache_inventory_ref
