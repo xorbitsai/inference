@@ -428,7 +428,7 @@ class _LMCacheStorage:
             while not self._closed.is_set():
                 result = l2.query_lookup_and_lock_result(task_id)
                 if result is not None:
-                    return [missing[index] for index in result.get_indices_list()]
+                    return [objects[index] for index in result.get_indices_list()]
                 await asyncio.sleep(0.01)
             return []
 
@@ -438,27 +438,28 @@ class _LMCacheStorage:
                 l2.submit_unlock(locked)
 
         try:
+            # Prefer the protected disk copy. Pinning duplicate L1 pages can
+            # leave survivors no staging space to read disk-only prefixes.
+            task_id = l2.submit_lookup_and_lock_task(objects, {0: self._layout})
+            lookup = asyncio.create_task(poll(task_id))
+            try:
+                held_l2 = await asyncio.wait_for(asyncio.shield(lookup), timeout=4)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                self._pending_scale_in_lookup = asyncio.create_task(
+                    release_late(lookup)
+                )
+                raise
+            disk = set(held_l2)
+            missing = [key for key in objects if key not in disk]
             held_l1 = [
                 key
-                for key, (status, _) in l1.reserve_read(objects).items()
+                for key, (status, _) in l1.reserve_read(missing).items()
                 if status == L1Error.SUCCESS
             ]
-            cpu = set(held_l1)
-            missing = [key for key in objects if key not in cpu]
-            if missing:
-                task_id = l2.submit_lookup_and_lock_task(missing, {0: self._layout})
-                lookup = asyncio.create_task(poll(task_id))
-                try:
-                    held_l2 = await asyncio.wait_for(asyncio.shield(lookup), timeout=4)
-                except (asyncio.CancelledError, asyncio.TimeoutError):
-                    self._pending_scale_in_lookup = asyncio.create_task(
-                        release_late(lookup)
-                    )
-                    raise
         except BaseException:
             release()
             raise
-        if len(held_l2) != len(missing):
+        if len(held_l1) != len(missing):
             release()
             return None
         return ScaleInReservation(renew, release)

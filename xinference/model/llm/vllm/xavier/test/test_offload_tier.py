@@ -388,6 +388,12 @@ async def test_scale_in_reservation_blocks_native_disk_eviction(tmp_path):
         assert await actor.reserve_scale_in(namespace, keys[:1], lease)
 
         storage = actor._store._storage
+        # A second handoff can see this disk page in L1 too. Its duplicate
+        # must remain evictable so a survivor can stage another disk read.
+        assert await actor.get(namespace, keys[:1]) == [page]
+        assert await actor.reserve_scale_in(namespace, keys[:1], lease)
+        obj = storage._key(actor._keys(namespace, keys[:1])[0])
+        assert storage.manager.delete_l1_keys([obj]) == (1, 0)
         (state,) = storage.manager._l2_eviction_controller._adapter_states
         actions = state.eviction_policy.get_eviction_actions(1.0)
         assert [key for action in actions for key in action.keys] == [
