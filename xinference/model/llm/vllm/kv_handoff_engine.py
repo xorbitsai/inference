@@ -51,6 +51,11 @@ class HandoffWorker(gpu_worker.Worker):
         # vLLM includes additional_config in the torch.compile cache key.
         # Consume the per-launch path only in this MP worker's private copy.
         self._path = Path(self.vllm_config.additional_config.pop(GENERATION_KEY))
+        # vLLM 0.34 keys startup plans by compile factors, which omit the
+        # memory fraction. Disable plan loading and saving in this dedicated
+        # rank before vLLM caches its environment. Compiled graphs still match.
+        if envs.VLLM_ENABLE_STARTUP_PLAN:
+            os.environ["VLLM_ENABLE_STARTUP_PLAN"] = "0"
 
     def init_device(self):
         original = gpu_worker.request_memory

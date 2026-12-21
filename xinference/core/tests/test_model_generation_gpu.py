@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -201,6 +202,8 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
         TMPDIR="/tmp",
         PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"],
     )
+    if handoff:
+        env["VLLM_LOGGING_LEVEL"] = "INFO"
     env, target_python = protected_gpu_environment(root, env, target_python)
     api_port, sup_port, worker_port = port(), port(), port()
     endpoint = f"http://127.0.0.1:{api_port}"
@@ -803,6 +806,23 @@ async def _verify_handoff(
     report["kv_bytes_per_rank"] = sizes
     reload_url = endpoint + f"/v1/models/{uid}/reload"
 
+    def check_graph_capture(snapshot):
+        # Profiling can capture temporary graphs before vLLM sizes the KV
+        # pool. Only count subsequent captures by the serving generation.
+        path = root / snapshot["kv_source"]
+        pids = {p.stem for p in path.glob("*.startup")}
+        assert len(pids) == ranks
+        log = "local.log" if report["deployment"] == "local" else "worker.log"
+        output = (Path(report["folder"]) / log).read_text(errors="replace")
+        _, marker, serving = output.rpartition("GPU KV cache size:")
+        assert marker
+        captured = set(re.findall(r"pid=(\d+)\).*Graph capturing finished", serving))
+        assert pids <= captured, (pids, captured)
+        report.setdefault("graph_capture_pids", []).append(sorted(pids))
+        report["cuda_graph"] = True
+
+    check_graph_capture(before)
+
     async def request(salt):
         result = await http.post(
             endpoint + "/v1/completions",
@@ -884,8 +904,7 @@ async def _verify_handoff(
         # the native defaults, including on a separate target interpreter.
         mode = await lender.get_reload_status(probe=True, arm=True)
         report.setdefault("execution", []).append(mode)
-        report["cuda_graph"] = mode["graph"] != "NONE"
-        assert not mode["eager"] and mode["async"] and report["cuda_graph"], mode
+        assert not mode["eager"] and mode["async"], mode
         payload = {"model_config": {"max_num_seqs": limit}}
         if limit == 6 and target_python:
             payload["python_executable"] = target_python
@@ -976,6 +995,7 @@ async def _verify_handoff(
         assert read_handles() == handles
         after = await model.export_model_generation({})
         assert after["generation_uid"] != before["generation_uid"]
+        check_graph_capture(after)
         assert {p.name for p in root.iterdir() if p.is_dir()} == {after["kv_source"]}
         assert after["cache"]["pid"] == before["cache"]["pid"]
         assert after["model_python_executable"] == target_python

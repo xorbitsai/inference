@@ -226,6 +226,8 @@ def test_handoff_uses_resolved_scheduler(
 def test_generation_path_does_not_invalidate_compiled_graphs(
     handoff_engine, monkeypatch, tmp_path
 ):
+    monkeypatch.setenv("VLLM_ENABLE_STARTUP_PLAN", "0")
+
     def init(self, vllm_config):
         self.vllm_config = vllm_config
 
@@ -240,6 +242,52 @@ def test_generation_path_does_not_invalidate_compiled_graphs(
         assert config.additional_config == {"custom_option": 42}
         assert launch["additional_config"]["xinference_kv_generation"] == str(path)
         source = path.name
+
+
+def test_lower_budget_ignores_persisted_startup_plan(
+    handoff_engine, monkeypatch, tmp_path
+):
+    from vllm.config import CacheConfig
+    from vllm.config.utils import hash_config
+    from vllm.v1.worker import startup_plan
+
+    monkeypatch.setenv("VLLM_ENABLE_STARTUP_PLAN", "1")
+    monkeypatch.setattr(startup_plan.envs, "VLLM_CACHE_ROOT", str(tmp_path))
+    # Keep hardware and the other compile factors constant across launches.
+    monkeypatch.setattr(
+        startup_plan,
+        "compute_plan_fingerprint",
+        lambda config, rank, world: hash_config(config.cache_config),
+    )
+
+    def init(self, vllm_config):
+        self.vllm_config = vllm_config
+        self.cache_config = vllm_config.cache_config
+        self.rank = 0
+        self.parallel_config = SimpleNamespace(world_size=1)
+        self.init_snapshot = SimpleNamespace(free_memory=24 * 1024**3)
+
+    monkeypatch.setattr(handoff_engine.gpu_worker.Worker, "__init__", init)
+    previous = SimpleNamespace()
+    init(
+        previous, SimpleNamespace(cache_config=CacheConfig(gpu_memory_utilization=0.9))
+    )
+    startup_plan.maybe_save_startup_plan(previous, 18 * 1024**3)
+
+    launch = {}
+    generation(tmp_path, launch, None)
+    config = SimpleNamespace(
+        cache_config=CacheConfig(gpu_memory_utilization=0.3),
+        additional_config=launch["additional_config"],
+    )
+    # vLLM 0.34 omits the fraction from its key and would skip profiling.
+    init(previous, config)
+    startup_plan.maybe_apply_startup_plan(previous)
+    assert config.cache_config.kv_cache_memory_bytes == 18 * 1024**3
+    config.cache_config.kv_cache_memory_bytes = None
+    worker = handoff_engine.HandoffWorker(vllm_config=config)
+    startup_plan.maybe_apply_startup_plan(worker)
+    assert worker.cache_config.kv_cache_memory_bytes is None
 
 
 def test_unsupported_attention_never_joins_a_live_pool(
