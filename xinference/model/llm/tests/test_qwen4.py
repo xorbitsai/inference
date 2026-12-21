@@ -53,20 +53,81 @@ def test_builtin_registration(hub, fmt, quant, suffix):
     assert PytorchChatModel.match_json(family, family.model_specs[0], quant)[0] is False
 
 
-@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
-def test_mlx_registration_matches_vision_engine(monkeypatch, hub):
-    family = match_llm(MODEL, "mlx", 35, "oQ4e", hub)
+@pytest.mark.parametrize(
+    "quantization,suffix,needs_trust,hub",
+    [
+        ("3bit", "3bit", False, "modelscope"),
+        ("4bit", "4bit", False, "modelscope"),
+        ("6bit", "6bit", False, "modelscope"),
+        ("8bit", "8bit", False, "modelscope"),
+        ("3bit-text", "3bit-text", False, "modelscope"),
+        ("4bit-text", "4bit-text", False, "modelscope"),
+        ("6bit-text", "6bit-text", False, "modelscope"),
+        ("oQ2.5e", "oQ2.5e-mtp", False, "modelscope"),
+        ("oQ3e", "oQ3e-mtp", True, "modelscope"),
+        ("oQ4e", "oQ4e-mtp", True, "huggingface"),
+        ("oQ4e", "oQ4e-mtp", True, "modelscope"),
+        ("oQ5e", "oQ5e-mtp", True, "modelscope"),
+        ("oQ6e", "oQ6e-mtp", True, "modelscope"),
+        ("oQ8e", "oQ8e-mtp", True, "modelscope"),
+        ("affine8", "affine8-mtp", True, "modelscope"),
+    ],
+)
+def test_mlx_registration_matches_vision_engine(
+    monkeypatch, quantization, suffix, needs_trust, hub
+):
+    family = match_llm(MODEL, "mlx", 35, quantization, hub)
     assert family is not None
     [spec] = family.model_specs
     assert spec.model_hub == hub
-    assert spec.model_id == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
-    assert spec.environment_variables == {"XINFERENCE_TRUST_REMOTE_CODE": "1"}
+    assert spec.model_id == f"mlx-community/Qwen4-35B-A3B-{suffix}"
+    assert spec.environment_variables == (
+        {"XINFERENCE_TRUST_REMOTE_CODE": "1"} if needs_trust else None
+    )
+    assert ("vision" in family.model_ability) is not suffix.endswith("-text")
     assert family.virtualenv is not None
-    assert 'mlx-vlm>=0.8.3 ; #engine# == "MLX"' in family.virtualenv.packages
+    assert 'mlx-vlm>=0.8.5 ; #engine# == "MLX"' in family.virtualenv.packages
 
     monkeypatch.setattr(mlx.sys, "platform", "darwin")
     monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
-    assert mlx.MLXVisionModel.match_json(family, spec, "oQ4e") is True
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "MLX", MODEL, "mlx", 35, quantization, llm_family=family
+        )
+        is mlx.MLXVisionModel
+    )
+
+
+def test_mlx_text_checkpoint_rejects_images():
+    family = match_llm(MODEL, "mlx", 35, "4bit-text", "modelscope")
+    model = mlx.MLXVisionModel(MODEL, family, "/checkpoint", {})
+    model.prepare_parse_reasoning_content(True, enable_thinking=False)
+
+    with pytest.raises(ValueError, match="accepts text only"):
+        model._prepare_chat_inputs(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "https://example.com/image.png"},
+                        }
+                    ],
+                }
+            ],
+            None,
+        )
+
+
+def test_mlx_oqh_checkpoint_reports_required_runtime(tmp_path):
+    family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    (tmp_path / "config.json").write_text(
+        '{"omlx_oqh": {"version": 1}}', encoding="utf-8"
+    )
+    model = mlx.MLXVisionModel(MODEL, family, str(tmp_path), {})
+    with pytest.raises(ValueError, match="requires the oMLX runtime"):
+        model._load_model()
 
 
 @pytest.mark.parametrize("hub", ["huggingface", "modelscope"])

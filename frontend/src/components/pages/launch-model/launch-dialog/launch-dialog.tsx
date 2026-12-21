@@ -481,22 +481,19 @@ export default function LaunchDialog({
     ];
   }, [modelEngineMap, modelEngineValue, modelFormatValue, modelType, quantizationOptions]);
 
-  const selectedSpec = useMemo(() => {
-    const matching = model?.modelSpecs?.filter(
-      (spec) =>
-        spec.model_format === modelFormatValue &&
-        toOptionValue(spec.model_size_in_billions) === modelSizeInBillionsKey &&
-        (spec.quantization === quantizationValue ||
-          (Array.isArray(spec.quantizations) && spec.quantizations.includes(quantizationValue)))
-    );
-    return matching?.find((spec) => spec.model_hub === downloadHubValue) ?? matching?.[0];
-  }, [
-    model?.modelSpecs,
-    modelFormatValue,
-    modelSizeInBillionsKey,
-    quantizationValue,
-    downloadHubValue,
-  ]);
+  const matchingSpecs = useMemo(
+    () =>
+      (model?.modelSpecs || []).filter(
+        (spec) =>
+          spec.model_format === modelFormatValue &&
+          toOptionValue(spec.model_size_in_billions) === modelSizeInBillionsKey &&
+          (spec.quantization === quantizationValue ||
+            (Array.isArray(spec.quantizations) && spec.quantizations.includes(quantizationValue)))
+      ),
+    [model?.modelSpecs, modelFormatValue, modelSizeInBillionsKey, quantizationValue]
+  );
+  const selectedSpec =
+    matchingSpecs.find((spec) => spec.model_hub === downloadHubValue) ?? matchingSpecs[0];
   const modelEnvironment =
     modelEngineValue.toLowerCase() === 'mlx' && !launchFormValues.model_path
       ? Object.entries(selectedSpec?.environment_variables || {})
@@ -596,6 +593,17 @@ export default function LaunchDialog({
       const hubs = decisionHubs.length === 1 ? decisionHubs : ['auto', ...decisionHubs];
       return hubs.map((hub) => ({ label: hub, value: hub }));
     }
+    if (modelFormatValue === 'mlx' && matchingSpecs.length > 0) {
+      const hubs = Array.from(
+        new Set(matchingSpecs.map((spec) => toOptionValue(spec.model_hub)).filter(Boolean))
+      );
+      if (hubs.length > 0) {
+        return [...(hubs.length > 1 ? ['auto'] : []), ...hubs, 'none'].map((hub) => ({
+          label: hub,
+          value: hub,
+        }));
+      }
+    }
     const allSpecHubs = Array.from(
       new Set(
         (model?.modelSpecs || []).map((spec) => toOptionValue(spec.model_hub)).filter(Boolean)
@@ -623,15 +631,22 @@ export default function LaunchDialog({
       label: item,
       value: item,
     }));
-  }, [decisionHubs, model?.download_hubs, model?.modelSpecs, modelEngineValue]);
+  }, [
+    decisionHubs,
+    matchingSpecs,
+    model?.download_hubs,
+    model?.modelSpecs,
+    modelEngineValue,
+    modelFormatValue,
+  ]);
   useEffect(() => {
     if (
-      decisionHubs.length &&
+      (decisionHubs.length || (modelFormatValue === 'mlx' && matchingSpecs.length > 0)) &&
       !downloadHubOptions.some((option) => option.value === downloadHubValue)
     ) {
       form.setFieldValue('download_hub', downloadHubOptions[0].value);
     }
-  }, [decisionHubs, downloadHubOptions, downloadHubValue, form]);
+  }, [decisionHubs, downloadHubOptions, downloadHubValue, form, matchingSpecs, modelFormatValue]);
 
   const downloadHubOptionsRef = useRef(downloadHubOptions);
   const downloadHubTouchedRef = useRef(false);

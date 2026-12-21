@@ -2504,6 +2504,8 @@ class MLXChatModel(MLXModel, ChatModelMixin):
             return False, "MLX chat engine requires chat ability"
         if "vision" in llm_family.model_ability:
             return False, "MLX chat engine does not support vision models"
+        if getattr(llm_spec, "language_model_only", False):
+            return False, "This MLX checkpoint requires mlx-vlm"
         return True
 
     async def async_chat(
@@ -2759,7 +2761,9 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             return False, "MLX vision engine only supports mlx format"
         if sys.platform != "darwin" or platform.processor() != "arm":
             return False, "MLX vision engine only works on Apple silicon Macs"
-        if "vision" not in llm_family.model_ability:
+        if "vision" not in llm_family.model_ability and not getattr(
+            llm_spec, "language_model_only", False
+        ):
             return False, "MLX vision engine requires vision ability"
         return True
 
@@ -2875,6 +2879,11 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
     def _load_model(self, **kwargs):
         load_kwargs = {}
         if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            model_config = Path(self.model_path) / "config.json"
+            if model_config.is_file() and json.loads(
+                model_config.read_text(encoding="utf-8")
+            ).get("omlx_oqh"):
+                raise ValueError("This Qwen4 oQh checkpoint requires the oMLX runtime")
             # The worker builds the adapter before the model process receives
             # its environment, so resolve the opt-in here.
             trust = bool(kwargs.get("trust_remote_code", True)) and os.environ.get(
@@ -3414,6 +3423,8 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             for message in messages:
                 for part in message.get("content") or []:
                     if part["type"] == "image":
+                        if "vision" not in self.model_family.model_ability:
+                            raise ValueError("This Qwen4 checkpoint accepts text only")
                         images.append(_decode_image(part["image"]))
                     elif part["type"] in ("video", "audio"):
                         raise ValueError("Qwen4 on MLX supports text and image inputs")

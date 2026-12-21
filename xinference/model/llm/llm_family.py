@@ -165,6 +165,7 @@ class MLXLLMSpecV2(BaseModel):
     model_uri: Optional[str]
     model_revision: Optional[str]
     environment_variables: Optional[Dict[str, str]] = None
+    language_model_only: bool = False
     # for MOE model, illustrates the activated model size
     activated_size_in_billions: Optional[Union[str, int]]
     # Paired drafter checkpoint for speculative decoding (e.g. Gemma 4 MTP),
@@ -804,6 +805,10 @@ def match_llm(
             if quantization and matched_quantization is None:
                 continue
             _llm_family = family.copy()
+            if isinstance(spec, MLXLLMSpecV2) and spec.language_model_only:
+                _llm_family.model_ability = [
+                    ability for ability in family.model_ability if ability != "vision"
+                ]
             has_tools = "tools" in family.model_ability
             if family.model_family and family.model_family != family.model_name:
                 parent = next(

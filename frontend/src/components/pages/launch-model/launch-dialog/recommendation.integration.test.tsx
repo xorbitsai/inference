@@ -300,7 +300,7 @@ it('applies atomically in the actual dialog, retaining linked selections and unr
   assert.deepEqual(form.getFieldValue('envs'), [{ key: 'TEST', value: 'yes' }]);
 });
 
-it('shows checkpoint environment defaults without submitting them as user overrides', async () => {
+it('selects the MLX checkpoint source and shows its environment defaults', async () => {
   const variable = 'XINFERENCE_TRUST_REMOTE_CODE';
   const spec = {
     model_format: 'mlx',
@@ -322,10 +322,11 @@ it('shows checkpoint environment defaults without submitting them as user overri
       model_format: 'mlx',
       model_size_in_billions: 35,
       quantization: 'oQ4e',
-      download_hub: 'modelscope',
+      download_hub: 'huggingface',
     });
   });
   assert.match(document.body.textContent || '', new RegExp(variable + '=1'));
+  assert.equal(transformFormToFetch(form.getFieldsValue()).download_hub, 'modelscope');
   assert.equal(transformFormToFetch(form.getFieldsValue()).envs, undefined);
 
   await act(async () => {

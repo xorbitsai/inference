@@ -84,6 +84,10 @@
           "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
           "additionalProperties": { "type": "string" }
         },
+        "language_model_only": {
+          "type": "boolean",
+          "description": "An mlx-vlm checkpoint that omits the vision weights."
+        },
         "quantizations": {
           "$ref": "common.schema.json#/$defs/quantizations",
           "description": "Legacy redundant metadata. Runtime quantizations come from each model_src entry."
@@ -100,7 +104,12 @@
           "$ref": "common.schema.json#/$defs/ggufSpec"
         },
         {
-          "if": { "required": ["environment_variables"] },
+          "if": {
+            "anyOf": [
+              { "required": ["environment_variables"] },
+              { "required": ["language_model_only"] }
+            ]
+          },
           "then": { "properties": { "model_format": { "const": "mlx" } } }
         }
       ]

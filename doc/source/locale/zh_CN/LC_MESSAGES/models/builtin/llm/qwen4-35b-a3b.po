@@ -53,8 +53,8 @@ msgid "Runtime requirements"
 msgstr "运行环境要求"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:17
-msgid "Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default in the model process for the built-in MLX checkpoint. For a custom MLX checkpoint that uses the native tokenizer, set it in the launch environment or on the worker. For vLLM and SGLang, set it on the worker."
-msgstr "对于内置 MLX 权重，Xinference 默认在模型进程中设置 ``XINFERENCE_TRUST_REMOTE_CODE=1``。如果自定义 MLX 权重使用原生 tokenizer，请在部署环境变量或 worker 中设置该变量。对于 vLLM 和 SGLang，请在 worker 上设置。"
+msgid "Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default for built-in MLX checkpoints that ship the native Qwen4 tokenizer. For a custom MLX checkpoint that uses the native tokenizer, set it in the launch environment or on the worker. For vLLM and SGLang, set it on the worker."
+msgstr "对于自带 Qwen4 原生 tokenizer 的内置 MLX 权重，Xinference 默认设置 ``XINFERENCE_TRUST_REMOTE_CODE=1``。如果自定义 MLX 权重使用原生 tokenizer，请在部署环境变量或 worker 中设置该变量。对于 vLLM 和 SGLang，请在 worker 上设置。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:20
 msgid "Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI). For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the vLLM wheel repository. This installation requires network access, Python 3.11 or newer, and Linux with an NVIDIA GPU and a driver compatible with CUDA 13.2."
@@ -147,8 +147,8 @@ msgstr ""
 "`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:33
-msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual environment for text and image inputs with the ``oQ4e`` checkpoint, downloaded from Hugging Face or ModelScope."
-msgstr "在 Apple Silicon 上，Xinference 会在模型虚拟环境中安装 ``mlx-vlm>=0.8.3``，使用 ``oQ4e`` 权重处理文本和图像输入。权重可从 Hugging Face 或 ModelScope 下载。"
+msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual environment. The ``-text`` checkpoints accept text only. Use ``--download-hub modelscope`` to download the additional MLX quantizations. The oQh checkpoints require the oMLX runtime."
+msgstr "在 Apple Silicon 上，Xinference 会在模型虚拟环境中安装 ``mlx-vlm>=0.8.5``。``-text`` 权重仅接受文本输入。使用 ``--download-hub modelscope`` 下载新增的 MLX 量化权重。oQh 权重需要 oMLX 运行时。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:76
 msgid "Model Spec 3 (mlx, 35 Billion)"
@@ -245,3 +245,11 @@ msgstr "**量化版本:** Compact"
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:146
 msgid "**Strata run config:** ``strata-qwen4-35b-a3b-compact.json``"
 msgstr "**Strata 运行配置:** ``strata-qwen4-35b-a3b-compact.json``"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:49
+msgid "Quantization"
+msgstr "量化方式"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:50
+msgid "ModelScope checkpoint"
+msgstr "ModelScope 权重"

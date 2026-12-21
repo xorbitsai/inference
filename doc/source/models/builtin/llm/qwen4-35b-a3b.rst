@@ -11,13 +11,14 @@ qwen4-35b-a3b
 - **Description:** Qwen4-35B-A3B is a multimodal mixture-of-experts model with 35B main-model parameters, 3B active per token, a 20B n-gram embedding table, and a 2B multi-token prediction module. It supports tool calling and configurable reasoning.
 
 
+
 Runtime requirements
 ^^^^^^^^^^^^^^^^^^^^
 
-Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default in the model
-process for the built-in MLX checkpoint. For a custom MLX checkpoint that
-uses the native tokenizer, set it in the launch environment or on the worker.
-For vLLM and SGLang, set it on the worker.
+Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default for built-in
+MLX checkpoints that ship the native Qwen4 tokenizer. For a custom MLX
+checkpoint that uses the native tokenizer, set it in the launch environment
+or on the worker. For vLLM and SGLang, set it on the worker.
 
 Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI).
 For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the
@@ -37,9 +38,46 @@ text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 ``high`` and ``xhigh``. The model defaults to ``high`` with thinking enabled.
 Use ``--enable-thinking`` when launching from the CLI.
 
-On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual
-environment for text and image inputs with the ``oQ4e`` checkpoint, downloaded
-from Hugging Face or ModelScope.
+On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual
+environment. The ``-text`` checkpoints accept text only. Use
+``--download-hub modelscope`` to download the additional MLX quantizations.
+The oQh checkpoints require the oMLX runtime.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Quantization
+     - ModelScope checkpoint
+   * - ``3bit``
+     - `mlx-community/Qwen4-35B-A3B-3bit <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-3bit>`__
+   * - ``4bit``
+     - `mlx-community/Qwen4-35B-A3B-4bit <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-4bit>`__
+   * - ``6bit``
+     - `mlx-community/Qwen4-35B-A3B-6bit <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-6bit>`__
+   * - ``8bit``
+     - `mlx-community/Qwen4-35B-A3B-8bit <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-8bit>`__
+   * - ``3bit-text``
+     - `mlx-community/Qwen4-35B-A3B-3bit-text <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-3bit-text>`__
+   * - ``4bit-text``
+     - `mlx-community/Qwen4-35B-A3B-4bit-text <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-4bit-text>`__
+   * - ``6bit-text``
+     - `mlx-community/Qwen4-35B-A3B-6bit-text <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-6bit-text>`__
+   * - ``oQ2.5e``
+     - `mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp>`__
+   * - ``oQ3e``
+     - `mlx-community/Qwen4-35B-A3B-oQ3e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ3e-mtp>`__
+   * - ``oQ5e``
+     - `mlx-community/Qwen4-35B-A3B-oQ5e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ5e-mtp>`__
+   * - ``oQ6e``
+     - `mlx-community/Qwen4-35B-A3B-oQ6e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ6e-mtp>`__
+   * - ``oQ8e``
+     - `mlx-community/Qwen4-35B-A3B-oQ8e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ8e-mtp>`__
+   * - ``affine8``
+     - `mlx-community/Qwen4-35B-A3B-affine8-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-affine8-mtp>`__
+
+.. code-block:: bash
+
+   xinference launch --model-engine MLX --model-name qwen4-35b-a3b --size-in-billions 35 --model-format mlx --quantization 4bit --download-hub modelscope
 
 Strata
 ^^^^^^
