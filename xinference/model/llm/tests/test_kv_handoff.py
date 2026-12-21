@@ -540,6 +540,66 @@ def test_donated_prefix_follows_native_eviction(handoff_engine, tmp_path, rollba
     assert survivor.pool.get_num_free_blocks() == (4 if rollback else 2)
 
 
+@pytest.mark.parametrize(
+    "case", ["idle", "rewrite", "missing", "corrupt", "stale", "rollback"]
+)
+def test_retirement_only_restores_untouched_prefixes(handoff_engine, tmp_path, case):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path, minimum=2)
+    write_record(
+        target.path / "ready.json",
+        dict(
+            geometry=target.geometry,
+            minimum=2,
+            supports_writable_prefixes=True,
+            supports_retired_prefixes=True,
+        ),
+    )
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    blocks = old.get_new_blocks(4)
+    keys = [bytes([n]) * 32 for n in range(1, 5)]
+    for key, block in zip(keys, blocks):
+        old._insert_block_hash(key + bytes(4), block, num_tokens=16)
+    old.free_blocks(blocks)
+    grant = source.lend(target.path.name)
+    if case == "stale":
+        # An intact retirement record from another grant must be ignored.
+        grant["return_key"] = "00" * 32
+    assert target.accept(grant) == 2
+    assert new.get_cached_block(keys[2], [0]) is None
+    if case == "rewrite":
+        # A scheduled but aborted batch may even put the same hash back.
+        reused = old.get_new_blocks(1)
+        assert reused == [blocks[2]]
+        old._insert_block_hash(keys[2] + bytes(4), reused[0], num_tokens=16)
+        old.free_blocks(reused)
+    if case == "rollback":
+        source.reclaim(target.path.name)
+        source.publish_retired_prefixes()
+        assert not (target.path / "retired").exists()
+        assert old.get_num_free_blocks() == 4
+        return
+    if case != "missing":
+        core = SimpleNamespace(scheduler=SimpleNamespace(partition=source))
+        handoff_engine._kv_operation(core, "retire", None)
+        assert old.get_num_free_blocks() == (1 if case == "rewrite" else 0)
+    if case == "corrupt":
+        path = target.path / "retired"
+        path.write_bytes(path.read_bytes()[:-1])
+    with writer_lease(tmp_path, read_slot(source.path), 3):
+        with pytest.raises(BlockingIOError):
+            target.reclaim()
+        assert new.get_cached_block(keys[3], [0]) is None
+    target.reclaim()
+    assert new.get_num_free_blocks() == 4
+    assert bool(new.get_cached_block(keys[2], [0])) == (case == "idle")
+    assert bool(new.get_cached_block(keys[3], [0])) == (case in ("idle", "rewrite"))
+    assert len(new.get_new_blocks(4)) == 4
+    assert all(new.get_cached_block(k, [0]) is None for k in keys)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux flock leases")
 @pytest.mark.parametrize("rollback", [True, False])
 def test_live_reclaim_waits_for_every_peer_rank(tmp_path, rollback):

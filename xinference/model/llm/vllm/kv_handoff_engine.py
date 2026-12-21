@@ -304,6 +304,8 @@ def _kv_operation(core, operation, payload):
         return partition.lend(payload, core.scheduler.completed_prefixes())
     if operation == "accept":
         return partition.accept(payload)
+    if operation == "retire":
+        return partition.publish_retired_prefixes()
     if operation == "reclaim":
         try:
             return partition.reclaim(payload)
@@ -361,6 +363,7 @@ class HandoffScheduler(Scheduler):
                 minimum=minimum,
                 ranks=tp * pp,
                 supports_writable_prefixes=True,
+                supports_retired_prefixes=True,
             ),
         )
 

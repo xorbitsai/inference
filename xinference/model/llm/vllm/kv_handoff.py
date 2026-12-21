@@ -8,7 +8,10 @@ prefixes and partition the remaining storage while both engines are serving.
 """
 import ctypes
 import hashlib
+import hmac
 import json
+import logging
+import secrets
 import sys
 import threading
 import uuid
@@ -274,6 +277,9 @@ class LivePartition:
         self.minimum = minimum
         self.peer = None
         self.pinned = []
+        self._retained = {}
+        self._return_key = None
+        self._returnable = set()
         self.active = not (path / "source").exists()
 
     def lend(self, candidate: str, readers=()) -> dict:
@@ -345,10 +351,82 @@ class LivePartition:
         self.pinned = donated + shared
         self.pool.touch(self.pinned)
         self.peer = target
-        return dict(
+        grant = dict(
             digest=hashlib.sha256(manifest).hexdigest(),
             blocks=len(entries) + len(writable_prefixes),
         )
+        if len(eligible) > keep and ready.get("supports_retired_prefixes") is True:
+            # Only track complete, already fenced blocks left with this writer.
+            # vLLM notifies before reuse, even if a later aborted batch puts
+            # the exact same hash back on the same physical block.
+            tracked = [
+                b
+                for b in eligible[: len(eligible) - keep]
+                if b.block_id not in writable_ids
+            ]
+            retained = self._retained = {
+                b.block_id: (b.block_hash, b.block_hash_num_tokens) for b in tracked
+            }
+            self.pool.touch(tracked)
+            self.pool.unpin_blocks(tracked, lambda b: retained.pop(b.block_id, None))
+            # The final list is unknown at lend time. Bind it to this grant
+            # with a one-use key sent over the same RPC as the initial digest.
+            self._return_key = secrets.token_bytes(32)
+            grant["return_key"] = self._return_key.hex()
+        return grant
+
+    def publish_retired_prefixes(self) -> None:
+        """Seal the lender's remaining prefixes before stopping the engine."""
+        if not self._retained:
+            return
+        entries = []
+        for index, (key, tokens) in self._retained.items():
+            block = self.pool.blocks[index]
+            if (
+                not block.ref_cnt
+                and block.block_hash == key
+                and block.block_hash_num_tokens == tokens
+            ):
+                entries.append([index, key.hex(), tokens])
+        # Pin through shutdown. Even a late scheduling step must not write
+        # a page that the successor will recover after the rank leases close.
+        sealed = [self.pool.blocks[index] for index, _, _ in entries]
+        self.pool.touch(sealed)
+        self.pinned.extend(sealed)
+        self._retained.clear()
+        data = json.dumps(entries, separators=(",", ":")).encode()
+        tag = hmac.digest(self._return_key, data, "sha256")
+        temp = self.peer / "retired.tmp"
+        temp.write_bytes(tag + data)
+        temp.replace(self.peer / "retired")
+
+    def _restore_retired_prefixes(self) -> None:
+        try:
+            record = (self.path / "retired").read_bytes()
+            tag, data = record[:32], record[32:]
+            if not hmac.compare_digest(
+                tag, hmac.digest(self._return_key, data, "sha256")
+            ):
+                raise ValueError("Invalid retired KV index")
+            entries = decode_entries(
+                self.pool, json.loads(data), self.geometry["block_size"]
+            )
+            if any(
+                b.block_id not in self._returnable
+                or b.ref_cnt != 1
+                or b.block_hash is not None
+                for b, _, _ in entries
+            ):
+                raise ValueError("Retired KV block is not reserved")
+        except FileNotFoundError:
+            return  # A forced shutdown cannot certify any remaining prefixes.
+        except (OSError, ValueError, TypeError):
+            logging.getLogger(__name__).warning(
+                "Ignoring invalid retired KV index", exc_info=True
+            )
+            return
+        for block, key, tokens in entries:
+            self.pool._insert_block_hash(key, block, num_tokens=tokens)
 
     def accept(self, grant: dict) -> int:
         if self.active or self.peer is not None:
@@ -389,10 +467,16 @@ class LivePartition:
             or any(b.block_hash is not None for b in blocks)
         ):
             raise ValueError("Invalid live KV partition")
+        if "return_key" in grant:
+            self._return_key = bytes.fromhex(grant["return_key"])
+            if len(self._return_key) != 32:
+                raise ValueError("Invalid KV retirement key")
         index.unlink()
         # Preserve eviction order when the peer retires and pins drop.
         hidden = writable | {b.block_id for b, _, _ in entries}
         self.pinned = [b for b in blocks if b.block_id not in hidden]
+        if self._return_key is not None:
+            self._returnable = {b.block_id for b in self.pinned}
         self.pinned.extend(b for b, _, _ in entries)
         self.pool.touch(self.pinned)
         for block, key, tokens in entries:
@@ -433,6 +517,11 @@ class LivePartition:
             if peer.exists():
                 (peer / "revoked").touch()
             if self.peer is not None:
+                if self._returnable and failed is None:
+                    self._restore_retired_prefixes()
+                self._retained.clear()
+                self._returnable.clear()
+                self._return_key = None
                 self.pool.free_blocks(self.pinned)
                 self.pinned = []
                 self.peer = None
