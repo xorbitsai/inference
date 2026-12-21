@@ -654,7 +654,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # xinference:model_unexpected_termination gauge in the API process.
         self._unexpected_down_replicas: Dict[Tuple[str, int], str] = {}
         self._replica_autoscalers: Dict[str, Any] = {}
-        self._unpublished_model_status: Set[str] = set()
+        # None withholds a full service graph. A replica ID marks a staged
+        # donor whose rollback must preserve the other live routes.
+        self._unpublished_model_status: Dict[str, Optional[int]] = {}
         self._publishing_replicas: Set[Tuple[str, int]] = set()
         self._manual_replica_drains: Dict[str, ManualReplicaDrain] = {}
         self._autostart_task: Optional[asyncio.Task] = None
@@ -1984,22 +1986,31 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """Under the model lock, undo a failed publication unless superseded."""
         if model_uid not in self._unpublished_model_status:
             return
-        if (
-            self._status_guard_ref is not None
-            and model_uid not in self._model_uid_to_replica_info
-            and model_uid not in self._initial_model_launches
-        ):
-            with suppress(KeyError):
-                await finish_before_cancelling(
-                    self._status_guard_ref.update_instance_info(
-                        model_uid,
-                        {
-                            "status": LaunchStatus.TERMINATED.name,
-                            "replica_statuses": [],
-                        },
+        replica_id = self._unpublished_model_status[model_uid]
+        guard = self._status_guard_ref
+        if guard is not None and model_uid not in self._initial_model_launches:
+            if model_uid not in self._model_uid_to_replica_info:
+                with suppress(KeyError):
+                    await finish_before_cancelling(
+                        guard.update_instance_info(
+                            model_uid,
+                            {
+                                "status": LaunchStatus.TERMINATED.name,
+                                "replica_statuses": [],
+                            },
+                        )
                     )
+            elif (
+                replica_id is not None
+                and (model_uid, replica_id) not in self._replicas_loading
+                and build_replica_model_uid(model_uid, replica_id)
+                not in self._replica_model_uid_to_worker
+            ):
+                await _await_handoff_status_update(
+                    guard.remove_replica_status(model_uid, replica_id)
                 )
-        self._unpublished_model_status.discard(model_uid)
+                await self._reconcile_affected_model_statuses({model_uid}, strict=True)
+        del self._unpublished_model_status[model_uid]
 
     async def _status_publication_pending(self, model_uid: str) -> bool:
         if model_uid not in getattr(self, "_unpublished_model_status", ()):
@@ -6855,8 +6866,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             self._initial_model_launches.pop(model_uid, None)
 
     async def _published_instances(self, guard, **filters) -> List[InstanceInfo]:
-        unpublished: Set[str] = getattr(self, "_unpublished_model_status", set())
-        hidden = unpublished.copy()
+        unpublished = getattr(self, "_unpublished_model_status", {})
+        hidden = set(unpublished)
         infos = await guard.get_instance_info(**filters)
         hidden.update(unpublished)
         return [info for info in infos if info.model_uid not in hidden]
@@ -6969,7 +6980,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
     async def get_replica_statuses(self, model_uid: str) -> List[Dict]:
         """Get replica statuses and their actual model runtime information."""
-        unpublished: Set[str] = getattr(self, "_unpublished_model_status", set())
+        unpublished = getattr(self, "_unpublished_model_status", {})
         if model_uid in unpublished:
             return []
         replica_statuses = await self._status_guard_ref.get_replica_statuses(model_uid)
@@ -8774,6 +8785,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self, model_uid: str, replica_id: int, worker, model, ticket: Tuple[str, int]
     ) -> None:
         """Reinstate only a retained registration omitted by a concurrent replay."""
+        await self._discard_unpublished_status(model_uid)
         uid = build_replica_model_uid(model_uid, replica_id)
         registry = self._ownership_registry()
         lock = registry.lock(worker.address)
@@ -8818,17 +8830,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             key = (model_uid, replica_id)
             members = set(info.active_replica_ids)
             self._publishing_replicas.add(key)
-            if not members:
-                self._unpublished_model_status.add(model_uid)
+            # Even the last live sibling can disappear during staging.
+            self._unpublished_model_status[model_uid] = replica_id
             try:
+                await self._rebuild_worker_status_guard_state(
+                    current.address, rows, replica_count=len(members | {replica_id})
+                )
+                # A recovering donor can reuse the same UID without a death
+                # callback. Its ticket must still be ready after staging.
                 await xo.wait_for(
                     current.get_drain_replica_tokens(
                         {uid: model}, drain_ticket=ticket, validate_only=True
                     ),
                     3,
-                )
-                await self._rebuild_worker_status_guard_state(
-                    current.address, rows, replica_count=len(members | {replica_id})
                 )
                 # A sibling can rebuild this model under a different Worker
                 # lock. Death callbacks also run while the route is withheld.
@@ -8844,24 +8858,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 ):
                     raise DrainReplicaChanged()
             except BaseException:
-                if (
-                    uid not in self._replica_model_uid_to_worker
-                    and key not in self._replicas_loading
-                    and self._status_guard_ref is not None
-                ):
-                    await self._status_guard_ref.remove_replica_status(
-                        model_uid, replica_id
-                    )
-                    # Removing a row alone leaves the provisional READY on
-                    # the instance, even if the last sibling is gone.
-                    await self._reconcile_affected_model_statuses(
-                        {model_uid}, strict=True
-                    )
+                await self._discard_unpublished_status(model_uid)
                 raise
             finally:
                 self._publishing_replicas.discard(key)
-                if not members:
-                    self._unpublished_model_status.discard(model_uid)
             self._replica_model_uid_to_worker[uid] = current
             info.replica_to_worker_refs[replica_id] = [current]
             if replica_id not in info.active_replica_ids:
@@ -8869,6 +8869,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             self._refresh_replica_scheduler(info)
             self._replica_instances[key] = self._replica_instances.get(key, 0) + 1
             self._unexpected_down_replicas.pop(key, None)
+            del self._unpublished_model_status[model_uid]
             self._invalidate_list_models_debounce_cache()
 
     async def _reconcile_replica_cache_scale_in(
@@ -9553,6 +9554,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     else nullcontext()
                 )
                 with scope:
+                    # A failed compensation must not depend on another
+                    # rollback attempt. The donor may already be gone.
+                    if model_uid in getattr(self, "_unpublished_model_status", ()):
+                        await self._discard_unpublished_status(model_uid)
                     cache = (
                         getattr(self, "_xavier_cache_mapping", {}).get(model_uid)
                         if control

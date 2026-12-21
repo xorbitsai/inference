@@ -499,6 +499,20 @@ class SupervisorControlPort:
             raise ControlSessionRejected("model_routes_missing")
         return replicas
 
+    @staticmethod
+    async def _check_replica_registrations(ref, incarnation, rows):
+        live = await xo.wait_for(ref.controller_inventory(include_services=True), 5)
+        registrations = {
+            row["replica_model_uid"]: row.get("registration_id")
+            for row in live["replicas"]
+        }
+        if live["incarnation"] != incarnation or any(
+            not row.get("registration_id")
+            or registrations.get(row["replica_model_uid"]) != row["registration_id"]
+            for row in rows
+        ):
+            raise ControlSessionRejected("model_routes_changed")
+
     async def restore_model_routes(self, model_uid, services, groups):
         """Serialize status restoration with deletion before publishing routes."""
         from .lifecycle import finish_before_cancelling
@@ -510,33 +524,27 @@ class SupervisorControlPort:
         async with lock:
             await owner._discard_unpublished_status(model_uid)
             replicas = self._check_model_routes(model_uid, groups)
-            owner._unpublished_model_status.add(model_uid)
+            owner._unpublished_model_status[model_uid] = None
             owner._publishing_replicas.update(replicas)
             try:
                 for ref, incarnation, rows in groups:
                     if rows:
-                        # The last provider read predates staging. Check the
-                        # exact registrations again with death callbacks armed.
-                        live = await xo.wait_for(
-                            ref.controller_inventory(include_services=True), 5
-                        )
-                        registrations = {
-                            row["replica_model_uid"]: row.get("registration_id")
-                            for row in live["replicas"]
-                        }
-                        if live["incarnation"] != incarnation or any(
-                            not row.get("registration_id")
-                            or registrations.get(row["replica_model_uid"])
-                            != row["registration_id"]
-                            for row in rows
-                        ):
-                            raise ControlSessionRejected("model_routes_changed")
+                        await self._check_replica_registrations(ref, incarnation, rows)
                         await finish_before_cancelling(
                             owner._rebuild_worker_status_guard_state(
                                 ref.address, rows, replica_count=len(replicas)
                             )
                         )
                 await self._control().check()
+                # Recovery can replace an actor without a terminal callback
+                # while another Worker or StatusGuard is being awaited.
+                await asyncio.gather(
+                    *(
+                        self._check_replica_registrations(ref, incarnation, rows)
+                        for ref, incarnation, rows in groups
+                        if rows
+                    )
+                )
                 self._check_model_routes(model_uid, groups)
                 if not replicas.issubset(owner._publishing_replicas):
                     raise ControlSessionRejected("model_routes_changed")
@@ -554,7 +562,7 @@ class SupervisorControlPort:
                 owner._replica_instances[key] = owner._replica_instances.get(key, 0) + 1
                 owner._unexpected_down_replicas.pop(key, None)
             owner._invalidate_list_models_debounce_cache()
-            owner._unpublished_model_status.discard(model_uid)
+            del owner._unpublished_model_status[model_uid]
             owner._restore_replica_autoscalers(
                 [row for _, _, rows in groups for row in rows]
             )

@@ -1225,7 +1225,10 @@ async def test_registration_delegates_without_installing_or_probing_workers(time
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("extended", [False, True])
-async def test_worker_registration_honors_provider_deadline(monkeypatch, extended):
+@pytest.mark.parametrize("fenced", [False, True])
+async def test_worker_registration_honors_provider_deadline(
+    monkeypatch, extended, fenced
+):
     from .. import worker as module
 
     owner = SupervisorActor()
@@ -1239,7 +1242,8 @@ async def test_worker_registration_honors_provider_deadline(monkeypatch, extende
         control.authority.worker_registration_timeout = 300
     worker = WorkerActor("supervisor:1234", None, SimpleNamespace(), [])
     worker.address = "worker:1234"
-    worker._control_fence, worker._lifecycle = fence, fence.lifecycle
+    if fenced:
+        worker._control_fence, worker._lifecycle = fence, fence.lifecycle
     worker._record_model_versions_best_effort = AsyncMock()
 
     async def register(*args, **kwargs):
@@ -1950,7 +1954,19 @@ async def test_inventory_filter_failure_does_not_publish_worker(monkeypatch, fai
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalidate",
-    ["worker", "replica", "before", "reuse", "cleanup", "replacement", None],
+    [
+        "worker",
+        "replica",
+        "before",
+        "reuse",
+        "cleanup",
+        "replacement",
+        "absent",
+        "loading",
+        "recovering",
+        "restarted",
+        None,
+    ],
 )
 async def test_deferred_status_cannot_recreate_replica_after_delete(
     invalidate, monkeypatch
@@ -2067,10 +2083,19 @@ async def test_deferred_status_cannot_recreate_replica_after_delete(
         assert not owner._unpublished_model_status
         return
     if invalidate:
+        error = "model_routes_changed"
         if invalidate == "replica":
             await owner.mark_replica_dead("model-rep0")
             assert owner._worker_address_to_worker[worker.address] is worker
-            error = "model_routes_changed"
+        elif invalidate == "absent":
+            del source._model_uid_to_model[uid]
+        elif invalidate == "loading":
+            source._model_uid_to_model_status[uid].model_state = "loading"
+        elif invalidate == "recovering":
+            source._recovering_models_by_pool["pool"] = {uid}
+        elif invalidate == "restarted":
+            source._model_uid_to_model[uid] = object()
+            source._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
         else:
             owner._worker_address_to_worker.pop(worker.address)
             error = "worker_registration_changed"

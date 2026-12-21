@@ -1389,6 +1389,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._supervisor_ref: Optional[xo.ActorRefType] = None
         self._supervisor_ref_lock = threading.Lock()
         self._supervisor_ref_generation = 0
+        self._supervisor_registration_timeout = 0.0
         self._supervisor_ref_address: Optional[str] = None
         self._supervisor_init_lock: Optional[asyncio.Lock] = None
         self._actor_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -2013,12 +2014,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         logger.warning("Process %s is down.", address)
         fence = getattr(self, "_control_fence", None)
         pending = None
-        retrying_donor = False
         if fence is not None:
-            retrying_donor = any(
-                uid in self._scale_in_drains
-                for uid in self._pending_control_faults.get(address, {})
-            )
             # Capture before native removal or local termination destroys the
             # lookup needed to retry. This is transient fault intent, not a
             # second persistence store. Retain the exact original registration.
@@ -2034,9 +2030,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if addr == address and uid in self._model_uid_to_launch_args
                 },
             )
-        # A retry uses the captured handles in _settle_scale_in_drain.
-        # Removing the address again could kill a replacement pool.
-        if not retrying_donor:
+        # Even the first removal can stall in sibling sync_config after
+        # detach. Ticketed donors use bounded, exact-handle settlement below.
+        if not pending or self._scale_in_drains.keys().isdisjoint(pending):
             with suppress(Exception):
                 await self._main_pool.remove_sub_pool(address)
         await check_control_session(self)
@@ -3045,6 +3041,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 supervisor_ref = self._supervisor_ref
                 supervisor_address = self._supervisor_ref_address
                 generation = self._supervisor_ref_generation
+                registration_timeout = getattr(
+                    self, "_supervisor_registration_timeout", 0
+                )
 
             async with timeout(_SUPERVISOR_INIT_TIMEOUT) as deadline:
                 if supervisor_ref is None:
@@ -3091,7 +3090,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
                     bound_ref = supervisor_ref
                     fence = getattr(self, "_control_fence", None)
-                    if fence is not None:
+                    # Registration hooks can be Supervisor-only. Cache their
+                    # budget with the endpoint, independently of session binding.
+                    registration_timeout = 0
+                    if fence is not None or self._supervisor_ownership_supported:
                         try:
                             control_status = await _bounded_control_report(
                                 self,
@@ -3106,11 +3108,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         if isinstance(control_status, dict) and control_status.get(
                             "configured"
                         ):
-                            bound_ref = SessionBoundSupervisorRef(
-                                supervisor_ref,
-                                fence,
-                                control_status.get("worker_registration_timeout", 0),
+                            registration_timeout = control_status.get(
+                                "worker_registration_timeout", 0
                             )
+                            if fence is not None:
+                                bound_ref = SessionBoundSupervisorRef(
+                                    supervisor_ref, fence
+                                )
                     if supervisor_address != self._supervisor_address:
                         raise RuntimeError(
                             "Supervisor address changed during initialization"
@@ -3119,6 +3123,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     with self._supervisor_ref_lock:
                         if self._supervisor_ref is None:
                             self._supervisor_ref = bound_ref
+                            self._supervisor_registration_timeout = registration_timeout
                             self._supervisor_ref_address = supervisor_address
                             self._supervisor_ref_generation += 1
                         elif not add_worker or self._registered:
@@ -3137,11 +3142,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
                 # Reserve the opted-in hook budget once, leaving the normal
                 # initialization allowance for lookup and inventory replay.
-                if (
-                    isinstance(supervisor_ref, SessionBoundSupervisorRef)
-                    and supervisor_ref.registration_timeout
-                ):
-                    deadline.shift(supervisor_ref.registration_timeout)
+                if registration_timeout:
+                    deadline.shift(registration_timeout)
 
                 # All registration work runs on the actor loop under one asyncio
                 # lock. If the replica set changes while an RPC is in flight,

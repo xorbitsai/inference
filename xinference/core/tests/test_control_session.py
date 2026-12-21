@@ -251,6 +251,7 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         "child",
         "before_prepare",
         "monitor",
+        "hung_sync",
         "fault_teardown",
         "fault_exited",
         "reregister",
@@ -266,14 +267,20 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
     primary, rank, healthy = (SimpleNamespace(returncode=None) for _ in range(3))
     pools = {"actor": primary, "rank": rank, "other": healthy}
     removed, resume = asyncio.Event(), asyncio.Event()
-    teardown = outcome in {"fault_teardown", "fault_exited"}
+    teardown = outcome in {"fault_teardown", "fault_exited", "hung_sync"}
 
     async def remove(address, *, force=False):
         if outcome == "reregister":
             if address in pools:
                 pools.pop(address).returncode = -9
             return
-        if not force:
+        if outcome == "hung_sync" and address == "actor":
+            # The donor has exited and been detached, but a sibling never
+            # acknowledges Xoscar's configuration update.
+            pools.pop(address)
+            removed.set()
+            await asyncio.Event().wait()
+        if not force or (outcome in {"monitor", "stale_fault"} and address == "actor"):
             assert address == "actor" and pools.pop(address) is primary
             if teardown:
                 return
@@ -282,7 +289,10 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             return
         if teardown:
             if address == "actor":
-                assert address not in pools
+                assert pools.pop(address) is primary
+                return
+            if outcome == "hung_sync":
+                assert pools.pop(address) is rank
                 return
             # Ordinary fault teardown is already admitted. Change term only
             # after the monitor has advanced past its first checkpoint.
@@ -294,7 +304,7 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             if outcome == "fault_exited":
                 rank.returncode = -9
             return
-        assert not fence.ready
+        assert not fence.ready or outcome in {"monitor", "stale_fault"}
         process = pools.pop(address)
         if address != "rank" or outcome != "rank":
             process.returncode = -9
@@ -453,6 +463,8 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         worker._retry_control_faults = AsyncMock()
     monitor = None
     if teardown or outcome in {"monitor", "stale_fault", "rolled_back"}:
+        if outcome == "hung_sync":
+            monkeypatch.setattr(worker_module, "_SCALE_IN_POOL_TIMEOUT", 0.05)
         worker.get_supervisor_ref = AsyncMock()
         monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
         primary.returncode = 1
@@ -480,7 +492,7 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             await asyncio.wait_for(wait_for_drain(), 2)
         finally:
             resume.set()
-            await monitor
+            await asyncio.wait_for(monitor, 2)
         if outcome == "stale_fault":
             with pytest.raises(DrainReplicaChanged):
                 await takeover
@@ -488,7 +500,7 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             assert uid in worker._gpu_to_model_uids[1] and not fence.ready
             renewal.cancel()
             return
-        if outcome == "fault_teardown":
+        if outcome in {"fault_teardown", "hung_sync"}:
             with pytest.raises(ControlSessionRejected, match="scale_in_pending"):
                 await takeover
             assert not fence.ready and rank.returncode is None

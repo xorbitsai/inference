@@ -221,11 +221,8 @@ class ControlSessionRejected(RuntimeError):
 class SessionBoundSupervisorRef:
     """Capture a Worker's original session before a callback can be queued."""
 
-    def __init__(
-        self, ref: Any, fence: "WorkerControlFence", registration_timeout: float = 0
-    ):
+    def __init__(self, ref: Any, fence: "WorkerControlFence"):
         self._ref, self._fence = ref, fence
-        self.registration_timeout = registration_timeout
 
     def __reduce__(self):
         return self._ref.__reduce__()

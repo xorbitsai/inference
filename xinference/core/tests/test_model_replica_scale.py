@@ -1841,7 +1841,7 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
     )
     assert supervisor._replica_model_uid_to_worker[uid] is worker
     assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0, 1]
-    assert supervisor._rebuild_worker_status_guard_state.await_count == 2
+    assert supervisor._rebuild_worker_status_guard_state.await_count == 3
     supervisor._rebuild_worker_status_guard_state.assert_awaited_with(
         worker.address, [row], replica_count=2
     )
@@ -1918,7 +1918,18 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("event", ["sibling_replay", "donor_death", "last_donor_death"])
+@pytest.mark.parametrize(
+    "event",
+    [
+        "sibling_replay",
+        "donor_death",
+        "last_donor_death",
+        "donor_restarted",
+        "last_sibling",
+        "remove_timeout",
+        "aggregate_error",
+    ],
+)
 async def test_scale_in_rechecks_route_after_status_write(event):
     from ..status_guard import StatusGuardActor
 
@@ -1937,8 +1948,8 @@ async def test_scale_in_rechecks_route_after_status_write(event):
     donor.get_drain_replica_tokens = AsyncMock()
     model = SimpleNamespace(scale_in_registration=AsyncMock(return_value=ticket[0]))
     guard = owner._status_guard_ref
-    if event == "last_donor_death":
-        owner._evict_replica_route("demo", 0)
+    sibling_loss = event in {"last_sibling", "remove_timeout", "aggregate_error"}
+    if event == "last_donor_death" or sibling_loss:
         actual = StatusGuardActor()
         for method in (
             "set_instance_info",
@@ -1949,6 +1960,21 @@ async def test_scale_in_rechecks_route_after_status_write(event):
             "get_replica_statuses",
         ):
             setattr(guard, method, AsyncMock(wraps=getattr(actual, method)))
+        if sibling_loss:
+            await owner._rebuild_worker_status_guard_state(
+                sibling.address, [{"replica_model_uid": "demo-rep0"}]
+            )
+
+            async def lose_sibling(*args, **kwargs):
+                guard.get_instance_info.side_effect = None
+                owner._evict_replica_route("demo", 0)
+                await guard.remove_replica_status("demo", 0)
+                await owner._reconcile_affected_model_statuses({"demo"}, strict=True)
+                return actual.get_instance_info(*args, **kwargs)
+
+            guard.get_instance_info.side_effect = lose_sibling
+        else:
+            owner._evict_replica_route("demo", 0)
     entered, resume = asyncio.Event(), asyncio.Event()
     update = guard.update_replica_status
 
@@ -1966,7 +1992,7 @@ async def test_scale_in_rechecks_route_after_status_write(event):
     )
     try:
         await asyncio.wait_for(entered.wait(), 2)
-        if event == "last_donor_death":
+        if event == "last_donor_death" or sibling_loss:
             assert not await owner.get_instance_info(None, "demo")
             assert await owner._get_autostart_model_status("demo") == "UPDATING"
         if event == "sibling_replay":
@@ -1975,14 +2001,31 @@ async def test_scale_in_rechecks_route_after_status_write(event):
                     sibling, [{"replica_model_uid": "demo-rep0"}]
                 )
             assert owner._model_uid_to_replica_info["demo"] is not original
-        else:
+        elif event == "donor_restarted":
+            donor.get_drain_replica_tokens.side_effect = DrainReplicaChanged()
+        elif event == "remove_timeout":
+            guard.remove_replica_status.side_effect = asyncio.TimeoutError()
+        elif event == "aggregate_error":
+            guard.update_instance_info.side_effect = ConnectionError()
+        elif not sibling_loss:
             await owner.mark_replica_dead(uid)
     finally:
         resume.set()
-    with pytest.raises(DrainReplicaChanged):
-        await task
+    if event in {"remove_timeout", "aggregate_error"}:
+        with pytest.raises((asyncio.TimeoutError, ConnectionError)):
+            await task
+        assert not await owner.get_instance_info(None, "demo")
+        assert await owner._get_autostart_model_status("demo") == "UPDATING"
+        assert "demo" in owner._unpublished_model_status
+        guard.remove_replica_status.side_effect = None
+        guard.update_instance_info.side_effect = None
+        owner._replica_autoscalers["demo"] = SimpleNamespace(reconcile=AsyncMock())
+        await owner.reconcile_autoscaled_replicas("demo")
+    else:
+        with pytest.raises(DrainReplicaChanged):
+            await task
     assert uid not in owner._replica_model_uid_to_worker
-    if event == "last_donor_death":
+    if event == "last_donor_death" or sibling_loss:
         assert not owner._unpublished_model_status
         assert not await guard.get_replica_statuses("demo")
         (instance,) = await guard.get_instance_info(model_uid="demo")
