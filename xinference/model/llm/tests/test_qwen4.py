@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from ....core.worker import _apply_model_environment_defaults
 from ...utils import (
     generate_model_file_names_with_quantization_parts,
     get_engine_params_by_name_with_virtual_env,
@@ -59,6 +60,7 @@ def test_mlx_registration_matches_vision_engine(monkeypatch, hub):
     [spec] = family.model_specs
     assert spec.model_hub == hub
     assert spec.model_id == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+    assert spec.environment_variables == {"XINFERENCE_TRUST_REMOTE_CODE": "1"}
     assert family.virtualenv is not None
     assert 'mlx-vlm>=0.8.3 ; #engine# == "MLX"' in family.virtualenv.packages
 
@@ -131,7 +133,9 @@ def test_llama_cpp_virtualenv_selects_gguf_and_checks_runtime(monkeypatch):
     assert context.run(engine.match_json, family, spec, "Q4_K_M") is True
 
 
-def test_mlx_qwen4_launch_requires_worker_tokenizer_trust(monkeypatch, tmp_path):
+def test_mlx_qwen4_can_prepare_checkpoint_before_model_environment(
+    monkeypatch, tmp_path
+):
     monkeypatch.setattr(mlx.sys, "platform", "darwin")
     monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
     monkeypatch.setattr(mlx, "XINFERENCE_TRUST_REMOTE_CODE", False)
@@ -147,33 +151,76 @@ def test_mlx_qwen4_launch_requires_worker_tokenizer_trust(monkeypatch, tmp_path)
         download_hub="modelscope",
         enable_virtual_env=True,
     )
-    with pytest.raises(ValueError, match="XINFERENCE_TRUST_REMOTE_CODE=1"):
-        create_llm_model_instance(**options)
-    cache.assert_not_called()
     assert isinstance(
         create_llm_model_instance(**options, _xinference_cache_only=True),
         mlx.MLXVisionModel,
     )
-    cache.assert_called_once()
+    model = create_llm_model_instance(**options)
+    assert "trust_remote_code" not in model._model_config
+    assert cache.call_count == 2
 
-    monkeypatch.setattr(mlx, "XINFERENCE_TRUST_REMOTE_CODE", True)
-    assert isinstance(create_llm_model_instance(**options), mlx.MLXVisionModel)
+
+@pytest.mark.parametrize(
+    "bundled, model_path, worker_value, launch_value, expected",
+    [
+        (True, None, None, None, "1"),
+        (True, None, "0", None, "0"),
+        (True, None, "1", "0", "0"),
+        (True, "/local", None, None, None),
+        (False, None, None, None, None),
+    ],
+)
+def test_mlx_qwen4_environment_defaults(
+    monkeypatch, bundled, model_path, worker_value, launch_value, expected
+):
+    name = "XINFERENCE_TRUST_REMOTE_CODE"
+    monkeypatch.delenv(name, raising=False)
+    if worker_value is not None:
+        monkeypatch.setenv(name, worker_value)
+    family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    family.is_builtin = bundled
+    env = {name: launch_value} if launch_value is not None else {}
+    _apply_model_environment_defaults(
+        SimpleNamespace(model_family=family), model_path, env
+    )
+    assert env.get(name) == expected
 
 
-def test_mlx_qwen4_load_requires_tokenizer_trust(monkeypatch):
-    model = object.__new__(mlx.MLXVisionModel)
-    model.model_family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
-    model.model_path = "/checkpoint"
-    model._auto_yarn_parameters = None
-    loaded = (object(), object())
-    load = Mock(return_value=loaded)
+def test_mlx_qwen4_load_reads_trust_in_model_process(monkeypatch, tmp_path):
+    name = "XINFERENCE_TRUST_REMOTE_CODE"
+    monkeypatch.delenv(name, raising=False)
+    family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    model = mlx.MLXVisionModel(MODEL, family, str(tmp_path), {})
+    tokenizer = object()
+    load = Mock(return_value=(object(), SimpleNamespace(tokenizer=tokenizer)))
     monkeypatch.setitem(sys.modules, "mlx_vlm", SimpleNamespace(load=load))
+    monkeypatch.setitem(
+        sys.modules, "mlx_lm.utils", SimpleNamespace(load_config=lambda _: {})
+    )
+    monkeypatch.setattr(model, "_init_reusable_prompt_cache", Mock())
 
+    with pytest.raises(ValueError, match="XINFERENCE_TRUST_REMOTE_CODE=1"):
+        model._load_model(trust_remote_code=True)
+    monkeypatch.setenv(name, "1")
     with pytest.raises(ValueError, match="XINFERENCE_TRUST_REMOTE_CODE=1"):
         model._load_model(trust_remote_code=False)
     load.assert_not_called()
-    assert model._load_model(trust_remote_code=True) == loaded
+    model._load()
     load.assert_called_once_with(model.model_path, trust_remote_code=True)
+    assert model._tokenizer is tokenizer
+
+
+def test_mlx_qwen4_compatible_tokenizer_needs_no_trust(monkeypatch, tmp_path):
+    monkeypatch.delenv("XINFERENCE_TRUST_REMOTE_CODE", raising=False)
+    family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    (tmp_path / "tokenizer_config.json").write_text(
+        '{"tokenizer_class": "TokenizersBackend"}', encoding="utf-8"
+    )
+    model = mlx.MLXVisionModel(MODEL, family, str(tmp_path), {})
+    load = Mock(return_value=(object(), object()))
+    monkeypatch.setitem(sys.modules, "mlx_vlm", SimpleNamespace(load=load))
+    model._load_model()
+    load.assert_called_once_with(model.model_path, trust_remote_code=False)
 
 
 def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):

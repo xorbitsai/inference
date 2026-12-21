@@ -792,6 +792,7 @@ const zh = {
     virtualEnvFindLinks: '本地 Wheel 目录',
     envVariable: '环境变量',
     envVariableConfig: '环境变量配置',
+    modelEnvironmentDefaults: '模型默认环境变量',
     additionalQuantizationParametersForInferenceEngine: '传递给推理引擎的量化参数',
     additionalParametersForInferenceEngine: '传递给推理引擎的附加参数',
     enterIntegerGreaterThanZero: '请输入大于 0 的整数。',

@@ -14,8 +14,10 @@ qwen4-35b-a3b
 Runtime requirements
 ^^^^^^^^^^^^^^^^^^^^
 
-Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer
-shipped with the checkpoint.
+Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default in the model
+process for the built-in MLX checkpoint. For a custom MLX checkpoint that
+uses the native tokenizer, set it in the launch environment or on the worker.
+For vLLM and SGLang, set it on the worker.
 
 Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI).
 For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the

@@ -481,19 +481,26 @@ export default function LaunchDialog({
     ];
   }, [modelEngineMap, modelEngineValue, modelFormatValue, modelType, quantizationOptions]);
 
-  // The spec currently selected in the form, used to tell whether this
-  // format/size/quantization ships a drafter for speculative decoding.
-  const selectedSpec = useMemo(
-    () =>
-      model?.modelSpecs?.find(
-        (spec) =>
-          spec.model_format === modelFormatValue &&
-          toOptionValue(spec.model_size_in_billions) === modelSizeInBillionsKey &&
-          (spec.quantization === quantizationValue ||
-            (Array.isArray(spec.quantizations) && spec.quantizations.includes(quantizationValue)))
-      ),
-    [model?.modelSpecs, modelFormatValue, modelSizeInBillionsKey, quantizationValue]
-  );
+  const selectedSpec = useMemo(() => {
+    const matching = model?.modelSpecs?.filter(
+      (spec) =>
+        spec.model_format === modelFormatValue &&
+        toOptionValue(spec.model_size_in_billions) === modelSizeInBillionsKey &&
+        (spec.quantization === quantizationValue ||
+          (Array.isArray(spec.quantizations) && spec.quantizations.includes(quantizationValue)))
+    );
+    return matching?.find((spec) => spec.model_hub === downloadHubValue) ?? matching?.[0];
+  }, [
+    model?.modelSpecs,
+    modelFormatValue,
+    modelSizeInBillionsKey,
+    quantizationValue,
+    downloadHubValue,
+  ]);
+  const modelEnvironment =
+    modelEngineValue.toLowerCase() === 'mlx' && !launchFormValues.model_path
+      ? Object.entries(selectedSpec?.environment_variables || {})
+      : [];
   // Drafter conversions available for the selected spec, each flagged with
   // whether it is already downloaded. Empty when the spec declares a drafter
   // without alternatives, in which case there is nothing to pick.
@@ -2452,6 +2459,16 @@ export default function LaunchDialog({
                 </div>
               </div>
             )}
+          {!loading && modelEnvironment.length > 0 && (
+            <div className="flex flex-wrap items-baseline gap-x-2 rounded-lg bg-muted px-3 py-2 text-sm">
+              <span>{t('launchModel.modelEnvironmentDefaults')}</span>
+              {modelEnvironment.map(([name, value]) => (
+                <code key={name} className="break-all text-xs">
+                  {name}={value}
+                </code>
+              ))}
+            </div>
+          )}
           <Form
             id={formId}
             form={form}

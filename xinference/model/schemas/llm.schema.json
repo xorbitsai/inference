@@ -78,6 +78,12 @@
         "activated_size_in_billions": {
           "$ref": "common.schema.json#/$defs/size"
         },
+        "environment_variables": {
+          "type": "object",
+          "description": "Default model-process environment variables for bundled MLX checkpoints.",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "additionalProperties": { "type": "string" }
+        },
         "quantizations": {
           "$ref": "common.schema.json#/$defs/quantizations",
           "description": "Legacy redundant metadata. Runtime quantizations come from each model_src entry."
@@ -92,6 +98,10 @@
       "allOf": [
         {
           "$ref": "common.schema.json#/$defs/ggufSpec"
+        },
+        {
+          "if": { "required": ["environment_variables"] },
+          "then": { "properties": { "model_format": { "const": "mlx" } } }
         }
       ]
     },

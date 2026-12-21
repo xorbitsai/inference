@@ -164,6 +164,7 @@ class MLXLLMSpecV2(BaseModel):
     model_hub: str = "huggingface"
     model_uri: Optional[str]
     model_revision: Optional[str]
+    environment_variables: Optional[Dict[str, str]] = None
     # for MOE model, illustrates the activated model size
     activated_size_in_billions: Optional[Union[str, int]]
     # Paired drafter checkpoint for speculative decoding (e.g. Gemma 4 MTP),

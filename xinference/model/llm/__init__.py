@@ -255,6 +255,8 @@ def load_model_family_from_json(
             flattened.extend(flatten_quantizations(spec))
         json_obj["model_specs"] = flattened
         model_spec = LLMFamilyV2.parse_obj(json_obj)
+        # Only the packaged catalog caller can mark a family as bundled.
+        model_spec.is_builtin = False
         key = family_identity_key(model_spec)
         if key not in seen:
             target_families.append(model_spec)

@@ -18,7 +18,9 @@ import copy
 import hashlib
 import importlib
 import inspect
+import json
 import logging
+import os
 import pathlib
 import platform
 import sys
@@ -93,9 +95,9 @@ _mlx_vlm_stream_lock = threading.Lock()
 _mlx_executor_lock = threading.Lock()
 _DEFAULT_MLX_PROMPT_CACHE_SIZE = 2
 _QWEN4_MLX_TRUST_REMOTE_CODE_ERROR = (
-    "Qwen4 on MLX requires its native tokenizer. Set "
-    "XINFERENCE_TRUST_REMOTE_CODE=1 on the worker. If the launch request "
-    "sets trust_remote_code, set it to true."
+    "This Qwen4 checkpoint requires its native tokenizer. Set "
+    "XINFERENCE_TRUST_REMOTE_CODE=1 in the model environment or on the "
+    "worker. If the launch request sets trust_remote_code, set it to true."
 )
 
 
@@ -1041,11 +1043,13 @@ class MLXModel(LLM, ChatModelMixin):
         if model_config is None:
             model_config = MLXModelConfig()
         model_config.setdefault("revision", self.model_spec.model_revision)
-        # Respect the XINFERENCE_TRUST_REMOTE_CODE setting.
-        model_config["trust_remote_code"] = (
-            bool(model_config.get("trust_remote_code", XINFERENCE_TRUST_REMOTE_CODE))
-            and XINFERENCE_TRUST_REMOTE_CODE
-        )
+        if not self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            model_config["trust_remote_code"] = (
+                bool(
+                    model_config.get("trust_remote_code", XINFERENCE_TRUST_REMOTE_CODE)
+                )
+                and XINFERENCE_TRUST_REMOTE_CODE
+            )
         model_config.setdefault("reasoning_content", False)
         model_config.setdefault("enable_thinking", False)
         return model_config
@@ -2698,14 +2702,6 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         self._reusable_prompt_cache: Optional[Any] = None
         self._reusable_prompt_cache_model_key: Optional[int] = None
 
-    @classmethod
-    def validate_launch(cls, llm_family: LLMFamilyV2) -> None:
-        if (
-            llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE)
-            and not XINFERENCE_TRUST_REMOTE_CODE
-        ):
-            raise ValueError(_QWEN4_MLX_TRUST_REMOTE_CODE_ERROR)
-
     def _run_on_mlx_thread(
         self, fn: Callable[..., Any], *args: Any, **kwargs: Any
     ) -> Any:
@@ -2879,9 +2875,27 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
     def _load_model(self, **kwargs):
         load_kwargs = {}
         if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
-            if not kwargs.get("trust_remote_code"):
-                raise ValueError(_QWEN4_MLX_TRUST_REMOTE_CODE_ERROR)
-            load_kwargs["trust_remote_code"] = True
+            # The worker builds the adapter before the model process receives
+            # its environment, so resolve the opt-in here.
+            trust = bool(kwargs.get("trust_remote_code", True)) and os.environ.get(
+                "XINFERENCE_TRUST_REMOTE_CODE", ""
+            ).lower() in ("1", "true", "yes")
+            if not trust:
+                tokenizer_config = Path(self.model_path) / "tokenizer_config.json"
+                if tokenizer_config.is_file():
+                    config = json.loads(tokenizer_config.read_text(encoding="utf-8"))
+                    requires_trust = config.get(
+                        "tokenizer_class"
+                    ) == "Qwen4Tokenizer" and bool(
+                        (config.get("auto_map") or {}).get("AutoTokenizer")
+                    )
+                else:
+                    requires_trust = "XINFERENCE_TRUST_REMOTE_CODE" in (
+                        getattr(self.model_spec, "environment_variables", None) or {}
+                    )
+                if requires_trust:
+                    raise ValueError(_QWEN4_MLX_TRUST_REMOTE_CODE_ERROR)
+            load_kwargs["trust_remote_code"] = trust
 
         with dependency_import_guard("mlx_vlm"):
             from mlx_vlm import load
@@ -2962,7 +2976,7 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         kwargs["revision"] = self._model_config.get(
             "revision", self.model_spec.model_revision
         )
-        kwargs["trust_remote_code"] = self._model_config.get("trust_remote_code")
+        kwargs["trust_remote_code"] = self._model_config.get("trust_remote_code", True)
         kwargs["cache_limit_gb"] = self._model_config.pop("cache_limit_gb", None)
 
         draft_model_path = self._model_config.pop("draft_model_path", None)

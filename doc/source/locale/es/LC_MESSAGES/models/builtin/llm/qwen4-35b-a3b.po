@@ -58,8 +58,8 @@ msgid "Runtime requirements"
 msgstr "Requisitos de ejecución"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:17
-msgid "Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer shipped with the checkpoint."
-msgstr "Configura ``XINFERENCE_TRUST_REMOTE_CODE=1`` en el worker para cargar el tokenizador de Qwen4 incluido en el checkpoint."
+msgid "Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default in the model process for the built-in MLX checkpoint. For a custom MLX checkpoint that uses the native tokenizer, set it in the launch environment or on the worker. For vLLM and SGLang, set it on the worker."
+msgstr "Xinference establece ``XINFERENCE_TRUST_REMOTE_CODE=1`` de forma predeterminada en el proceso del modelo para el checkpoint MLX integrado. Para un checkpoint MLX personalizado que utilice el tokenizador nativo, establece la variable en el entorno de inicio o en el worker. Para vLLM y SGLang, establécela en el worker."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:20
 msgid "Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI). For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the vLLM wheel repository. This installation requires network access, Python 3.11 or newer, and Linux with an NVIDIA GPU and a driver compatible with CUDA 13.2."
