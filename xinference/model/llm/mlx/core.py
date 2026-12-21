@@ -92,6 +92,11 @@ logger = logging.getLogger(__name__)
 _mlx_vlm_stream_lock = threading.Lock()
 _mlx_executor_lock = threading.Lock()
 _DEFAULT_MLX_PROMPT_CACHE_SIZE = 2
+_QWEN4_MLX_TRUST_REMOTE_CODE_ERROR = (
+    "Qwen4 on MLX requires its native tokenizer. Set "
+    "XINFERENCE_TRUST_REMOTE_CODE=1 on the worker. If the launch request "
+    "sets trust_remote_code, set it to true."
+)
 
 
 async def _await_mlx_cleanup(task: asyncio.Future) -> None:
@@ -2693,6 +2698,14 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         self._reusable_prompt_cache: Optional[Any] = None
         self._reusable_prompt_cache_model_key: Optional[int] = None
 
+    @classmethod
+    def validate_launch(cls, llm_family: LLMFamilyV2) -> None:
+        if (
+            llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+            and not XINFERENCE_TRUST_REMOTE_CODE
+        ):
+            raise ValueError(_QWEN4_MLX_TRUST_REMOTE_CODE_ERROR)
+
     def _run_on_mlx_thread(
         self, fn: Callable[..., Any], *args: Any, **kwargs: Any
     ) -> Any:
@@ -2864,14 +2877,17 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
                 raise err.with_traceback(tb)
 
     def _load_model(self, **kwargs):
+        load_kwargs = {}
+        if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            if not kwargs.get("trust_remote_code"):
+                raise ValueError(_QWEN4_MLX_TRUST_REMOTE_CODE_ERROR)
+            load_kwargs["trust_remote_code"] = True
+
         with dependency_import_guard("mlx_vlm"):
             from mlx_vlm import load
 
         self._prompt_cache = PromptCache()
 
-        load_kwargs = {}
-        if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
-            load_kwargs["trust_remote_code"] = kwargs["trust_remote_code"]
         model, processor = load(self.model_path, **load_kwargs)
         from .yarn import apply_auto_yarn, configured_yarn_parameters
 

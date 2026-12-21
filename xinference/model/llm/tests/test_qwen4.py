@@ -12,7 +12,8 @@ from ...utils import (
     get_engine_params_by_name_with_virtual_env,
     virtualenv_discovery_var,
 )
-from ..core import chat_context_var
+from ..cache_manager import LLMCacheManager
+from ..core import chat_context_var, create_llm_model_instance
 from ..llama_cpp import core as llama_cpp
 from ..llm_family import (
     LLM_ENGINES,
@@ -128,6 +129,51 @@ def test_llama_cpp_virtualenv_selects_gguf_and_checks_runtime(monkeypatch):
     assert "xllamacpp >= 2026.12.13007" in match[1]
     monkeypatch.setattr(sys.modules["xllamacpp"], "__version__", "2026.12.13007")
     assert context.run(engine.match_json, family, spec, "Q4_K_M") is True
+
+
+def test_mlx_qwen4_launch_requires_worker_tokenizer_trust(monkeypatch, tmp_path):
+    monkeypatch.setattr(mlx.sys, "platform", "darwin")
+    monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
+    monkeypatch.setattr(mlx, "XINFERENCE_TRUST_REMOTE_CODE", False)
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(LLMCacheManager, "cache", cache)
+    options = dict(
+        model_uid=MODEL,
+        model_name=MODEL,
+        model_engine="MLX",
+        model_format="mlx",
+        model_size_in_billions=35,
+        quantization="oQ4e",
+        download_hub="modelscope",
+        enable_virtual_env=True,
+    )
+    with pytest.raises(ValueError, match="XINFERENCE_TRUST_REMOTE_CODE=1"):
+        create_llm_model_instance(**options)
+    cache.assert_not_called()
+    assert isinstance(
+        create_llm_model_instance(**options, _xinference_cache_only=True),
+        mlx.MLXVisionModel,
+    )
+    cache.assert_called_once()
+
+    monkeypatch.setattr(mlx, "XINFERENCE_TRUST_REMOTE_CODE", True)
+    assert isinstance(create_llm_model_instance(**options), mlx.MLXVisionModel)
+
+
+def test_mlx_qwen4_load_requires_tokenizer_trust(monkeypatch):
+    model = object.__new__(mlx.MLXVisionModel)
+    model.model_family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    model.model_path = "/checkpoint"
+    model._auto_yarn_parameters = None
+    loaded = (object(), object())
+    load = Mock(return_value=loaded)
+    monkeypatch.setitem(sys.modules, "mlx_vlm", SimpleNamespace(load=load))
+
+    with pytest.raises(ValueError, match="XINFERENCE_TRUST_REMOTE_CODE=1"):
+        model._load_model(trust_remote_code=False)
+    load.assert_not_called()
+    assert model._load_model(trust_remote_code=True) == loaded
+    load.assert_called_once_with(model.model_path, trust_remote_code=True)
 
 
 def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
