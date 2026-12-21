@@ -3142,6 +3142,28 @@ def test_prepare_virtual_env_direct_reference_disables_skip_installed(monkeypatc
 
 
 @pytest.mark.parametrize(
+    "model_engine,skip_installed", [("MLX", False), ("sglang", True)]
+)
+def test_prepare_virtual_env_resolves_mlx_torchvision_with_torch(
+    monkeypatch, model_engine, skip_installed
+):
+    manager = DummyVirtualEnvManager()
+    settings = VirtualEnvSettings(
+        packages=["mlx-vlm>=0.8.5", "torchvision>=0.22"],
+        inherit_pip_config=False,
+    )
+    monkeypatch.setattr(
+        "xinference.core.worker.XINFERENCE_VIRTUAL_ENV_SKIP_INSTALLED", True
+    )
+
+    WorkerActor._prepare_virtual_env(manager, settings, None, model_engine=model_engine)
+
+    packages, kwargs = manager.calls[0]
+    assert packages == settings.packages
+    assert kwargs["skip_installed"] is skip_installed
+
+
+@pytest.mark.parametrize(
     "direct_reference",
     [
         "package @ hg+https://example.invalid/repo",

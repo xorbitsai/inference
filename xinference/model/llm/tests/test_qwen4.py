@@ -88,6 +88,7 @@ def test_mlx_registration_matches_vision_engine(
     assert ("vision" in family.model_ability) is not suffix.endswith("-text")
     assert family.virtualenv is not None
     assert 'mlx-vlm>=0.8.5 ; #engine# == "MLX"' in family.virtualenv.packages
+    assert 'torchvision ; #engine# == "MLX"' in family.virtualenv.packages
 
     monkeypatch.setattr(mlx.sys, "platform", "darwin")
     monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")

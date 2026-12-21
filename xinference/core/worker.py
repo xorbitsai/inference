@@ -5786,6 +5786,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # the GPU index even when a same-version CPU wheel is already
             # present.
             conf["skip_installed"] = False
+        if (model_engine or "").lower() == "mlx" and any(
+            re.match(r"torchvision(?![\w.-])", pkg.strip(), re.I) for pkg in packages
+        ):
+            # mlx-vlm can install Torch in the venv. Resolve torchvision with it
+            # to avoid leaving an incompatible host torchvision in use.
+            conf["skip_installed"] = False
         if modern_sglang_kernel:
             # The recipe pins a coherent SGLang release stack.  Re-run its
             # resolver even when the top-level packages are cached so exact
