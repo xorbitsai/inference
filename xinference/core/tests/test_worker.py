@@ -6382,7 +6382,9 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     monkeypatch.setattr(xo, "destroy_actor", destroy_actor)
 
     tokens = worker.get_drain_replica_tokens(replicas)
-    cache = SimpleNamespace(release_scale_in=AsyncMock(), renew_scale_in=AsyncMock())
+    cache = SimpleNamespace(
+        release_scale_in=AsyncMock(), renew_scale_in=AsyncMock(return_value=True)
+    )
     if scale_in:
         monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=cache))
         monkeypatch.setattr("xinference.core.worker._scale_in_children", lambda _: [])
@@ -6466,7 +6468,19 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
     worker._gpu_to_model_uids[0].update({uid, "survivor"})
     worker._gpu_to_model_uids[1].add(uid)
     token = worker.get_drain_replica_tokens({uid: target})[uid]
-    cache = SimpleNamespace(release_scale_in=AsyncMock(), renew_scale_in=AsyncMock())
+    cache = SimpleNamespace(
+        release_scale_in=AsyncMock(), renew_scale_in=AsyncMock(return_value=True)
+    )
+
+    unblock_reports = asyncio.Event()
+
+    async def no_reply(*args):
+        await unblock_reports.wait()
+
+    guard = worker._status_guard_ref = SimpleNamespace(
+        update_replica_status=AsyncMock(side_effect=no_reply),
+        update_instance_info=AsyncMock(side_effect=no_reply),
+    )
     target.stop.side_effect = asyncio.TimeoutError
     monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=cache))
     monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
@@ -6502,8 +6516,13 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
     finally:
         child_exited.set()
         donor.returncode = -9
-        await asyncio.wait_for(terminate, 5)
+        try:
+            await asyncio.wait_for(asyncio.shield(terminate), 5)
+        finally:
+            unblock_reports.set()
     assert not marker.parent.exists() and uid not in worker._scale_in_directories
+    guard.update_replica_status.assert_not_awaited()
+    guard.update_instance_info.assert_not_awaited()
     cache.release_scale_in.assert_awaited_once_with("lease")
     assert worker._gpu_to_model_uids == {0: {"survivor"}}
     assert worker.controller_resource_state(uid)["empty"]
@@ -6516,7 +6535,10 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["lookup", "token", "final_check", "after_claim"])
+@pytest.mark.parametrize(
+    "failure",
+    ["lookup", "token", "final_check", "expired", "timeout", "replaced", "after_claim"],
+)
 async def test_scale_in_rejection_is_only_reported_before_claim(monkeypatch, failure):
     uid = "demo-rep1"
     worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
@@ -6524,15 +6546,30 @@ async def test_scale_in_rejection_is_only_reported_before_claim(monkeypatch, fai
     worker._model_uid_to_model[uid] = target
     worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
     token = worker.get_drain_replica_tokens({uid: target})[uid]
-    cache = SimpleNamespace(release_scale_in=AsyncMock(), renew_scale_in=AsyncMock())
+    cache = SimpleNamespace(
+        release_scale_in=AsyncMock(), renew_scale_in=AsyncMock(return_value=True)
+    )
     lookup = AsyncMock(return_value=cache)
     monkeypatch.setattr(xo, "actor_ref", lookup)
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
     if failure == "lookup":
         lookup.side_effect = asyncio.TimeoutError()
     elif failure == "token":
         token = "stale"
+    elif failure in ("expired", "timeout", "replaced"):
+
+        async def renew(lease):
+            if failure == "timeout":
+                raise asyncio.TimeoutError
+            if failure == "replaced":
+                worker._model_uid_to_model_status[uid] = ModelStatus(
+                    model_state="ready"
+                )
+                return True
+            return False
+
+        cache.renew_scale_in.side_effect = renew
     elif failure == "final_check":
-        monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
         monkeypatch.setattr(
             worker,
             "_check_drain_replica_tokens",
@@ -6553,6 +6590,8 @@ async def test_scale_in_rejection_is_only_reported_before_claim(monkeypatch, fai
             uid, token, "cache:1234", b"cache", "lease"
         )
     assert not worker._drained_model_terminations
+    if failure in ("expired", "timeout", "replaced"):
+        cache.renew_scale_in.assert_awaited_once_with("lease")
     if failure == "after_claim":
         cache.release_scale_in.assert_awaited_once_with("lease")
     else:

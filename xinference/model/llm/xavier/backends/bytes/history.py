@@ -230,13 +230,15 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
         timer = loop.call_later(180, lambda: loop.create_task(expire()))
         self._scale_in_leases[lease] = (batches, timer)
 
-    async def renew_scale_in(self, lease: str) -> None:
+    async def renew_scale_in(self, lease: str) -> bool:
         async with self._scale_in_lock:
             current = self._scale_in_leases.get(lease)
-            if current is not None:
-                for batch in current[0]:
-                    batch.renew()
-                self._renew_scale_in(lease, current[0])
+            if current is None:
+                return False
+            for batch in current[0]:
+                batch.renew()
+            self._renew_scale_in(lease, current[0])
+            return True
 
     async def release_scale_in(self, lease: str) -> None:
         async with self._scale_in_lock:

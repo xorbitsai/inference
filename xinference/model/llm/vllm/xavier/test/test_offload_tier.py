@@ -7,7 +7,7 @@ import os
 import threading
 from contextlib import ExitStack
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 from uuid import uuid4
 
 import numpy as np
@@ -167,6 +167,60 @@ def test_scale_in_scheduler_records_outcome_before_barrier(
             "lease": "lease",
             "error": "storage full" if outcome == "refused" else None,
         }
+
+
+def test_scale_in_batches_only_misses_and_reserves_all_pages(offload_runtime):
+    scale_in = _scale_in_module()
+    tier, rows, *_ = offload_runtime
+    scheduler = scale_in.ScaleInScheduler.__new__(scale_in.ScaleInScheduler)
+    scheduler.has_requests = lambda: False
+    scheduler.connector = MagicMock()
+    manager = scheduler.connector.scheduler.manager
+    manager.secondary_tiers = [tier]
+    primary = manager.primary_tier
+    primary._num_chunks = len(rows)
+    primary.prepare_write.side_effect = lambda keys, ctx: Mock(keys_to_store=keys)
+    primary.prepare_read.side_effect = lambda keys, ctx: Mock(
+        chunk_ids=range(len(keys))
+    )
+    scheduler._executor = Mock()
+    scheduler._executor.collective_rpc.return_value = [True]
+    scheduler.kv_cache_manager = Mock()
+    pool = scheduler.kv_cache_manager.block_pool
+    pool.hash_block_size = 16
+    keys = [i.to_bytes(8, "big") for i in range(4100)]
+    blocks = [
+        SimpleNamespace(block_hash=key, block_id=i, block_hash_num_tokens=16, ref_cnt=0)
+        for i, key in enumerate(keys)
+    ]
+    pool.blocks = [None, *blocks]
+    pool.free_block_queue.get_all_free_blocks.return_value = blocks
+    hashes = [tier._key(key) for key in keys]
+    missing = {0, 3, 5, 8, 4095, 4096, 4099}
+    misses = {hashes[i] for i in missing}
+    probes, published, reserved = [], [], []
+
+    def rpc(method, deadline, batch, *args):
+        if method == "verified_pages":
+            probes.append(batch)
+            return [key not in misses for key in batch]
+        if method == "put":
+            published.extend(batch)
+            return [True] * len(batch)
+        assert method == "reserve_scale_in" and args == ("lease",)
+        reserved.append(batch)
+        return True
+
+    tier._scale_in_rpc = rpc
+    scheduler._handoff("lease", float("inf"))
+    assert probes == reserved == [hashes[:4096], hashes[4096:]]
+    assert published == [hashes[i] for i in sorted(missing)]
+    calls = scheduler._executor.collective_rpc.call_args_list
+    assert [call.kwargs["args"][0] for call in calls] == [
+        [0, 3, 5, 8],
+        [4095],
+        [4096, 4099],
+    ]
 
 
 def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):
@@ -414,8 +468,9 @@ async def test_scale_in_renews_cpu_only_reservation_past_native_ttl(tmp_path):
         for _ in range(4):
             await asyncio.sleep(1)
             assert l1.delete([obj])[obj] == L1Error.KEY_IS_LOCKED
-            await actor.renew_scale_in(lease)
+            assert await actor.renew_scale_in(lease) is True
         await actor.release_scale_in(lease)
+        assert await actor.renew_scale_in(lease) is False
         assert l1.delete([obj])[obj] == L1Error.KEY_NOT_EXIST
         assert not store._scale_in_protected
     finally:

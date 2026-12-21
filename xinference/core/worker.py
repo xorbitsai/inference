@@ -1306,13 +1306,14 @@ class ModelStatus:
 
 async def _renew_scale_in_lease(cache, lease: str) -> None:
     while True:
+        await asyncio.sleep(_SCALE_IN_RENEW_INTERVAL)
         try:
-            await xo.wait_for(cache.renew_scale_in(lease), 5)
+            if not await xo.wait_for(cache.renew_scale_in(lease), 5):
+                return
         except Exception:
             logger.warning(
                 "Could not renew the replica KV handoff lease", exc_info=True
             )
-        await asyncio.sleep(_SCALE_IN_RENEW_INTERVAL)
 
 
 @dataclass
@@ -8323,7 +8324,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     await self._terminate_model(
                         model_uid,
                         drain_replica_tokens=tokens,
-                        stop_timeout=30 if cache_handoff is not None else None,
+                        cache_handoff=cache_handoff,
                     )
             finally:
                 if cache_handoff is not None:
@@ -8383,7 +8384,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         *,
         failed_launch_ref=None,
         drain_replica_tokens: Optional[Dict[str, str]] = None,
-        stop_timeout: Optional[float] = None,
+        cache_handoff: Optional[Tuple[xo.ActorRefType, str]] = None,
     ):
         fence = getattr(self, "_control_fence", None)
         cleanup_ref = failed_launch_ref
@@ -8405,7 +8406,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     raise ControlSessionRejected("cleanup_resource_changed")
 
         def can_report():
-            if failed_launch_ref is not None:
+            # The Supervisor removes the replica row and updates the remaining
+            # instance after scale-in. Reporting whole-model termination here
+            # can overwrite that state or stall the claim and cache release.
+            if failed_launch_ref is not None or cache_handoff is not None:
                 return False
             if fence is not None:
                 try:
@@ -8491,7 +8495,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if not pool_addresses and model_ref is not None and not was_reloading:
             try:
                 # pool addresses if model.need_create_pools()
-                if stop_timeout is None:
+                if cache_handoff is None:
                     pool_addresses = await model_ref.get_pool_addresses()
                 else:
                     pool_addresses = await xo.wait_for(
@@ -8566,9 +8570,16 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     )
 
         native_children = []
-        if stop_timeout is not None and model_uid in self._model_uid_to_addr:
+        if cache_handoff is not None and model_uid in self._model_uid_to_addr:
             primary = self._main_pool.sub_processes[self._model_uid_to_addr[model_uid]]
             native_children = await asyncio.to_thread(_scale_in_children, primary)
+
+        if cache_handoff is not None:
+            # Preparation may outlive the lease. Require a fresh acknowledgement
+            # before the final registration check and synchronous claim.
+            cache, lease = cache_handoff
+            if await xo.wait_for(cache.renew_scale_in(lease), 5) is not True:
+                raise RuntimeError("Replica KV handoff lease is no longer active")
 
         try:
             await checkpoint()
@@ -8583,10 +8594,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             logger.debug("Start to destroy model actor: %s", model_ref)
             if model_ref is not None and not was_reloading:
                 try:
-                    if stop_timeout is None:
+                    if cache_handoff is None:
                         await model_ref.stop()
                     else:
-                        await xo.wait_for(model_ref.stop(), stop_timeout)
+                        await xo.wait_for(model_ref.stop(), 30)
                 except Exception as e:
                     logger.debug(
                         "Stop model actor failed, model uid: %s, error: %s",
@@ -8625,7 +8636,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 )
             )
 
-        if stop_timeout is not None:
+        if cache_handoff is not None:
             # Confirm process exit before entering the unconditional local
             # cleanup used by ordinary deletion and recovery.
             await self._remove_scale_in_pools(model_uid, removal_addresses())
@@ -8643,7 +8654,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             ):
                 raise DrainReplicaChanged()
         try:
-            if stop_timeout is None:
+            if cache_handoff is None:
                 addresses = removal_addresses()
                 logger.debug("Remove sub pools: %s", addresses)
                 await asyncio.gather(
