@@ -269,7 +269,7 @@ transformer sharding.
 .. warning::
 
    The LTX-2.5 weights use the `LTX-2.x Community License
-   <https://github.com/Lightricks/LTX-2/blob/main/LICENSE.md>`_, not Xinference's
+   <https://github.com/Lightricks/LTX-2/blob/main/LICENSE>`_, not Xinference's
    Apache license. Review that license before use. In particular, organizations
    at or above the license's revenue threshold may require a separate commercial
    agreement. This documentation is not legal advice.
