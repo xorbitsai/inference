@@ -354,7 +354,8 @@ def _kv_operation(core, operation, payload):
             # vLLM flattens utility exceptions to strings. Distinguish this
             # fatal exit from a recoverable rejection by partition.lend().
             return {"fence_error": str(exc)}
-        return partition.lend(payload, core.scheduler.completed_prefixes())
+        readers, drain_blocks = core.scheduler.handoff_plan()
+        return partition.lend(payload, readers, drain_blocks)
     if operation == "accept":
         return partition.accept(payload)
     if operation == "retire":
@@ -427,14 +428,21 @@ class HandoffScheduler(Scheduler):
             ),
         )
 
-    def completed_prefixes(self):
+    def handoff_plan(self):
         # Async scheduling and PP count tokens optimistically. Publish only
         # full blocks acknowledged by the model, never the in-flight tail.
         readers = {}
+        drain_blocks = 0
         for request in self.running:
             confirmed = request.num_computed_tokens - request.num_in_flight_tokens
             complete = max(0, confirmed) // self._block_size
             blocks = self.kv_cache_manager.get_blocks(request.request_id).blocks[0]
+            # The final sampled token does not need another forward pass.
+            limit = min(
+                self.max_model_len, request.num_prompt_tokens + request.max_tokens - 1
+            )
+            required = (limit + self._block_size - 1) // self._block_size
+            drain_blocks += max(0, required - len(blocks))
             for i, block in enumerate(blocks[:complete], 1):
                 if (
                     not block.is_null
@@ -443,7 +451,7 @@ class HandoffScheduler(Scheduler):
                     and block.block_hash_num_tokens == i * self._block_size
                 ):
                     readers[block.block_id] = block
-        return readers.values()
+        return readers.values(), drain_blocks
 
     def add_request(self, request):
         if self.partition is not None and not self.partition.active:

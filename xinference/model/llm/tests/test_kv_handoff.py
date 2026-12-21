@@ -658,7 +658,7 @@ def test_lend_checks_outstanding_batch_after_prompt_abort(
     assert blocks[0].ref_cnt == 0 and blocks[0].block_hash == KEY
     core = SimpleNamespace(
         batch_queue=deque(batches),
-        scheduler=SimpleNamespace(partition=source, completed_prefixes=lambda: ()),
+        scheduler=SimpleNamespace(partition=source, handoff_plan=lambda: ((), 0)),
         model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
         collective_rpc=lambda *a, **kw: FutureWrapper(replies, lambda: [0, 1]).result(),
     )
@@ -730,6 +730,47 @@ def test_full_pool_keeps_donated_prefixes_evictable(tmp_path, legacy_target):
     assert all(new.blocks[i].block_hash is None for i in (3, 4))
 
 
+@pytest.mark.parametrize("remaining", [1, 2, 100])
+def test_draining_writer_uses_idle_pages_before_cached_prefixes(
+    handoff_engine, tmp_path, remaining
+):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path, minimum=2)
+    write_record(
+        target.path / "ready.json",
+        dict(
+            geometry=target.geometry,
+            minimum=2,
+            supports_writable_prefixes=True,
+            supports_retired_prefixes=True,
+        ),
+    )
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    blocks = old.get_new_blocks(4)
+    # The old FIFO interleaves uncached space with a complete prefix.
+    old._insert_block_hash(KEY, blocks[1], num_tokens=16)
+    old._insert_block_hash(b"y" * 32 + bytes(4), blocks[3], num_tokens=32)
+    old.free_blocks(blocks)
+    target.accept(source.lend(target.path.name, drain_blocks=remaining))
+    assert old.get_num_free_blocks() == new.get_num_free_blocks() == 2
+    count = min(2, remaining)
+    writing = old.get_new_blocks(count)
+    assert all(b.block_hash is None for b in writing)
+    assert [b.block_id for b in writing] == [1, 3][:count]
+    assert not {b.block_id for b in writing}.intersection(
+        b.block_id for b in new.free_block_queue.get_all_free_blocks()
+    )
+    old.free_blocks(writing)
+    source.publish_retired_prefixes()
+    target.reclaim()
+    assert new.get_cached_block(KEY[:32], [0]) is not None
+    assert new.get_cached_block(b"y" * 32, [0]) is not None
+    # The released decode workspace must be reused before either prefix.
+    assert {b.block_id for b in new.get_new_blocks(2)} == {1, 3}
+
+
 def test_accept_legacy_offer_without_writable_prefixes(tmp_path):
     source, target = _live_pair(tmp_path)
     index = target.path / "partition.json"
@@ -793,7 +834,7 @@ def test_donation_checks_pending_sync_pp_batch(
     pool.free_blocks(blocks)
     core = SimpleNamespace(
         batch_queue=deque(batches),
-        scheduler=SimpleNamespace(partition=source, completed_prefixes=lambda: ()),
+        scheduler=SimpleNamespace(partition=source, handoff_plan=lambda: ((), 0)),
         model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
         collective_rpc=lambda *a, **kw: FutureWrapper(
             replies, lambda: list(range(pp))
@@ -1092,18 +1133,32 @@ def test_overlap_only_shares_acknowledged_active_blocks(handoff_engine, tmp_path
     # second block but not yet returned its output.
     old.touch([first])
     requests = [
-        SimpleNamespace(request_id="a", num_computed_tokens=32, num_in_flight_tokens=1),
-        SimpleNamespace(request_id="b", num_computed_tokens=16, num_in_flight_tokens=0),
+        SimpleNamespace(
+            request_id="a",
+            num_computed_tokens=32,
+            num_in_flight_tokens=1,
+            num_prompt_tokens=32,
+            max_tokens=50,
+        ),
+        SimpleNamespace(
+            request_id="b",
+            num_computed_tokens=16,
+            num_in_flight_tokens=0,
+            num_prompt_tokens=16,
+            max_tokens=1,
+        ),
     ]
     blocks = {"a": [first, tail], "b": [first]}
     scheduler = SimpleNamespace(
         running=requests,
         _block_size=16,
+        max_model_len=64,
         kv_cache_manager=SimpleNamespace(
             get_blocks=lambda uid: SimpleNamespace(blocks=(blocks[uid],))
         ),
     )
-    readers = handoff_engine.HandoffScheduler.completed_prefixes(scheduler)
+    readers, drain = handoff_engine.HandoffScheduler.handoff_plan(scheduler)
+    assert drain == 2
     assert target.accept(source.lend(target.path.name, readers)) == 1
     assert first.ref_cnt == 3 and tail.ref_cnt == 1
     original = new.blocks[first.block_id]
