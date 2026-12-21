@@ -74,6 +74,7 @@ from ..tool_parsers.muse_tool_parser import (
     muse_anthropic_config,
     muse_python_error,
     muse_sglang_stop_boundary,
+    trim_muse_stop_logprobs,
     validate_muse_tools,
 )
 from ..utils import (
@@ -1852,6 +1853,13 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     ),
                     meta_info=state["meta_info"],
                 )
+                reason = state["meta_info"].get("finish_reason")
+                if (
+                    is_muse_family(getattr(self, "model_family", None))
+                    and isinstance(reason, dict)
+                    and reason.get("type") == "stop"
+                ):
+                    trim_muse_stop_logprobs(result["choices"][0], reason.get("matched"))
                 if prefill:
                     cast(Dict[str, Any], result)["_pd_kv_transfer_params"] = (
                         await pd.publish(pending_handoff)
@@ -1919,6 +1927,14 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     complete_response += out
                     finish_reason = meta_info["finish_reason"]
                     terminal_ids = meta_info.get("_muse_output_ids")
+                    if (
+                        muse
+                        and isinstance(finish_reason, dict)
+                        and finish_reason.get("type") == "stop"
+                    ):
+                        trim_muse_stop_logprobs(
+                            new_chunk["choices"][0], finish_reason.get("matched")
+                        )
                     prompt_tokens = meta_info["prompt_tokens"]
                     completion_tokens = meta_info["completion_tokens"]
                     total_tokens = prompt_tokens + completion_tokens

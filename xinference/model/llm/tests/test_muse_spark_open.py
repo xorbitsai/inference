@@ -38,6 +38,11 @@ def test_muse_registration(hub, fmt, q, suffix, monkeypatch):
         assert not unsupported_memory_reason(metadata)
         assert len(metadata.attention_layers()) == 62
         assert metadata.num_experts == 256 and metadata.num_experts_per_tok == 8
+        assert metadata.vision.spatial_merge_size == 2
+        assert metadata.weights_source == metadata.config_source.replace(
+            "config.json", "model.safetensors.index.json"
+        )
+        assert len(metadata.weights_sha256) == 64
         assert metadata.weights_bytes == (533010718720 if suffix else 1644333137920)
         info = ModelLayersInfo.from_metadata(metadata)
         estimate = estimate_llm_gpu_memory_details(
@@ -2139,6 +2144,18 @@ def test_muse_engine_terminal_logprobs(engine, terminal, tools_enabled):
 @pytest.mark.parametrize(
     "schema,value,expected",
     [
+        ({"type": ["string", "null"], "enum": ["true", None]}, "null", None),
+        ({"type": ["string", "null"], "enum": ["true", None]}, "true", "true"),
+        ({"anyOf": [{"enum": ["true", "false"]}, {"type": "null"}]}, "null", None),
+        ({"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]}, "null", None),
+        ({"enum": ["[true]", [1]]}, "[true]", "[true]"),
+        ({"enum": ["[true]", [True]]}, "[true]", [True]),
+        ({"enum": ['{"x":[false]}', {"x": [0]}]}, '{"x":[false]}', '{"x":[false]}'),
+        ({"enum": ['{"x":[false]}', {"x": [False]}]}, '{"x":[false]}', {"x": [False]}),
+        ({"enum": ["true", None]}, "true", "true"),
+        ({"enum": ["true", None]}, "null", None),
+        ({"enum": ["1", True]}, "1", "1"),
+        ({"enum": ["true", True]}, "true", True),
         ({"enum": ["true", "false"]}, "true", "true"),
         ({"enum": ["1", "2"]}, "1", "1"),
         ({"const": "null"}, "null", "null"),
@@ -2148,9 +2165,36 @@ def test_muse_engine_terminal_logprobs(engine, terminal, tools_enabled):
     ],
 )
 def test_muse_scalar_constraints(schema, value, expected):
+    root = {"properties": {"x": schema}, "$defs": {"id": {"enum": ["1", "2"]}}}
+    _check_muse_scalar(root, value, expected)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("value,expected", [("null", None), ("true", "true")])
+def test_muse_root_allof_enum(reverse, value, expected):
+    branches = [
+        {"properties": {"x": {"type": ["string", "null"]}}},
+        {"properties": {"x": {"enum": ["true", None]}}},
+    ]
+    if reverse:
+        branches.reverse()
+    _check_muse_scalar({"allOf": branches}, value, expected)
+
+
+@pytest.mark.parametrize("invalid", [{"type": "str"}, {"$schema": []}])
+def test_muse_invalid_enum_schema_fallback(invalid):
+    schema = {**invalid, "enum": [None, "true"]}
+    _check_muse_scalar({"properties": {"x": schema}}, "null", None)
+
+
+def test_muse_zero_multiple_enum_fallback():
+    schema = {"enum": ["true", 1], "multipleOf": 0}
+    _check_muse_scalar({"properties": {"x": schema}}, "1", 1)
+
+
+def _check_muse_scalar(root, value, expected):
     from ..tool_parsers.abstract_tool_parser import request_tools_var
 
-    root = {"properties": {"x": schema}, "$defs": {"id": {"enum": ["1", "2"]}}}
     token = request_tools_var.set([{"function": {"name": "a", "parameters": root}}])
     try:
         text = "<|start|>assistant" + _CALL.replace(
@@ -2217,3 +2261,78 @@ def test_muse_unsampled_eom_logprobs():
     }
     assert parser.visible_logprobs(lp, raw + "unexpected", "answer") is None
     assert parser.visible_logprobs(lp, raw + "<|eot|>", "answer") is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_muse_delayed_grammar(stream):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = _muse_engine(VLLMMultiModel)
+    model._structured_outputs_config = lambda: SimpleNamespace(
+        reasoning_parser="muse", enable_in_reasoning=False
+    )
+    model._prepare_chat_inputs = AsyncMock(return_value=({}, [], {}, {}))
+    model.async_generate = AsyncMock()
+    with pytest.raises(InvalidModelRequestError, match="first token"):
+        asyncio.run(
+            VLLMMultiModel.async_chat.__wrapped__(
+                model,
+                [],
+                {"stream": stream, "response_format": {"type": "json_object"}},
+            )
+        )
+    model.async_generate.assert_not_awaited()
+
+
+def test_muse_merge_size():
+    from ..model_metadata import ModelMetadata
+
+    config = {
+        "text_config": {
+            "vocab_size": 128,
+            "num_attention_heads": 4,
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_hidden_layers": 2,
+        },
+        "architectures": ["MuseSparkForConditionalGeneration"],
+        "vision_config": {
+            "hidden_size": 1536,
+            "intermediate_size": 8960,
+            "num_attention_heads": 16,
+            "merge_size": 2,
+        },
+    }
+    assert ModelMetadata.from_config(config).vision.spatial_merge_size == 2
+    config["architectures"] = ["Other"]
+    assert ModelMetadata.from_config(config).vision.spatial_merge_size == 1
+
+
+@pytest.mark.parametrize("matched", [None, "other", "<|eom|>"])
+def test_muse_caller_stop_logprobs(matched):
+    from ..tool_parsers.muse_tool_parser import trim_muse_stop_logprobs
+    from ..utils import ChatModelMixin
+
+    tokens = [" to=user<|message|>", "answer", "<|eom|>"]
+    choice = _chunk((0, "".join(tokens[:-1]), "stop"))["choices"][0]
+    choice["logprobs"] = {
+        "tokens": tokens,
+        "token_logprobs": [-1.0, -2.0, -3.0],
+        "top_logprobs": [{}] * 3,
+        "text_offset": [0, 19, 25],
+    }
+    trim_muse_stop_logprobs(choice, matched)
+    assert choice["text"] == "".join(tokens[:-1])
+    response = ChatModelMixin._to_chat_completion(
+        {**_chunk((0, "", "stop")), "choices": [choice], "usage": {}},
+        MuseReasoningParser().for_request(None),
+    )
+    probs = response["choices"][0]["logprobs"]
+    if matched == "<|eom|>":
+        assert [entry["token"] for entry in probs["content"]] == ["answer"]
+    else:
+        assert probs is None

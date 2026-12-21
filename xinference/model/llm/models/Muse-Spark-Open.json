@@ -108,11 +108,13 @@
                 "hidden_size": 1536,
                 "intermediate_size": 8960,
                 "num_attention_heads": 16,
-                "spatial_merge_size": 1
+                "spatial_merge_size": 2
               },
               "config_source": "https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B/resolve/master/config.json",
               "config_sha256": "4e91fd887cd1f61e59d717f1ec5dea5fa82f4c01f3dca8d7d96b5b29b7b25ea3",
-              "weights_bytes": 1644333137920
+              "weights_bytes": 1644333137920,
+              "weights_source": "https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B/resolve/master/model.safetensors.index.json",
+              "weights_sha256": "81e4bd2ada0490c1c9e6f10eccd40aed50d9af6b4e6a9b442914ad72da8ff604"
             }
           }
         }
@@ -212,11 +214,13 @@
                 "hidden_size": 1536,
                 "intermediate_size": 8960,
                 "num_attention_heads": 16,
-                "spatial_merge_size": 1
+                "spatial_merge_size": 2
               },
               "config_source": "https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4/resolve/master/config.json",
               "config_sha256": "439857095414fb030946020aea144b8d3545ce95b704893b341548db2e466567",
-              "weights_bytes": 533010718720
+              "weights_bytes": 533010718720,
+              "weights_source": "https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4/resolve/master/model.safetensors.index.json",
+              "weights_sha256": "0857b0d01c8e165f8a29c20cdeed0b714726f9831b147d3c04f381f6257737ec"
             }
           }
         }

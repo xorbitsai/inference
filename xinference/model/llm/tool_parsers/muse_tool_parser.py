@@ -111,6 +111,27 @@ def _pending_tool_header(body: str) -> int:
     return ToolParser._partial_marker_length(body, (" to=", "to="))
 
 
+def trim_muse_stop_logprobs(choice: Any, matched: Any) -> None:
+    """Drop only whole tokens matching a stop string confirmed by the engine."""
+    probs = choice.get("logprobs")
+    if not probs or not isinstance(matched, str) or not matched:
+        return
+    tokens = probs["tokens"]
+    if "".join(tokens) != choice["text"] + matched:
+        return
+    remaining = len(matched)
+    for i in range(len(tokens) - 1, -1, -1):
+        remaining -= len(tokens[i])
+        if remaining < 0:
+            return
+        if not remaining:
+            choice["logprobs"] = {
+                key: values[:i] if isinstance(values, list) else values
+                for key, values in probs.items()
+            }
+            return
+
+
 def muse_vllm_stop_boundary(sample: Any) -> str:
     matched = getattr(sample, "stop_reason", None)
     # vLLM may consume the primary EOS before assigning a stop_reason.
@@ -237,7 +258,47 @@ def _object_constraints(root: Dict[str, Any]):
                 )
 
 
-def _schema_includes_string(root: Dict[str, Any], schema: Any) -> bool:
+def _prefer_enum_string(
+    root: Dict[str, Any], schema: Dict[str, Any], raw: str, fallback: bool
+) -> bool:
+    """Resolve ambiguous bare ATEM values against the entire property schema."""
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import UnknownType
+    from referencing import Registry
+    from referencing.exceptions import Unresolvable
+
+    try:
+        decoded = json.loads(raw)
+    except ValueError:
+        return True
+    # Keep local references rooted at the tool parameters. Never fetch remote schemas.
+    try:
+        validator = Draft202012Validator(root, registry=Registry()).evolve(
+            schema=schema
+        )
+        if validator.is_valid(decoded):
+            return False
+        return validator.is_valid(raw) or fallback
+    except (
+        UnknownType,
+        Unresolvable,
+        ArithmeticError,
+        RecursionError,
+        TypeError,
+        ValueError,
+        AttributeError,
+        KeyError,
+        re.error,
+    ):
+        # Non-strict tool schemas can be incomplete or cyclic.
+        return fallback
+
+
+def _schema_includes_string(
+    root: Dict[str, Any], schema: Any, raw: Optional[str] = None
+) -> bool:
+    has_enum = False
+    includes_string = False
     # Combinators may refer back to themselves through local definitions.
     pending = [schema]
     seen = set()
@@ -249,23 +310,26 @@ def _schema_includes_string(root: Dict[str, Any], schema: Any) -> bool:
                 continue
             seen.add(id(layer))
             kind = layer.get("type")
-            if kind is None:
-                enum = layer.get("enum")
-                if isinstance(layer.get("const"), str) or (
-                    isinstance(enum, list)
-                    and enum
-                    and all(isinstance(v, str) for v in enum)
-                ):
-                    return True
-            if kind == "string" or (isinstance(kind, list) and "string" in kind):
-                return True
+            enum = layer.get("enum")
+            if isinstance(enum, list) and enum:
+                has_enum = True
+                if all(isinstance(v, str) for v in enum):
+                    includes_string = True
+            if (
+                isinstance(layer.get("const"), str)
+                or kind == "string"
+                or (isinstance(kind, list) and "string" in kind)
+            ):
+                includes_string = True
             for key in ("anyOf", "oneOf", "allOf"):
                 options = layer.get(key)
                 if isinstance(options, list):
                     pending.extend(
                         option for option in options if isinstance(option, dict)
                     )
-    return False
+    if has_enum and raw is not None:
+        return _prefer_enum_string(root, schema, raw, includes_string)
+    return includes_string
 
 
 # A quoted invocation can start directly in prose, without a preceding
@@ -374,7 +438,9 @@ class MuseToolParser(ToolParser):
     filters_plain_text = True
 
     @staticmethod
-    def _is_string_parameter(function_name: Optional[str], parameter_name: str) -> bool:
+    def _is_string_parameter(
+        function_name: Optional[str], parameter_name: str, raw: Optional[str] = None
+    ) -> bool:
         for tool in request_tools_var.get() or ():
             function = tool.get("function", tool) if isinstance(tool, dict) else None
             if not isinstance(function, dict) or function.get("name") != function_name:
@@ -382,15 +448,18 @@ class MuseToolParser(ToolParser):
             root = function.get("parameters")
             if not isinstance(root, dict):
                 return False
+            # Constraints from the root, local references and allOf apply together.
+            constraints = []
             for layer in _object_constraints(root):
                 if layer is None:
                     return True
                 properties = layer.get("properties")
-                if not isinstance(properties, dict) or parameter_name not in properties:
-                    continue
-                if _schema_includes_string(root, properties[parameter_name]):
-                    return True
-            return False
+                if isinstance(properties, dict) and parameter_name in properties:
+                    constraints.append(properties[parameter_name])
+            if not constraints:
+                return False
+            schema = constraints[0] if len(constraints) == 1 else {"allOf": constraints}
+            return _schema_includes_string(root, schema, raw)
         return False
 
     def _parse_parameters(self, name: str, body: str) -> Optional[Dict[str, Any]]:
@@ -400,7 +469,7 @@ class MuseToolParser(ToolParser):
         offset = 0
         while param := _PARAMETER.search(body, offset):
             key, value = html.unescape(param[1]), param[2]
-            is_string = self._is_string_parameter(name, key)
+            is_string = self._is_string_parameter(name, key, value)
             end = param.end(2)
             if is_string and _QUOTED_INVOKE.search(value):
                 # _invocations already verified the enclosing call. The

@@ -111,6 +111,7 @@ from ..tool_parsers.muse_tool_parser import (
     muse_anthropic_config,
     muse_python_error,
     muse_vllm_stop_boundary,
+    trim_muse_stop_logprobs,
     validate_muse_tools,
 )
 from ..utils import (
@@ -3957,9 +3958,14 @@ class VLLMModel(WeightCachedModel, LLM):
                     include_stop_sequence=anthropic,
                 )
 
-                if tools and is_muse_family(getattr(self, "model_family", None)):
+                if is_muse_family(getattr(self, "model_family", None)):
                     for sample, item in zip(_request_output.outputs, chunk["choices"]):
-                        item["text"] += muse_vllm_stop_boundary(sample)
+                        if sample.finish_reason == "stop":
+                            trim_muse_stop_logprobs(
+                                item, getattr(sample, "stop_reason", None)
+                            )
+                        if tools:
+                            item["text"] += muse_vllm_stop_boundary(sample)
                 for choice in chunk["choices"]:
                     # Index by sample: vLLM V1 can return the n samples in
                     # separate outputs, in any order.
@@ -4128,9 +4134,14 @@ class VLLMModel(WeightCachedModel, LLM):
                 request_output=final_output,
                 include_stop_sequence=anthropic,
             )
-            if tools and is_muse_family(getattr(self, "model_family", None)):
+            if is_muse_family(getattr(self, "model_family", None)):
                 for sample, item in zip(final_output.outputs, completion["choices"]):
-                    item["text"] += muse_vllm_stop_boundary(sample)
+                    if sample.finish_reason == "stop":
+                        trim_muse_stop_logprobs(
+                            item, getattr(sample, "stop_reason", None)
+                        )
+                    if tools:
+                        item["text"] += muse_vllm_stop_boundary(sample)
             if diagnostics is not None:
                 diagnostics.vllm_output(final_output, completion["usage"])
             from .xavier.transport import uses_direct_handoff
@@ -5327,6 +5338,15 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             and (chat_template_kwargs or {}).get("enable_thinking") is False
         ):
             raw_muse_output = True
+        if raw_muse_output:
+            structured = self._structured_outputs_config()
+            if getattr(structured, "reasoning_parser", None) and not getattr(
+                structured, "enable_in_reasoning", False
+            ):
+                raise InvalidModelRequestError(
+                    "Muse-Spark-Open structured output requires constraints from the first token. "
+                    "Remove the vLLM reasoning_parser or set enable_in_reasoning=True."
+                )
         should_parse_tools = bool(tools) and not raw_muse_output
         parser = None if raw_muse_output else self.reasoning_parser
         if parser is not None:
