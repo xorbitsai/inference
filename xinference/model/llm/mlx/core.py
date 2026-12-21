@@ -1043,7 +1043,10 @@ class MLXModel(LLM, ChatModelMixin):
         if model_config is None:
             model_config = MLXModelConfig()
         model_config.setdefault("revision", self.model_spec.model_revision)
-        if not self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+        if not (
+            isinstance(self, MLXVisionModel)
+            and self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+        ):
             model_config["trust_remote_code"] = (
                 bool(
                     model_config.get("trust_remote_code", XINFERENCE_TRUST_REMOTE_CODE)

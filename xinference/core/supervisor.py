@@ -4159,17 +4159,25 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not unique_workers:
             raise RuntimeError("No workers selected for download hub resolution")
 
+        async def resolve(worker_ref: xo.ActorRefType["WorkerActor"]) -> Optional[str]:
+            if (
+                mlx_model is not None
+                and not model_path
+                and download_hub in (None, "auto")
+            ):
+                try:
+                    return await worker_ref.resolve_mlx_download_hub(
+                        download_hub, mlx_model
+                    )
+                except AttributeError as exc:
+                    if "has no attribute 'resolve_mlx_download_hub'" not in str(exc):
+                        raise
+                    # A standalone Supervisor upgrade can retain older Workers.
+            return await worker_ref.resolve_download_hub(download_hub, model_path)
+
         addresses = sorted(unique_workers)
-        kwargs = {}
-        if mlx_model is not None and not model_path and download_hub in (None, "auto"):
-            kwargs["mlx_model"] = mlx_model
         resolved_hubs = await asyncio.gather(
-            *[
-                unique_workers[address].resolve_download_hub(
-                    download_hub, model_path, **kwargs
-                )
-                for address in addresses
-            ]
+            *(resolve(unique_workers[address]) for address in addresses)
         )
         worker_hubs = dict(zip(addresses, resolved_hubs))
         if len(set(resolved_hubs)) != 1:

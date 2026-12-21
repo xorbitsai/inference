@@ -735,6 +735,69 @@ it('shows only download progress for download-only operations', async () => {
   assert.equal(closed, true);
 });
 
+for (const endpoint of ['/v1/models', '/v1/cache/models'] as const) {
+  it(`omits an untouched MLX download hub when posting to ${endpoint}`, async () => {
+    const get = request.get;
+    const post = request.post;
+    let payload: Record<string, unknown> | undefined;
+    let settingsRequests = 0;
+    request.get = (async (url: string) => {
+      if (url.startsWith('/v1/engines/')) {
+        return {
+          MLX: [{ model_format: 'mlx', model_size_in_billions: 35, quantizations: ['3bit'] }],
+        };
+      }
+      if (url === '/v1/cluster/system_settings') settingsRequests += 1;
+      return get(url);
+    }) as typeof request.get;
+    request.post = ((url, data, config) => {
+      if (url === endpoint) payload = JSON.parse(JSON.stringify(data));
+      return post(url, data, config);
+    }) as typeof request.post;
+    await renderDialog(
+      {
+        ...model,
+        model_name: 'qwen4-35b-a3b',
+        modelSpecs: ['huggingface', 'modelscope'].map((model_hub) => ({
+          model_format: 'mlx',
+          model_size_in_billions: 35,
+          model_uri: '',
+          quantization: '3bit',
+          model_hub,
+        })),
+      },
+      'en',
+      ModelType.LLM,
+      true
+    );
+    await act(async () => {
+      form.setFieldsValue({
+        model_engine: 'MLX',
+        model_format: 'mlx',
+        model_size_in_billions: 35,
+        quantization: '3bit',
+      });
+    });
+
+    await act(async () => {
+      if (endpoint === '/v1/models') {
+        document
+          .querySelector('form')!
+          .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      } else {
+        Array.from(document.querySelectorAll('button'))
+          .find((button) => button.textContent === translations.en.launchModel.downloadOnly)!
+          .click();
+      }
+    });
+    assert.equal(settingsRequests, 0);
+    assert.ok(payload);
+    assert.equal(payload.model_engine, 'MLX');
+    assert.equal(payload.quantization, '3bit');
+    assert.equal(Object.hasOwn(payload, 'download_hub'), false);
+  });
+}
+
 for (const locale of ['en', 'zh', 'zh-TW', 'ja', 'ko'] as const) {
   it(`renders the deployment waiting notice and elapsed time in ${locale}`, async () => {
     await renderDialog(model, locale);

@@ -3662,11 +3662,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self,
         download_hub: Optional[str],
         model_path: Optional[str] = None,
-        *,
-        mlx_model: Optional[MLXModelSelection] = None,
     ) -> Optional[str]:
         """Resolve a launch's hub using this worker's local environment."""
-        return resolve_model_download_hub(download_hub, model_path, mlx_model=mlx_model)
+        return resolve_model_download_hub(download_hub, model_path)
+
+    async def resolve_mlx_download_hub(
+        self, download_hub: Optional[str], mlx_model: MLXModelSelection
+    ) -> Optional[str]:
+        """Resolve a registered MLX checkpoint on this worker."""
+        return resolve_model_download_hub(download_hub, mlx_model=mlx_model)
 
     async def resolve_decision_model_version(self, model_version: str) -> Tuple:
         from .utils import parse_model_version

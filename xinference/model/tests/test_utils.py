@@ -1222,6 +1222,38 @@ def test_resolve_download_hub(monkeypatch, _reset_auto_hub_cache):
     assert model_utils.resolve_download_hub(None) == "modelscope"
 
 
+@pytest.mark.parametrize(
+    "worker_source,request_hub,expected",
+    [
+        ("huggingface", None, "huggingface"),
+        ("huggingface", "auto", "modelscope"),
+        ("huggingface", "modelscope", "modelscope"),
+        ("auto", None, "modelscope"),
+        (None, None, "modelscope"),
+    ],
+)
+def test_resolve_sole_mlx_source_respects_worker_pin(
+    monkeypatch, worker_source, request_hub, expected
+):
+    import xinference.model.utils as model_utils
+
+    if worker_source is None:
+        monkeypatch.delenv("XINFERENCE_MODEL_SRC", raising=False)
+    else:
+        monkeypatch.setenv("XINFERENCE_MODEL_SRC", worker_source)
+
+    def unexpected_probe():
+        pytest.fail("No connectivity probe is needed for this checkpoint")
+
+    monkeypatch.setattr(model_utils, "auto_detect_download_hub", unexpected_probe)
+    assert (
+        model_utils.resolve_download_hub(
+            request_hub, mlx_model=("glm-5.1", 744, "4bit")
+        )
+        == expected
+    )
+
+
 def test_explicit_huggingface_bypasses_auto_proxy_avoidance(
     monkeypatch, _reset_auto_hub_cache
 ):

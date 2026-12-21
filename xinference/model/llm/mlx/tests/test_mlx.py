@@ -38,6 +38,7 @@ def test_mlx_vision_generation_redacts_salt_only_in_logs(monkeypatch, caplog, st
 
     family = SimpleNamespace(
         model_specs=[SimpleNamespace(model_revision="test", quantization="4bit")],
+        has_architecture=lambda *_: False,
         stop=None,
         stop_token_ids=None,
     )

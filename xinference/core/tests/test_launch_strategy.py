@@ -1074,7 +1074,7 @@ async def test_download_hub_resolved_from_selected_workers_before_fanout(monkeyp
 @pytest.mark.parametrize(
     "modelscope_only,requested_hub,expected_hub",
     [
-        (True, None, "modelscope"),
+        (True, None, "huggingface"),
         (True, "auto", "modelscope"),
         (False, "auto", "huggingface"),
         (False, "huggingface", "huggingface"),
@@ -1103,6 +1103,9 @@ async def test_mlx_launch_resolves_checkpoint_download_hub(
     monkeypatch.setenv("XINFERENCE_MODEL_SRC", "huggingface")
     monkeypatch.setattr("xinference.model.utils.auto_detect_download_hub", detect)
     worker = DummyWorkerRef("w1:1000", 0, [])
+    worker.resolve_mlx_download_hub = WorkerActor.resolve_mlx_download_hub.__get__(
+        worker
+    )
     worker.resolve_download_hub = WorkerActor.resolve_download_hub.__get__(worker)
     supervisor = DummySupervisor({worker.address: worker})
 
@@ -1121,6 +1124,29 @@ async def test_mlx_launch_resolves_checkpoint_download_hub(
 
     assert worker.launch_kwargs[0]["download_hub"] == expected_hub
     assert detect.call_count == int(not modelscope_only and requested_hub == "auto")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested_hub", [None, "auto"])
+async def test_mlx_launch_uses_legacy_worker_hub_resolution(requested_hub):
+    worker = DummyWorkerRef("w1:1000", 0, [], resolved_download_hub="modelscope")
+    supervisor = DummySupervisor({worker.address: worker})
+
+    await supervisor.launch_builtin_model(
+        model_uid="qwen4-test",
+        model_name="qwen4-35b-a3b",
+        model_size_in_billions=35,
+        model_format="mlx",
+        quantization="oQ4e",
+        model_engine="MLX",
+        model_type="LLM",
+        download_hub=requested_hub,
+        n_gpu=None,
+        wait_ready=True,
+    )
+
+    assert worker.resolve_calls == [(requested_hub, None)]
+    assert worker.launch_kwargs[0]["download_hub"] == "modelscope"
 
 
 @pytest.mark.asyncio

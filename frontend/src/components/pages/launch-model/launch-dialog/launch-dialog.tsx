@@ -640,6 +640,7 @@ export default function LaunchDialog({
     modelFormatValue,
   ]);
   useEffect(() => {
+    if (modelFormatValue === 'mlx' && !downloadHubValue) return;
     if (
       (decisionHubs.length || (modelFormatValue === 'mlx' && matchingSpecs.length > 0)) &&
       !downloadHubOptions.some((option) => option.value === downloadHubValue)

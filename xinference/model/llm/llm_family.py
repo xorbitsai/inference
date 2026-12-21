@@ -955,7 +955,7 @@ def check_engine_by_spec_parameters_with_virtual_env(
             or model_name in HY_MT3_MODEL_NAMES
             or family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
             or (
-                model_engine.lower() in ("vllm", "llama.cpp")
+                model_engine.lower() in ("vllm", "llama.cpp", "mlx")
                 and family.has_architecture(QWEN4_MOE_ARCHITECTURE)
             )
         ):

@@ -122,13 +122,31 @@ def test_mlx_cache_only_uses_configured_hub(monkeypatch, tmp_path, preferred_hub
     cache.assert_called_once()
 
 
+@pytest.mark.parametrize("quantization", ["3bit-text", "4bit-text", "6bit-text"])
+def test_mlx_text_checkpoint_uses_vision_adapter_without_native_registration(
+    monkeypatch, quantization
+):
+    monkeypatch.setattr(mlx.sys, "platform", "darwin")
+    monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
+    monkeypatch.setitem(LLM_ENGINES, MODEL, {})
+    family = match_llm(MODEL, "mlx", 35, quantization, "modelscope")
+
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "MLX", MODEL, "mlx", 35, quantization, llm_family=family
+        )
+        is mlx.MLXVisionModel
+    )
+
+
 def test_mlx_text_checkpoint_rejects_images():
     family = match_llm(MODEL, "mlx", 35, "4bit-text", "modelscope")
     model = mlx.MLXVisionModel(MODEL, family, "/checkpoint", {})
     model.prepare_parse_reasoning_content(True, enable_thinking=False)
 
     with pytest.raises(ValueError, match="accepts text only"):
-        model._prepare_chat_inputs(
+        Context().run(
+            model._prepare_chat_inputs,
             [
                 {
                     "role": "user",
@@ -243,6 +261,16 @@ def test_mlx_qwen4_can_prepare_checkpoint_before_model_environment(
     model = create_llm_model_instance(**options)
     assert "trust_remote_code" not in model._model_config
     assert cache.call_count == 2
+
+
+@pytest.mark.parametrize("adapter", [mlx.MLXModel, mlx.MLXChatModel])
+@pytest.mark.parametrize("worker_trust", [False, True])
+def test_qwen4_mlx_lm_preserves_worker_trust_gate(adapter, worker_trust, monkeypatch):
+    monkeypatch.setattr(mlx, "XINFERENCE_TRUST_REMOTE_CODE", worker_trust)
+    family = match_llm(MODEL, "mlx", 35, "3bit-text", "modelscope")
+    model = adapter(MODEL, family, "/checkpoint", {"trust_remote_code": True})
+
+    assert model._model_config["trust_remote_code"] is worker_trust
 
 
 @pytest.mark.parametrize(
