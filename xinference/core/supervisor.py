@@ -7366,10 +7366,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # A timed-out observer can release this lock before the Worker
             # finishes or the replica controller reconciles its routing.
             # Reject the entire DELETE before disturbing any sibling.
-            controller = getattr(self, "_replica_autoscalers", {}).get(model_uid)
             if model_uid in getattr(
                 self, "_scale_in_terminations", {}
-            ).values() or getattr(controller, "draining", None):
+            ).values() or SupervisorActor._replica_drain_pending(self, model_uid):
                 raise ValueError(
                     "Replica scale-in is still settling. Retry model deletion later."
                 )
@@ -9465,20 +9464,21 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         await self._status_guard_ref.remove_replica_status(base_uid, replica_idx)
         await SupervisorActor._publish_replica_eviction(self, base_uid)
 
-    def _has_xavier_drain(self, model_uid: str) -> bool:
+    def _replica_drain_pending(self, model_uid: str) -> bool:
         # Retirement still owns the empty topology while a replayed sibling's
         # READY write is pending, even after the policy released its ticket.
+        controller = getattr(self, "_replica_autoscalers", {}).get(model_uid)
+        info = self._model_uid_to_replica_info.get(model_uid)
+        return bool(
+            getattr(controller, "draining", None)
+            or getattr(info, "pending_xavier_ready", False)
+        )
+
+    def _has_xavier_drain(self, model_uid: str) -> bool:
         return (
             getattr(self, "_controller_control", None) is not None
             and model_uid in self._xavier_cache_mapping
-            and bool(
-                getattr(self._replica_autoscalers.get(model_uid), "draining", None)
-                or getattr(
-                    self._model_uid_to_replica_info.get(model_uid),
-                    "pending_xavier_ready",
-                    False,
-                )
-            )
+            and SupervisorActor._replica_drain_pending(self, model_uid)
         )
 
     async def _publish_replica_eviction(
@@ -11413,6 +11413,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         if drains and same_incarnation:
             for model_uid, drain in list(drains.items()):
+                if model_uid in superseded:
+                    continue
                 if drain.worker != worker_ref or drain.status in (
                     "cancelled",
                     "succeeded",
@@ -11468,6 +11470,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         self._replica_instances.get(parsed, 0) + 1
                     )
         for model_uid, drain in drains.items():
+            if model_uid in superseded:
+                continue
             if drain.worker.address != worker_address or drain.status == "succeeded":
                 continue
             info = self._model_uid_to_replica_info.get(model_uid)

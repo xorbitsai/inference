@@ -206,6 +206,11 @@ async def test_relaunch_waits_for_replica_drain_between_ticks(supervisor_snapsho
         await state.pause()
     assert not state.maintenance.paused
     controller.draining.clear()
+    info = source._model_uid_to_replica_info["model"]
+    info.pending_xavier_ready = True
+    with pytest.raises(RuntimeError, match="replica drain"):
+        await state.pause()
+    info.pending_xavier_ready = False
     await state.pause()
     assert "model" in state.snapshot()["replica_autoscaling"]
 

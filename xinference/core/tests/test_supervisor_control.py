@@ -2025,6 +2025,7 @@ async def test_inventory_filter_failure_does_not_publish_worker(monkeypatch, fai
         "recovering",
         "restarted",
         "cache_host",
+        "term",
         None,
     ],
 )
@@ -2155,6 +2156,15 @@ async def test_deferred_status_cannot_recreate_replica_after_delete(
         if invalidate == "replica":
             await owner.mark_replica_dead("model-rep0")
             assert owner._worker_address_to_worker[worker.address] is worker
+        elif invalidate == "term":
+            # The Worker and registration are unchanged, but the previous
+            # controller loses authority during the final inventory probe.
+            def change_term(**kwargs):
+                state.owner = session(2)
+                return source.controller_inventory(**kwargs)
+
+            worker.controller_inventory.side_effect = change_term
+            error = "stale_session"
         elif invalidate == "cache_host":
             resume.set()
             with pytest.raises(ConnectionError):
@@ -2180,6 +2190,8 @@ async def test_deferred_status_cannot_recreate_replica_after_delete(
         assert not guard.get_instance_info(model_uid="model")
         assert not guard.get_replica_statuses("model")
         assert not owner._replica_model_uid_to_worker
+        assert not owner._model_uid_to_replica_info
+        assert not owner._publishing_replicas
         assert not owner._unpublished_model_status
         return
     delete = asyncio.create_task(owner.terminate_model("model"))

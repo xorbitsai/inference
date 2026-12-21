@@ -2017,6 +2017,10 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
         guard.update_instance_info = replay_before_commit
         await owner.reconcile_autoscaled_replicas("demo")
         if outcome == "lost_again":
+            assert not info.active_replica_ids and not state.draining
+            with pytest.raises(ValueError, match="scale-in is still settling"):
+                await owner.terminate_model("demo")
+            owner._cleanup_distributed_actors.assert_not_awaited()
             await owner.reconcile_autoscaled_replicas("demo")
             assert state.closed and "demo" not in owner._replica_autoscalers
             assert "demo" not in owner._model_uid_to_replica_info
@@ -2068,6 +2072,9 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
             owner._worker_address_to_worker = {target.address: target}
             await _launch_demo(owner, 1)
             assert "demo" not in owner._retired_xavier_models
+            if target is sibling:
+                _make_drain_pair(owner, sibling)
+                await owner.begin_manual_replica_drain("demo", 1, "fresh")
             resume.set()
             await registration
             assert not owner._ownership_registry().registrations
@@ -2084,12 +2091,13 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
             ] == [(i, "READY", target.address) for i in range(2)]
             if target is donor:
                 return
+            active = await owner.get_manual_replica_drain("demo", 1, "fresh")
+            assert active["status"] == "draining"
+            assert not owner._upgrade_state.maintenance.idle()
+            await owner.cancel_manual_replica_drain("demo", 1, "fresh")
             sibling.launch_args = dict(sibling.launches[0])
             await owner.add_model_replica("demo")
             await owner.terminate_model_replica("demo", 2)
-            _make_drain_pair(owner, sibling)
-            await owner.begin_manual_replica_drain("demo", 1, "fresh")
-            await owner.cancel_manual_replica_drain("demo", 1, "fresh")
 
 
 @pytest.mark.asyncio

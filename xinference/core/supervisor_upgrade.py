@@ -233,8 +233,8 @@ class SupervisorUpgradeState:
         # Snapshots carry replica policies, but the live controller owns any
         # unfinished rollback or retirement between maintenance ticks.
         if any(
-            getattr(controller, "draining", None)
-            for controller in getattr(owner, "_replica_autoscalers", {}).values()
+            owner._replica_drain_pending(uid)
+            for uid in getattr(owner, "_replica_autoscalers", {})
         ):
             raise RuntimeError(
                 "A replica drain is still pending, retry after it settles"

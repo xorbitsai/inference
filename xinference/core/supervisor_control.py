@@ -536,7 +536,6 @@ class SupervisorControlPort:
                                 ref.address, rows, replica_count=len(replicas)
                             )
                         )
-                await self._control().check()
                 # Recovery can replace an actor without a terminal callback
                 # while another Worker or StatusGuard is being awaited.
                 await asyncio.gather(
@@ -545,6 +544,9 @@ class SupervisorControlPort:
                         for ref, incarnation, rows in groups
                     )
                 )
+                # A term change can leave Worker registrations intact.
+                # Revalidate after the probes, then publish without yielding.
+                await self._control().check()
                 self._check_model_routes(model_uid, groups)
                 if not replicas.issubset(owner._publishing_replicas):
                     raise ControlSessionRejected("model_routes_changed")
