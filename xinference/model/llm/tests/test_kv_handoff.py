@@ -239,7 +239,10 @@ def handoff_worker_cls(handoff_engine, monkeypatch):
 
 
 @pytest.mark.parametrize("save_format", ["binary", "unpacked"])
-def test_handoff_compile_cache_isolation(handoff_worker_cls, tmp_path, save_format):
+def test_handoff_compile_cache_isolation(
+    handoff_worker_cls, tmp_path, save_format, monkeypatch
+):
+    from vllm import envs
     from vllm.config import CompilationConfig, DeviceConfig, VllmConfig
     from vllm.config.utils import hash_factors
 
@@ -250,6 +253,8 @@ def test_handoff_compile_cache_isolation(handoff_worker_cls, tmp_path, save_form
             additional_config=extra.copy(),
         )
 
+    shared = str(tmp_path / "shared")
+    monkeypatch.setenv("VLLM_CACHE_ROOT", shared)
     options = {"custom_option": 42}
     native = hash_factors(config(options).compile_factors())
     keys = []
@@ -258,8 +263,15 @@ def test_handoff_compile_cache_isolation(handoff_worker_cls, tmp_path, save_form
         launch = {"additional_config": options}
         path = generation(tmp_path, launch, source)
         rank = config(launch["additional_config"])
+        if source and save_format == "unpacked":
+            rank.compilation_config.cache_dir = shared
         worker = handoff_worker_cls(vllm_config=rank)
         assert worker._path == path
+        if save_format == "unpacked":
+            assert envs.VLLM_CACHE_ROOT == str(path / "vllm")
+            assert not rank.compilation_config.cache_dir
+        else:
+            assert envs.VLLM_CACHE_ROOT == shared
         assert rank.additional_config["custom_option"] == 42
         assert launch["additional_config"]["xinference_kv_generation"] == str(path)
         keys.append(hash_factors(rank.compile_factors()))

@@ -69,8 +69,15 @@ class HandoffWorker(gpu_worker.Worker):
         # can be shared, but only with ranks using our atomic index writer.
         extra = self.vllm_config.additional_config
         self._path = Path(extra[GENERATION_KEY])
-        if self.vllm_config.compilation_config.compile_cache_save_format == "binary":
+        compilation = self.vllm_config.compilation_config
+        if compilation.compile_cache_save_format == "binary":
             extra[GENERATION_KEY] = f"handoff-v{PROTOCOL}"
+        else:
+            # Retirement and rollback remove this generation's directory.
+            # AOT reads the rank's cache root directly. Let the backend derive
+            # its subgraph directory from that root even with a cache override.
+            os.environ["VLLM_CACHE_ROOT"] = str(self._path / "vllm")
+            compilation.cache_dir = ""
         # Identical replicas can now share a rank directory. Never truncate
         # the index another replica may be reading. This MP rank is dedicated
         # to one worker, including profiling and later lazy compilation.
