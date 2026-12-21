@@ -42,6 +42,7 @@ _service_host: ContextVar[Optional[Tuple[Any, str]]] = ContextVar(
     "xinference_model_service_host", default=None
 )
 _supervisor_calls: ContextVar[tuple] = ContextVar("supervisor_calls", default=())
+_RESOURCES_UNSET = object()
 
 
 @contextlib.contextmanager
@@ -223,7 +224,10 @@ class SupervisorControl:
     async def register(self, ref):
         await self.fence._validate(self.session, ("fencing", "reconciling", "active"))
         if callable(getattr(self.authority, "worker_registered", None)):
-            await self.invoke("worker_registered", ref, timeout=60)
+            # Providers that settle outstanding Worker operations during
+            # registration can supply their own bounded deadline.
+            timeout = getattr(self.authority, "worker_registration_timeout", 60)
+            await self.invoke("worker_registered", ref, timeout=timeout)
         return self.worker(ref)
 
     async def invoke(self, name, *args, timeout=10, preserve_errors=False):
@@ -305,7 +309,15 @@ class SupervisorControlPort:
         await self._owner._upgrade_state.pause()
         control.prepared = True
 
-    async def restore_worker(self, ref, replicas, incarnation, coordinators=()):
+    async def restore_worker(
+        self,
+        ref,
+        replicas,
+        incarnation,
+        coordinators=(),
+        *,
+        extension_resources=_RESOURCES_UNSET,
+    ):
         if not isinstance(coordinators, (list, tuple)) or any(
             not isinstance(uid, str) or not uid.endswith("-rank0")
             for uid in coordinators
@@ -323,8 +335,29 @@ class SupervisorControlPort:
 
         replicas = SupervisorActor._normalize_replica_states(replica_states=replicas)
         replicas = await owner._filter_worker_inventory(ref, replicas)
+        incarnations = owner._ownership_registry().incarnations
+        if extension_resources is _RESOURCES_UNSET:
+            # Controlled activation restores inventory after add_worker. A
+            # same-boot retry need not register again. Never inherit GPU policy
+            # from a replaced Worker at the same address.
+            if incarnations.get(ref.address) != incarnation:
+                owner._extension_worker_resources.pop(ref.address, None)
+        elif extension_resources is not None:
+            from ..extensions import get_extensions
+
+            expected = {extension.name for extension in get_extensions()}
+            if (
+                extension_resources.get("address") != ref.address
+                or set(extension_resources.get("extensions", {})) != expected
+            ):
+                raise ControlSessionRejected("worker_resources_changed")
+            if worker_id := extension_resources.get("worker_id"):
+                owner._check_worker_name(worker_id, ref.address)
+            owner._extension_worker_resources[ref.address] = extension_resources
+        else:
+            owner._extension_worker_resources.pop(ref.address, None)
         owner._worker_address_to_worker[ref.address] = ref
-        owner._ownership_registry().incarnations[ref.address] = incarnation
+        incarnations[ref.address] = incarnation
         await owner._restore_worker_inventory(
             ref, replica_states=replicas, apply_filter=False
         )
@@ -408,6 +441,105 @@ class SupervisorControlPort:
                 mapping.pop(model_uid, None)
             else:
                 mapping[model_uid] = value
+
+    def _check_model_routes(self, model_uid, groups):
+        """Publish one previously withheld single-Worker-per-replica model.
+
+        The provider supplies verified (ref, incarnation, rows) groups. Check
+        every binding before changing any route, without replacing other
+        models on the same Workers. Empty groups guard service hosts.
+        """
+        owner = self._owner
+        registry = owner._ownership_registry()
+        if (
+            not self._control().ready
+            or model_uid in owner._model_uid_to_replica_info
+            or model_uid in owner._initial_model_launches
+        ):
+            raise ControlSessionRejected("model_routes_changed")
+        replicas = set()
+        for ref, incarnation, rows in groups:
+            if (
+                owner._worker_address_to_worker.get(ref.address) is not ref
+                or registry.incarnations.get(ref.address) != incarnation
+                or registry.lock(ref.address).locked()
+                or registry.protected(ref.address)
+            ):
+                raise ControlSessionRejected("worker_registration_changed")
+            for row in rows:
+                uid = row["replica_model_uid"]
+                key = owner._get_model_uid_and_replica_index(uid)
+                if (
+                    not key
+                    or key[0] != model_uid
+                    or row.get("model_uid", model_uid) != model_uid
+                    or row.get("n_worker", 1) != 1
+                    or row.get("shard", 0) != 0
+                    or key in replicas
+                    or key in owner._replicas_loading
+                    or uid in owner._replica_model_uid_to_worker
+                ):
+                    raise ControlSessionRejected("model_routes_changed")
+                replicas.add(key)
+        if not replicas:
+            raise ControlSessionRejected("model_routes_missing")
+        return replicas
+
+    async def restore_model_routes(self, model_uid, services, groups):
+        """Serialize status restoration with deletion before publishing routes."""
+        from .lifecycle import finish_before_cancelling
+
+        owner = self._owner
+        lock = owner._get_model_replica_lock(model_uid)
+        if lock.locked():
+            raise ControlSessionRejected("model_routes_changed")
+        async with lock:
+            replicas = self._check_model_routes(model_uid, groups)
+            owner._unpublished_model_status.add(model_uid)
+            owner._publishing_replicas.update(replicas)
+            try:
+                for ref, _, rows in groups:
+                    if rows:
+                        await finish_before_cancelling(
+                            owner._rebuild_worker_status_guard_state(
+                                ref.address, rows, replica_count=len(replicas)
+                            )
+                        )
+                await self._control().check()
+                self._check_model_routes(model_uid, groups)
+                if not replicas.issubset(owner._publishing_replicas):
+                    raise ControlSessionRejected("model_routes_changed")
+            except BaseException:
+                # Worker loss cannot find an unpublished route. Undo partial
+                # writes while the model lock still excludes delete/reuse.
+                if owner._status_guard_ref is not None:
+                    from .status_guard import LaunchStatus
+
+                    with contextlib.suppress(KeyError):
+                        await finish_before_cancelling(
+                            owner._status_guard_ref.update_instance_info(
+                                model_uid,
+                                {
+                                    "status": LaunchStatus.TERMINATED.name,
+                                    "replica_statuses": [],
+                                },
+                            )
+                        )
+                owner._unpublished_model_status.discard(model_uid)
+                raise
+            finally:
+                owner._publishing_replicas.difference_update(replicas)
+            self.restore_model_services(model_uid, services)
+            for ref, _, rows in groups:
+                owner._add_worker_replica_state(ref, rows)
+            for key in replicas:
+                owner._replica_instances[key] = owner._replica_instances.get(key, 0) + 1
+                owner._unexpected_down_replicas.pop(key, None)
+            owner._invalidate_list_models_debounce_cache()
+            owner._unpublished_model_status.discard(model_uid)
+            owner._restore_replica_autoscalers(
+                [row for _, _, rows in groups for row in rows]
+            )
 
     def close_admission(self):
         self._control().fence.ready = False

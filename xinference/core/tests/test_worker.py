@@ -6424,8 +6424,13 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exited", [True, False])
-async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited):
+@pytest.mark.parametrize("ticketed", [True, False])
+async def test_scale_in_bounds_sibling_config_sync(
+    monkeypatch, tmp_path, exited, ticketed
+):
     from tempfile import TemporaryDirectory
+
+    from ..worker import _ScaleInDrain
 
     uid = "demo-rep1"
     donor = SimpleNamespace(returncode=None, pid=os.getpid())
@@ -6482,6 +6487,10 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
         update_instance_info=AsyncMock(side_effect=no_reply),
     )
     target.stop.side_effect = asyncio.TimeoutError
+    if ticketed:
+        worker._scale_in_drains[uid] = _ScaleInDrain(
+            {"target": donor}, [child], (cache, "lease")
+        )
     monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=cache))
     monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
     monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
@@ -6507,7 +6516,10 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
             assert all(uid in worker._gpu_to_model_uids[dev] for dev in (0, 1))
         donor.returncode = -9
         assert await asyncio.to_thread(stopping.wait, 3)
-        capture.assert_called_once_with(donor)
+        if ticketed:
+            capture.assert_not_called()
+        else:
+            capture.assert_called_once_with(donor)
         assert marker.exists()
         assert not terminate.done() and uid in worker._drained_model_terminations
         assert all(uid in worker._gpu_to_model_uids[dev] for dev in (0, 1))
