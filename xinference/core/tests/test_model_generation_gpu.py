@@ -71,6 +71,8 @@ try:
         operation = ModelActor.kv_overlap_operation
 
         async def synchronize_lend(self, action, payload=None):
+            if action == "bench_reset":
+                return await self._model._engine.reset_prefix_cache()
             if action == "lend" and self.__dict__.get("_arm_overlap"):
                 self._arm_overlap = False
                 self._cutover = asyncio.Event()
@@ -467,6 +469,9 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                 report["requested_kv_bytes"] = options.get("kv_cache_memory_bytes")
 
                 async def start_stream():
+                    # Each stream must have produced its own first chunk
+                    # before a benchmark iteration can release the lender.
+                    started.clear()
                     tasks.append(asyncio.create_task(stream()))
                     await asyncio.wait_for(started.wait(), 60)
 
