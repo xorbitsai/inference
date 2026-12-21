@@ -1953,3 +1953,64 @@ def test_loop_failure_preserves_cancellation_and_drains_before_gate_release():
     asyncio.run(main())
     assert all(not thread.is_alive() for thread in scheduler._worker_threads)
     assert backend.closed
+
+
+def test_fixed_actor_signals_batch_and_waits_for_drain():
+    import inspect
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    from ....core.model import ModelActor
+
+    async def main():
+        backend = _HeldBackend()
+        scheduler = _make_scheduler(backend, _config(max_num_seqs=1))
+        adapter = _diffusion_model(enable_image_batching=True)
+        adapter._batching_scheduler = scheduler
+        actor = ModelActor.__new__(ModelActor)
+        actor._model = adapter
+        actor._replica_model_uid = "demo-0"
+        actor._model_state = "ready"
+        actor._running_tasks = {}
+        actor._lock = None
+        actor._realtime_runtime = None
+        actor._realtime_file_streams = []
+        actor._get_progressor = AsyncMock(return_value=nullcontext())
+
+        def submit(key):
+            return asyncio.create_task(
+                inspect.unwrap(ModelActor.text_to_image)(
+                    actor, "cat", size="512*512", request_id=key
+                )
+            )
+
+        scheduler.start()
+        calls = []
+        try:
+            calls.append(submit("active"))
+            assert await asyncio.to_thread(backend.entered.wait, 5)
+            calls.append(submit("queued"))
+
+            async def queued():
+                while "queued" not in scheduler._waiting_ids:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(queued(), 5)
+            waiting = scheduler._ids["queued"]
+            running = scheduler._ids["active"]
+            assert await actor.abort_request("queued") == "DONE"
+            assert (
+                waiting.cancel_event.is_set() and "queued" not in scheduler._waiting_ids
+            )
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(calls[1], 3)
+            assert await actor.abort_request("active") == "DONE"
+            assert running.cancel_event.is_set()
+            assert not calls[0].done() and "active" in actor._fixed_media_requests
+        finally:
+            backend.release.set()
+            await asyncio.gather(*calls, return_exceptions=True)
+            scheduler.shutdown()
+        assert not actor._fixed_media_requests
+
+    asyncio.run(main())

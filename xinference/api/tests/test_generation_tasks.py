@@ -138,6 +138,23 @@ async def test_recover_result_and_delete(
         downloaded = await client.get(artifact["url"])
         assert downloaded.status_code == 200
         assert downloaded.content == content
+        if hasattr(routes.FileResponse, "_parse_range_header"):
+            multi = await client.get(
+                artifact["url"], headers={"Range": "bytes=0-1,8-11"}
+            )
+            assert multi.status_code == 206
+            assert multi.headers["content-type"].startswith("multipart/byteranges;")
+            for start, end in [(0, 1), (8, 11)]:
+                part = f"Content-Range: bytes {start}-{end}/{len(content)}\r\n\r\n".encode()
+                assert part + content[start : end + 1] + b"\r\n" in multi.content
+            for header, code in [("bytes=9999-", 416), ("other=0-1", 400)]:
+                invalid = await client.get(artifact["url"], headers={"Range": header})
+                assert invalid.status_code == code
+            stale = await client.get(
+                artifact["url"], headers={"Range": "bytes=0-1", "If-Range": '"stale"'}
+            )
+            assert stale.status_code == 200
+            assert stale.content == content
         assert len(calls) == 1
         api.abort_request.assert_not_called()
 
@@ -201,6 +218,11 @@ async def test_abort_and_failure_release_slot(tmp_path, monkeypatch):
         await asyncio.wait_for(started.wait(), timeout=5)
         response = await client.post(f"{url}/cancel")
         assert response.is_success, response.text
+        jobs = api._app.state.generation_tasks
+        assert not jobs.invocations[task["task_id"]].done()
+        # Simulate the engine finishing cooperative cancellation after DONE.
+        jobs.invocations[task["task_id"]].cancel()
+        await asyncio.gather(jobs.running[task["task_id"]], return_exceptions=True)
         release.set()
         cancelled = await _wait_for_status(client, url, "cancelled")
         assert not cancelled["artifacts"]
@@ -381,7 +403,11 @@ async def test_progress_interruption_and_invalid_inputs(tmp_path, monkeypatch):
         assert detail["progress"] == 0.25
         assert (await client.delete(url)).status_code == 409
         jobs = api._app.state.generation_tasks
-        await jobs.close()
+        closing = asyncio.create_task(jobs.close())
+        await asyncio.sleep(0)
+        assert not closing.done()
+        release.set()
+        await closing
         assert (await client.get(url)).json()["status"] == "interrupted"
         assert len(calls) == 1
 
@@ -562,6 +588,7 @@ async def test_retry_cancel_read(tmp_path, monkeypatch, stop, status, code):
         client,
         api,
         started,
+        release,
         *_,
     ):
         api._advanced_auth_service = True
@@ -580,6 +607,7 @@ async def test_retry_cancel_read(tmp_path, monkeypatch, stop, status, code):
             jobs.invocations[key].cancel()
             await jobs.running[key]
         else:
+            release.set()
             await jobs.close()
         assert read.call_count == 2
         assert get(owner, key)["status"] == status
@@ -615,27 +643,36 @@ async def test_model_lookup_correlation_without_logging(tmp_path, monkeypatch):
         assert utils.get_current_model_request_id() is None
 
 
+def _fixed_actor(adapter):
+    from contextlib import nullcontext
+
+    from xinference.core.model import ModelActor
+
+    actor = ModelActor.__new__(ModelActor)
+    actor._replica_model_uid = "demo-0"
+    actor._model = adapter
+    actor._model_state = "ready"
+    actor._realtime_file_streams = []
+    actor._get_progressor = AsyncMock(return_value=nullcontext())
+    actor._realtime_runtime = None
+    actor._lock = asyncio.Lock()
+    actor._running_tasks = {}
+    return actor
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
 @pytest.mark.parametrize("async_adapter", [False, True])
 async def test_image_stop_retains_slot_until_thread_returns(
-    tmp_path, monkeypatch, async_adapter
+    tmp_path, monkeypatch, async_adapter, shutdown
 ):
     import inspect
     import threading
-    from contextlib import nullcontext
 
     from xinference.api import restful_api
     from xinference.core.model import ModelActor
 
     async with _client(tmp_path, monkeypatch) as (client, api, started, *_):
-        actor = ModelActor.__new__(ModelActor)
-        actor._replica_model_uid = "demo-0"
-        actor._model = SimpleNamespace()
-        actor._model_state = "ready"
-        actor._realtime_file_streams = []
-        actor._get_progressor = AsyncMock(return_value=nullcontext())
-        actor._realtime_runtime = None
-        actor._lock = asyncio.Lock()
-        actor._running_tasks = {}
+        actor = _fixed_actor(SimpleNamespace())
         loop = asyncio.get_running_loop()
         release = threading.Event()
 
@@ -669,17 +706,36 @@ async def test_image_stop_retains_slot_until_thread_returns(
         url = BASE + "/" + task["task_id"]
         try:
             await asyncio.wait_for(started.wait(), 5)
-            result = (await client.post(url + "/cancel")).json()
-            assert (
-                result["status"] == "cancelling"
-                and result["error"] == "abort_unsupported"
-            )
+            jobs = api._app.state.generation_tasks
+            if shutdown:
+                closing = asyncio.create_task(jobs.close())
+                await asyncio.sleep(0)
+                assert not closing.done()
+                assert (await client.get(url)).json()["status"] == "running"
+            else:
+                result = (await client.post(url + "/cancel")).json()
+                assert result["status"] == "cancelling"
+                assert result["error"] == "abort_unsupported"
             api._cancel_running_task.assert_not_called()
             assert actor._lock.locked()
-            assert (await client.post(BASE, json=_payload())).status_code == 409
+            if shutdown:
+                from fastapi import HTTPException
+
+                with jobs.store.connect() as conn:
+                    owner = conn.execute("SELECT owner FROM tasks").fetchone()[0]
+                replacement = routes.GenerationStore(jobs.root)
+                with pytest.raises(HTTPException) as conflict:
+                    replacement.create(
+                        owner, "another", "text_to_image", "demo", {"model": "uid"}
+                    )
+                assert conflict.value.status_code == 409
+            else:
+                assert (await client.post(BASE, json=_payload())).status_code == 409
         finally:
             release.set()
-        await _wait_for_status(client, url, "succeeded")
+        if shutdown:
+            await closing
+        await _wait_for_status(client, url, "interrupted" if shutdown else "succeeded")
         assert not actor._fixed_media_requests
         assert not actor._lock.locked()
 
@@ -710,28 +766,38 @@ async def test_media_delete_is_retried_after_restart(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["text_to_image", "text_to_video"])
 async def test_abort_before_registration(tmp_path, monkeypatch, kind):
+    import inspect
+
     from xinference.core.exceptions import RequestIdAbortedError
-    from xinference.core.utils import CancelMixin
+    from xinference.core.model import ModelActor
 
     async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
         api._advanced_auth_service = True
         api._record_admin_audit = Mock()
-        api.abort_request.return_value = JSONResponse({"msg": "NO_OP"})
+        sample = Mock()
+        actor = _fixed_actor(
+            SimpleNamespace(text_to_video=sample, text_to_image=sample)
+        )
+
+        async def early_abort(request, uid, key):
+            return JSONResponse({"msg": await actor.abort_request(key, 30)})
+
+        api.abort_request = early_abort
 
         async def generate(request):
             key = json.loads((await request.json())["kwargs"])["request_id"]
             started.set()
             await release.wait()
-            actor = CancelMixin()
-            actor._running_tasks = {
-                key: Mock(done=lambda: False, get_name=lambda: actor._CANCEL_TASK_NAME)
-            }
             try:
-                actor._add_running_task(key)
+                await inspect.unwrap(getattr(ModelActor, kind))(
+                    actor, "sunset", request_id=key
+                )
             except RequestIdAbortedError as exc:
                 raise routes.request_log.InferenceRequestRejected(
                     409, exc.client_message, reason="request_id_conflict"
                 ) from exc
+            finally:
+                actor._running_tasks[key].cancel()
             raise AssertionError("admission should reject a stopped request")
 
         api.create_images = api.create_videos = generate
@@ -741,5 +807,63 @@ async def test_abort_before_registration(tmp_path, monkeypatch, kind):
         assert (await client.post(url + "/cancel")).json()["status"] == "cancelling"
         release.set()
         result = await _wait_for_status(client, url, "cancelled")
+        sample.assert_not_called()
         assert not result["error"]
         assert api._record_admin_audit.call_args.kwargs["status_code"] == 499
+
+
+async def test_stop_video_waiting_for_lock():
+    import inspect
+
+    from xinference.core.model import ModelActor
+
+    sample = Mock()
+    actor = _fixed_actor(SimpleNamespace(text_to_video=sample))
+    async with actor._lock:
+        call = asyncio.create_task(
+            inspect.unwrap(ModelActor.text_to_video)(
+                actor, "sunset", request_id="waiting"
+            )
+        )
+        await asyncio.sleep(0)
+        assert actor._running_tasks["waiting"] is call
+        assert await actor.abort_request("waiting", 0) == "DONE"
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    sample.assert_not_called()
+
+
+@pytest.mark.parametrize("before_open", [False, True])
+async def test_delete_during_artifact_download(tmp_path, monkeypatch, before_open):
+    async with _client(tmp_path, monkeypatch) as (client, _, started, release, _):
+        item = (await client.post(BASE, json=_payload())).json()
+        release.set()
+        url = BASE + "/" + item["task_id"]
+        task = await _wait_for_status(client, url, "succeeded")
+        artifact = task["artifacts"][0]["url"]
+        original = routes.anyio.open_file
+        opening, resume = asyncio.Event(), asyncio.Event()
+
+        async def delayed(*args, **kwargs):
+            handle = None if before_open else await original(*args, **kwargs)
+            opening.set()
+            await resume.wait()
+            return handle or await original(*args, **kwargs)
+
+        monkeypatch.setattr(routes.anyio, "open_file", delayed)
+        download = asyncio.create_task(
+            client.get(artifact, headers={"Range": "bytes=2-7"})
+        )
+        try:
+            await asyncio.wait_for(opening.wait(), 5)
+            assert (await client.delete(url)).status_code == 204
+        finally:
+            resume.set()
+        response = await download
+        if before_open:
+            assert response.status_code == 404
+        else:
+            assert response.status_code == 206
+            assert response.content == PNG[2:8]
+            assert response.headers["content-range"] == f"bytes 2-7/{len(PNG)}"
+        assert (await client.get(artifact)).status_code == 404

@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from contextvars import copy_context
 from typing import (
     TYPE_CHECKING,
@@ -495,24 +495,6 @@ def oom_check(fn):
         return _async_wrapper
     else:
         return _wrapper
-
-
-@contextmanager
-def _track_fixed_media(actor, request_id):
-    # Even async media adapters can delegate to a thread. The current abort
-    # hooks signal cancellation but do not guarantee drain. Keep the request
-    # registered until the adapter returns. Autoscaled replicas own their drain.
-    if request_id is None or actor.__dict__.get("_replica_concurrency") is not None:
-        yield
-        return
-    active = actor.__dict__.setdefault("_fixed_media_requests", {})
-    active[request_id] = active.get(request_id, 0) + 1
-    try:
-        yield
-    finally:
-        active[request_id] -= 1
-        if not active[request_id]:
-            del active[request_id]
 
 
 class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
@@ -1837,8 +1819,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
         priority = kwargs.pop("_request_priority", None)
         capacity = kwargs.pop("_request_priority_capacity", None)
-        request_id = kwargs.pop("_priority_request_id", None) or kwargs.get(
-            "request_id"
+        request_id = (
+            kwargs.pop("_priority_request_id", None)
+            or kwargs.get("_media_request_id")
+            or kwargs.get("request_id")
         )
         streams = self.__dict__.setdefault("_request_streams", {})
         task = None if request_id is None else self._running_tasks.get(request_id)
@@ -2006,7 +1990,21 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
         diagnostics = inference_diagnostics.current_chat.get()
 
+        media_id = kwargs.pop("_media_request_id", None)
+
         async def _invoke():
+            # Waiting for the lock is still cancellable. Once dispatched, even
+            # async adapters may own native threads until the call returns.
+            if media_id is None or autoscaled:
+                return await _run()
+            active = self.__dict__.setdefault("_fixed_media_requests", set())
+            active.add(media_id)
+            try:
+                return await _await_owned_task(asyncio.create_task(_run()))
+            finally:
+                active.discard(media_id)
+
+        async def _run():
             if diagnostics is not None:
                 diagnostics.fields["actor_wait_ms"] = diagnostics.elapsed_ms()
             if inspect.iscoroutinefunction(fn):
@@ -2488,6 +2486,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             return AbortRequestMessage.DONE.name
 
         if request_id in self.__dict__.get("_fixed_media_requests", ()):
+            # The adapter can signal a batch without abandoning its waiter.
+            abort = getattr(self._model, "abort_request", None)
+            if (
+                abort is not None
+                and await abort(request_id) == AbortRequestMessage.DONE.name
+            ):
+                return AbortRequestMessage.DONE.name
             return AbortRequestMessage.NO_OP.name
 
         # Always cancel the running task first
@@ -2852,10 +2857,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             # Get progressor (don't pop request_id, let _call_wrapper handle cancellation)
             request_id = kwargs.get("request_id")
             progressor = kwargs["progressor"] = await self._get_progressor(request_id)  # type: ignore
-            with (
-                progressor,
-                _track_fixed_media(self, request_id),
-            ):
+            kwargs["_media_request_id"] = request_id
+            with progressor:
                 return await self._call_wrapper_json(
                     self._model.text_to_image,
                     prompt,
@@ -3096,10 +3099,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         request_id = kwargs.pop("request_id", None)
         progressor = kwargs["progressor"] = await self._get_progressor(request_id)
         if hasattr(self._model, "text_to_video"):
-            with (
-                progressor,
-                _track_fixed_media(self, request_id),
-            ):
+            kwargs["_media_request_id"] = request_id
+            with progressor:
                 return await self._call_wrapper_json(
                     self._model.text_to_video,
                     prompt,

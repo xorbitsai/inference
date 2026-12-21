@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -14,9 +15,12 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 
+import anyio
 from fastapi import Depends, HTTPException, Request, Response, Security
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from starlette import responses
+from starlette.datastructures import Headers
 
 from ...constants import XINFERENCE_HOME
 from ...core.exceptions import RequestIdAbortedError
@@ -156,11 +160,9 @@ class GenerationTasks:
         if self.cleaner is not None:
             pending.append(self.cleaner)
             self.cleaner.cancel()
-        for invocation in self.invocations.values():
-            invocation.cancel()
-        # A completed invocation may still be writing files or committing its
-        # final state. Let those operations finish before closing the app.
-        await asyncio.gather(*pending, return_exceptions=True)
+        # API-only relaunch keeps the workers. Cancelling their RPCs can
+        # abandon native samplers, so retain the durable slot through drain.
+        await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
         self.cleaner = None
 
     async def reconcile(self):
@@ -306,6 +308,8 @@ class GenerationTasks:
                     raise
                 finally:
                     self.invocations.pop(task_id, None)
+                if self.closing:
+                    raise asyncio.CancelledError()
                 if response.status_code >= 400:
                     raise ValueError("Unexpected generation response")
                 files = await asyncio.to_thread(
@@ -359,6 +363,81 @@ class GenerationTasks:
         return item
 
 
+class _ArtifactResponse(FileResponse):
+    """Keep a single open handle from metadata lookup through the last byte."""
+
+    async def __call__(self, scope, receive, send):
+        try:
+            file = await anyio.open_file(self.path, "rb")
+        except FileNotFoundError:
+            return await JSONResponse(
+                {"detail": "Artifact not found"}, status_code=404
+            )(scope, receive, send)
+        async with file:
+            stat = await asyncio.to_thread(os.fstat, file.fileno())
+            self.set_stat_headers(stat)
+            size = stat.st_size
+            headers = Headers(scope=scope)
+            requested = headers.get("range")
+            ranges = []
+            # Older Starlette versions only serve whole files.
+            if (
+                requested
+                and hasattr(self, "_parse_range_header")
+                and (
+                    not headers.get("if-range")
+                    or self._should_use_range(headers["if-range"])
+                )
+            ):
+                try:
+                    ranges = self._parse_range_header(requested, size)
+                except responses.MalformedRangeHeader as exc:
+                    return await responses.PlainTextResponse(
+                        exc.content, status_code=400
+                    )(scope, receive, send)
+                except responses.RangeNotSatisfiable:
+                    return await Response(
+                        status_code=416, headers={"Content-Range": f"bytes */{size}"}
+                    )(scope, receive, send)
+
+            status = 206 if ranges else 200
+            boundary = None
+            if len(ranges) == 1:
+                start, end = ranges[0]
+                self.headers["content-range"] = f"bytes {start}-{end-1}/{size}"
+                self.headers["content-length"] = str(end - start)
+            elif len(ranges) > 1:
+                boundary = uuid.uuid4().hex
+                self.headers["content-type"] = (
+                    f"multipart/byteranges; boundary={boundary}"
+                )
+                del self.headers["content-length"]
+
+            async def chunks():
+                for start, end in ranges or [(0, size)]:
+                    if boundary:
+                        yield (
+                            f"--{boundary}\r\nContent-Type: {self.media_type}\r\n"
+                            f"Content-Range: bytes {start}-{end-1}/{size}\r\n\r\n"
+                        ).encode()
+                    await file.seek(start)
+                    remaining = end - start
+                    while remaining:
+                        block = await file.read(min(self.chunk_size, remaining))
+                        if not block:
+                            raise OSError("Unexpected end of generation artifact")
+                        remaining -= len(block)
+                        yield block
+                    if boundary:
+                        yield b"\r\n"
+                if boundary:
+                    yield f"--{boundary}--\r\n".encode()
+
+            await responses.StreamingResponse(
+                chunks(), status_code=status, headers=self.headers
+            )(scope, receive, send)
+
+
 def register_routes(api) -> None:
     router = api._router
     authenticated = api.is_authenticated()
@@ -410,7 +489,6 @@ def register_routes(api) -> None:
         jobs.admissions.add(admission)
         admission.add_done_callback(jobs.admissions.discard)
         item = await asyncio.shield(admission)
-        request.state.generation_task_id = item["task_id"]
         return JSONResponse(
             item, status_code=202, headers={"Cache-Control": "no-store"}
         )
@@ -418,13 +496,9 @@ def register_routes(api) -> None:
     @router.get(PREFIX, dependencies=guard)
     async def list_generation_tasks(
         identity: str = Depends(owner),
-        model_uid: Optional[str] = None,
-        type: Optional[str] = None,
         cursor: Optional[str] = None,
     ) -> Response:
-        page = await asyncio.to_thread(
-            jobs.store.recent, identity, model_uid, type, cursor
-        )
+        page = await asyncio.to_thread(jobs.store.recent, identity, cursor)
         return JSONResponse(page, headers={"Cache-Control": "no-store"})
 
     @router.get(PREFIX + "/{task_id}", dependencies=guard)
@@ -458,16 +532,6 @@ def register_routes(api) -> None:
             if str(json.loads(response.body).get("msg", "")).upper() != "DONE":
                 # The engine is still working. Let its actual result settle the row.
                 await asyncio.to_thread(jobs.store.abort_unsupported, task_id)
-                return JSONResponse(
-                    await asyncio.to_thread(jobs.store.get, identity, task_id)
-                )
-            future = jobs.invocations.get(task_id)
-            if (
-                future is not None
-                and not future.done()
-                and not getattr(future, "cancelling", lambda: 0)()
-            ):
-                future.cancel()
         return JSONResponse(await asyncio.to_thread(jobs.store.get, identity, task_id))
 
     @router.delete(PREFIX + "/{task_id}", status_code=204, dependencies=guard)
@@ -486,9 +550,7 @@ def register_routes(api) -> None:
         if not artifact:
             raise HTTPException(404, "Artifact not found")
         path = jobs.root / item["task_id"] / artifact["id"]
-        if not path.is_file():
-            raise HTTPException(404, "Artifact not found")
-        return FileResponse(
+        return _ArtifactResponse(
             path,
             media_type=artifact["mime_type"],
             filename=f"{task_id}-{file_id}",
