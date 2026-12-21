@@ -736,7 +736,7 @@ async def test_nemotron_rerank_reports_only_backend_failure(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("top_n", [-1, -2, -100])
+@pytest.mark.parametrize("top_n", [-1, -2, -100, -0.5, 1.5, True, "2"])
 async def test_rerank_rejects_negative_top_n_before_model_dispatch(api_client, top_n):
     async with api_client.client as client:
         response = await client.post(
@@ -770,6 +770,28 @@ async def test_rerank_accepts_non_negative_top_n(api_client, top_n):
         ["a", "b", "c"],
         "q",
         top_n=top_n,
+        max_chunks_per_doc=None,
+        return_documents=False,
+        return_len=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_rerank_accepts_omitted_top_n(api_client):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": ["a", "b", "c"],
+            },
+        )
+    assert response.status_code == 200, response.text
+    api_client.model.rerank.assert_awaited_once_with(
+        ["a", "b", "c"],
+        "q",
+        top_n=None,
         max_chunks_per_doc=None,
         return_documents=False,
         return_len=False,
