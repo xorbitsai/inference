@@ -117,19 +117,18 @@ def test_all_tensor_and_pipeline_ranks_required(tmp_path, error):
         assert partition.lend(target.name)["blocks"] == 0
 
 
-def test_only_fixed_eager_engine_supported(monkeypatch):
+def test_handoff_preserves_native_execution_defaults(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     config = {}
     configure(config, "0.34.0")
     assert "kv_cache_memory_bytes" not in config
     assert "enable_extensible_kv_cache" not in config
-    assert config["enforce_eager"] and config["enable_prefix_caching"]
+    assert config["enable_prefix_caching"]
     assert config["distributed_executor_backend"] == "mp"
-    assert not config["async_scheduling"]
+    assert "enforce_eager" not in config and "async_scheduling" not in config
     for key, value in dict(
         kv_cache_memory_bytes=1025,
         enable_prefix_caching=False,
-        enforce_eager=False,
         enable_extensible_kv_cache=True,
         enable_lora=True,
         kv_cache_dtype="fp8",
@@ -179,15 +178,197 @@ def test_profiled_pool_never_publishes_partial_allocation(tmp_path):
 
 
 @pytest.fixture
-def handoff_engine():
+def handoff_engine(monkeypatch):
     if (
         sys.platform != "linux"
         or pytest.importorskip("vllm").__version__.split("+")[0] != "0.34.0"
     ):
         pytest.skip("Requires the Linux vLLM 0.34.0 worker API")
+    from vllm.compilation.backends import CompilerManager
+
     from ..vllm import kv_handoff_engine
 
+    # Worker construction normally runs in a dedicated MP rank.
+    monkeypatch.setattr(CompilerManager, "save_to_file", CompilerManager.save_to_file)
     return kv_handoff_engine
+
+
+@pytest.mark.parametrize("asynchronous", [True, False])
+def test_handoff_uses_resolved_scheduler(
+    handoff_engine, monkeypatch, tmp_path, asynchronous
+):
+    from vllm.config import SchedulerConfig
+    from vllm.v1.core.sched.async_scheduler import AsyncScheduler
+    from vllm.v1.core.sched.scheduler import Scheduler
+
+    launch = {}
+    path = generation(tmp_path, launch, None)
+    (path / "unsupported").touch()
+    config = SchedulerConfig(
+        scheduler_cls=launch["scheduler_cls"],
+        async_scheduling=asynchronous,
+        max_model_len=4096,
+        is_encoder_decoder=False,
+    )
+    engine = SimpleNamespace(
+        additional_config=launch["additional_config"],
+        scheduler_config=config,
+    )
+
+    def init(self, **kwargs):
+        self.parallel_config = SimpleNamespace(pipeline_parallel_size=2)
+
+    monkeypatch.setattr(Scheduler, "__init__", init)
+    scheduler = config.get_scheduler_cls()(vllm_config=engine)
+    assert isinstance(scheduler, AsyncScheduler) is asynchronous
+    assert isinstance(scheduler, handoff_engine.HandoffScheduler)
+    assert scheduler.partition is None
+    if asynchronous:
+        assert scheduler.decode_stagger == 2
+
+
+@pytest.fixture
+def handoff_worker_cls(handoff_engine, monkeypatch):
+    monkeypatch.setenv("VLLM_ENABLE_STARTUP_PLAN", "0")
+
+    def init(self, vllm_config):
+        self.vllm_config = vllm_config
+
+    monkeypatch.setattr(handoff_engine.gpu_worker.Worker, "__init__", init)
+    return handoff_engine.HandoffWorker
+
+
+@pytest.mark.parametrize("save_format", ["binary", "unpacked"])
+def test_handoff_compile_cache_isolation(
+    handoff_worker_cls, tmp_path, save_format, monkeypatch
+):
+    from vllm import envs
+    from vllm.config import CompilationConfig, DeviceConfig, VllmConfig
+    from vllm.config.utils import hash_factors
+
+    def config(extra):
+        return VllmConfig(
+            device_config=DeviceConfig(device="cpu"),
+            compilation_config=CompilationConfig(compile_cache_save_format=save_format),
+            additional_config=extra.copy(),
+        )
+
+    shared = str(tmp_path / "shared")
+    monkeypatch.setenv("VLLM_CACHE_ROOT", shared)
+    options = {"custom_option": 42}
+    native = hash_factors(config(options).compile_factors())
+    keys = []
+    source = None
+    for _ in range(2):
+        launch = {"additional_config": options}
+        path = generation(tmp_path, launch, source)
+        rank = config(launch["additional_config"])
+        if source and save_format == "unpacked":
+            rank.compilation_config.cache_dir = shared
+        worker = handoff_worker_cls(vllm_config=rank)
+        assert worker._path == path
+        if save_format == "unpacked":
+            assert envs.VLLM_CACHE_ROOT == str(path / "vllm")
+            assert not rank.compilation_config.cache_dir
+        else:
+            assert envs.VLLM_CACHE_ROOT == shared
+        assert rank.additional_config["custom_option"] == 42
+        assert launch["additional_config"]["xinference_kv_generation"] == str(path)
+        keys.append(hash_factors(rank.compile_factors()))
+        source = path.name
+    assert native not in keys
+    assert (keys[0] == keys[1]) == (save_format == "binary")
+
+
+def test_shared_compiler_index_is_published_atomically(
+    handoff_worker_cls, monkeypatch, tmp_path
+):
+    from unittest.mock import Mock
+
+    from vllm.compilation import backends
+    from vllm.config.utils import Range
+
+    launch = {}
+    generation(tmp_path, launch, None)
+    handoff_worker_cls(
+        vllm_config=SimpleNamespace(
+            **launch,
+            compilation_config=SimpleNamespace(compile_cache_save_format="binary"),
+        )
+    )
+
+    def replica():
+        manager = object.__new__(backends.CompilerManager)
+        manager.compiler = Mock()
+        manager.use_aot_compile = True
+        manager.initialize_cache(str(tmp_path))
+        return manager
+
+    writer = replica()
+    key = (Range(start=1, end=8), 0, "inductor")
+    writer.is_cache_updated = True
+    writer.cache = {key: "old"}
+    writer.save_to_file()
+    writer.cache = {key: "new"}
+
+    # Pause the second replica between opening the index and parsing it.
+    def open_during_publish(path, mode="r"):
+        stream = open(path, mode)
+        if mode == "r":
+            writer.save_to_file()
+        return stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backends, "open", open_during_publish, raising=False)
+        assert replica().cache == {key: "old"}
+    assert replica().cache == {key: "new"}
+
+
+def test_lower_budget_ignores_persisted_startup_plan(
+    handoff_engine, monkeypatch, tmp_path
+):
+    from vllm.config import CacheConfig
+    from vllm.config.utils import hash_config
+    from vllm.v1.worker import startup_plan
+
+    monkeypatch.setenv("VLLM_ENABLE_STARTUP_PLAN", "1")
+    monkeypatch.setattr(startup_plan.envs, "VLLM_CACHE_ROOT", str(tmp_path))
+    # Keep hardware and the other compile factors constant across launches.
+    monkeypatch.setattr(
+        startup_plan,
+        "compute_plan_fingerprint",
+        lambda config, rank, world: hash_config(config.cache_config),
+    )
+
+    def init(self, vllm_config):
+        self.vllm_config = vllm_config
+        self.cache_config = vllm_config.cache_config
+        self.rank = 0
+        self.parallel_config = SimpleNamespace(world_size=1)
+        self.init_snapshot = SimpleNamespace(free_memory=24 * 1024**3)
+
+    monkeypatch.setattr(handoff_engine.gpu_worker.Worker, "__init__", init)
+    previous = SimpleNamespace()
+    init(
+        previous, SimpleNamespace(cache_config=CacheConfig(gpu_memory_utilization=0.9))
+    )
+    startup_plan.maybe_save_startup_plan(previous, 18 * 1024**3)
+
+    launch = {}
+    generation(tmp_path, launch, None)
+    config = SimpleNamespace(
+        cache_config=CacheConfig(gpu_memory_utilization=0.3),
+        compilation_config=SimpleNamespace(compile_cache_save_format="binary"),
+        additional_config=launch["additional_config"],
+    )
+    # vLLM 0.34 omits the fraction from its key and would skip profiling.
+    init(previous, config)
+    startup_plan.maybe_apply_startup_plan(previous)
+    assert config.cache_config.kv_cache_memory_bytes == 18 * 1024**3
+    config.cache_config.kv_cache_memory_bytes = None
+    worker = handoff_engine.HandoffWorker(vllm_config=config)
+    startup_plan.maybe_apply_startup_plan(worker)
+    assert worker.cache_config.kv_cache_memory_bytes is None
 
 
 def test_unsupported_attention_never_joins_a_live_pool(
@@ -195,9 +376,7 @@ def test_unsupported_attention_never_joins_a_live_pool(
 ):
     base = handoff_engine.gpu_worker.Worker
     worker = object.__new__(handoff_engine.HandoffWorker)
-    worker.vllm_config = SimpleNamespace(
-        additional_config={"xinference_kv_generation": str(tmp_path)}
-    )
+    worker._path = tmp_path
     specs = {"layer": object()}
     monkeypatch.setattr(base, "get_kv_cache_spec", lambda self: specs)
     monkeypatch.setattr(base, "determine_available_memory", lambda self: 8192)
@@ -268,9 +447,7 @@ def test_fixed_pool_preserves_vllm_memory_check(
     path = tmp_path / "generation"
     path.mkdir()
     worker.rank = 0
-    worker.vllm_config = SimpleNamespace(
-        additional_config={"xinference_kv_generation": str(path)}
-    )
+    worker._path = path
     with pytest.raises(ValueError, match="Free memory"):
         worker.init_device()
     # A native launch with an extensible cache can still serve. Every
@@ -440,6 +617,64 @@ def test_failed_fence_stops_executor_and_engine_loop(
     replies[0].dequeue.assert_called_once()
     # The later PP output rank's stale integer must never reach another RPC.
     replies[-1].dequeue.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure,index",
+    [(stage, i) for stage in ("execute", "sample", "missing") for i in (0, 1)]
+    + [(None, None)],
+)
+def test_lend_checks_outstanding_batch_after_prompt_abort(
+    handoff_engine, tmp_path, failure, index
+):
+    from collections import deque
+
+    from vllm.v1.core.block_pool import BlockPool
+    from vllm.v1.executor.multiproc_executor import FutureWrapper
+
+    source, target = _live_pair(tmp_path, tp=1, pp=2)
+    pool = source.pool = BlockPool(5, True, 16)
+    blocks = pool.get_new_blocks(1)
+    pool.cache_full_blocks(
+        SimpleNamespace(block_hashes=[KEY[:32]]), blocks, 0, 1, 16, 0
+    )
+    replies = deque()
+
+    def batch(error):
+        def reply(stage, value):
+            if error == stage:
+                raise RuntimeError(f"{stage} failed")
+            return value
+
+        execute = FutureWrapper(replies, lambda: reply("execute", None))
+        output = FutureWrapper(
+            replies, lambda: reply("sample", None if error else object())
+        )
+        return output, object(), execute
+
+    batches = [batch(failure if i == index else None) for i in (0, 1)]
+    # Abort frees the hashed block before the scheduler sees the batch result.
+    pool.free_blocks(blocks)
+    assert blocks[0].ref_cnt == 0 and blocks[0].block_hash == KEY
+    core = SimpleNamespace(
+        batch_queue=deque(batches),
+        scheduler=SimpleNamespace(partition=source, completed_prefixes=lambda: ()),
+        model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
+        collective_rpc=lambda *a, **kw: FutureWrapper(replies, lambda: [0, 1]).result(),
+    )
+    grant = handoff_engine._kv_operation(core, "lend", target.path.name)
+    assert not replies and list(core.batch_queue) == batches
+    for i, (output, _, execute) in enumerate(batches):
+        if i != index:
+            assert execute.result() is None and output.result() is not None
+    if failure:
+        reason = (
+            "Missing vLLM batch output" if failure == "missing" else f"{failure} failed"
+        )
+        assert reason in grant["fence_error"] and core.model_executor.is_failed
+        assert source.peer is None and not (target.path / "partition.json").exists()
+    else:
+        assert target.accept(grant) == 1
 
 
 def test_live_prefix_readers_and_disjoint_writers(tmp_path):

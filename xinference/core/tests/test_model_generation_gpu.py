@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -82,14 +83,26 @@ try:
         ModelActor.kv_overlap_operation = synchronize_lend
         get_status = ModelActor.get_reload_status
 
-        def test_handoff_state(self, probe=False, arm=False, cutover=False, lender=False):
+        def test_handoff_state(self, probe=False, arm=False, cutover=False, lender=False, execution=False):
             if lender:
                 return self.__dict__.get("_serving_generation") or self.ref()
             status = get_status(self)
             if not probe:
                 return status
             if arm:
+                # Xoscar reapplies an empty PYTHONPATH after the target launcher
+                # runs sitecustomize. Export just the probe directory so the next
+                # parameter-only reload must inherit it from the serving actor.
+                if not os.environ.get("PYTHONPATH"):
+                    os.environ["PYTHONPATH"] = os.path.dirname(__file__)
                 self._arm_overlap = True
+            if execution:
+                config = self._model._engine.vllm_config
+                return {
+                    "eager": config.model_config.enforce_eager,
+                    "async": config.scheduler_config.async_scheduling,
+                    "graph": config.compilation_config.cudagraph_mode.name,
+                }
             if cutover:
                 self._cutover.set()
             return {
@@ -195,6 +208,16 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
         TMPDIR="/tmp",
         PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"],
     )
+    if handoff:
+        # The capture check needs vLLM's built-in text format and worker PIDs.
+        env.pop("VLLM_LOGGING_CONFIG_PATH", None)
+        env.update(
+            VLLM_CONFIGURE_LOGGING="1",
+            VLLM_LOGGING_LEVEL="INFO",
+            VLLM_LOGGING_STREAM="ext://sys.stdout",
+            VLLM_LOGGING_COLOR="0",
+            VLLM_LOGGING_PREFIX="",
+        )
     env, target_python = protected_gpu_environment(root, env, target_python)
     api_port, sup_port, worker_port = port(), port(), port()
     endpoint = f"http://127.0.0.1:{api_port}"
@@ -797,6 +820,28 @@ async def _verify_handoff(
     report["kv_bytes_per_rank"] = sizes
     reload_url = endpoint + f"/v1/models/{uid}/reload"
 
+    async def check_execution(snapshot):
+        active = await model.get_reload_status(lender=True)
+        mode = await active.get_reload_status(probe=True, execution=True)
+        report.setdefault("execution", []).append(mode)
+        assert not mode["eager"] and mode["async"], mode
+
+        # Profiling can capture temporary graphs before vLLM sizes the KV
+        # pool. Only count subsequent captures by the serving generation.
+        path = root / snapshot["kv_source"]
+        pids = {p.stem for p in path.glob("*.startup")}
+        assert len(pids) == ranks
+        log = "local.log" if report["deployment"] == "local" else "worker.log"
+        output = (Path(report["folder"]) / log).read_text(errors="replace")
+        _, marker, serving = output.rpartition("GPU KV cache size:")
+        assert marker
+        captured = set(re.findall(r"pid=(\d+)\).*Graph capturing finished", serving))
+        assert pids <= captured, (pids, captured)
+        report.setdefault("graph_capture_pids", []).append(sorted(pids))
+        report["cuda_graph"] = True
+
+    await check_execution(before)
+
     async def request(salt):
         result = await http.post(
             endpoint + "/v1/completions",
@@ -965,9 +1010,11 @@ async def _verify_handoff(
         assert read_handles() == handles
         after = await model.export_model_generation({})
         assert after["generation_uid"] != before["generation_uid"]
+        await check_execution(after)
         assert {p.name for p in root.iterdir() if p.is_dir()} == {after["kv_source"]}
         assert after["cache"]["pid"] == before["cache"]["pid"]
         assert after["model_python_executable"] == target_python
+        assert after["python_executable"] == report["installations"]["target"]["python"]
         before = after
 
     assert (await model.export_model_generation({}))["config"]["max_num_seqs"] == 4

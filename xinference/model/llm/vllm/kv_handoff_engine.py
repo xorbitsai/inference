@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pprint
 import time
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from vllm import envs
 from vllm.distributed.parallel_state import get_pp_group, get_tp_group
 from vllm.utils.hashing import get_hash_fn_by_name
 from vllm.v1.core.kv_cache_utils import resolve_none_hash_seed
+from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.kv_cache_interface import FullAttentionSpec
 from vllm.v1.worker import gpu_worker
@@ -21,11 +23,14 @@ from vllm.v1.worker.gpu import attn_utils
 from vllm.v1.worker.gpu.eplb_utils import preserve_serving_state
 
 from ..xavier.backends.torch.cuda_ipc import close_imports, import_caches
-from .kv_handoff import PROTOCOL, LivePartition, read_slot, write_record, writer_lease
-
-
-def _directory(config) -> Path:
-    return Path(config.additional_config["xinference_kv_generation"])
+from .kv_handoff import (
+    GENERATION_KEY,
+    PROTOCOL,
+    LivePartition,
+    read_slot,
+    write_record,
+    writer_lease,
+)
 
 
 def _supports_handoff(spec) -> bool:
@@ -37,10 +42,51 @@ def _supports_handoff(spec) -> bool:
     )
 
 
+def _save_compile_cache(manager) -> None:
+    # Keep vLLM 0.34's save conditions and Python-literal index format.
+    if (
+        not manager.use_aot_compile
+        or manager.disable_cache
+        or not manager.is_cache_updated
+    ):
+        return
+    from torch._inductor.codecache import write_atomic
+
+    write_atomic(manager.cache_file_path, pprint.pformat(manager.cache, indent=4))
+
+
 class HandoffWorker(gpu_worker.Worker):
     _imports = None
     _lease = None
     _writer = None
+
+    def __init__(self, *args, **kwargs):
+        from vllm.compilation.backends import CompilerManager
+
+        super().__init__(*args, **kwargs)
+        # vLLM hashes additional_config. Keep unpacked artifacts generation-local
+        # because PyTorch replaces their directories in place. Binary artifacts
+        # can be shared, but only with ranks using our atomic index writer.
+        extra = self.vllm_config.additional_config
+        self._path = Path(extra[GENERATION_KEY])
+        compilation = self.vllm_config.compilation_config
+        if compilation.compile_cache_save_format == "binary":
+            extra[GENERATION_KEY] = f"handoff-v{PROTOCOL}"
+        else:
+            # Retirement and rollback remove this generation's directory.
+            # AOT reads the rank's cache root directly. Let the backend derive
+            # its subgraph directory from that root even with a cache override.
+            os.environ["VLLM_CACHE_ROOT"] = str(self._path / "vllm")
+            compilation.cache_dir = ""
+        # Identical replicas can now share a rank directory. Never truncate
+        # the index another replica may be reading. This MP rank is dedicated
+        # to one worker, including profiling and later lazy compilation.
+        CompilerManager.save_to_file = _save_compile_cache
+        # vLLM 0.34 keys startup plans by compile factors, which omit the
+        # memory fraction. Disable plan loading and saving in this dedicated
+        # rank before vLLM caches its environment. Compiled graphs still match.
+        if envs.VLLM_ENABLE_STARTUP_PLAN:
+            os.environ["VLLM_ENABLE_STARTUP_PLAN"] = "0"
 
     def init_device(self):
         original = gpu_worker.request_memory
@@ -61,7 +107,7 @@ class HandoffWorker(gpu_worker.Worker):
                 self._startup_baseline = 0
             # Reconstruct free memory before the parent allocated the fixed
             # pool. Only IPC weights count against vLLM's fractional budget.
-            path = _directory(self.vllm_config)
+            path = self._path
             if (path / "source").exists():
                 with (path.parent / f"{self.rank}.ipc").open("rb") as ipc:
                     size = int.from_bytes(ipc.read(8), "little")
@@ -90,7 +136,7 @@ class HandoffWorker(gpu_worker.Worker):
 
     def get_kv_cache_spec(self):
         specs = super().get_kv_cache_spec()
-        path = _directory(self.vllm_config)
+        path = self._path
         # EngineCore collects all ranks' specs before profiling any rank.
         # Unsupported models can still launch, but cannot replace their engine.
         if not specs or not all(_supports_handoff(s) for s in specs.values()):
@@ -103,7 +149,7 @@ class HandoffWorker(gpu_worker.Worker):
         # EngineCore queries this after collecting every worker's specs.
         # Let it switch all ranks to fixed storage together, or retain the
         # native decision if any stage cannot participate.
-        if (_directory(self.vllm_config) / "unsupported").exists():
+        if (self._path / "unsupported").exists():
             return super().extensible_kv_cache_unsupported_reason()
         return "Xinference shared KV storage requires fixed blocks"
 
@@ -131,7 +177,6 @@ class HandoffWorker(gpu_worker.Worker):
         return size
 
     def initialize_from_config(self, kv_cache_config):
-        self._path = _directory(self.vllm_config)
         if (self._path / "unsupported").exists():
             return super().initialize_from_config(kv_cache_config)
         groups = kv_cache_config.kv_cache_groups
@@ -245,8 +290,8 @@ class HandoffWorker(gpu_worker.Worker):
         if not (self._path / "source").exists():
             return super().compile_or_warm_up_model()
 
-        # Even eager FlashInfer runs a mixed batch with real block IDs. Use
-        # vLLM's warmup guard on every PP rank to redirect writes to block 0.
+        # Graph capture uses padding slots, but the preceding kernel warmup
+        # runs real batches. Redirect their writes to block 0 on every rank.
         runner = self.model_runner
         spec = runner.kv_cache_config.kv_cache_groups[0].kv_cache_spec
         pages = spec.block_size // runner.kernel_block_sizes[0]
@@ -325,9 +370,16 @@ def _kv_operation(core, operation, payload):
 
 
 class HandoffScheduler(Scheduler):
+    def __new__(cls, *, vllm_config, **kwargs):
+        # A custom scheduler bypasses vLLM's native class selection. Wait for
+        # vLLM to resolve the executor's async support before choosing the base.
+        if cls is HandoffScheduler and vllm_config.scheduler_config.async_scheduling:
+            return super().__new__(AsyncHandoffScheduler)
+        return super().__new__(cls)
+
     def __init__(self, *, vllm_config, **kwargs):
         super().__init__(vllm_config=vllm_config, **kwargs)
-        self._path = _directory(vllm_config)
+        self._path = Path(vllm_config.additional_config[GENERATION_KEY])
         if (self._path / "unsupported").exists():
             self.partition = None
             return
@@ -376,8 +428,8 @@ class HandoffScheduler(Scheduler):
         )
 
     def completed_prefixes(self):
-        # vLLM counts scheduled PP tokens optimistically. Only publish full
-        # blocks acknowledged by the model, never the in-flight tail.
+        # Async scheduling and PP count tokens optimistically. Publish only
+        # full blocks acknowledged by the model, never the in-flight tail.
         readers = {}
         for request in self.running:
             confirmed = request.num_computed_tokens - request.num_in_flight_tokens
@@ -397,3 +449,7 @@ class HandoffScheduler(Scheduler):
         if self.partition is not None and not self.partition.active:
             raise RuntimeError("KV partition is not yet active")
         return super().add_request(request)
+
+
+class AsyncHandoffScheduler(HandoffScheduler, AsyncScheduler):
+    """Keep vLLM's in-flight token accounting and pipeline decode staggering."""

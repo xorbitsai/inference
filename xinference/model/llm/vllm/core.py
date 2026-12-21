@@ -1763,14 +1763,13 @@ class VLLMModel(WeightCachedModel, LLM):
         return tensor_parallel_size, pipeline_parallel_size
 
     def _has_unsupported_kv_layout(self) -> bool:
-        # The rank probe remains authoritative. Avoid forcing eager execution
-        # and synchronous scheduling when checkpoint metadata already rules
-        # out a single full-attention group.
+        # The rank probe remains authoritative. Skip shared storage when
+        # checkpoint metadata already rules out a single full-attention group.
         config = self._model_config
         path = config.get("hf_config_path") or self.model_path
         saved = _read_checkpoint_config(self.model_family, "vllm", path)
         # A Hub ID or a non-HF directory can be valid for vLLM but unreadable
-        # here. Do not override native scheduling on an unknown layout.
+        # here. Leave unknown layouts with the native allocator.
         if not isinstance(saved, dict) or (config.get("hf_config_path") and not saved):
             return True
         overrides = self.parse_str_field_to_dict(
