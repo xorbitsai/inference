@@ -619,6 +619,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     ) -> Rerank:
         from vllm.outputs import ScoringRequestOutput
 
+        documents, query = self._unwrap_text_inputs(documents, query)
         inputs = await asyncio.to_thread(
             self._prepare_native_inputs, documents, query, **kwargs
         )
@@ -757,6 +758,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         Returns:
             Rerank: The reranked results.
         """
+        documents, query = self._unwrap_text_inputs(documents, query)
         documents_size = len(documents)
         query_list = [query] * documents_size
         outputs = self._rerank(
@@ -830,6 +832,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         for i, (args, kwargs) in enumerate(zip(args_list, kwargs_list)):
 
             documents, query, extra_kwargs = self._extract_rerank_kwargs(args, kwargs)
+            documents, query = self._unwrap_text_inputs(documents, query)
             if is_nemotron:
                 try:
                     validate_nemotron_rerank_options(

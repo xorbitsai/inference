@@ -179,6 +179,29 @@ class RerankModel:
                 self._last_gc_time = time.monotonic()
             empty_cache()
 
+    def _unwrap_text_inputs(
+        self, documents: List[Any], query: Any
+    ) -> Tuple[List[Any], Any]:
+        """Pass ``{"text": "..."}`` inputs to text-only models as plain strings."""
+
+        def is_text_object(value: Any) -> bool:
+            return (
+                isinstance(value, dict)
+                and value.keys() == {"text"}
+                and isinstance(value["text"], str)
+            )
+
+        if not any(map(is_text_object, [query, *documents])):
+            return documents, query
+        if self.model_family.model_ability:
+            # Multimodal models have their own input handling.
+            return documents, query
+        query, *documents = [
+            value["text"] if is_text_object(value) else value
+            for value in [query, *documents]
+        ]
+        return documents, query
+
     @classmethod
     @abstractmethod
     def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
