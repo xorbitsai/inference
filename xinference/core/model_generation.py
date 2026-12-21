@@ -1137,12 +1137,7 @@ class ModelGenerationMixin:
             # The actor has drained. Ask the scheduler before shutdown, which
             # can force-kill EngineCore while it waits for the MP workers.
             try:
-                await asyncio.wait_for(
-                    self._model._engine.engine_core.call_utility_async(
-                        "xinference_kv_overlap", "retire", None
-                    ),
-                    timeout=2,
-                )
+                await asyncio.wait_for(self.kv_overlap_operation("retire"), timeout=2)
             except Exception:
                 logger.warning("Could not return retired KV prefixes", exc_info=True)
         await asyncio.to_thread(self._model._stop_engine)

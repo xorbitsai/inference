@@ -380,14 +380,14 @@ class LivePartition:
         if not self._retained:
             return
         entries = []
-        for index, (key, tokens) in self._retained.items():
-            block = self.pool.blocks[index]
-            if (
-                not block.ref_cnt
-                and block.block_hash == key
-                and block.block_hash_num_tokens == tokens
-            ):
-                entries.append([index, key.hex(), tokens])
+        # Hits during the overlap can change the lender's eviction order.
+        for block in self.pool.free_block_queue.get_all_free_blocks():
+            retained = self._retained.get(block.block_id)
+            if retained is None or block.ref_cnt:
+                continue
+            key, tokens = retained
+            if block.block_hash == key and block.block_hash_num_tokens == tokens:
+                entries.append([block.block_id, key.hex(), tokens])
         # Pin through shutdown. Even a late scheduling step must not write
         # a page that the successor will recover after the rank leases close.
         sealed = [self.pool.blocks[index] for index, _, _ in entries]
@@ -425,6 +425,12 @@ class LivePartition:
                 "Ignoring invalid retired KV index", exc_info=True
             )
             return
+        # Release the returned pages in lender order, ahead of the shared
+        # pins. Physical ID order can evict a prefix head before its tail.
+        restored = {b.block_id for b, _, _ in entries}
+        self.pinned = [b for b, _, _ in entries] + [
+            b for b in self.pinned if b.block_id not in restored
+        ]
         for block, key, tokens in entries:
             self.pool._insert_block_hash(key, block, num_tokens=tokens)
 
