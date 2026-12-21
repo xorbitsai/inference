@@ -227,7 +227,8 @@ _ENGINE_ERROR_TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
 
 
 async def _invoke_media(request, model, operation, /, **params):
-    check = getattr(request.state, "before_generation", None)
+    state = getattr(request, "state", None)
+    check = getattr(state, "before_generation", None)
     if check is None:
         return await getattr(model, operation)(**params)
     await check()
