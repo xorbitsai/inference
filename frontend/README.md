@@ -151,6 +151,13 @@ Run the authorization regression suite with `npm run test:user-management`.
 
 Each API host stores prompts and media locally under `$XINFERENCE_HOME/generations`.
 Results expire 24 hours after completion. Route users to the same API host.
-Restarting the API process interrupts active tasks. When replacing or restoring
+During a planned API relaunch, the new process accepts requests while the old
+one waits for generations that cannot be stopped. It discards their output and
+marks those tasks interrupted. If the API exits unexpectedly, unfinished tasks
+cannot resume. Saved results remain available until expiry. After an API-only
+upgrade, upgrade workers and relaunch older model instances before submitting
+generation tasks.
+
+When replacing or restoring
 the authentication database, preserve account ID mappings or clear the generation
 history first to prevent reassigned IDs from inheriting another user's history.

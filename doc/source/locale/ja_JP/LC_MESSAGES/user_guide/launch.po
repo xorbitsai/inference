@@ -209,3 +209,7 @@ msgstr "最近の生成履歴"
 #: ../../user_guide/launch.rst:847
 msgid "For text-to-image and text-to-video tasks in the Web UI, refreshing the page restores active tasks. Restarting the API process interrupts them. Each API host stores prompts and media locally in ``$XINFERENCE_HOME/generations`` for 24 hours after completion. Route users to the same host. When replacing or restoring the authentication database, preserve the account ID mappings or clear generation history first."
 msgstr "Web UI でテキストから画像や動画を生成中にページを再読み込みすると、実行中のタスクが再表示されます。API プロセスの再起動でタスクは中断されます。各 API ホストはプロンプトとメディアをローカルの ``$XINFERENCE_HOME/generations`` に完了後 24 時間保存します。同じユーザーのリクエストは同じホストに転送してください。認証データベースの交換や復元の際はアカウント ID の対応を維持するか、先に生成履歴を削除してください。"
+
+#: ../../user_guide/launch.rst:854
+msgid "During a planned API relaunch, the new process accepts requests while the old one waits for generations that cannot be stopped. It discards their output and marks those tasks interrupted. If the API exits unexpectedly, unfinished tasks cannot resume. Saved results remain available until expiry. After an API-only upgrade, upgrade workers and relaunch older model instances before submitting generation tasks."
+msgstr "API の計画再起動時は新しいプロセスがリクエストを受け付け、旧プロセスは停止できない生成の終了を待ちます。その出力は破棄され、タスクは中断扱いになります。API が予期せず停止した場合、未完了のタスクは再開できません。保存済みの結果は有効期限まで残ります。API のみを更新した場合は、生成タスクを送信する前にワーカーを更新し、古いモデルインスタンスを再起動してください。"

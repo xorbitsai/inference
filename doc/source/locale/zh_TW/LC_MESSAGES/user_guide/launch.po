@@ -899,3 +899,7 @@ msgstr "最近生成"
 #: ../../user_guide/launch.rst:847
 msgid "For text-to-image and text-to-video tasks in the Web UI, refreshing the page restores active tasks. Restarting the API process interrupts them. Each API host stores prompts and media locally in ``$XINFERENCE_HOME/generations`` for 24 hours after completion. Route users to the same host. When replacing or restoring the authentication database, preserve the account ID mappings or clear generation history first."
 msgstr "在網頁中使用文生圖或文生影片時，重新整理頁面會恢復進行中的任務。重新啟動 API 程序會中斷任務。各 API 主機將提示詞和媒體檔案儲存在本機的 ``$XINFERENCE_HOME/generations`` 目錄，任務結束後保留 24 小時。請將同一使用者的請求路由到同一主機。替換或還原驗證資料庫時，請保留帳號 ID 對應關係，或先清除生成記錄。"
+
+#: ../../user_guide/launch.rst:854
+msgid "During a planned API relaunch, the new process accepts requests while the old one waits for generations that cannot be stopped. It discards their output and marks those tasks interrupted. If the API exits unexpectedly, unfinished tasks cannot resume. Saved results remain available until expiry. After an API-only upgrade, upgrade workers and relaunch older model instances before submitting generation tasks."
+msgstr "計劃重新啟動 API 時，新程序會接收新請求，舊程序會等候無法停止的生成作業結束，捨棄其輸出並標示為已中斷。API 意外退出時，未完成的作業無法復原。已儲存的結果保留至到期。僅升級 API 後，請升級工作程序並重新啟動舊版模型執行個體，再提交生成作業。"

@@ -850,3 +850,10 @@ stores prompts and media locally in ``$XINFERENCE_HOME/generations`` for 24 hour
 after completion. Route users to the same host. When replacing or restoring the
 authentication database, preserve the account ID mappings or clear generation
 history first.
+
+During a planned API relaunch, the new process accepts requests while the old
+one waits for generations that cannot be stopped. It discards their output and
+marks those tasks interrupted. If the API exits unexpectedly, unfinished tasks
+cannot resume. Saved results remain available until expiry. After an API-only
+upgrade, upgrade workers and relaunch older model instances before submitting
+generation tasks.
