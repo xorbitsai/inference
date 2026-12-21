@@ -313,6 +313,17 @@ class LivePartition:
             [b.block_id, b.block_hash.hex(), b.block_hash_num_tokens] for b in shared
         ]
         writable = [b.block_id for b in donated]
+        writable_ids = set(writable)
+        # A full pool can leave no room for read-only pins. The successor
+        # can still cache the complete prefixes it will own exclusively.
+        # Older receivers only count shared entries in the grant.
+        writable_prefixes = []
+        if len(eligible) > keep and ready.get("supports_writable_prefixes") is True:
+            writable_prefixes = [
+                [b.block_id, b.block_hash.hex(), b.block_hash_num_tokens]
+                for b in eligible[: len(eligible) - keep]
+                if b.block_id in writable_ids
+            ]
         # Keep the potentially large index local. Only the digest and count
         # travel through EngineCore and the actors. Verify exactly the grant
         # the source pinned, including every writable block ID.
@@ -323,17 +334,21 @@ class LivePartition:
                 geometry=self.geometry,
                 writable=writable,
                 entries=entries,
+                writable_prefixes=writable_prefixes,
             ),
             separators=(",", ":"),
         ).encode()
         (target / "partition.json").write_bytes(manifest)
         # Donated pages may carry partial or duplicate hashes. Remove every
         # alias on the source before granting write access to the successor.
-        self.pool.evict_blocks(set(writable))
+        self.pool.evict_blocks(writable_ids)
         self.pinned = donated + shared
         self.pool.touch(self.pinned)
         self.peer = target
-        return dict(digest=hashlib.sha256(manifest).hexdigest(), blocks=len(entries))
+        return dict(
+            digest=hashlib.sha256(manifest).hexdigest(),
+            blocks=len(entries) + len(writable_prefixes),
+        )
 
     def accept(self, grant: dict) -> int:
         if self.active or self.peer is not None:
@@ -346,8 +361,9 @@ class LivePartition:
             raise ValueError("Invalid live KV offer")
         source = (self.path / "source").read_text()
         offer = json.loads(manifest)
+        writable_prefixes = offer.get("writable_prefixes", [])
         if (
-            len(offer["entries"]) != grant["blocks"]
+            len(offer["entries"]) + len(writable_prefixes) != grant["blocks"]
             or offer["source"] != source
             or offer["target"] != self.path.name
             or offer["geometry"] != self.geometry
@@ -358,6 +374,9 @@ class LivePartition:
         entries = decode_entries(
             self.pool, offer["entries"], self.geometry["block_size"]
         )
+        donated = decode_entries(
+            self.pool, writable_prefixes, self.geometry["block_size"]
+        )
         if (
             len(writable) < self.minimum
             or len(writable) != len(offer["writable"])
@@ -366,6 +385,7 @@ class LivePartition:
                 for i in writable
             )
             or any(b.block_id in writable for b, _, _ in entries)
+            or any(b.block_id not in writable for b, _, _ in donated)
             or any(b.block_hash is not None for b in blocks)
         ):
             raise ValueError("Invalid live KV partition")
@@ -377,9 +397,17 @@ class LivePartition:
         self.pool.touch(self.pinned)
         for block, key, tokens in entries:
             self.pool._insert_block_hash(key, block, num_tokens=tokens)
+        if donated:
+            # Requeue in the lender's eviction order, behind uncached blocks.
+            # No read pin survives here. vLLM removes the hash on reuse.
+            cached = [b for b, _, _ in donated]
+            self.pool.touch(cached)
+            for block, key, tokens in donated:
+                self.pool._insert_block_hash(key, block, num_tokens=tokens)
+            self.pool.free_blocks(cached)
         self.peer = self.path.parent / uuid.UUID(hex=source).hex
         self.active = True
-        return len(entries)
+        return len(entries) + len(donated)
 
     def reclaim(self, failed: Optional[str] = None) -> Optional[str]:
         peer = self.peer

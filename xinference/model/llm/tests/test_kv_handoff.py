@@ -473,6 +473,73 @@ def test_live_prefix_readers_and_disjoint_writers(tmp_path):
     assert len(new.free) == 4
 
 
+@pytest.mark.parametrize("legacy_target", [False, True])
+def test_full_pool_keeps_donated_prefixes_evictable(tmp_path, legacy_target):
+    source, target = _live_pair(tmp_path, minimum=2)
+    if not legacy_target:
+        write_record(
+            target.path / "ready.json",
+            dict(geometry=target.geometry, minimum=2, supports_writable_prefixes=True),
+        )
+    old, new = source.pool, target.pool
+    for i in range(1, 5):
+        old._insert_block_hash(bytes([i]) * 32 + bytes(4), old.blocks[i], 16)
+    grant = source.lend(target.path.name)
+    assert target.accept(grant) == grant["blocks"] == (0 if legacy_target else 2)
+    assert [b.block_id for b in old.free] == [3, 4]
+    assert [b.block_id for b in new.free] == [1, 2]
+    for i in (1, 2):
+        assert old.blocks[i].block_hash is None and old.blocks[i].ref_cnt == 1
+        expected = None if legacy_target else bytes([i]) * 32 + bytes(4)
+        assert new.blocks[i].block_hash == expected and new.blocks[i].ref_cnt == 0
+    assert all(new.blocks[i].block_hash is None for i in (3, 4))
+
+
+def test_reject_writable_prefix_outside_grant(tmp_path):
+    source, target = _live_pair(tmp_path, minimum=2)
+    grant = source.lend(target.path.name)
+    index = target.path / "partition.json"
+    offer = json.loads(index.read_bytes())
+    offer["writable_prefixes"] = [[3, KEY.hex(), 16]]
+    write_record(index, offer)
+    grant.update(digest=hashlib.sha256(index.read_bytes()).hexdigest(), blocks=1)
+    with pytest.raises(ValueError):
+        target.accept(grant)
+    assert not target.active and len(idle_blocks(target.pool)) == 4
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_donated_prefix_follows_native_eviction(handoff_engine, tmp_path, rollback):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path, minimum=2)
+    write_record(
+        target.path / "ready.json",
+        dict(geometry=target.geometry, minimum=2, supports_writable_prefixes=True),
+    )
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    # Reverse physical order. The only uncached block must be reused first.
+    blocks = old.get_new_blocks(4)
+    old._insert_block_hash(KEY, blocks[2], num_tokens=16)
+    old._insert_block_hash(b"y" * 32 + bytes(4), blocks[1], num_tokens=32)
+    old._insert_block_hash(b"z" * 32 + bytes(4), blocks[0], num_tokens=48)
+    old.free_blocks(reversed(blocks))
+    assert target.accept(source.lend(target.path.name)) == 1
+    assert old.get_cached_block(KEY[:32], [0]) is None
+    hit = new.get_cached_block(KEY[:32], [0])
+    assert hit == [new.blocks[3]] and new.get_num_free_blocks() == 2
+    assert new.get_new_blocks(1) == [new.blocks[4]]
+    new.touch(hit)
+    new.free_blocks(hit)
+    assert new.get_new_blocks(1) == hit
+    assert new.get_cached_block(KEY[:32], [0]) is None
+    survivor = source if rollback else target
+    survivor.reclaim(target.path.name if rollback else None)
+    assert survivor.pool.get_cached_block(KEY[:32], [0]) is None
+    assert survivor.pool.get_num_free_blocks() == (4 if rollback else 2)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux flock leases")
 @pytest.mark.parametrize("rollback", [True, False])
 def test_live_reclaim_waits_for_every_peer_rank(tmp_path, rollback):

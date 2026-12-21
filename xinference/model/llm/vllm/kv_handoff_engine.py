@@ -356,7 +356,12 @@ class HandoffScheduler(Scheduler):
         self.partition = LivePartition(self._path, pool, self._geometry, minimum)
         write_record(
             self._path / "ready.json",
-            dict(geometry=self._geometry, minimum=minimum, ranks=tp * pp),
+            dict(
+                geometry=self._geometry,
+                minimum=minimum,
+                ranks=tp * pp,
+                supports_writable_prefixes=True,
+            ),
         )
 
     def completed_prefixes(self):
