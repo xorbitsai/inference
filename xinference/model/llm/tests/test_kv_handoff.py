@@ -178,14 +178,18 @@ def test_profiled_pool_never_publishes_partial_allocation(tmp_path):
 
 
 @pytest.fixture
-def handoff_engine():
+def handoff_engine(monkeypatch):
     if (
         sys.platform != "linux"
         or pytest.importorskip("vllm").__version__.split("+")[0] != "0.34.0"
     ):
         pytest.skip("Requires the Linux vLLM 0.34.0 worker API")
+    from vllm.compilation.backends import CompilerManager
+
     from ..vllm import kv_handoff_engine
 
+    # Worker construction normally runs in a dedicated MP rank.
+    monkeypatch.setattr(CompilerManager, "save_to_file", CompilerManager.save_to_file)
     return kv_handoff_engine
 
 
@@ -223,25 +227,69 @@ def test_handoff_uses_resolved_scheduler(
         assert scheduler.decode_stagger == 2
 
 
-def test_generation_path_does_not_invalidate_compiled_graphs(
-    handoff_engine, monkeypatch, tmp_path
-):
+@pytest.fixture
+def handoff_worker_cls(handoff_engine, monkeypatch):
     monkeypatch.setenv("VLLM_ENABLE_STARTUP_PLAN", "0")
 
     def init(self, vllm_config):
         self.vllm_config = vllm_config
 
     monkeypatch.setattr(handoff_engine.gpu_worker.Worker, "__init__", init)
+    return handoff_engine.HandoffWorker
+
+
+def test_generation_path_does_not_invalidate_compiled_graphs(
+    handoff_worker_cls, tmp_path
+):
     source = None
     for _ in range(2):
         launch = {"additional_config": {"custom_option": 42}}
         path = generation(tmp_path, launch, source)
         config = SimpleNamespace(additional_config=launch["additional_config"].copy())
-        worker = handoff_engine.HandoffWorker(vllm_config=config)
+        worker = handoff_worker_cls(vllm_config=config)
         assert worker._path == path
         assert config.additional_config == {"custom_option": 42}
         assert launch["additional_config"]["xinference_kv_generation"] == str(path)
         source = path.name
+
+
+def test_shared_compiler_index_is_published_atomically(
+    handoff_worker_cls, monkeypatch, tmp_path
+):
+    from unittest.mock import Mock
+
+    from vllm.compilation import backends
+    from vllm.config.utils import Range
+
+    launch = {}
+    generation(tmp_path, launch, None)
+    handoff_worker_cls(vllm_config=SimpleNamespace(**launch))
+
+    def replica():
+        manager = object.__new__(backends.CompilerManager)
+        manager.compiler = Mock()
+        manager.use_aot_compile = True
+        manager.initialize_cache(str(tmp_path))
+        return manager
+
+    writer = replica()
+    key = (Range(start=1, end=8), 0, "inductor")
+    writer.is_cache_updated = True
+    writer.cache = {key: "old"}
+    writer.save_to_file()
+    writer.cache = {key: "new"}
+
+    # Pause the second replica between opening the index and parsing it.
+    def open_during_publish(path, mode="r"):
+        stream = open(path, mode)
+        if mode == "r":
+            writer.save_to_file()
+        return stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backends, "open", open_during_publish, raising=False)
+        assert replica().cache == {key: "old"}
+    assert replica().cache == {key: "new"}
 
 
 def test_lower_budget_ignores_persisted_startup_plan(
@@ -538,16 +586,20 @@ def test_failed_fence_stops_executor_and_engine_loop(
     replies[-1].dequeue.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["execute", "sample", "missing", None])
+@pytest.mark.parametrize(
+    "failure,index",
+    [(stage, i) for stage in ("execute", "sample", "missing") for i in (0, 1)]
+    + [(None, None)],
+)
 def test_lend_checks_outstanding_batch_after_prompt_abort(
-    handoff_engine, tmp_path, failure
+    handoff_engine, tmp_path, failure, index
 ):
     from collections import deque
 
     from vllm.v1.core.block_pool import BlockPool
     from vllm.v1.executor.multiproc_executor import FutureWrapper
 
-    source, target = _live_pair(tmp_path, tp=1, pp=1)
+    source, target = _live_pair(tmp_path, tp=1, pp=2)
     pool = source.pool = BlockPool(5, True, 16)
     blocks = pool.get_new_blocks(1)
     pool.cache_full_blocks(
@@ -555,27 +607,33 @@ def test_lend_checks_outstanding_batch_after_prompt_abort(
     )
     replies = deque()
 
-    def reply(stage, value):
-        if failure == stage:
-            raise RuntimeError(f"{stage} failed")
-        return value
+    def batch(error):
+        def reply(stage, value):
+            if error == stage:
+                raise RuntimeError(f"{stage} failed")
+            return value
 
-    execute = FutureWrapper(replies, lambda: reply("execute", None))
-    output = FutureWrapper(
-        replies, lambda: reply("sample", None if failure else object())
-    )
+        execute = FutureWrapper(replies, lambda: reply("execute", None))
+        output = FutureWrapper(
+            replies, lambda: reply("sample", None if error else object())
+        )
+        return output, object(), execute
+
+    batches = [batch(failure if i == index else None) for i in (0, 1)]
     # Abort frees the hashed block before the scheduler sees the batch result.
     pool.free_blocks(blocks)
     assert blocks[0].ref_cnt == 0 and blocks[0].block_hash == KEY
-    batch = (output, object(), execute)
     core = SimpleNamespace(
-        batch_queue=deque([batch]),
+        batch_queue=deque(batches),
         scheduler=SimpleNamespace(partition=source, completed_prefixes=lambda: ()),
         model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
-        collective_rpc=lambda *a, **kw: FutureWrapper(replies, lambda: [0]).result(),
+        collective_rpc=lambda *a, **kw: FutureWrapper(replies, lambda: [0, 1]).result(),
     )
     grant = handoff_engine._kv_operation(core, "lend", target.path.name)
-    assert not replies and list(core.batch_queue) == [batch]
+    assert not replies and list(core.batch_queue) == batches
+    for i, (output, _, execute) in enumerate(batches):
+        if i != index:
+            assert execute.result() is None and output.result() is not None
     if failure:
         reason = (
             "Missing vLLM batch output" if failure == "missing" else f"{failure} failed"
@@ -584,7 +642,6 @@ def test_lend_checks_outstanding_batch_after_prompt_abort(
         assert source.peer is None and not (target.path / "partition.json").exists()
     else:
         assert target.accept(grant) == 1
-        assert output.result() is not None
 
 
 def test_live_prefix_readers_and_disjoint_writers(tmp_path):

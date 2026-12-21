@@ -83,7 +83,7 @@ try:
         ModelActor.kv_overlap_operation = synchronize_lend
         get_status = ModelActor.get_reload_status
 
-        def test_handoff_state(self, probe=False, arm=False, cutover=False, lender=False):
+        def test_handoff_state(self, probe=False, arm=False, cutover=False, lender=False, execution=False):
             if lender:
                 return self.__dict__.get("_serving_generation") or self.ref()
             status = get_status(self)
@@ -91,6 +91,7 @@ try:
                 return status
             if arm:
                 self._arm_overlap = True
+            if execution:
                 config = self._model._engine.vllm_config
                 return {
                     "eager": config.model_config.enforce_eager,
@@ -814,7 +815,12 @@ async def _verify_handoff(
     report["kv_bytes_per_rank"] = sizes
     reload_url = endpoint + f"/v1/models/{uid}/reload"
 
-    def check_graph_capture(snapshot):
+    async def check_execution(snapshot):
+        active = await model.get_reload_status(lender=True)
+        mode = await active.get_reload_status(probe=True, execution=True)
+        report.setdefault("execution", []).append(mode)
+        assert not mode["eager"] and mode["async"], mode
+
         # Profiling can capture temporary graphs before vLLM sizes the KV
         # pool. Only count subsequent captures by the serving generation.
         path = root / snapshot["kv_source"]
@@ -829,7 +835,7 @@ async def _verify_handoff(
         report.setdefault("graph_capture_pids", []).append(sorted(pids))
         report["cuda_graph"] = True
 
-    check_graph_capture(before)
+    await check_execution(before)
 
     async def request(salt):
         result = await http.post(
@@ -908,13 +914,11 @@ async def _verify_handoff(
     await reject_bad_handoff()
     for limit in (6, 4):
         lender = await model.get_reload_status(lender=True)
-        # Inspect the original and its replacement after vLLM has resolved
-        # the native defaults, including on a separate target interpreter.
-        mode = await lender.get_reload_status(probe=True, arm=True)
-        report.setdefault("execution", []).append(mode)
-        assert not mode["eager"] and mode["async"], mode
+        await lender.get_reload_status(probe=True, arm=True)
         payload = {"model_config": {"max_num_seqs": limit}}
-        if limit == 6 and target_python:
+        # The target's sys.executable bypasses the test launcher. Keep the
+        # execution probe installed on both cross-interpreter replacements.
+        if target_python:
             payload["python_executable"] = target_python
         response = await http.post(reload_url, json=payload)
         print("RELOAD", response.text, flush=True)
@@ -1003,10 +1007,11 @@ async def _verify_handoff(
         assert read_handles() == handles
         after = await model.export_model_generation({})
         assert after["generation_uid"] != before["generation_uid"]
-        check_graph_capture(after)
+        await check_execution(after)
         assert {p.name for p in root.iterdir() if p.is_dir()} == {after["kv_source"]}
         assert after["cache"]["pid"] == before["cache"]["pid"]
         assert after["model_python_executable"] == target_python
+        assert after["python_executable"] == report["installations"]["target"]["python"]
         before = after
 
     assert (await model.export_model_generation({}))["config"]["max_num_seqs"] == 4

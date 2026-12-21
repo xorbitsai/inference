@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pprint
 import time
 from pathlib import Path
 
@@ -41,16 +42,35 @@ def _supports_handoff(spec) -> bool:
     )
 
 
+def _save_compile_cache(manager) -> None:
+    # Keep vLLM 0.34's save conditions and Python-literal index format.
+    if (
+        not manager.use_aot_compile
+        or manager.disable_cache
+        or not manager.is_cache_updated
+    ):
+        return
+    from torch._inductor.codecache import write_atomic
+
+    write_atomic(manager.cache_file_path, pprint.pformat(manager.cache, indent=4))
+
+
 class HandoffWorker(gpu_worker.Worker):
     _imports = None
     _lease = None
     _writer = None
 
     def __init__(self, *args, **kwargs):
+        from vllm.compilation.backends import CompilerManager
+
         super().__init__(*args, **kwargs)
         # vLLM includes additional_config in the torch.compile cache key.
         # Consume the per-launch path only in this MP worker's private copy.
         self._path = Path(self.vllm_config.additional_config.pop(GENERATION_KEY))
+        # Identical replicas can now share a rank directory. Never truncate
+        # the index another replica may be reading. This MP rank is dedicated
+        # to one worker, including profiling and later lazy compilation.
+        CompilerManager.save_to_file = _save_compile_cache
         # vLLM 0.34 keys startup plans by compile factors, which omit the
         # memory fraction. Disable plan loading and saving in this dedicated
         # rank before vLLM caches its environment. Compiled graphs still match.
