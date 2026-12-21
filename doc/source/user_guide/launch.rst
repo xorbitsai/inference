@@ -731,7 +731,7 @@ If the original vLLM engine cannot synchronize all KV ranks during handoff, it s
 
 At launch, keep the planned KV memory free on each GPU until allocation completes. If another process claims that memory after profiling, the launch can fail. Free the memory and retry.
 
-On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``.
+After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count.
 
 For reasoning-capable models, both engines also accept ``reasoning_content`` through the same reload API. This changes only the Xinference reasoning parser and leaves the engine and GPU weights intact. It works without ``enable_weight_cache`` or the minimum engine versions required for weight retention. Existing requests, including streams, finish before the new setting is applied; new requests wait until the parser change is applied. The ``hot_parameters`` field in reload metadata lists these settings; ``enabled`` indicates whether the engine can be replaced. Hot updates also require one Worker per replica and are applied sequentially across replicas. ``weights_reused`` is true only when an engine rebuild uses retained weights.
 

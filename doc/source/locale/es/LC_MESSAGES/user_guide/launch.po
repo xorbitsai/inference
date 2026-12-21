@@ -1021,5 +1021,5 @@ msgid "At launch, keep the planned KV memory free on each GPU until allocation c
 msgstr "Al iniciar el modelo, mantenga libre en cada GPU la memoria prevista para la caché KV hasta que termine la asignación. Si otro proceso ocupa esa memoria después del análisis, el inicio puede fallar. Libere la memoria y vuelva a intentarlo."
 
 #: ../../source/user_guide/launch.rst:730
-msgid "On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
-msgstr "En caso de éxito, el estado indica el número de bloques de prefijo completos reutilizados en ``kv_cache_reused_blocks`` y el de rangos participantes en ``kv_cache_ranks``."
+msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
+msgstr "Tras una recarga correcta, ``kv_cache_ranks`` indica el número de rangos participantes. ``kv_cache_reused_blocks`` solo cuenta los bloques de prefijo completos importados cuando las nuevas solicitudes pasan al nuevo motor. El nuevo motor puede recuperar más bloques al cerrarse el motor anterior. Estos bloques no se incluyen en el recuento."

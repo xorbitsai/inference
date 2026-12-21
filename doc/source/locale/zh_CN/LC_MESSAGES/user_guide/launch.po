@@ -935,5 +935,5 @@ msgid "At launch, keep the planned KV memory free on each GPU until allocation c
 msgstr "启动时，请在每张 GPU 上为 KV 缓存预留所需显存，直至分配完成。如果其他进程在显存分析后占用了这部分显存，启动可能失败。请释放显存后重试。"
 
 #: ../../source/user_guide/launch.rst:730
-msgid "On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
-msgstr "成功时，重载状态中的 ``kv_cache_reused_blocks`` 表示复用的完整前缀块数，``kv_cache_ranks`` 表示参与的 rank 数。"
+msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
+msgstr "重载成功后，``kv_cache_ranks`` 表示参与的 rank 数。``kv_cache_reused_blocks`` 只统计新请求切换到新引擎时导入的完整前缀块。旧引擎退出时，新引擎还可能恢复更多前缀块，这些块不计入该数值。"

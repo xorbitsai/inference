@@ -495,14 +495,37 @@ def test_full_pool_keeps_donated_prefixes_evictable(tmp_path, legacy_target):
     assert all(new.blocks[i].block_hash is None for i in (3, 4))
 
 
+def test_accept_legacy_offer_without_writable_prefixes(tmp_path):
+    source, target = _live_pair(tmp_path)
+    index = target.path / "partition.json"
+    write_record(
+        index,
+        dict(
+            source=source.path.name,
+            target=target.path.name,
+            geometry=target.geometry,
+            writable=[1],
+            entries=[[3, KEY.hex(), 16]],
+        ),
+    )
+    grant = dict(digest=hashlib.sha256(index.read_bytes()).hexdigest(), blocks=1)
+    assert target.accept(grant) == 1
+    assert target.pool.blocks[3].block_hash == KEY
+    assert target.pool.blocks[3].ref_cnt == 1
+    assert target.pool.free == [target.pool.blocks[1]]
+
+
+@pytest.mark.parametrize("pp,index", [(2, 0), (3, 0), (3, 1)])
 @pytest.mark.parametrize("failure", ["execute", "sample", "missing", None])
-def test_donation_checks_pending_sync_pp_batch(handoff_engine, tmp_path, failure):
+def test_donation_checks_pending_sync_pp_batch(
+    handoff_engine, tmp_path, failure, pp, index
+):
     from collections import deque
 
     from vllm.v1.core.block_pool import BlockPool
     from vllm.v1.executor.multiproc_executor import FutureWrapper
 
-    source, target = _live_pair(tmp_path, minimum=2, tp=1, pp=2)
+    source, target = _live_pair(tmp_path, minimum=2, tp=1, pp=pp)
     write_record(
         target.path / "ready.json",
         dict(geometry=target.geometry, minimum=2, supports_writable_prefixes=True),
@@ -515,29 +538,34 @@ def test_donation_checks_pending_sync_pp_batch(handoff_engine, tmp_path, failure
             SimpleNamespace(block_hashes=[key]), [block], 0, 1, 16, 0
         )
 
-    # Synchronous PP=2 can still have one outstanding batch. Aborting the
-    # requests returns exactly 2 * minimum pages, with no read-only pins.
+    # Synchronous PP can leave pp - 1 batches pending. Aborting the requests
+    # returns exactly 2 * minimum pages, with no read-only pins.
     replies = deque()
 
-    def reply(stage, value):
-        if stage == failure:
-            raise RuntimeError(f"{stage} failed")
-        return value
+    def batch(error):
+        def reply(stage, value):
+            if stage == error:
+                raise RuntimeError(f"{stage} failed")
+            return value
 
-    execute = FutureWrapper(replies, lambda: reply("execute", None))
-    output = FutureWrapper(
-        replies, lambda: reply("sample", None if failure else object())
-    )
-    batch = (output, object(), execute)
+        execute = FutureWrapper(replies, lambda: reply("execute", None))
+        output = FutureWrapper(
+            replies, lambda: reply("sample", None if error else object())
+        )
+        return output, object(), execute
+
+    batches = [batch(failure if i == index else None) for i in range(pp - 1)]
     pool.free_blocks(blocks)
     core = SimpleNamespace(
-        batch_queue=deque([batch]),
+        batch_queue=deque(batches),
         scheduler=SimpleNamespace(partition=source, completed_prefixes=lambda: ()),
         model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
-        collective_rpc=lambda *a, **kw: FutureWrapper(replies, lambda: [0, 1]).result(),
+        collective_rpc=lambda *a, **kw: FutureWrapper(
+            replies, lambda: list(range(pp))
+        ).result(),
     )
     grant = handoff_engine._kv_operation(core, "lend", target.path.name)
-    assert not replies and list(core.batch_queue) == [batch]
+    assert not replies and list(core.batch_queue) == batches
     if failure:
         reason = (
             "Missing vLLM batch output" if failure == "missing" else f"{failure} failed"
@@ -548,7 +576,7 @@ def test_donation_checks_pending_sync_pp_batch(handoff_engine, tmp_path, failure
     else:
         assert target.accept(grant) == 2
         assert target.pool.blocks[1].block_hash == keys[0] + bytes(4)
-        assert output.result() is not None
+        assert all(output.result() is not None for output, _, _ in batches)
 
 
 def test_reject_writable_prefix_outside_grant(tmp_path):
@@ -656,32 +684,49 @@ def test_retirement_only_restores_untouched_prefixes(handoff_engine, tmp_path, c
     assert all(new.get_cached_block(k, [0]) is None for k in keys)
 
 
-def test_retired_prefix_evicts_tail_before_head(handoff_engine, tmp_path):
+@pytest.mark.parametrize("donated", [False, True])
+def test_retired_prefix_evicts_tail_before_head(handoff_engine, tmp_path, donated):
     from vllm.v1.core.block_pool import BlockPool
 
     source, target = _live_pair(tmp_path, minimum=2)
     write_record(
         target.path / "ready.json",
-        dict(geometry=target.geometry, minimum=2, supports_retired_prefixes=True),
+        dict(
+            geometry=target.geometry,
+            minimum=2,
+            supports_retired_prefixes=True,
+            supports_writable_prefixes=True,
+        ),
     )
     old = source.pool = BlockPool(5, True, 16)
     new = target.pool = BlockPool(5, True, 16)
     blocks = old.get_new_blocks(4)
+    if donated:
+        for key, block in zip((b"a", b"b"), blocks[:2]):
+            old._insert_block_hash(key * 32 + bytes(4), block, num_tokens=16)
     head, tail = blocks[2:]
     keys = [b"h" * 32, b"t" * 32]
     old.cache_full_blocks(SimpleNamespace(block_hashes=keys), [head, tail], 0, 2, 16, 0)
     old.free_blocks(blocks)
-    assert target.accept(source.lend(target.path.name)) == 0
-    new.get_new_blocks(2)  # Occupy both donated pages.
+    assert target.accept(source.lend(target.path.name)) == (2 if donated else 0)
+    # The successor warms a disjoint prefix before the lender retires.
+    warm = new.get_new_blocks(1)
+    new._insert_block_hash(KEY, warm[0], num_tokens=16)
+    new.free_blocks(warm)
     # A hit on the lender moves the head behind the tail before retirement.
     old.touch([head])
     old.free_blocks([head])
     source.publish_retired_prefixes()
     target.reclaim()
     assert new.get_cached_block(keys[1], [0]) == [new.blocks[tail.block_id]]
-    new.get_new_blocks(1)
+    # Use the uncached or untouched donated page first, then the returned
+    # tail and head, preserving the newly warmed prefix until last.
+    assert new.get_new_blocks(1) == [new.blocks[2]]
+    assert new.get_new_blocks(1) == [new.blocks[tail.block_id]]
     assert new.get_cached_block(keys[1], [0]) is None
     assert new.get_cached_block(keys[0], [0]) == [new.blocks[head.block_id]]
+    assert new.get_new_blocks(1) == [new.blocks[head.block_id]]
+    assert new.get_cached_block(KEY[:32], [0]) == warm
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux flock leases")

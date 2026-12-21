@@ -280,6 +280,7 @@ class LivePartition:
         self._retained = {}
         self._return_key = None
         self._returnable = set()
+        self._donated_hashes = {}
         self.active = not (path / "source").exists()
 
     def lend(self, candidate: str, readers=()) -> dict:
@@ -425,6 +426,8 @@ class LivePartition:
                 "Ignoring invalid retired KV index", exc_info=True
             )
             return
+        if not entries:
+            return
         # Release the returned pages in lender order, ahead of the shared
         # pins. Physical ID order can evict a prefix head before its tail.
         restored = {b.block_id for b, _, _ in entries}
@@ -433,6 +436,16 @@ class LivePartition:
         ]
         for block, key, tokens in entries:
             self.pool._insert_block_hash(key, block, num_tokens=tokens)
+        # Keep uncached pages and untouched donations at the front. Requeue
+        # prefixes written by the successor after the older lender entries.
+        recent = [
+            b
+            for b in self.pool.free_block_queue.get_all_free_blocks()
+            if b.block_hash is not None
+            and b.block_hash != self._donated_hashes.get(b.block_id)
+        ]
+        self.pool.touch(recent)
+        self.pinned.extend(recent)
 
     def accept(self, grant: dict) -> int:
         if self.active or self.peer is not None:
@@ -483,6 +496,7 @@ class LivePartition:
         self.pinned = [b for b in blocks if b.block_id not in hidden]
         if self._return_key is not None:
             self._returnable = {b.block_id for b in self.pinned}
+            self._donated_hashes = {b.block_id: key for b, key, _ in donated}
         self.pinned.extend(b for b, _, _ in entries)
         self.pool.touch(self.pinned)
         for block, key, tokens in entries:
@@ -527,6 +541,7 @@ class LivePartition:
                     self._restore_retired_prefixes()
                 self._retained.clear()
                 self._returnable.clear()
+                self._donated_hashes.clear()
                 self._return_key = None
                 self.pool.free_blocks(self.pinned)
                 self.pinned = []
