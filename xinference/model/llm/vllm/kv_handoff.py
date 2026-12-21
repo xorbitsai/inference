@@ -292,7 +292,14 @@ class LivePartition:
         self._donated_hashes = {}
         self.active = not (path / "source").exists()
 
-    def lend(self, candidate: str, readers=(), drain_blocks: int = 0) -> dict:
+    def lend(
+        self,
+        candidate: str,
+        readers=(),
+        drain_blocks: int = 0,
+        *,
+        has_waiting: bool = False,
+    ) -> dict:
         if not self.active or self.peer is not None:
             raise RuntimeError("KV pool is already partitioned")
         target = self.path.parent / uuid.UUID(hex=candidate).hex
@@ -331,6 +338,8 @@ class LivePartition:
         shared = eligible[-keep:] if keep else []
         shared_ids = {b.block_id for b in shared}
         private = [b for b in free if b.block_id not in shared_ids]
+        surplus = len(private) - self.minimum - target_minimum
+        balanced = target_minimum + surplus // 2
         if drain_blocks and ready.get("supports_writable_prefixes") is True:
             # The retiring engine still needs space for ongoing decodes. Give
             # it uncached pages first, then the oldest eviction candidates.
@@ -341,10 +350,13 @@ class LivePartition:
             ]
             reserve = min(drain_blocks, len(private) - target_minimum)
             count = len(private) - max(reserve, self.minimum)
+            # Queued calls stay with this engine and have no decode estimate
+            # yet. Preserve its share of the surplus for prefill admission.
+            if has_waiting:
+                count = min(count, balanced)
             donated = private[reserve : reserve + count]
         else:
-            surplus = len(private) - self.minimum - target_minimum
-            donated = private[: target_minimum + surplus // 2]
+            donated = private[:balanced]
         shared.extend(readers)
         entries = [
             [b.block_id, b.block_hash.hex(), b.block_hash_num_tokens] for b in shared

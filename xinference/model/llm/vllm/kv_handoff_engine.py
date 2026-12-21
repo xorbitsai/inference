@@ -374,7 +374,8 @@ def _kv_operation(core, operation, payload):
             # fatal exit from a recoverable rejection by partition.lend().
             return {"fence_error": str(exc)}
         readers, drain_blocks = core.scheduler.handoff_plan()
-        return partition.lend(payload, readers, drain_blocks)
+        _, waiting = core.scheduler.get_request_counts()
+        return partition.lend(payload, readers, drain_blocks, has_waiting=waiting > 0)
     if operation == "accept":
         return partition.accept(payload)
     if operation == "retire":
@@ -438,10 +439,10 @@ class HandoffScheduler(Scheduler):
             self._geometry["groups"] = [[s.block_size, s.sliding_window] for s in specs]
         # Full groups hold the context. Sliding groups recycle old pages
         # and account for the scheduler's in-flight batches separately.
-        minimum = sum(
+        self._group_capacities = tuple(
             s.max_memory_usage_bytes(vllm_config) // s.page_size_bytes for s in specs
         )
-        minimum += self.kv_cache_manager.watermark_blocks
+        minimum = sum(self._group_capacities) + self.kv_cache_manager.watermark_blocks
         self.partition = LivePartition(self._path, pool, self._geometry, minimum)
         write_record(
             self._path / "ready.json",
@@ -468,11 +469,15 @@ class HandoffScheduler(Scheduler):
             limit = min(
                 self.max_model_len, request.num_prompt_tokens + request.max_tokens - 1
             )
-            for group_id, (blocks, size) in enumerate(
-                zip(groups, self._group_block_sizes, strict=True)
+            for group_id, (blocks, size, capacity) in enumerate(
+                zip(
+                    groups, self._group_block_sizes, self._group_capacities, strict=True
+                )
             ):
                 required = (limit + size - 1) // size
-                drain_blocks += max(0, required - len(blocks))
+                # Cap new pages, not logical positions. A sliding window
+                # can recycle new pages but shared reader pins cannot move.
+                drain_blocks += min(capacity, max(0, required - len(blocks)))
                 # Sliding windows retain null placeholders at skipped positions.
                 complete = max(0, confirmed) // size
                 for i, block in enumerate(blocks[:complete], 1):

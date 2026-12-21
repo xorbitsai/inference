@@ -706,7 +706,11 @@ def test_lend_checks_outstanding_batch_after_prompt_abort(
     assert blocks[0].ref_cnt == 0 and blocks[0].block_hash == KEY
     core = SimpleNamespace(
         batch_queue=deque(batches),
-        scheduler=SimpleNamespace(partition=source, handoff_plan=lambda: ((), 0)),
+        scheduler=SimpleNamespace(
+            partition=source,
+            handoff_plan=lambda: ((), 0),
+            get_request_counts=lambda: (0, 0),
+        ),
         model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
         collective_rpc=lambda *a, **kw: FutureWrapper(replies, lambda: [0, 1]).result(),
     )
@@ -776,6 +780,47 @@ def test_full_pool_keeps_donated_prefixes_evictable(tmp_path, legacy_target):
         expected = None if legacy_target else bytes([i]) * 32 + bytes(4)
         assert new.blocks[i].block_hash == expected and new.blocks[i].ref_cnt == 0
     assert all(new.blocks[i].block_hash is None for i in (3, 4))
+
+
+@pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2)])
+def test_lend_preserves_queued_prefill_admission(handoff_engine, tmp_path, tp, pp):
+    import torch
+    from vllm.v1.core.block_pool import BlockPool
+    from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
+
+    source, target = _live_pair(tmp_path, minimum=256, tp=tp, pp=pp)
+    source.geometry["blocks"] = 1025
+    write_record(
+        target.path / "ready.json",
+        dict(geometry=target.geometry, minimum=256, supports_writable_prefixes=True),
+    )
+    old = source.pool = BlockPool(1025, True, 16)
+    target.pool = BlockPool(1025, True, 16)
+    # Both ADDs arrived before LEND, but no scheduler step has run yet.
+    scheduler = object.__new__(handoff_engine.HandoffScheduler)
+    scheduler.partition = source
+    scheduler.running = []
+    scheduler.waiting = ["first", "second"]
+    scheduler.kv_holding_waiting = scheduler.async_kv_waiting = []
+    scheduler._group_block_sizes = (16,)
+    core = SimpleNamespace(
+        scheduler=scheduler, batch_queue=None, collective_rpc=lambda *a, **kw: [0, 1]
+    )
+    target.accept(handoff_engine._kv_operation(core, "lend", target.path.name))
+
+    # After one 512-token chunk, the second cold prompt still needs all
+    # 3,840 tokens admitted even though prefill is chunked.
+    spec = handoff_engine.FullAttentionSpec(
+        block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16
+    )
+    manager = FullAttentionManager(spec, old, True, 0, 16)
+    old.get_new_blocks(512 // 16)
+    needed = manager.get_num_blocks_to_allocate(
+        "second", 3840, [], 0, 0, 3840, apply_admission_cap=True
+    )
+    assert needed == 240
+    assert old.get_num_free_blocks() >= needed
+    assert target.pool.get_num_free_blocks() == 512
 
 
 @pytest.mark.parametrize("remaining", [1, 2, 100])
@@ -882,7 +927,11 @@ def test_donation_checks_pending_sync_pp_batch(
     pool.free_blocks(blocks)
     core = SimpleNamespace(
         batch_queue=deque(batches),
-        scheduler=SimpleNamespace(partition=source, handoff_plan=lambda: ((), 0)),
+        scheduler=SimpleNamespace(
+            partition=source,
+            handoff_plan=lambda: ((), 0),
+            get_request_counts=lambda: (0, 0),
+        ),
         model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
         collective_rpc=lambda *a, **kw: FutureWrapper(
             replies, lambda: list(range(pp))
@@ -1186,6 +1235,8 @@ def test_hybrid_rejects_partial_or_unknown_group(group, tokens):
 
 
 def test_hybrid_active_prefix_skips_null_and_unconfirmed_blocks(handoff_engine):
+    import torch
+
     def block(index, group, tokens):
         return SimpleNamespace(
             is_null=False,
@@ -1206,10 +1257,21 @@ def test_hybrid_active_prefix_skips_null_and_unconfirmed_blocks(handoff_engine):
         num_computed_tokens=96,
         num_in_flight_tokens=17,
     )
+    sliding = handoff_engine.SlidingWindowSpec(
+        block_size=32,
+        num_kv_heads=1,
+        head_size=64,
+        dtype=torch.float16,
+        sliding_window=32,
+    )
+    cap = sliding.max_admission_blocks_per_request(
+        max_in_flight_tokens=32, max_model_len=1024
+    )
     scheduler = SimpleNamespace(
         running=[request],
-        max_model_len=128,
+        max_model_len=1024,
         _group_block_sizes=(16, 32),
+        _group_capacities=(64, cap),
         kv_cache_manager=SimpleNamespace(
             get_blocks=lambda uid: SimpleNamespace(blocks=groups)
         ),
@@ -1217,6 +1279,11 @@ def test_hybrid_active_prefix_skips_null_and_unconfirmed_blocks(handoff_engine):
     readers, drain = handoff_engine.HandoffScheduler.handoff_plan(scheduler)
     assert [b.block_id for b in readers] == [1, 2, 3, 4, 6]
     assert drain == 3
+    # An extended decode recycles the sliding window. Pinned reader pages
+    # remain unavailable, so the full residency cap can be needed again.
+    request.max_tokens = 961
+    _, drain = handoff_engine.HandoffScheduler.handoff_plan(scheduler)
+    assert drain == 2 + (64 - 5) + cap
 
 
 def test_live_lend_refuses_missing_capacity_or_rank(tmp_path):
@@ -1283,6 +1350,7 @@ def test_overlap_only_shares_acknowledged_active_blocks(handoff_engine, tmp_path
     scheduler = SimpleNamespace(
         running=requests,
         _group_block_sizes=(16,),
+        _group_capacities=(4,),
         max_model_len=64,
         kv_cache_manager=SimpleNamespace(
             get_blocks=lambda uid: SimpleNamespace(blocks=(blocks[uid],))

@@ -1806,10 +1806,7 @@ class VLLMModel(WeightCachedModel, LLM):
         if layers or "Gemma3ForCausalLM" in architectures:
             # Gemma 3 text checkpoints can generate layer_types at load time.
             mixed = (
-                "full_attention" in layers
-                and all(
-                    layer in ("full_attention", "sliding_attention") for layer in layers
-                )
+                set(layers) == {"full_attention", "sliding_attention"}
                 if layers
                 else bool(text.get("sliding_window"))
             )
