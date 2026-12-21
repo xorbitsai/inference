@@ -33,16 +33,7 @@ import uuid
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from types import MethodType
-from typing import (
-    Any,
-    AsyncIterator,
-    Awaitable,
-    Callable,
-    Dict,
-    Iterator,
-    Optional,
-    Tuple,
-)
+from typing import Any, AsyncIterator, Dict, Iterator, Optional, Tuple
 
 PROTOCOL_VERSION = 1
 CONTROL_CONTEXT_KEY = "_xinference_control_context"
@@ -429,11 +420,7 @@ class WorkerControlFence:
             raise ControlSessionRejected("stale_session")
 
     async def install(
-        self,
-        session: ControllerSession,
-        timeout: float,
-        *,
-        before_ready: Optional[Callable[[], Awaitable[None]]] = None,
+        self, session: ControllerSession, timeout: float
     ) -> Dict[str, Any]:
         from .lifecycle import WorkerPhase
 
@@ -460,8 +447,6 @@ class WorkerControlFence:
             self.ready = False
             try:
                 await self.lifecycle.drain(timeout)
-                if before_ready is not None:
-                    await before_ready()
                 await self._validate(session, ("fencing", "reconciling", "active"))
                 self.ready = True
             finally:

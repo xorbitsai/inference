@@ -2111,6 +2111,45 @@ async def test_pd_history_rolls_back_actors_when_prefill_launch_fails(launch_run
 
 
 @pytest.mark.asyncio
+async def test_xavier_handoff_rejects_controller_failover_before_launch(
+    launch_runtime, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from ..supervisor_control import SupervisorControl
+    from .test_control_session import session
+
+    supervisor, workers, _, _ = launch_runtime
+    authority = SimpleNamespace(session=session(), validate=AsyncMock())
+    control = supervisor._controller_control = SupervisorControl(supervisor, authority)
+    control.fence.ready = control.has_served = True
+    kwargs = launch_kwargs()
+    for replica in kwargs["replica_config"]:
+        replica.role = None
+    provider = MagicMock(SUPPORTS_XAVIER_SCALE_IN=True)
+    provider.prepare_launch = AsyncMock(
+        return_value=(object(), kwargs["replica_config"])
+    )
+    monkeypatch.setattr(
+        "xinference.core.supervisor.resolve_replica_policy_provider", lambda: provider
+    )
+    with pytest.raises(ValueError, match="without controller failover"):
+        await supervisor.launch_builtin_model(
+            **kwargs,
+            enable_xavier=True,
+            xavier_gpu_cache_bytes=0,
+            xavier_cache_backend="lmcache",
+            xavier_cache_backend_config=dict(
+                cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+            ),
+            autoscaling={},
+        )
+    assert not supervisor._xavier_cache_mapping
+    for worker in workers:
+        worker.launch_builtin_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scale_in", [False, True])
 async def test_vllm_lmcache_on_previous_service_host(
     launch_runtime, monkeypatch, scale_in

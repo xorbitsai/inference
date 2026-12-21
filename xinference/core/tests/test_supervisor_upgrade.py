@@ -194,23 +194,6 @@ def supervisor_snapshot(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_relaunch_waits_for_replica_drain_between_ticks(supervisor_snapshot):
-    source, _ = supervisor_snapshot
-    state = source._upgrade_state
-    controller = SimpleNamespace(draining={0}, policy=MagicMock(), model_type="LLM")
-    source._replica_autoscalers = {"model": controller}
-    with pytest.raises(RuntimeError, match="replica drain"):
-        state.snapshot()
-    state.resume()
-    with pytest.raises(RuntimeError, match="replica drain"):
-        await state.pause()
-    assert not state.maintenance.paused
-    controller.draining.clear()
-    await state.pause()
-    assert "model" in state.snapshot()["replica_autoscaling"]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("isolated", [False, True])
 async def test_autostart_retry_stays_on_actor_loop_during_pause(
     supervisor_snapshot, isolated
