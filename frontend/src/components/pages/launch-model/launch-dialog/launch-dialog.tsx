@@ -640,14 +640,22 @@ export default function LaunchDialog({
     modelFormatValue,
   ]);
   useEffect(() => {
-    if (modelFormatValue === 'mlx' && !downloadHubValue) return;
+    if (modelType === ModelType.LLM && modelFormatValue === 'mlx' && !downloadHubValue) return;
     if (
       (decisionHubs.length || (modelFormatValue === 'mlx' && matchingSpecs.length > 0)) &&
       !downloadHubOptions.some((option) => option.value === downloadHubValue)
     ) {
       form.setFieldValue('download_hub', downloadHubOptions[0].value);
     }
-  }, [decisionHubs, downloadHubOptions, downloadHubValue, form, matchingSpecs, modelFormatValue]);
+  }, [
+    decisionHubs,
+    downloadHubOptions,
+    downloadHubValue,
+    form,
+    matchingSpecs,
+    modelFormatValue,
+    modelType,
+  ]);
 
   const downloadHubOptionsRef = useRef(downloadHubOptions);
   const downloadHubTouchedRef = useRef(false);

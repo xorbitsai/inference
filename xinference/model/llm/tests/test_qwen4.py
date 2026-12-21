@@ -139,7 +139,10 @@ def test_mlx_text_checkpoint_uses_vision_adapter_without_native_registration(
     )
 
 
-def test_custom_mlx_text_checkpoint_uses_vision_adapter_on_cold_worker(monkeypatch):
+@pytest.mark.parametrize("ability", ["chat", "generate"])
+def test_custom_mlx_text_checkpoint_uses_vision_adapter_on_cold_worker(
+    monkeypatch, ability
+):
     from .. import custom
 
     monkeypatch.setattr(mlx.sys, "platform", "darwin")
@@ -149,14 +152,14 @@ def test_custom_mlx_text_checkpoint_uses_vision_adapter_on_cold_worker(monkeypat
     family.model_name = model_name
     family.model_family = None
     family.architectures = ["Qwen3_5ForConditionalGeneration"]
-    family.model_ability = ["chat", "vision"]
+    family.model_ability = [ability, "vision"]
     family.is_builtin = False
     family.model_specs[0].model_id = "example/custom-mlx-text-checkpoint"
     monkeypatch.setattr(custom, "get_user_defined_llm_families", lambda: [family])
     monkeypatch.setitem(LLM_ENGINES, model_name, {})
     matched = match_llm(model_name, "mlx", 35, "4bit-text", "modelscope")
 
-    assert matched.model_ability == ["chat"]
+    assert matched.model_ability == [ability]
     assert (
         check_engine_by_spec_parameters_with_virtual_env(
             "MLX", model_name, "mlx", 35, "4bit-text", llm_family=matched

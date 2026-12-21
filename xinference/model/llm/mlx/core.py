@@ -1798,6 +1798,8 @@ class MLXModel(LLM, ChatModelMixin):
             return False, "MLX base engine requires generate ability"
         if "chat" in llm_family.model_ability or "vision" in llm_family.model_ability:
             return False, "MLX base engine does not handle chat or vision models"
+        if getattr(llm_spec, "language_model_only", False):
+            return False, "This MLX checkpoint requires mlx-vlm"
         return True
 
     def _get_prompt_cache(

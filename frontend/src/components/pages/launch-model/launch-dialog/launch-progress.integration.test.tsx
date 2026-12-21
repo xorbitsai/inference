@@ -735,8 +735,23 @@ it('shows only download progress for download-only operations', async () => {
   assert.equal(closed, true);
 });
 
-for (const endpoint of ['/v1/models', '/v1/cache/models'] as const) {
-  it(`omits an untouched MLX download hub when posting to ${endpoint}`, async () => {
+const mlxHubCases = [
+  [ModelType.LLM, 'qwen4-35b-a3b', 35, '3bit', ['huggingface', 'modelscope'], undefined],
+  [ModelType.Decision, 'clef-flash', 9, '8bit', ['huggingface'], 'huggingface'],
+] as const;
+const mlxHubRequests = mlxHubCases.flatMap((scenario) =>
+  (['/v1/models', '/v1/cache/models'] as const).map((endpoint) => [endpoint, ...scenario] as const)
+);
+for (const [
+  endpoint,
+  modelType,
+  modelName,
+  size,
+  quantization,
+  hubs,
+  expectedHub,
+] of mlxHubRequests) {
+  it(`uses the ${modelType} MLX download hub default when posting to ${endpoint}`, async () => {
     const get = request.get;
     const post = request.post;
     let payload: Record<string, unknown> | undefined;
@@ -744,7 +759,9 @@ for (const endpoint of ['/v1/models', '/v1/cache/models'] as const) {
     request.get = (async (url: string) => {
       if (url.startsWith('/v1/engines/')) {
         return {
-          MLX: [{ model_format: 'mlx', model_size_in_billions: 35, quantizations: ['3bit'] }],
+          MLX: [
+            { model_format: 'mlx', model_size_in_billions: size, quantizations: [quantization] },
+          ],
         };
       }
       if (url === '/v1/cluster/system_settings') settingsRequests += 1;
@@ -757,25 +774,26 @@ for (const endpoint of ['/v1/models', '/v1/cache/models'] as const) {
     await renderDialog(
       {
         ...model,
-        model_name: 'qwen4-35b-a3b',
-        modelSpecs: ['huggingface', 'modelscope'].map((model_hub) => ({
+        model_name: modelName,
+        modelSpecs: hubs.map((model_hub) => ({
+          engines: ['MLX'],
           model_format: 'mlx',
-          model_size_in_billions: 35,
+          model_size_in_billions: size,
           model_uri: '',
-          quantization: '3bit',
+          quantization,
           model_hub,
         })),
       },
       'en',
-      ModelType.LLM,
+      modelType,
       true
     );
     await act(async () => {
       form.setFieldsValue({
         model_engine: 'MLX',
         model_format: 'mlx',
-        model_size_in_billions: 35,
-        quantization: '3bit',
+        model_size_in_billions: size,
+        quantization,
       });
     });
 
@@ -793,8 +811,9 @@ for (const endpoint of ['/v1/models', '/v1/cache/models'] as const) {
     assert.equal(settingsRequests, 0);
     assert.ok(payload);
     assert.equal(payload.model_engine, 'MLX');
-    assert.equal(payload.quantization, '3bit');
-    assert.equal(Object.hasOwn(payload, 'download_hub'), false);
+    assert.equal(payload.quantization, quantization);
+    assert.equal(payload.download_hub, expectedHub);
+    assert.equal(Object.hasOwn(payload, 'download_hub'), expectedHub !== undefined);
   });
 }
 
