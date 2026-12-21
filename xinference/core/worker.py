@@ -130,6 +130,7 @@ from .control_session import (
     ControlContext,
     ControllerSession,
     ControlSessionRejected,
+    SessionBoundSupervisorRef,
     WorkerControlFence,
     bind_worker_control_method,
     check_control_session,
@@ -3045,7 +3046,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 supervisor_address = self._supervisor_ref_address
                 generation = self._supervisor_ref_generation
 
-            async with timeout(_SUPERVISOR_INIT_TIMEOUT):
+            async with timeout(_SUPERVISOR_INIT_TIMEOUT) as deadline:
                 if supervisor_ref is None:
                     supervisor_address = self._supervisor_address
                     try:
@@ -3105,9 +3106,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         if isinstance(control_status, dict) and control_status.get(
                             "configured"
                         ):
-                            from .control_session import SessionBoundSupervisorRef
-
-                            bound_ref = SessionBoundSupervisorRef(supervisor_ref, fence)
+                            bound_ref = SessionBoundSupervisorRef(
+                                supervisor_ref,
+                                fence,
+                                control_status.get("worker_registration_timeout", 0),
+                            )
                     if supervisor_address != self._supervisor_address:
                         raise RuntimeError(
                             "Supervisor address changed during initialization"
@@ -3131,6 +3134,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 assert supervisor_address is not None
                 if not add_worker:
                     return supervisor_ref, generation
+
+                # Reserve the opted-in hook budget once, leaving the normal
+                # initialization allowance for lookup and inventory replay.
+                if (
+                    isinstance(supervisor_ref, SessionBoundSupervisorRef)
+                    and supervisor_ref.registration_timeout
+                ):
+                    deadline.shift(supervisor_ref.registration_timeout)
 
                 # All registration work runs on the actor loop under one asyncio
                 # lock. If the replica set changes while an RPC is in flight,

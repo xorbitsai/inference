@@ -1724,11 +1724,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
     def controller_session_status(self):
         control = getattr(self, "_controller_control", None)
-        return (
-            {"configured": False}
-            if control is None
-            else {"configured": True, **control.fence.status()}
-        )
+        if control is None:
+            return {"configured": False}
+        status = {"configured": True, **control.fence.status()}
+        registration_timeout = control.worker_registration_timeout
+        if registration_timeout > 60:
+            status["worker_registration_timeout"] = registration_timeout
+        return status
 
     async def supervisor_extension_operation(self, operation, payload):
         """Dispatch an optional provider operation without prescribing its workflow."""
@@ -2002,6 +2004,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _status_publication_pending(self, model_uid: str) -> bool:
         if model_uid not in getattr(self, "_unpublished_model_status", ()):
             return False
+        if any(uid == model_uid for uid, _ in self._publishing_replicas):
+            return True
         lock = self._get_model_replica_lock(model_uid)
         if lock.locked():
             return True
@@ -2916,7 +2920,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             status_guard_ref = await xo.actor_ref(
                 address=self.control_address, uid=StatusGuardActor.default_uid()
             )
-            infos = await status_guard_ref.get_instance_info()
+            infos = await SupervisorActor._published_instances(self, status_guard_ref)
             instance_infos = [
                 {
                     "model_uid": i.model_uid,
@@ -6850,18 +6854,21 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 await self._status_guard_ref.remove_failed_instance_info(model_uid)
             self._initial_model_launches.pop(model_uid, None)
 
+    async def _published_instances(self, guard, **filters) -> List[InstanceInfo]:
+        unpublished: Set[str] = getattr(self, "_unpublished_model_status", set())
+        hidden = unpublished.copy()
+        infos = await guard.get_instance_info(**filters)
+        hidden.update(unpublished)
+        return [info for info in infos if info.model_uid not in hidden]
+
     async def get_instance_info(
         self, model_name: Optional[str], model_uid: Optional[str]
     ) -> List[Dict]:
-        unpublished: Set[str] = getattr(self, "_unpublished_model_status", set())
-        hidden = unpublished.copy()
-        infos = await self._status_guard_ref.get_instance_info(
-            model_name=model_name, model_uid=model_uid
+        infos = await SupervisorActor._published_instances(
+            self, self._status_guard_ref, model_name=model_name, model_uid=model_uid
         )
         result = []
         for info in sorted(infos, key=lambda info: info.model_uid):
-            if info.model_uid in hidden or info.model_uid in unpublished:
-                continue
             operation = self._initial_model_launches.get(info.model_uid)
             record = {
                 **info.dict(),
@@ -8811,6 +8818,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             key = (model_uid, replica_id)
             members = set(info.active_replica_ids)
             self._publishing_replicas.add(key)
+            if not members:
+                self._unpublished_model_status.add(model_uid)
             try:
                 await xo.wait_for(
                     current.get_drain_replica_tokens(
@@ -8843,9 +8852,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     await self._status_guard_ref.remove_replica_status(
                         model_uid, replica_id
                     )
+                    # Removing a row alone leaves the provisional READY on
+                    # the instance, even if the last sibling is gone.
+                    await self._reconcile_affected_model_statuses(
+                        {model_uid}, strict=True
+                    )
                 raise
             finally:
                 self._publishing_replicas.discard(key)
+                if not members:
+                    self._unpublished_model_status.discard(model_uid)
             self._replica_model_uid_to_worker[uid] = current
             info.replica_to_worker_refs[replica_id] = [current]
             if replica_id not in info.active_replica_ids:
@@ -9117,9 +9133,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._model_uid_to_replica_info.pop(model_uid, None)
         self._clear_unexpected_down_replicas(model_uid)
 
+        # Scale-in cannot intentionally remove the last replica. If the
+        # sibling died during a ticketed drain, its eviction deferred this wake.
+        wake_autostart = SupervisorActor._has_xavier_drain(self, model_uid)
         await self._cleanup_distributed_actors(
             model_uid, terminate_rank0_on_worker=True
         )
+        if wake_autostart:
+            self._schedule_autostart()
 
         return 0
 

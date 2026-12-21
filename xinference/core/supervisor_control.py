@@ -223,13 +223,25 @@ class SupervisorControl:
         with self.fence.local_scope(self.capture()):
             await self.fence.checkpoint()
 
+    @property
+    def worker_registration_timeout(self) -> float:
+        seconds = getattr(self.authority, "worker_registration_timeout", 60)
+        if (
+            type(seconds) not in (int, float)
+            or not math.isfinite(seconds)
+            or seconds <= 0
+        ):
+            raise ValueError("Expected a finite positive Worker registration timeout")
+        return seconds
+
     async def register(self, ref):
         await self.fence._validate(self.session, ("fencing", "reconciling", "active"))
         if callable(getattr(self.authority, "worker_registered", None)):
             # Providers that settle outstanding Worker operations during
             # registration can supply their own bounded deadline.
-            timeout = getattr(self.authority, "worker_registration_timeout", 60)
-            await self.invoke("worker_registered", ref, timeout=timeout)
+            await self.invoke(
+                "worker_registered", ref, timeout=self.worker_registration_timeout
+            )
         return self.worker(ref)
 
     async def invoke(self, name, *args, timeout=10, preserve_errors=False):

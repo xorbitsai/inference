@@ -1910,14 +1910,18 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
             {uid: model}, drain_ticket=ticket, validate_only=True
         )
         owner._cleanup_distributed_actors.assert_not_awaited()
+        owner._schedule_autostart.assert_not_called()
     else:
         assert "demo" not in owner._model_uid_to_replica_info
         owner._cleanup_distributed_actors.assert_awaited_once()
+        owner._schedule_autostart.assert_called_once_with()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("event", ["sibling_replay", "donor_death"])
+@pytest.mark.parametrize("event", ["sibling_replay", "donor_death", "last_donor_death"])
 async def test_scale_in_rechecks_route_after_status_write(event):
+    from ..status_guard import StatusGuardActor
+
     donor, sibling = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (1, 0)]
     owner = _make_supervisor([sibling, donor], {})
     registry = owner._ownership_registry()
@@ -1933,6 +1937,18 @@ async def test_scale_in_rechecks_route_after_status_write(event):
     donor.get_drain_replica_tokens = AsyncMock()
     model = SimpleNamespace(scale_in_registration=AsyncMock(return_value=ticket[0]))
     guard = owner._status_guard_ref
+    if event == "last_donor_death":
+        owner._evict_replica_route("demo", 0)
+        actual = StatusGuardActor()
+        for method in (
+            "set_instance_info",
+            "get_instance_info",
+            "update_instance_info",
+            "remove_replica_status",
+            "update_replica_status",
+            "get_replica_statuses",
+        ):
+            setattr(guard, method, AsyncMock(wraps=getattr(actual, method)))
     entered, resume = asyncio.Event(), asyncio.Event()
     update = guard.update_replica_status
 
@@ -1943,12 +1959,16 @@ async def test_scale_in_rechecks_route_after_status_write(event):
 
     guard.update_replica_status = write
     original = owner._model_uid_to_replica_info["demo"]
-    original.replica_to_worker_refs[0] = [sibling]
+    if event != "last_donor_death":
+        original.replica_to_worker_refs[0] = [sibling]
     task = asyncio.create_task(
         owner._restore_scale_in_route("demo", 1, donor, model, ticket)
     )
     try:
         await asyncio.wait_for(entered.wait(), 2)
+        if event == "last_donor_death":
+            assert not await owner.get_instance_info(None, "demo")
+            assert await owner._get_autostart_model_status("demo") == "UPDATING"
         if event == "sibling_replay":
             async with registry.lock(sibling.address):
                 owner._rebuild_worker_replica_state(
@@ -1962,6 +1982,13 @@ async def test_scale_in_rechecks_route_after_status_write(event):
     with pytest.raises(DrainReplicaChanged):
         await task
     assert uid not in owner._replica_model_uid_to_worker
+    if event == "last_donor_death":
+        assert not owner._unpublished_model_status
+        assert not await guard.get_replica_statuses("demo")
+        (instance,) = await guard.get_instance_info(model_uid="demo")
+        assert (instance.replica, instance.status) == (0, "UPDATING")
+        assert await owner._get_autostart_model_status("demo") == "UPDATING"
+        return
     assert [row.replica_id for row in await guard.get_replica_statuses("demo")] == [0]
     active = owner._model_uid_to_replica_info["demo"]
     assert active.active_replica_ids == [0]

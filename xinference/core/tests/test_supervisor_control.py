@@ -1224,6 +1224,52 @@ async def test_registration_delegates_without_installing_or_probing_workers(time
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("extended", [False, True])
+async def test_worker_registration_honors_provider_deadline(monkeypatch, extended):
+    from .. import worker as module
+
+    owner = SupervisorActor()
+    fence, authority = setup_fence()
+    await fence.install(authority.owner, 1)
+    control = owner._controller_control = SupervisorControl(
+        owner, SimpleNamespace(session=authority.owner, validate=authority.validate)
+    )
+    control.fence.ready = True
+    if extended:
+        control.authority.worker_registration_timeout = 300
+    worker = WorkerActor("supervisor:1234", None, SimpleNamespace(), [])
+    worker.address = "worker:1234"
+    worker._control_fence, worker._lifecycle = fence, fence.lifecycle
+    worker._record_model_versions_best_effort = AsyncMock()
+
+    async def register(*args, **kwargs):
+        await control.register(SimpleNamespace(address=worker.address, uid=b"worker"))
+
+    async def settle(ref):
+        await asyncio.sleep(0.06)
+
+    control.authority.worker_registered = AsyncMock(side_effect=settle)
+    supervisor = SimpleNamespace(
+        add_worker=AsyncMock(side_effect=register),
+        worker_handoff_protocol=AsyncMock(return_value=1),
+        controller_session_status=AsyncMock(wraps=owner.controller_session_status),
+    )
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=supervisor))
+    # A read-only lookup can cache the bound reference before the first
+    # full status report. The registration budget must survive that path.
+    async with fence.command(command(authority.owner)):
+        await worker._get_supervisor_ref_with_generation(add_worker=False)
+        monkeypatch.setattr(module, "_SUPERVISOR_INIT_TIMEOUT", 0.02)
+        if extended:
+            await worker._get_supervisor_ref_with_generation(add_worker=True)
+        else:
+            with pytest.raises(asyncio.TimeoutError):
+                await worker._get_supervisor_ref_with_generation(add_worker=True)
+    assert worker._registered is extended
+    control.authority.worker_registered.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_new_endpoint_does_not_wait_for_or_publish_obsolete_handshake(
     monkeypatch,
 ):
@@ -1906,7 +1952,9 @@ async def test_inventory_filter_failure_does_not_publish_worker(monkeypatch, fai
     "invalidate",
     ["worker", "replica", "before", "reuse", "cleanup", "replacement", None],
 )
-async def test_deferred_status_cannot_recreate_replica_after_delete(invalidate):
+async def test_deferred_status_cannot_recreate_replica_after_delete(
+    invalidate, monkeypatch
+):
     from ..worker import ModelStatus
 
     owner = SupervisorActor()
@@ -1982,6 +2030,16 @@ async def test_deferred_status_cannot_recreate_replica_after_delete(invalidate):
     assert await owner.get_instance_count("model") == 0
     assert not await owner.get_replica_statuses("model")
     if invalidate is None:
+        owner.address = "supervisor:1234"
+        monkeypatch.setattr(
+            xo, "actor_ref", AsyncMock(return_value=owner._status_guard_ref)
+        )
+        guard.set_instance_info(
+            "other",
+            SimpleNamespace(model_uid="other", model_name="other", status="READY"),
+        )
+        metrics = await owner.get_cluster_metrics_data()
+        assert [row["model_uid"] for row in metrics["instance_infos"]] == ["other"]
         entry = {"launch": {"model_uid": "model"}, "retry_interval_seconds": 7}
         assert await owner._autostart_one_model(entry) == 7
         result = await owner._build_autostart_response([entry])
