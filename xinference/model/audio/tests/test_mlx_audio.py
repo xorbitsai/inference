@@ -599,3 +599,34 @@ def test_mlx_audio_tts_voxcpm_maps_reference_and_instruction():
     finally:
         for temp_file in temp_files:
             os.unlink(temp_file)
+
+
+@pytest.mark.parametrize(
+    "options,match",
+    [
+        ({"response_format": "srt"}, "Unsupported response format"),
+        (
+            {"response_format": "verbose_json", "timestamp_granularities": ["word"]},
+            "timestamp_granularities",
+        ),
+    ],
+    ids=["srt", "word-timestamps"],
+)
+def test_mlx_audio_stt_rejects_unsupported_options_as_invalid_request(options, match):
+    from ....core.exceptions import InvalidModelRequestError
+
+    class FakeModel:
+        sample_rate = 16000
+
+        def generate(self, audio, **kwargs):
+            raise AssertionError("an unsupported request must not reach the model")
+
+    model = MLXAudioSTTModel(
+        "uid",
+        "/fake/path",
+        _model_spec("Qwen3-ASR-0.6B", "qwen3_asr"),
+    )
+    model._model = FakeModel()
+
+    with pytest.raises(InvalidModelRequestError, match=match):
+        model.transcriptions(b"audio", **options)
