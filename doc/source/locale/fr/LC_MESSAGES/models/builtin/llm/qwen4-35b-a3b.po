@@ -155,8 +155,8 @@ msgstr ""
 "`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:33
-msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual environment. The ``-text`` checkpoints accept text only. Xinference defaults to ModelScope for checkpoints available only on ModelScope. The oQh checkpoints require the oMLX runtime."
-msgstr "Sur Apple Silicon, Xinference installe ``mlx-vlm>=0.8.5`` dans l’environnement virtuel du modèle. Les points de contrôle ``-text`` acceptent uniquement le texte. Xinference utilise ModelScope par défaut pour les points de contrôle disponibles uniquement sur ModelScope. Les points de contrôle oQh nécessitent le moteur d’exécution oMLX."
+msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual environment. The ``-text`` checkpoints accept text only. The listed checkpoints are available on both Hugging Face and ModelScope. The oQh checkpoints require the oMLX runtime."
+msgstr "Sur Apple Silicon, Xinference installe ``mlx-vlm>=0.8.5`` dans l’environnement virtuel du modèle. Les points de contrôle ``-text`` acceptent uniquement le texte. Les points de contrôle listés sont disponibles sur Hugging Face et ModelScope. Les points de contrôle oQh nécessitent le moteur d’exécution oMLX."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:76
 msgid "Model Spec 3 (mlx, 35 Billion)"
@@ -183,8 +183,8 @@ msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen
 msgstr "**Dépôts de modèles**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:95
-msgid "Model Spec 4 (ggufv2, 35 Billion)"
-msgstr "Spécification du modèle 4 (ggufv2, 35 milliards)"
+msgid "Model Spec 3 (ggufv2, 35 Billion)"
+msgstr "Spécification du modèle 3 (ggufv2, 35 milliards)"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:97
 msgid "**Model Format:** ggufv2"
@@ -223,8 +223,8 @@ msgid "The run config controls the context window and image input. On Apple Sili
 msgstr "La configuration de lancement définit la fenêtre de contexte et l’entrée d’images. Sur Apple Silicon, Strata prépare une représentation GGUF des poids denses du paquet ``Compact``."
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:125
-msgid "Model Spec 5 (strata, 35 Billion)"
-msgstr "Spécification du modèle 5 (strata, 35 milliards)"
+msgid "Model Spec 4 (strata, 35 Billion)"
+msgstr "Spécification du modèle 4 (strata, 35 milliards)"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:127
 msgid "**Model Format:** strata"
@@ -243,8 +243,8 @@ msgid "**Strata run config:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
 msgstr "**Configuration de lancement Strata:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:140
-msgid "Model Spec 6 (strata, 35 Billion)"
-msgstr "Spécification du modèle 6 (strata, 35 milliards)"
+msgid "Model Spec 5 (strata, 35 Billion)"
+msgstr "Spécification du modèle 5 (strata, 35 milliards)"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:144
 msgid "**Quantizations:** Compact"
@@ -259,5 +259,5 @@ msgid "Quantization"
 msgstr "Quantification"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:50
-msgid "ModelScope checkpoint"
-msgstr "Point de contrôle sur ModelScope"
+msgid "Model hubs"
+msgstr "Dépôts de modèles"

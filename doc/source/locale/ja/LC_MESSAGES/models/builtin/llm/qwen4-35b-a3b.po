@@ -148,8 +148,8 @@ msgstr ""
 "`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:33
-msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual environment. The ``-text`` checkpoints accept text only. Xinference defaults to ModelScope for checkpoints available only on ModelScope. The oQh checkpoints require the oMLX runtime."
-msgstr "Apple Silicon では、Xinference がモデルの仮想環境に ``mlx-vlm>=0.8.5`` をインストールします。``-text`` チェックポイントはテキスト入力のみ受け付けます。ModelScope のみに公開されているチェックポイントは、既定で ModelScope からダウンロードします。oQh チェックポイントには oMLX ランタイムが必要です。"
+msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual environment. The ``-text`` checkpoints accept text only. The listed checkpoints are available on both Hugging Face and ModelScope. The oQh checkpoints require the oMLX runtime."
+msgstr "Apple Silicon では、Xinference がモデルの仮想環境に ``mlx-vlm>=0.8.5`` をインストールします。``-text`` チェックポイントはテキスト入力のみ受け付けます。一覧のチェックポイントは Hugging Face と ModelScope の両方から取得できます。oQh チェックポイントには oMLX ランタイムが必要です。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:76
 msgid "Model Spec 3 (mlx, 35 Billion)"
@@ -176,8 +176,8 @@ msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen
 msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:95
-msgid "Model Spec 4 (ggufv2, 35 Billion)"
-msgstr "モデル仕様 4 (ggufv2、350 億)"
+msgid "Model Spec 3 (ggufv2, 35 Billion)"
+msgstr "モデル仕様 3 (ggufv2、350 億)"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:97
 msgid "**Model Format:** ggufv2"
@@ -216,8 +216,8 @@ msgid "The run config controls the context window and image input. On Apple Sili
 msgstr "コンテキストウィンドウと画像入力は実行設定で制御します。Apple Silicon では、Strata は ``Compact`` パッケージの密な重みを GGUF 形式に変換します。"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:125
-msgid "Model Spec 5 (strata, 35 Billion)"
-msgstr "モデル仕様 5 (strata、350 億)"
+msgid "Model Spec 4 (strata, 35 Billion)"
+msgstr "モデル仕様 4 (strata、350 億)"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:127
 msgid "**Model Format:** strata"
@@ -236,8 +236,8 @@ msgid "**Strata run config:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
 msgstr "**Strata の実行設定:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:140
-msgid "Model Spec 6 (strata, 35 Billion)"
-msgstr "モデル仕様 6 (strata、350 億)"
+msgid "Model Spec 5 (strata, 35 Billion)"
+msgstr "モデル仕様 5 (strata、350 億)"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:144
 msgid "**Quantizations:** Compact"
@@ -252,5 +252,5 @@ msgid "Quantization"
 msgstr "量子化"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:50
-msgid "ModelScope checkpoint"
-msgstr "ModelScope チェックポイント"
+msgid "Model hubs"
+msgstr "モデルハブ"

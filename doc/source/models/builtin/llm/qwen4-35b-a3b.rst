@@ -39,41 +39,43 @@ text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 Use ``--enable-thinking`` when launching from the CLI.
 
 On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual
-environment. The ``-text`` checkpoints accept text only. Xinference defaults
-to ModelScope for checkpoints available only on ModelScope. The oQh
+environment. The ``-text`` checkpoints accept text only. The listed
+checkpoints are available on both Hugging Face and ModelScope. The oQh
 checkpoints require the oMLX runtime.
 
 .. list-table::
    :header-rows: 1
 
    * - Quantization
-     - ModelScope checkpoint
+     - Model hubs
+   * - ``oQ4e``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__
    * - ``oQ3e``
-     - `mlx-community/Qwen4-35B-A3B-oQ3e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ3e-mtp>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ3e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ3e-mtp>`__
    * - ``oQ5e``
-     - `mlx-community/Qwen4-35B-A3B-oQ5e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ5e-mtp>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ5e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ5e-mtp>`__
    * - ``oQ6e``
-     - `mlx-community/Qwen4-35B-A3B-oQ6e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ6e-mtp>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ6e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ6e-mtp>`__
    * - ``oQ8e``
-     - `mlx-community/Qwen4-35B-A3B-oQ8e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ8e-mtp>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ8e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ8e-mtp>`__
    * - ``affine8``
-     - `mlx-community/Qwen4-35B-A3B-affine8-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-affine8-mtp>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-affine8-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-affine8-mtp>`__
    * - ``3bit``
-     - `mlx-community/Qwen4-35B-A3B-3bit <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-3bit>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-3bit>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-3bit>`__
    * - ``4bit``
-     - `mlx-community/Qwen4-35B-A3B-4bit <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-4bit>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-4bit>`__
    * - ``6bit``
-     - `mlx-community/Qwen4-35B-A3B-6bit <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-6bit>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-6bit>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-6bit>`__
    * - ``8bit``
-     - `mlx-community/Qwen4-35B-A3B-8bit <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-8bit>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-8bit>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-8bit>`__
    * - ``3bit-text``
-     - `mlx-community/Qwen4-35B-A3B-3bit-text <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-3bit-text>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-3bit-text>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-3bit-text>`__
    * - ``4bit-text``
-     - `mlx-community/Qwen4-35B-A3B-4bit-text <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-4bit-text>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-4bit-text>`__
    * - ``6bit-text``
-     - `mlx-community/Qwen4-35B-A3B-6bit-text <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-6bit-text>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-6bit-text>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-6bit-text>`__
    * - ``oQ2.5e``
-     - `mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp>`__
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp>`__
 
 .. code-block:: bash
 
@@ -133,23 +135,7 @@ chosen quantization method from the options listed above::
    xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format fp8 --quantization ${quantization}
 
 
-Model Spec 3 (mlx, 35 Billion)
-++++++++++++++++++++++++++++++++++++++++
-
-- **Model Format:** mlx
-- **Model Size (in billions):** 35
-- **Quantizations:** oQ4e
-- **Engines**: MLX
-- **Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp
-- **Model Hubs**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__
-
-Execute the following command to launch the model, remember to replace ``${quantization}`` with your
-chosen quantization method from the options listed above::
-
-   xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format mlx --quantization ${quantization}
-
-
-Model Spec 4 (ggufv2, 35 Billion)
+Model Spec 3 (ggufv2, 35 Billion)
 ++++++++++++++++++++++++++++++++++++++++
 
 - **Model Format:** ggufv2
@@ -165,7 +151,7 @@ chosen quantization method from the options listed above::
    xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format ggufv2 --quantization ${quantization}
 
 
-Model Spec 5 (strata, 35 Billion)
+Model Spec 4 (strata, 35 Billion)
 ++++++++++++++++++++++++++++++++++++++++
 
 - **Model Format:** strata
@@ -180,7 +166,7 @@ Model Spec 5 (strata, 35 Billion)
 
 
 
-Model Spec 6 (strata, 35 Billion)
+Model Spec 5 (strata, 35 Billion)
 ++++++++++++++++++++++++++++++++++++++++
 
 - **Model Format:** strata

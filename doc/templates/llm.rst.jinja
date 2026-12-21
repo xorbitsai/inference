@@ -40,21 +40,19 @@ text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 Use ``--enable-thinking`` when launching from the CLI.
 
 On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual
-environment. The ``-text`` checkpoints accept text only. Xinference defaults
-to ModelScope for checkpoints available only on ModelScope. The oQh
+environment. The ``-text`` checkpoints accept text only. The listed
+checkpoints are available on both Hugging Face and ModelScope. The oQh
 checkpoints require the oMLX runtime.
 
 .. list-table::
    :header-rows: 1
 
    * - Quantization
-     - ModelScope checkpoint
+     - Model hubs
 {% for spec in qwen4_mlx -%}
-{% set hf_quantizations = spec.model_src.huggingface.quantizations if spec.model_src.huggingface is defined else [] -%}
-{% for quantization in spec.model_src.modelscope.quantizations if quantization not in hf_quantizations -%}
-{% set checkpoint = spec.model_src.modelscope.model_id | replace('{quantization}', quantization) -%}
+{% for quantization in spec.model_src.modelscope.quantizations -%}
 {{ '   ' }}* - ``{{ quantization }}``
-     - `{{ checkpoint }} <https://modelscope.cn/models/{{ checkpoint }}>`__
+     - {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url | replace('{quantization}', quantization) }}>`__{% if not loop.last %}, {% endif %}{%- endfor %}
 {% endfor -%}
 {% endfor %}
 .. code-block:: bash
@@ -82,7 +80,7 @@ package.
 Specifications
 ^^^^^^^^^^^^^^
 
-{% for spec in model_specs if spec not in qwen4_mlx or spec.model_src.huggingface is defined %}
+{% for spec in model_specs if spec not in qwen4_mlx %}
 Model Spec {{ loop.index }} ({{ spec.model_format }}, {{ spec.model_size_in_billions }} Billion)
 {{ "+" * 40 }}
 
@@ -103,7 +101,7 @@ Model Spec {{ loop.index }} ({{ spec.model_format }}, {{ spec.model_size_in_bill
 
 {% endif %}{% else -%}
 - **Model ID:** {{ spec.model_id }}
-- **Model Hubs**:  {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url | replace('{quantization}', spec.quantizations[0]) if spec in qwen4_mlx else hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
+- **Model Hubs**:  {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
 
 Execute the following command to launch the model, remember to replace ``${{ '{' }}quantization{{ '}' }}`` with your
 chosen quantization method from the options listed above::

@@ -157,21 +157,12 @@
         },
         "model_src": {
           "huggingface": {
-            "model_id": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
-            "quantizations": [
-              "oQ4e"
-            ]
+            "model_id": "mlx-community/Qwen4-35B-A3B-{quantization}-mtp",
+            "quantizations": ["oQ4e", "oQ3e", "oQ5e", "oQ6e", "oQ8e", "affine8"]
           },
           "modelscope": {
             "model_id": "mlx-community/Qwen4-35B-A3B-{quantization}-mtp",
-            "quantizations": [
-              "oQ4e",
-              "oQ3e",
-              "oQ5e",
-              "oQ6e",
-              "oQ8e",
-              "affine8"
-            ]
+            "quantizations": ["oQ4e", "oQ3e", "oQ5e", "oQ6e", "oQ8e", "affine8"]
           }
         }
       },
@@ -180,14 +171,13 @@
         "activated_size_in_billions": 3,
         "model_format": "mlx",
         "model_src": {
+          "huggingface": {
+            "model_id": "mlx-community/Qwen4-35B-A3B-{quantization}",
+            "quantizations": ["3bit", "4bit", "6bit", "8bit"]
+          },
           "modelscope": {
             "model_id": "mlx-community/Qwen4-35B-A3B-{quantization}",
-            "quantizations": [
-              "3bit",
-              "4bit",
-              "6bit",
-              "8bit"
-            ]
+            "quantizations": ["3bit", "4bit", "6bit", "8bit"]
           }
         }
       },
@@ -197,13 +187,13 @@
         "model_format": "mlx",
         "language_model_only": true,
         "model_src": {
+          "huggingface": {
+            "model_id": "mlx-community/Qwen4-35B-A3B-{quantization}",
+            "quantizations": ["3bit-text", "4bit-text", "6bit-text"]
+          },
           "modelscope": {
             "model_id": "mlx-community/Qwen4-35B-A3B-{quantization}",
-            "quantizations": [
-              "3bit-text",
-              "4bit-text",
-              "6bit-text"
-            ]
+            "quantizations": ["3bit-text", "4bit-text", "6bit-text"]
           }
         }
       },
@@ -212,11 +202,13 @@
         "activated_size_in_billions": 3,
         "model_format": "mlx",
         "model_src": {
+          "huggingface": {
+            "model_id": "mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp",
+            "quantizations": ["oQ2.5e"]
+          },
           "modelscope": {
             "model_id": "mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp",
-            "quantizations": [
-              "oQ2.5e"
-            ]
+            "quantizations": ["oQ2.5e"]
           }
         }
       },

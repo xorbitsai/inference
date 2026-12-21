@@ -54,24 +54,24 @@ def test_builtin_registration(hub, fmt, quant, suffix):
     assert PytorchChatModel.match_json(family, family.model_specs[0], quant)[0] is False
 
 
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
 @pytest.mark.parametrize(
-    "quantization,suffix,needs_trust,hub",
+    "quantization,suffix,needs_trust",
     [
-        ("3bit", "3bit", False, "modelscope"),
-        ("4bit", "4bit", False, "modelscope"),
-        ("6bit", "6bit", False, "modelscope"),
-        ("8bit", "8bit", False, "modelscope"),
-        ("3bit-text", "3bit-text", False, "modelscope"),
-        ("4bit-text", "4bit-text", False, "modelscope"),
-        ("6bit-text", "6bit-text", False, "modelscope"),
-        ("oQ2.5e", "oQ2.5e-mtp", False, "modelscope"),
-        ("oQ3e", "oQ3e-mtp", True, "modelscope"),
-        ("oQ4e", "oQ4e-mtp", True, "huggingface"),
-        ("oQ4e", "oQ4e-mtp", True, "modelscope"),
-        ("oQ5e", "oQ5e-mtp", True, "modelscope"),
-        ("oQ6e", "oQ6e-mtp", True, "modelscope"),
-        ("oQ8e", "oQ8e-mtp", True, "modelscope"),
-        ("affine8", "affine8-mtp", True, "modelscope"),
+        ("3bit", "3bit", False),
+        ("4bit", "4bit", False),
+        ("6bit", "6bit", False),
+        ("8bit", "8bit", False),
+        ("3bit-text", "3bit-text", False),
+        ("4bit-text", "4bit-text", False),
+        ("6bit-text", "6bit-text", False),
+        ("oQ2.5e", "oQ2.5e-mtp", False),
+        ("oQ3e", "oQ3e-mtp", True),
+        ("oQ4e", "oQ4e-mtp", True),
+        ("oQ5e", "oQ5e-mtp", True),
+        ("oQ6e", "oQ6e-mtp", True),
+        ("oQ8e", "oQ8e-mtp", True),
+        ("affine8", "affine8-mtp", True),
     ],
 )
 def test_mlx_registration_matches_vision_engine(
@@ -99,8 +99,9 @@ def test_mlx_registration_matches_vision_engine(
     )
 
 
-def test_mlx_cache_only_uses_registered_source_by_default(monkeypatch, tmp_path):
-    monkeypatch.setenv("XINFERENCE_MODEL_SRC", "huggingface")
+@pytest.mark.parametrize("preferred_hub", ["huggingface", "modelscope"])
+def test_mlx_cache_only_uses_configured_hub(monkeypatch, tmp_path, preferred_hub):
+    monkeypatch.setenv("XINFERENCE_MODEL_SRC", preferred_hub)
     monkeypatch.setattr(mlx.sys, "platform", "darwin")
     monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
     cache = Mock(return_value=str(tmp_path))
@@ -116,7 +117,7 @@ def test_mlx_cache_only_uses_registered_source_by_default(monkeypatch, tmp_path)
         enable_virtual_env=True,
         _xinference_cache_only=True,
     )
-    assert model.model_spec.model_hub == "modelscope"
+    assert model.model_spec.model_hub == preferred_hub
     cache.assert_called_once()
 
 
