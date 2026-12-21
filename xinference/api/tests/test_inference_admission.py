@@ -1,15 +1,18 @@
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
-from unittest.mock import AsyncMock, MagicMock
-
-from .test_llm_request_abort import _Request, _new_api
 
 from xinference.api.restful_api import (
     INFERENCE_ADMISSION_VERSION,
     _run_inference_admission,
 )
+
+from .test_llm_request_abort import _new_api, _Request
+
+# CI: linux
 
 
 def _request():
@@ -53,20 +56,51 @@ def test_inference_admission_version():
 
 
 _ROUTE_CASES = [
-    ("create_chat_completion", {"model": "m", "messages": [{"role": "user", "content": "hello"}]}, None, "/v1/chat/completions", True),
-    ("create_completion", {"model": "m", "prompt": "hello"}, None, "/v1/completions", True),
+    (
+        "create_chat_completion",
+        {"model": "m", "messages": [{"role": "user", "content": "hello"}]},
+        None,
+        "/v1/chat/completions",
+        True,
+    ),
+    (
+        "create_completion",
+        {"model": "m", "prompt": "hello"},
+        None,
+        "/v1/completions",
+        True,
+    ),
     ("create_response", {"model": "m", "input": "hello"}, None, "/v1/responses", False),
-    ("create_message", {"model": "m", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 32}, {"anthropic-version": "2023-06-01"}, "/v1/messages", False),
+    (
+        "create_message",
+        {
+            "model": "m",
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 32,
+        },
+        {"anthropic-version": "2023-06-01"},
+        "/v1/messages",
+        False,
+    ),
 ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method,body,headers,path,raises", _ROUTE_CASES)
-async def test_inference_admission_allowed_routes(monkeypatch, method, body, headers, path, raises):
-    monkeypatch.setattr("xinference.api.restful_api.require_model", AsyncMock(return_value=object()))
+async def test_inference_admission_allowed_routes(
+    monkeypatch, method, body, headers, path, raises
+):
+    monkeypatch.setattr(
+        "xinference.api.restful_api.require_model", AsyncMock(return_value=object())
+    )
     api = _new_api()
     request = _Request(body, headers=headers)
-    request.scope = {"type": "http", "path": path, "route": MagicMock(path=path), "headers": []}
+    request.scope = {
+        "type": "http",
+        "path": path,
+        "route": MagicMock(path=path),
+        "headers": [],
+    }
     callback = AsyncMock(return_value=PlainTextResponse("blocked", status_code=429))
     request.state.inference_admission = callback
 
@@ -79,12 +113,21 @@ async def test_inference_admission_allowed_routes(monkeypatch, method, body, hea
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method,body,headers,path,raises", _ROUTE_CASES)
-async def test_inference_admission_denied_routes(monkeypatch, method, body, headers, path, raises):
-    monkeypatch.setattr("xinference.api.restful_api.require_model", AsyncMock(return_value=object()))
+async def test_inference_admission_denied_routes(
+    monkeypatch, method, body, headers, path, raises
+):
+    monkeypatch.setattr(
+        "xinference.api.restful_api.require_model", AsyncMock(return_value=object())
+    )
     api = _new_api()
     api._check_model_access.side_effect = HTTPException(403, "denied")
     request = _Request(body, headers=headers)
-    request.scope = {"type": "http", "path": path, "route": MagicMock(path=path), "headers": []}
+    request.scope = {
+        "type": "http",
+        "path": path,
+        "route": MagicMock(path=path),
+        "headers": [],
+    }
     callback = AsyncMock(return_value=PlainTextResponse("blocked", status_code=429))
     request.state.inference_admission = callback
 
