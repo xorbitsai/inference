@@ -44,3 +44,7 @@ msgstr "Xinference は、保存済みの起動設定で ``false`` が指定さ�
 #: ../../source/user_guide/zero_downtime_upgrade.rst:268
 msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
 msgstr "引き継ぎ中に元の vLLM エンジンがすべての KV ランクを同期できない場合、キャッシュを保護するためにエンジンが停止します。処理中のリクエストは中断され、再読み込みの状態に ``restored=false`` と表示されます。"
+
+#: ../source/user_guide/zero_downtime_upgrade.rst:41
+msgid "Providers must await ``call()`` directly in the callback task. Task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Call ``restore_worker`` while management is paused. Once admission is active, ``restore_model_routes`` takes the model lock and checks each replica's registration on a single Worker. A busy lock or a changed registration raises ``ControlSessionRejected``. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
+msgstr "プロバイダーはコールバックと同じタスクで ``call()`` を直接 await する必要があります。管理操作の一時停止中に ``restore_worker`` を呼び出します。管理要求の受付再開後、``restore_model_routes`` はモデルのロックを取得し、各レプリカが単一の Worker に登録されていることを確認します。ロックが使用中の場合や登録が変わった場合は ``ControlSessionRejected`` が発生します。管理操作の停止中、ローカルポートの復元メソッドの順序はプロバイダーが管理します。Worker が coordinator のみを持つ場合があるため、明示的な coordinator UID はレプリカの絞り込みとは別に呼び出し元が選びます。"

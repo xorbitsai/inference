@@ -17,7 +17,7 @@
 import asyncio
 import itertools
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import xoscar as xo
@@ -1850,7 +1850,9 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["ready", "retired", "gone", "replay"])
+@pytest.mark.parametrize(
+    "outcome", ["ready", "retired", "gone", "replay", "gone_replay", "late", "failed"]
+)
 async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
     owner = _make_supervisor([sibling, donor], {})
@@ -1886,14 +1888,17 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     handoff = ReplicaCacheHandoff(cache, "lease", donor, "token", True, ticket)
 
     async def settle(owner, model_uid):
-        if outcome != "gone":
+        if outcome not in {"gone", "gone_replay", "late", "failed"}:
             assert await owner._reconcile_replica_cache_scale_in(
                 model_uid, 1, model, handoff
             )
         state.draining.clear()
 
     state = owner._replica_autoscalers["demo"] = SimpleNamespace(
-        draining={1}, reconcile=settle
+        draining={1},
+        reconcile=settle,
+        closed=False,
+        close=lambda: setattr(state, "closed", True),
     )
     owner._rebuild_worker_replica_state(donor, [])
     await owner.mark_replica_dead("demo-rep0")
@@ -1901,7 +1906,23 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     assert not info.active_replica_ids
     owner._cleanup_distributed_actors.assert_not_awaited()
     owner._schedule_autostart.assert_not_called()
-    if outcome == "replay":
+    if outcome == "failed":
+        guard = owner._status_guard_ref
+        with patch.object(guard, "update_instance_info", side_effect=ConnectionError()):
+            await owner.reconcile_autoscaled_replicas("demo")
+            assert not state.closed
+            owner._cleanup_distributed_actors.assert_not_awaited()
+    if outcome == "late":
+
+        async def late_replay(*args, **kwargs):
+            assert state.closed
+            await owner._restore_worker_inventory(
+                sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
+            )
+            assert "demo-rep0" not in owner._replica_model_uid_to_worker
+
+        owner._cleanup_distributed_actors.side_effect = late_replay
+    if outcome in {"replay", "gone_replay"}:
         donor.reconcile_scaled_in_model.return_value = "retired"
         guard = owner._status_guard_ref
         update = guard.update_instance_info
@@ -2039,9 +2060,13 @@ async def test_scale_in_rechecks_route_after_status_write(event):
         assert not await owner.get_instance_info(None, "demo")
         assert await owner._get_autostart_model_status("demo") == "UPDATING"
         assert "demo" in owner._unpublished_model_status
+        reconcile = AsyncMock()
+        owner._replica_autoscalers["demo"] = SimpleNamespace(reconcile=reconcile)
+        await owner.reconcile_autoscaled_replicas("demo")
+        reconcile.assert_awaited_once()
+        assert "demo" in owner._unpublished_model_status
         guard.remove_replica_status.side_effect = None
         guard.update_instance_info.side_effect = None
-        owner._replica_autoscalers["demo"] = SimpleNamespace(reconcile=AsyncMock())
         await owner.reconcile_autoscaled_replicas("demo")
     else:
         with pytest.raises(DrainReplicaChanged):

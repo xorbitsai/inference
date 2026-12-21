@@ -2229,6 +2229,10 @@ async def test_publish_only_deferred_routes_after_registration(monkeypatch):
     await owner.add_worker(worker.address, incarnation="boot")
     await owner.receive_heartbeat(worker.address, incarnation="boot")
     authority.worker_inventory_applied = AsyncMock(side_effect=publish)
+    check = control.check
+    control.check = AsyncMock(
+        side_effect=ControlSessionRejected("authority_unavailable")
+    )
     registration = asyncio.create_task(
         owner.add_worker(
             worker.address,
@@ -2249,12 +2253,18 @@ async def test_publish_only_deferred_routes_after_registration(monkeypatch):
         with pytest.raises(RuntimeError, match="active management"):
             await port.pause(1)
     finally:
+        control.check = check
         resume.set()
     await asyncio.wait_for(published.wait(), 2)
+    await asyncio.wait_for(control.fence.lifecycle._idle.wait(), 2)
     authority.worker_inventory_applied.assert_awaited_once_with(worker.address)
     assert set(owner._replica_model_uid_to_worker) == {"held-rep0", "other-rep0"}
     assert owner._xavier_cache_mapping == {"held": fields["_xavier_cache_mapping"]}
     ref = owner._worker_address_to_worker[worker.address]
+    await port.pause(1)
+    with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
+        await port.restore_model_routes("late", fields, [(ref, "boot", [])])
+    control.fence.ready = True
     with pytest.raises(ControlSessionRejected, match="worker_registration_changed"):
         await port.restore_model_routes(
             "late", fields, [(ref, "old", [{"replica_model_uid": "late-rep0"}])]

@@ -1412,6 +1412,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._scale_in_drains: Dict[str, _ScaleInDrain] = {}
         self._exited_scale_in_replicas: Dict[str, int] = {}
         self._retrying_control_faults = False
+        self._control_fault_task: Optional[asyncio.Task] = None
         self._progress_tracker_ref: Optional[xo.ActorRefType] = None
         self._launch_progressors: Dict[str, "Progressor"] = {}
         # Tracks whether this worker has successfully called supervisor.add_worker().
@@ -9542,7 +9543,22 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     async def report_status(self):
         if getattr(self, "_control_fence", None) is not None:
-            await self._retry_control_faults()
+            # Settlement can lead to a cold relaunch. Keep the serial
+            # heartbeat loop free while the admitted recovery owns the fault.
+            task = self._control_fault_task
+            if self._pending_control_faults and (task is None or task.done()):
+                if any(
+                    uid in self._scale_in_drains
+                    for faults in self._pending_control_faults.values()
+                    for uid in faults
+                ):
+                    task = self._control_fault_task = spawn_management_task(
+                        self, self._retry_control_faults()
+                    )
+                    if task is not None:
+                        task.add_done_callback(self._fault_retry_done)
+                else:
+                    await self._retry_control_faults()
         if (
             getattr(self, "_control_fence", None) is not None
             and self._pending_cache_inventory_ref is not None
@@ -9613,6 +9629,16 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     async def ping(self) -> bool:
         """Lightweight liveness probe for supervisor reverse-channel check."""
         return True
+
+    @staticmethod
+    def _fault_retry_done(task: asyncio.Task) -> None:
+        if not task.cancelled():
+            try:
+                task.result()
+            except ControlSessionRejected:
+                pass  # Intent remains pending for the next active session.
+            except Exception:
+                logger.warning("Worker recovery retry failed", exc_info=True)
 
     async def heartbeat(self):
         """

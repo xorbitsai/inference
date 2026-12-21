@@ -623,8 +623,8 @@ msgid "``restore_worker(..., coordinators=...)`` accepts a list or tuple of ``-r
 msgstr "``restore_worker(..., coordinators=...)`` 接受 ``-rank0`` UID 的串列或元組，並在修改登錄前驗證。非同步 ``filter_worker_inventory(ref, replicas)`` 只能縮小觀測範圍；例外或十秒逾時會在發布登錄前拒絕登錄。Worker 目錄替換受管理准入和 drain 追蹤；提供者應將快照選擇與目錄寫入序列化。API 擴充可設定非同步 ``app.state.system_settings_provider(operation, data)``，處理 ``get``、``save`` 和 ``reset``，並負責持久化及 token 遮罩；``save`` 拋出 ``ValueError`` 時回傳 HTTP 422。"
 
 
-msgid "Providers must await ``call()`` directly in the callback task; task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Local port restore methods require provider-owned ordering while management is paused. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
-msgstr "提供者必須在回呼所在任務中直接 await ``call()``；不支援 ``asyncio.wait_for``、``asyncio.shield`` 等建立任務的包裝。管理操作暫停期間，本機連接埠的還原方法由提供者負責排序。呼叫方應獨立於副本篩選選擇明確的 coordinator UID，因為 Worker 可能只承載 coordinator。"
+msgid "Providers must await ``call()`` directly in the callback task. Task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Call ``restore_worker`` while management is paused. Once admission is active, ``restore_model_routes`` takes the model lock and checks each replica's registration on a single Worker. A busy lock or a changed registration raises ``ControlSessionRejected``. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
+msgstr "提供者必須在回呼所在任務中直接 await ``call()``；不支援 ``asyncio.wait_for``、``asyncio.shield`` 等建立任務的包裝。管理操作暫停時呼叫 ``restore_worker``。恢復接受管理請求後，``restore_model_routes`` 會取得模型鎖，並確認每個副本只在一個 Worker 上註冊。鎖定中或註冊狀態變更時會引發 ``ControlSessionRejected``。呼叫方應獨立於副本篩選選擇明確的 coordinator UID，因為 Worker 可能只承載 coordinator。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."

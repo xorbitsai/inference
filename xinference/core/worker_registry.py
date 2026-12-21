@@ -233,12 +233,16 @@ def worker_message(*, registration=False, forward_incarnation=False):
 
                     async def notify():
                         try:
-                            await control.check()
+                            # Registration also commits during fencing and
+                            # reconciliation. Let the provider own delivery
+                            # retries. Route publication checks active authority.
                             if registry.incarnations.get(worker_address) == incarnation:
                                 await control.invoke(
                                     "worker_inventory_applied",
                                     worker_address,
-                                    timeout=60,
+                                    timeout=max(
+                                        60, control.worker_registration_timeout
+                                    ),
                                 )
                         except Exception:
                             logger.warning(

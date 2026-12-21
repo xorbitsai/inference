@@ -433,6 +433,7 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         assert not worker._registered
         worker._pending_control_faults["other-fault"] = {}
         await worker.report_status(**context)
+        await asyncio.wait_for(worker._control_fault_task, 2)
         assert "other-fault" not in worker._pending_control_faults
         pool.remove_sub_pool.assert_awaited_with("other-fault")
         assert worker._registered
@@ -445,12 +446,24 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         await asyncio.wait_for(renewed.wait(), 1)
 
         async def recover(args):
+            removed.set()
+            await resume.wait()
             worker._model_uid_to_model[uid] = object()
             worker._model_uid_to_model_spec[uid] = {}
             worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
 
         monkeypatch.setitem(sys.modules, "pynvml", None)
         worker.recover_model = recover
+        await asyncio.wait_for(worker.report_status(**context), 2)
+        await asyncio.wait_for(removed.wait(), 2)
+        retry = worker._control_fault_task
+        try:
+            await worker.report_status(**context)
+            assert worker._control_fault_task is retry and not retry.done()
+            assert supervisor.report_worker_status.await_count == 3
+        finally:
+            resume.set()
+        await asyncio.wait_for(retry, 2)
         await worker.report_status(**context)
         assert supervisor.add_worker.await_count == 2
         rows = supervisor.add_worker.await_args.kwargs["replica_states"]

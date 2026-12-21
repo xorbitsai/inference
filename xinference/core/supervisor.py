@@ -9114,6 +9114,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         remaining_replica_count = (
             len(replica_info.active_replica_ids) if replica_info is not None else 0
         )
+        self._clear_replica_model_gpu_memory(replica_model_uid)
+        self._unexpected_down_replicas.pop((model_uid, replica_id), None)
+        self._invalidate_list_models_debounce_cache()
+        if not remaining_replica_count and SupervisorActor._has_xavier_drain(
+            self, model_uid
+        ):
+            # Both confirmed and lost donors finish at the end of the tick,
+            # after the policy releases its last drain.
+            return 0
         await self._status_guard_ref.update_instance_info(
             model_uid,
             {
@@ -9125,32 +9134,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 ),
             },
         )
-        self._clear_replica_model_gpu_memory(replica_model_uid)
-        self._unexpected_down_replicas.pop((model_uid, replica_id), None)
-        self._invalidate_list_models_debounce_cache()
-        # A Worker can replay a sibling under its own lock while the
-        # terminal write is in flight. Never destroy its shared cache.
-        wake_autostart = SupervisorActor._has_xavier_drain(self, model_uid)
-        if wake_autostart:
-            current = self._model_uid_to_replica_info.get(model_uid)
-            if current is not replica_info or (
-                current is not None
-                and len(current.active_replica_ids) != remaining_replica_count
-            ):
-                return await self._publish_replica_eviction(model_uid, strict=True)
         if remaining_replica_count > 0:
             return remaining_replica_count
 
         self._model_uid_to_replica_info.pop(model_uid, None)
         self._clear_unexpected_down_replicas(model_uid)
 
-        # Scale-in cannot intentionally remove the last replica. If the
-        # sibling died during a ticketed drain, its eviction deferred this wake.
         await self._cleanup_distributed_actors(
             model_uid, terminate_rank0_on_worker=True
         )
-        if wake_autostart:
-            self._schedule_autostart()
 
         return 0
 
@@ -9539,6 +9531,36 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     ) -> Optional[Dict[str, Any]]:
         return self.get_replica_autoscaling_status(model_uid)
 
+    async def _retire_empty_xavier_model(
+        self, model_uid: str, state: Any, cache: Any, info: ReplicaInfo
+    ) -> None:
+        # Inventory replay can restore a sibling while StatusGuard is writing.
+        # Commit retirement only after the last reversible operation.
+        await _await_handoff_status_update(
+            self._status_guard_ref.update_instance_info(
+                model_uid, {"replica": 0, "status": LaunchStatus.TERMINATED.name}
+            )
+        )
+        current = self._model_uid_to_replica_info.get(model_uid)
+        if current is not None and current.active_replica_ids:
+            await self._publish_replica_eviction(model_uid, strict=True)
+            return
+        if (
+            current is not info
+            or self._replica_autoscalers.get(model_uid) is not state
+            or self._xavier_cache_mapping.get(model_uid) is not cache
+            or state.draining
+        ):
+            return
+        # The closed controller fences late inventory before actor destruction
+        # can yield. A new launch owns its own topology and controller.
+        state.close()
+        del self._model_uid_to_replica_info[model_uid]
+        await self._cleanup_distributed_actors(
+            model_uid, terminate_rank0_on_worker=True
+        )
+        self._schedule_autostart()
+
     async def reconcile_autoscaled_replicas(self, model_uid: str) -> None:
         state = self._replica_autoscalers.get(model_uid)
         if state is None or model_uid in self._initial_model_launches or self._standby:
@@ -9566,7 +9588,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     # A failed compensation must not depend on another
                     # rollback attempt. The donor may already be gone.
                     if model_uid in getattr(self, "_unpublished_model_status", ()):
-                        await self._discard_unpublished_status(model_uid)
+                        try:
+                            await self._discard_unpublished_status(model_uid)
+                        except Exception:
+                            logger.warning(
+                                "Status cleanup pending for %s",
+                                model_uid,
+                                exc_info=True,
+                            )
                     cache = (
                         getattr(self, "_xavier_cache_mapping", {}).get(model_uid)
                         if control
@@ -9584,8 +9613,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         is not None
                         and not info.active_replica_ids
                         and not state.draining
+                        and model_uid not in self._unpublished_model_status
                     ):
-                        await self._publish_replica_eviction(model_uid)
+                        try:
+                            await self._retire_empty_xavier_model(
+                                model_uid, state, cache, info
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Xavier retirement pending for %s",
+                                model_uid,
+                                exc_info=True,
+                            )
             finally:
                 self._upgrade_state.maintenance.end()
 
@@ -11313,6 +11352,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # Route publication and drain reconciliation must stay synchronous.
         # The pending DELETE may be waiting on this add_worker call.
+        control = getattr(self, "_controller_control", None)
+        if control is not None and control.ready:
+            # A registration that arrives after terminal commit cannot
+            # resurrect a route whose service actors are being destroyed.
+            def retired(row):
+                uid = row.get("replica_model_uid")
+                key = isinstance(uid, str) and self._get_model_uid_and_replica_index(
+                    uid
+                )
+                return (
+                    key
+                    and key[0] not in self._model_uid_to_replica_info
+                    and getattr(self._replica_autoscalers.get(key[0]), "closed", False)
+                )
+
+            normalized = [row for row in normalized if not retired(row)]
         self._rebuild_worker_replica_state(worker_ref, normalized)
         # The reported model actors may have replaced the ones a pending lookup
         # reached, so every replayed replica starts a new instance.
