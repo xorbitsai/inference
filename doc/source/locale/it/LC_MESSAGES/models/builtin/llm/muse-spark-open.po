@@ -51,58 +51,62 @@ msgstr "Python >= 3.11, vLLM >= 0.33.0 / SGLang >= 0.5.23. Per i download con ac
 msgid "For OpenAI requests, ``tool_choice`` supports only ``auto`` and ``none``. Active tools cannot use the reserved message channel names ``self``, ``user``, or ``commentary``."
 msgstr "Nelle richieste OpenAI, ``tool_choice`` accetta solo ``auto`` e ``none``. I nomi ``self``, ``user`` e ``commentary`` sono riservati ai canali dei messaggi e non sono disponibili per gli strumenti attivi."
 
-#: models/builtin/llm/muse-spark-open.rst:24
+#: models/builtin/llm/muse-spark-open.rst:23
+msgid "For Anthropic requests with structured JSON output or a forced tool choice, omit ``thinking`` or set ``thinking.type`` to ``\"disabled\"``. Muse does not support adaptive or manual thinking with these options."
+msgstr "Per le richieste Anthropic con output JSON strutturato o uso obbligatorio di strumenti, ometti ``thinking`` o imposta ``thinking.type`` su ``\"disabled\"``. Muse non supporta il ragionamento adattivo o manuale con queste opzioni."
+
+#: models/builtin/llm/muse-spark-open.rst:26
 msgid "Specifications"
 msgstr "Specifiche"
 
-#: models/builtin/llm/muse-spark-open.rst:28
+#: models/builtin/llm/muse-spark-open.rst:30
 msgid "Model Spec 1 (pytorch, 816 Billion)"
 msgstr "Model Spec 1 (pytorch, 816 Billion)"
 
-#: models/builtin/llm/muse-spark-open.rst:31
+#: models/builtin/llm/muse-spark-open.rst:33
 msgid "**Model Format:** pytorch"
 msgstr "**Formato del modello:** pytorch"
 
-#: models/builtin/llm/muse-spark-open.rst:32
+#: models/builtin/llm/muse-spark-open.rst:34
 msgid "**Model Size (in billions):** 816"
 msgstr "**Dimensione del modello (in miliardi di parametri):** 816"
 
-#: models/builtin/llm/muse-spark-open.rst:33
+#: models/builtin/llm/muse-spark-open.rst:35
 msgid "**Quantizations:** none"
 msgstr "**Quantizzazioni:** none"
 
-#: models/builtin/llm/muse-spark-open.rst:34
+#: models/builtin/llm/muse-spark-open.rst:36
 msgid "**Engines**: vLLM, SGLang"
 msgstr "**Motori**: vLLM, SGLang"
 
-#: models/builtin/llm/muse-spark-open.rst:35
+#: models/builtin/llm/muse-spark-open.rst:37
 msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B"
 msgstr "**ID del modello:** meta-models/Muse-Spark-Open-816B-A42B"
 
-#: models/builtin/llm/muse-spark-open.rst:36
+#: models/builtin/llm/muse-spark-open.rst:38
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
 msgstr "**Repository dei modelli**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
 
-#: models/builtin/llm/muse-spark-open.rst:38 models/builtin/llm/muse-spark-open.rst:54
+#: models/builtin/llm/muse-spark-open.rst:40 models/builtin/llm/muse-spark-open.rst:56
 msgid "For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP. Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::"
 msgstr "EP e TP devono essere uguali e divisori positivi di 256. Con SGLang, Xinference usa EP = TP per impostazione predefinita. Riserva memoria GPU sufficiente per il modello e la cache KV e regola il numero di worker e GPU insieme a TP ed EP::"
 
-#: models/builtin/llm/muse-spark-open.rst:44
+#: models/builtin/llm/muse-spark-open.rst:46
 msgid "Model Spec 2 (fp4, 816 Billion)"
 msgstr "Model Spec 2 (fp4, 816 Billion)"
 
-#: models/builtin/llm/muse-spark-open.rst:47
+#: models/builtin/llm/muse-spark-open.rst:49
 msgid "**Model Format:** fp4"
 msgstr "**Formato del modello:** fp4"
 
-#: models/builtin/llm/muse-spark-open.rst:49
+#: models/builtin/llm/muse-spark-open.rst:51
 msgid "**Quantizations:** FP4"
 msgstr "**Quantizzazioni:** FP4"
 
-#: models/builtin/llm/muse-spark-open.rst:51
+#: models/builtin/llm/muse-spark-open.rst:53
 msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
 msgstr "**ID del modello:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
 
-#: models/builtin/llm/muse-spark-open.rst:52
+#: models/builtin/llm/muse-spark-open.rst:54
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"
 msgstr "**Repository dei modelli**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"

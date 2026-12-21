@@ -51,58 +51,62 @@ msgstr "Python >= 3.11, vLLM >= 0.33.0 / SGLang >= 0.5.23. Hugging Face의 제�
 msgid "For OpenAI requests, ``tool_choice`` supports only ``auto`` and ``none``. Active tools cannot use the reserved message channel names ``self``, ``user``, or ``commentary``."
 msgstr "OpenAI 요청의 ``tool_choice`` 는 ``auto`` 와 ``none`` 만 지원합니다. ``self``, ``user``, ``commentary`` 는 메시지 채널용으로 예약되어 있어 활성 도구 이름으로 사용할 수 없습니다."
 
-#: models/builtin/llm/muse-spark-open.rst:24
+#: models/builtin/llm/muse-spark-open.rst:23
+msgid "For Anthropic requests with structured JSON output or a forced tool choice, omit ``thinking`` or set ``thinking.type`` to ``\"disabled\"``. Muse does not support adaptive or manual thinking with these options."
+msgstr "Anthropic 요청에서 구조화된 JSON 출력이나 도구 사용을 강제하는 경우 ``thinking`` 을 생략하거나 ``thinking.type`` 을 ``\"disabled\"`` 로 설정하세요. Muse는 이 경우 적응형 또는 수동 사고를 지원하지 않습니다."
+
+#: models/builtin/llm/muse-spark-open.rst:26
 msgid "Specifications"
 msgstr "사양"
 
-#: models/builtin/llm/muse-spark-open.rst:28
+#: models/builtin/llm/muse-spark-open.rst:30
 msgid "Model Spec 1 (pytorch, 816 Billion)"
 msgstr "Model Spec 1 (pytorch, 816 Billion)"
 
-#: models/builtin/llm/muse-spark-open.rst:31
+#: models/builtin/llm/muse-spark-open.rst:33
 msgid "**Model Format:** pytorch"
 msgstr "**모델 형식:** pytorch"
 
-#: models/builtin/llm/muse-spark-open.rst:32
+#: models/builtin/llm/muse-spark-open.rst:34
 msgid "**Model Size (in billions):** 816"
 msgstr "**모델 크기(10억 매개변수 단위):** 816"
 
-#: models/builtin/llm/muse-spark-open.rst:33
+#: models/builtin/llm/muse-spark-open.rst:35
 msgid "**Quantizations:** none"
 msgstr "**양자화 방식:** none"
 
-#: models/builtin/llm/muse-spark-open.rst:34
+#: models/builtin/llm/muse-spark-open.rst:36
 msgid "**Engines**: vLLM, SGLang"
 msgstr "**추론 엔진**: vLLM, SGLang"
 
-#: models/builtin/llm/muse-spark-open.rst:35
+#: models/builtin/llm/muse-spark-open.rst:37
 msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B"
 msgstr "**모델 ID:** meta-models/Muse-Spark-Open-816B-A42B"
 
-#: models/builtin/llm/muse-spark-open.rst:36
+#: models/builtin/llm/muse-spark-open.rst:38
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
 msgstr "**모델 저장소**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
 
-#: models/builtin/llm/muse-spark-open.rst:38 models/builtin/llm/muse-spark-open.rst:54
+#: models/builtin/llm/muse-spark-open.rst:40 models/builtin/llm/muse-spark-open.rst:56
 msgid "For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP. Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::"
 msgstr "EP와 TP는 서로 같아야 하며 256의 양의 약수여야 합니다. SGLang에서 Xinference는 기본적으로 EP = TP를 사용합니다. 모델과 KV 캐시를 위한 GPU 메모리를 확보하고 워커 및 GPU 수에 맞춰 TP와 EP를 조정하세요.::"
 
-#: models/builtin/llm/muse-spark-open.rst:44
+#: models/builtin/llm/muse-spark-open.rst:46
 msgid "Model Spec 2 (fp4, 816 Billion)"
 msgstr "Model Spec 2 (fp4, 816 Billion)"
 
-#: models/builtin/llm/muse-spark-open.rst:47
+#: models/builtin/llm/muse-spark-open.rst:49
 msgid "**Model Format:** fp4"
 msgstr "**모델 형식:** fp4"
 
-#: models/builtin/llm/muse-spark-open.rst:49
+#: models/builtin/llm/muse-spark-open.rst:51
 msgid "**Quantizations:** FP4"
 msgstr "**양자화 방식:** FP4"
 
-#: models/builtin/llm/muse-spark-open.rst:51
+#: models/builtin/llm/muse-spark-open.rst:53
 msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
 msgstr "**모델 ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
 
-#: models/builtin/llm/muse-spark-open.rst:52
+#: models/builtin/llm/muse-spark-open.rst:54
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"
 msgstr "**모델 저장소**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"

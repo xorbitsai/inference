@@ -2207,21 +2207,162 @@ def test_muse_zero_multiple_enum_fallback():
     _check_muse_scalar({"properties": {"x": schema}}, "1", 1)
 
 
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"additionalProperties": {"type": "string"}},
+        {
+            "patternProperties": {"^x": {"type": "string"}},
+            "additionalProperties": {"type": "integer"},
+        },
+        {
+            "allOf": [{"$ref": "#/$defs/base"}],
+            "$defs": {"base": {"additionalProperties": {"type": "string"}}},
+        },
+        {"oneOf": [{"properties": {"x": {"type": "string"}}}, {"required": ["y"]}]},
+        {"anyOf": [{"properties": {"x": {"type": "string"}}}, {"required": ["y"]}]},
+    ],
+)
+def test_muse_enclosing_string_constraints(schema):
+    _check_muse_scalar({"type": "object", **schema}, "42", "42")
+
+
+@pytest.mark.parametrize("keyword", ["oneOf", "anyOf"])
+@pytest.mark.parametrize("kind,expected", [("id", "42"), ("count", 42)])
+def test_muse_enclosing_branches(keyword, kind, expected):
+    root = {
+        keyword: [
+            {
+                "properties": {"kind": {"const": tag}, "x": {"type": typ}},
+                "required": ["kind", "x"],
+            }
+            for tag, typ in [("id", "string"), ("count", "integer")]
+        ]
+    }
+    _check_muse_parameters(
+        root, {"x": "42", "kind": kind}, {"x": expected, "kind": kind}
+    )
+
+
+@pytest.mark.parametrize(
+    "kind,value",
+    [
+        ("object", {"body": "<atem:parameter>"}),
+        ("array", [{"body": "<atem:parameter name=example>"}]),
+    ],
+)
+def test_muse_json_parameter_marker(kind, value):
+    import json
+
+    _check_muse_scalar({"properties": {"x": {"type": kind}}}, json.dumps(value), value)
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_muse_independent_object_branches(keyword, reverse):
+    groups = [
+        {keyword: [{"properties": {key: {"type": "string"}}}, {"required": ["other"]}]}
+        for key in ("x", "y")
+    ]
+    if reverse:
+        groups.reverse()
+    values = {"x": "42", "y": "43"}
+    _check_muse_parameters({"allOf": groups}, values, values)
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("value", ["red", '"red"'])
+def test_muse_branch_literal_quotes(keyword, value):
+    root = {
+        keyword: [
+            {"properties": {"x": {"enum": ["red", '"red"']}}},
+            {"required": ["other"]},
+        ]
+    }
+    _check_muse_scalar(root, value, value)
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("count,quoted", [(1, True), (7, False), (16, False)])
+def test_muse_discriminated_arguments(keyword, reverse, count, quoted):
+    keys = [f"x{i}" for i in range(count)]
+    literal = '"red"' if quoted else "42"
+    string = {"enum": ["red", '"red"']} if quoted else {"type": "string"}
+
+    def branch(tag, constraint):
+        return {
+            "properties": {"kind": {"const": tag}, **dict.fromkeys(keys, constraint)},
+            "required": ["kind", *keys],
+        }
+
+    branches = [branch("id", string), branch("count", {"type": "integer"})]
+    if reverse:
+        branches.reverse()
+    values = {**dict.fromkeys(keys, literal), "kind": "id"}
+    _check_muse_parameters({keyword: branches}, values, values)
+    if not quoted:
+        values["kind"] = "count"
+        _check_muse_parameters(
+            {keyword: branches}, values, {**dict.fromkeys(keys, 42), "kind": "count"}
+        )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_muse_correlated_arguments(reverse):
+    keys = [f"x{i:02}" for i in range(16)]
+    branches = [
+        {
+            "properties": {
+                k: {"type": "string" if i % 2 == parity else "integer"}
+                for i, k in enumerate(keys)
+            }
+        }
+        for parity in (0, 1)
+    ]
+    root = {"oneOf": branches[::-1] if reverse else branches}
+    expected = {k: "42" if i % 2 == 0 else 42 for i, k in enumerate(keys)}
+    _check_muse_parameters(root, dict.fromkeys(keys, "42"), expected)
+
+
+def test_muse_nested_branch_arguments():
+    root = {
+        "anyOf": [
+            {
+                "properties": {"x": {"type": "string"}},
+                "oneOf": [
+                    {"properties": {"y": {"type": "string"}}},
+                    {"required": ["z"]},
+                ],
+            }
+        ]
+    }
+    _check_muse_parameters(root, {"x": "42", "y": "true"}, {"x": "42", "y": "true"})
+
+
 def _check_muse_scalar(root, value, expected):
+    _check_muse_parameters(root, {"x": value}, {"x": expected})
+
+
+def _check_muse_parameters(root, values, expected):
     from ..tool_parsers.abstract_tool_parser import request_tools_var
 
     token = request_tools_var.set([{"function": {"name": "a", "parameters": root}}])
     try:
         text = "<|start|>assistant" + _CALL.replace(
             "</atem:invoke>",
-            f'<atem:parameter name="x">{value}</atem:parameter></atem:invoke>',
+            "".join(
+                f'<atem:parameter name="{key}">{value}</atem:parameter>'
+                for key, value in values.items()
+            )
+            + "</atem:invoke>",
         )
         parser = MuseToolParser()
-        assert parser.extract_tool_calls(text) == [(None, "a", {"x": expected})]
+        assert parser.extract_tool_calls(text) == [(None, "a", expected)]
         assert parser.extract_tool_calls_streaming([], text, text) == (
             None,
             "a",
-            {"x": expected},
+            expected,
             0,
         )
     finally:

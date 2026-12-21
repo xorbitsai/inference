@@ -20,6 +20,8 @@ Check the `deployment recipes <https://huggingface.co/blog/meta-muse-spark-open>
 
 For OpenAI requests, ``tool_choice`` supports only ``auto`` and ``none``. Active tools cannot use the reserved message channel names ``self``, ``user``, or ``commentary``.
 
+For Anthropic requests with structured JSON output or a forced tool choice, omit ``thinking`` or set ``thinking.type`` to ``"disabled"``. Muse does not support adaptive or manual thinking with these options.
+
 
 Specifications
 ^^^^^^^^^^^^^^

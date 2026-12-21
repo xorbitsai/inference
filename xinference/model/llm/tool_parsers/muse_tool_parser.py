@@ -457,6 +457,168 @@ def _invocations(body: str, settled: bool, recipient: str, parser: "MuseToolPars
             return
 
 
+def _property_constraints(layer: Dict[str, Any], key: str):
+    """additionalProperties applies only to keys unmatched in this layer."""
+    props = layer.get("properties")
+    matched = False
+    if isinstance(props, dict) and key in props:
+        matched = True
+        yield props[key]
+    patterns = layer.get("patternProperties")
+    if isinstance(patterns, dict):
+        for pattern, constraint in patterns.items():
+            try:
+                if isinstance(pattern, str) and re.search(pattern, key):
+                    matched = True
+                    yield constraint
+            except re.error:
+                continue
+    if not matched and isinstance(layer.get("additionalProperties"), dict):
+        yield layer["additionalProperties"]
+
+
+def _object_readings(root, values, validator):
+    """Track possible readings per key. Index 0 is verbatim, 1 is JSON."""
+    initial = {key: set(range(len(options))) for key, options in values.items()}
+    cache = {}
+
+    def visit(branch):
+        # A recursive edge adds no new information. The full validator
+        # still checks the resulting object, including oneOf exclusivity.
+        cache[id(branch)] = initial
+        allowed = initial.copy()
+        for layer in _object_constraints(branch):
+            if layer is None:
+                continue
+            if any(key not in values for key in layer.get("required", [])):
+                return None
+            for key, options in values.items():
+                for constraint in _property_constraints(layer, key):
+                    if not isinstance(constraint, (dict, bool)):
+                        continue
+                    check = validator.evolve(schema=constraint)
+                    allowed[key] = {
+                        i for i in allowed[key] if check.is_valid(options[i])
+                    }
+                    if not allowed[key]:
+                        return None
+            for keyword in ("oneOf", "anyOf"):
+                branches = layer.get(keyword)
+                if not isinstance(branches, list):
+                    continue
+                viable = [
+                    resolve(child) if isinstance(child, dict) else initial
+                    for child in branches
+                    if child is not False
+                ]
+                viable = [child for child in viable if child is not None]
+                if not viable:
+                    return None
+                for key in allowed:
+                    allowed[key] = allowed[key].intersection(
+                        set().union(*(child[key] for child in viable))
+                    )
+                    if not allowed[key]:
+                        return None
+        return allowed
+
+    def resolve(branch):
+        if id(branch) not in cache:
+            cache[id(branch)] = visit(branch)
+        return cache[id(branch)]
+
+    allowed = resolve(root)
+    return allowed, cache.values()
+
+
+def _resolve_object_arguments(
+    root: Dict[str, Any], args: Dict[str, Any], raw: Dict[str, str]
+) -> Dict[str, Any]:
+    """Resolve ambiguous ATEM values against the complete object schema."""
+    from itertools import chain, combinations, islice
+
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import UnknownType
+    from referencing import Registry
+    from referencing.exceptions import Unresolvable
+
+    try:
+        validator = Draft202012Validator(root, registry=Registry())
+        values = {}
+        for key, text in raw.items():
+            try:
+                decoded = json.loads(text)
+            except ValueError:
+                values[key] = [text]
+            else:
+                values[key] = [text, decoded]
+
+        allowed, branches = _object_readings(root, values, validator)
+        if allowed is None:
+            return args
+        preferred = args.copy()
+        alternatives: Dict[str, Any] = {}
+        for key, indices in allowed.items():
+            options = values[key]
+            if len(indices) == 1:
+                preferred[key] = options[next(iter(indices))]
+            else:
+                # Quoted strings are emitted verbatim by ATEM. Otherwise
+                # retain the property-level decision when both readings fit.
+                use_raw = isinstance(options[1], str) or args[key] == options[0]
+                preferred[key] = options[0 if use_raw else 1]
+                alternatives[key] = options[1 if use_raw else 0]
+
+        # Check literal strings before accepting an already-valid decoded
+        # object. Independent allOf branches may need several changes at once.
+        if validator.is_valid(preferred):
+            return preferred
+        if preferred != args and validator.is_valid(args):
+            return args
+        # Keep correlated fields together. Try complete branch choices
+        # before individual flips, independent of schema declaration order.
+        groups = set()
+        for branch in branches:
+            if branch is None or any(not branch[k] & allowed[k] for k in allowed):
+                continue
+            flips = tuple(
+                sorted(
+                    key
+                    for key in alternatives
+                    if all(values[key][i] != preferred[key] for i in branch[key])
+                )
+            )
+            if flips:
+                groups.add(flips)
+        ordered = sorted(groups, key=lambda keys: (len(keys), keys))
+        # Bound full-schema checks even for highly ambiguous inputs.
+        changes = (
+            keys
+            for count in range(1, len(alternatives) + 1)
+            for keys in combinations(sorted(alternatives), count)
+            if keys not in groups
+        )
+        for keys in islice(chain(ordered, changes), 64):
+            candidate = preferred.copy()
+            candidate.update((key, alternatives[key]) for key in keys)
+            if validator.is_valid(candidate):
+                return candidate
+    except (
+        UnknownType,
+        Unresolvable,
+        ArithmeticError,
+        RecursionError,
+        TypeError,
+        ValueError,
+        AttributeError,
+        KeyError,
+        re.error,
+    ):
+        # Preserve the non-strict fallback for invalid or recursive schemas.
+        pass
+    return args
+
+
 @register_tool_parser("muse")
 class MuseToolParser(ToolParser):
     # A truncated ATEM block is not user-facing text, even without a complete call.
@@ -478,9 +640,7 @@ class MuseToolParser(ToolParser):
             for layer in _object_constraints(root):
                 if layer is None:
                     return True
-                properties = layer.get("properties")
-                if isinstance(properties, dict) and parameter_name in properties:
-                    constraints.append(properties[parameter_name])
+                constraints.extend(_property_constraints(layer, parameter_name))
             if not constraints:
                 return False
             schema = constraints[0] if len(constraints) == 1 else {"allOf": constraints}
@@ -491,6 +651,7 @@ class MuseToolParser(ToolParser):
         # Consume the entire argument list. A partial match must not turn a
         # malformed invocation into an apparently valid no-argument call.
         args: Dict[str, Any] = {}
+        raw: Dict[str, str] = {}
         offset = 0
         while param := _PARAMETER.search(body, offset):
             key, value = html.unescape(param[1]), param[2]
@@ -509,26 +670,18 @@ class MuseToolParser(ToolParser):
                 if end < 0:
                     return None
                 value = body[param.start(2) : end]
-            if (
-                body[offset : param.start()].strip()
-                or not key.strip()
-                or key in args
-                or (not is_string and re.search(r"<atem:parameter(?:\s|>)", value))
-            ):
+            if body[offset : param.start()].strip() or not key.strip() or key in args:
                 return None
             offset = end + len(_PARAMETER_CLOSE)
+            raw[key] = value
             if not is_string:
                 try:
                     value = json.loads(value)
                 except ValueError:
-                    pass
+                    if re.search(r"<atem:parameter(?:\s|>)", value):
+                        return None
             args[key] = value
         if body[offset:].strip():
-            return None
-        # json.loads accepts NaN and can overflow a finite exponent to infinity.
-        try:
-            json.dumps(args, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        except ValueError:
             return None
         tools = request_tools_var.get()
         for tool in tools or ():
@@ -537,17 +690,29 @@ class MuseToolParser(ToolParser):
                 continue
             schema = function.get("parameters")
             if isinstance(schema, dict):
+                alternatives = False
                 for layer in _object_constraints(schema):
                     if layer is None:
                         continue
+                    alternatives |= "oneOf" in layer or "anyOf" in layer
                     required = layer.get("required")
                     if isinstance(required, list) and any(
                         not isinstance(key, str) or key not in args for key in required
                     ):
                         return None
-            return args
-        # Standalone parsing has no request schema. An explicit list is authoritative.
-        return args if tools is None else None
+                if alternatives:
+                    args = _resolve_object_arguments(schema, args, raw)
+            break
+        else:
+            # Standalone parsing has no request schema. An explicit list is authoritative.
+            if tools is not None:
+                return None
+        # json.loads accepts NaN and can overflow a finite exponent to infinity.
+        try:
+            json.dumps(args, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except ValueError:
+            return None
+        return args
 
     def _events(self, model_output: str, streaming: bool = False):
         events: List[Union[_TextEvent, _ToolEvent]] = []
