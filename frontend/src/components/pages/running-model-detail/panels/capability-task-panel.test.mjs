@@ -1589,6 +1589,24 @@ for (const [ability, type, mime] of [
             resolveDetail = resolve;
           })
       );
+      await render('seed-before-restore');
+      const seedButton = [...document.querySelectorAll('button')].find((button) =>
+        button.textContent.includes('🎲')
+      );
+      await act(async () => seedButton.click());
+      const chosenSeed = form.getFieldValue('seed');
+      assert.ok(String(chosenSeed).length > 0);
+      await act(async () => resolveDetail(task));
+      assert.equal(form.getFieldValue('seed'), chosenSeed);
+      assert.equal(form.getFieldValue('prompt') || '', '');
+      await render('swap-before-restore');
+      await act(async () => form.setFieldsValue({ width: 512, height: 768 }));
+      await act(async () =>
+        document.querySelector('button .lucide-arrow-left-right').closest('button').click()
+      );
+      await act(async () => resolveDetail(task));
+      assert.equal(Number(form.getFieldValue('width')), 768);
+      assert.equal(Number(form.getFieldValue('height')), 512);
       await render('slow-restore');
       const input = document.querySelector('textarea');
       await act(async () => {
@@ -1607,6 +1625,10 @@ for (const [ability, type, mime] of [
       assert.equal(form.getFieldValue('prompt') || '', '');
       assert.equal(document.querySelector('a[download]'), null);
       assert.equal(file.mock.callCount(), 1);
+      task = { ...task, task_id: 'replacement', parameters: { prompt: 'new active task' } };
+      detail.mock.mockImplementation(async () => task);
+      await render('stale');
+      assert.equal(form.getFieldValue('prompt'), 'new active task');
       const reads = detail.mock.callCount();
       for (const status of ['succeeded', 'failed', 'cancelled']) {
         task = { ...task, status };
@@ -1639,7 +1661,8 @@ for (const watching of [true, false]) {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     function View() {
       const { watch, tasks } = useGenerationTasks();
-      React.useEffect(() => (watching ? watch('task') : undefined), [watch]);
+      const taskId = tasks?.[0]?.task_id ?? 'task';
+      React.useEffect(() => (watching ? watch(taskId) : undefined), [watch, taskId]);
       return tasks?.length ? React.createElement(TaskOutput, { task: tasks[0] }) : null;
     }
     await act(async () =>
@@ -1682,6 +1705,17 @@ for (const watching of [true, false]) {
     });
     assert.equal(list.mock.callCount(), 5);
     assert.equal(notify.mock.callCount(), 0);
+    task = {
+      task_id: 'success',
+      model_name: 'demo',
+      type: 'text_to_image',
+      status: 'running',
+      artifacts: [],
+    };
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    task = { ...task, status: 'succeeded' };
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    assert.equal(notify.mock.callCount(), watching ? 0 : 1);
   });
 }
 
@@ -1922,8 +1956,10 @@ test('a deleted first-page row stays removed while displaced history remains ava
     { task_id: 'boundary', finished_at: 10 }
   );
   assert.equal(document.querySelectorAll('section').length, 2);
-  await render('', { ...row, task_id: 'another', finished_at: 40 });
-  assert.equal(document.querySelectorAll('section').length, 2);
+  await render('new', { ...row, task_id: 'another', finished_at: 40 });
+  // The new completion has rolled off page one. The deleted row stays gone.
+  assert.equal(document.querySelectorAll('section').length, 3);
+  assert.ok(document.querySelector('button[aria-expanded=true]'));
   assert.equal(detail.mock.callCount(), 0);
 });
 

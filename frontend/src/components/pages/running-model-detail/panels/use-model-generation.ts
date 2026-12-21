@@ -44,9 +44,13 @@ export function useModelGeneration(
   // An empty cached list may predate this visit. Wait for a fresh snapshot
   // before deciding there is nothing to restore. Detail confirms active rows.
   useEffect(() => {
-    if (!type || !refreshList || initialTask.current !== undefined) return;
+    if (!type || !refreshList || initialTask.current === null || restored.current) return;
+    // A cached active row is provisional until detail confirms it. If A has
+    // already finished, a new snapshot can replace it with running B.
     if (active) {
       initialTask.current = active.task_id;
+    } else if (initialTask.current !== undefined) {
+      return;
     } else if (tasks && tasks !== firstSnapshot.current && !ctx?.unavailable) {
       initialTask.current = null;
     } else if (!requested.current && (tasks || ctx?.unavailable)) {
@@ -84,12 +88,13 @@ export function useModelGeneration(
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
       try {
-        const next = await generationApi.detail(id, true);
+        const next = await generationApi.detail(id);
         if (!live) return;
         setLoadError(false);
         if (restored.current !== id) {
           if (!isActive(next)) {
             update?.(next);
+            if (initialTask.current === id) refreshList?.();
             return;
           }
           setShownId(id);
@@ -97,6 +102,7 @@ export function useModelGeneration(
             form.resetFields();
             form.setFieldsValue(restoreGenerationValues(type, next.parameters));
           }
+          initialTask.current = null;
           restored.current = id;
         }
         setDetail(next);
@@ -114,7 +120,7 @@ export function useModelGeneration(
       live = false;
       clearTimeout(timer);
     };
-  }, [id, type, form, candidate?.status, candidate?.error, update, attempt]);
+  }, [id, type, form, candidate?.status, candidate?.error, update, refreshList, attempt]);
   const reset = useCallback(() => {
     restored.current = '';
     retry.current = null;

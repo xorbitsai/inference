@@ -188,7 +188,7 @@ export function GenerationDrawer({
       location === window.location.href &&
       getAuthSnapshot().session === session;
     try {
-      const { parameters } = await generationApi.detail(task.task_id, true);
+      const { parameters } = await generationApi.detail(task.task_id);
       if (!isCurrent()) return;
       const destination = stageGeneration({
         model_uid: task.model_uid,
@@ -237,13 +237,24 @@ export function GenerationDrawer({
     return { rows, missing };
   }, [context.tasks, history, firstCursor, lastOnFirstPage]);
   useEffect(() => {
-    if (!missing.length) return;
+    if (!history) return;
     for (const key of missing) removed.current.add(key);
+    // Once paginated, remember new completions before the live page rolls
+    // past them. Never move the cursor for older pages during a refresh.
+    const known = new Set(history.items.map((task) => task.task_id));
+    const arrivals =
+      context.tasks?.filter(
+        (task) => !isActive(task) && !known.has(task.task_id) && !removed.current.has(task.task_id)
+      ) ?? [];
+    if (!missing.length && !arrivals.length) return;
     setHistory(
       (old) =>
-        old && { ...old, items: old.items.filter((task) => !removed.current.has(task.task_id)) }
+        old && {
+          ...old,
+          items: [...arrivals, ...old.items.filter((task) => !removed.current.has(task.task_id))],
+        }
     );
-  }, [missing]);
+  }, [context.tasks, history, missing]);
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
@@ -253,7 +264,12 @@ export function GenerationDrawer({
       const items = [...rows.values(), ...page.items].filter(
         (task) => !isActive(task) && !removed.current.has(task.task_id)
       );
-      setHistory({ items, next_cursor: page.next_cursor });
+      setHistory((old) => {
+        const merged = new Map(
+          [...items, ...(old?.items ?? [])].map((task) => [task.task_id, task])
+        );
+        return { items: [...merged.values()], next_cursor: page.next_cursor };
+      });
     } catch {
       setPageError(true);
     } finally {
@@ -274,7 +290,7 @@ export function GenerationDrawer({
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const detail = await generationApi.detail(pollId, true);
+        const detail = await generationApi.detail(pollId);
         if (!live) return;
         update(detail);
         if (!isActive(detail)) return;

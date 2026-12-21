@@ -73,10 +73,10 @@ export const generationApi = {
     parameters: Record<string, unknown>;
     client_request_id: string;
   }) => request.post<GenerationTask>(base, input, { headers: generationApi.headers() }),
-  detail: (id: string, quiet = false) =>
+  detail: (id: string) =>
     request.get<GenerationTask>(item(id), {
       headers: generationApi.headers(),
-      suppressGlobalError: quiet,
+      suppressGlobalError: true,
     }),
   url: (artifact: GenerationArtifact, signal?: AbortSignal) =>
     request.get<Blob>(artifact.url, {
