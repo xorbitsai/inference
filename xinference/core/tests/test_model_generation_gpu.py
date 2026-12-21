@@ -203,7 +203,15 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
         PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"],
     )
     if handoff:
-        env["VLLM_LOGGING_LEVEL"] = "INFO"
+        # The capture check needs vLLM's built-in text format and worker PIDs.
+        env.pop("VLLM_LOGGING_CONFIG_PATH", None)
+        env.update(
+            VLLM_CONFIGURE_LOGGING="1",
+            VLLM_LOGGING_LEVEL="INFO",
+            VLLM_LOGGING_STREAM="ext://sys.stdout",
+            VLLM_LOGGING_COLOR="0",
+            VLLM_LOGGING_PREFIX="",
+        )
     env, target_python = protected_gpu_environment(root, env, target_python)
     api_port, sup_port, worker_port = port(), port(), port()
     endpoint = f"http://127.0.0.1:{api_port}"

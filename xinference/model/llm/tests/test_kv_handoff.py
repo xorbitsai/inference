@@ -456,14 +456,14 @@ def test_flashinfer_warmup_preserves_all_pages(
     assert torch.equal(cache, original)
 
 
-def _live_pair(root, minimum=1):
+def _live_pair(root, minimum=1, tp=2, pp=2):
     old = generation(root, {}, None)
     new = generation(root, {}, old.name)
-    geometry = dict(tp=2, pp=2, blocks=5, block_size=16)
+    geometry = dict(tp=tp, pp=pp, blocks=5, block_size=16)
     write_record(new / "ready.json", dict(geometry=geometry, minimum=minimum))
-    for rank in range(4):
-        pp, tp = divmod(rank, 2)
-        record = dict(rank=[pp, tp, rank], layers=[str(pp)], layout="test")
+    for rank in range(tp * pp):
+        stage, shard = divmod(rank, tp)
+        record = dict(rank=[stage, shard, rank], layers=[str(stage)], layout="test")
         for path in (old, new):
             write_record(path / f"{rank}.ready", record)
     return (
@@ -536,6 +536,55 @@ def test_failed_fence_stops_executor_and_engine_loop(
     replies[0].dequeue.assert_called_once()
     # The later PP output rank's stale integer must never reach another RPC.
     replies[-1].dequeue.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["execute", "sample", "missing", None])
+def test_lend_checks_outstanding_batch_after_prompt_abort(
+    handoff_engine, tmp_path, failure
+):
+    from collections import deque
+
+    from vllm.v1.core.block_pool import BlockPool
+    from vllm.v1.executor.multiproc_executor import FutureWrapper
+
+    source, target = _live_pair(tmp_path, tp=1, pp=1)
+    pool = source.pool = BlockPool(5, True, 16)
+    blocks = pool.get_new_blocks(1)
+    pool.cache_full_blocks(
+        SimpleNamespace(block_hashes=[KEY[:32]]), blocks, 0, 1, 16, 0
+    )
+    replies = deque()
+
+    def reply(stage, value):
+        if failure == stage:
+            raise RuntimeError(f"{stage} failed")
+        return value
+
+    execute = FutureWrapper(replies, lambda: reply("execute", None))
+    output = FutureWrapper(
+        replies, lambda: reply("sample", None if failure else object())
+    )
+    # Abort frees the hashed block before the scheduler sees the batch result.
+    pool.free_blocks(blocks)
+    assert blocks[0].ref_cnt == 0 and blocks[0].block_hash == KEY
+    batch = (output, object(), execute)
+    core = SimpleNamespace(
+        batch_queue=deque([batch]),
+        scheduler=SimpleNamespace(partition=source, completed_prefixes=lambda: ()),
+        model_executor=SimpleNamespace(is_failed=False, failure_callback=None),
+        collective_rpc=lambda *a, **kw: FutureWrapper(replies, lambda: [0]).result(),
+    )
+    grant = handoff_engine._kv_operation(core, "lend", target.path.name)
+    assert not replies and list(core.batch_queue) == [batch]
+    if failure:
+        reason = (
+            "Missing vLLM batch output" if failure == "missing" else f"{failure} failed"
+        )
+        assert reason in grant["fence_error"] and core.model_executor.is_failed
+        assert source.peer is None and not (target.path / "partition.json").exists()
+    else:
+        assert target.accept(grant) == 1
+        assert output.result() is not None
 
 
 def test_live_prefix_readers_and_disjoint_writers(tmp_path):

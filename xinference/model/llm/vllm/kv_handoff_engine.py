@@ -304,6 +304,14 @@ def _kv_operation(core, operation, payload):
                 range(partition.geometry["tp"] * partition.geometry["pp"])
             ):
                 raise RuntimeError("Incomplete KV rank synchronization")
+            # The MP fence drains earlier replies but leaves their errors on
+            # the individual futures. An abort can already have returned a
+            # hashed block to the free list. Check every batch without popping
+            # the outputs that EngineCore still needs for scheduler updates.
+            for output, _, execution in core.batch_queue or ():
+                execution.result()
+                if output.result() is None:
+                    raise RuntimeError("Missing vLLM batch output before KV handoff")
         except Exception as exc:
             # A timeout or an early rank failure can leave replies in later
             # FIFOs. Stop the busy loop before any subsequent inference RPC.
