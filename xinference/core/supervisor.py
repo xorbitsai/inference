@@ -4159,26 +4159,38 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not unique_workers:
             raise RuntimeError("No workers selected for download hub resolution")
 
-        async def resolve(worker_ref: xo.ActorRefType["WorkerActor"]) -> Optional[str]:
-            if (
-                mlx_model is not None
-                and not model_path
-                and download_hub in (None, "auto")
-            ):
+        addresses = sorted(unique_workers)
+        workers = [unique_workers[address] for address in addresses]
+        resolved_hubs: Optional[List[Optional[str]]] = None
+        if mlx_model is not None and not model_path and download_hub in (None, "auto"):
+
+            async def resolve_mlx(
+                worker_ref: xo.ActorRefType["WorkerActor"],
+                selection: MLXModelSelection,
+            ) -> Tuple[bool, Optional[str]]:
                 try:
-                    return await worker_ref.resolve_mlx_download_hub(
-                        download_hub, mlx_model
+                    return True, await worker_ref.resolve_mlx_download_hub(
+                        download_hub, selection
                     )
                 except AttributeError as exc:
                     if "has no attribute 'resolve_mlx_download_hub'" not in str(exc):
                         raise
-                    # A standalone Supervisor upgrade can retain older Workers.
-            return await worker_ref.resolve_download_hub(download_hub, model_path)
+                    return False, None
 
-        addresses = sorted(unique_workers)
-        resolved_hubs = await asyncio.gather(
-            *(resolve(unique_workers[address]) for address in addresses)
-        )
+            mlx_hubs = await asyncio.gather(
+                *(resolve_mlx(worker, mlx_model) for worker in workers)
+            )
+            if all(supported for supported, _ in mlx_hubs):
+                resolved_hubs = [hub for _, hub in mlx_hubs]
+        if resolved_hubs is None:
+            # Keep one policy across the placement when a Supervisor upgrade
+            # retains a Worker without checkpoint-aware hub resolution.
+            resolved_hubs = await asyncio.gather(
+                *(
+                    worker.resolve_download_hub(download_hub, model_path)
+                    for worker in workers
+                )
+            )
         worker_hubs = dict(zip(addresses, resolved_hubs))
         if len(set(resolved_hubs)) != 1:
             details = ", ".join(

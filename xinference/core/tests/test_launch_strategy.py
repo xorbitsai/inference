@@ -1150,6 +1150,45 @@ async def test_mlx_launch_uses_legacy_worker_hub_resolution(requested_hub):
 
 
 @pytest.mark.asyncio
+async def test_mixed_mlx_workers_use_one_hub_resolution_policy(monkeypatch):
+    from xinference.core.worker import WorkerActor
+
+    monkeypatch.setattr(
+        "xinference.model.utils.auto_detect_download_hub", lambda: "modelscope"
+    )
+    launched = []
+    legacy = DummyWorkerRef("w1:1000", 0, launched, resolved_download_hub="modelscope")
+    upgraded = DummyWorkerRef(
+        "w2:1000", 0, launched, resolved_download_hub="modelscope"
+    )
+    upgraded.resolve_mlx_download_hub = WorkerActor.resolve_mlx_download_hub.__get__(
+        upgraded
+    )
+    supervisor = DummySupervisor(
+        {worker.address: worker for worker in (legacy, upgraded)}
+    )
+
+    await supervisor.launch_builtin_model(
+        model_uid="codestral-test",
+        model_name="codestral-v0.1",
+        model_size_in_billions=22,
+        model_format="mlx",
+        quantization="4bit",
+        model_engine="MLX",
+        model_type="LLM",
+        download_hub="auto",
+        n_gpu=None,
+        replica=2,
+        wait_ready=True,
+    )
+
+    assert set(launched) == {legacy.address, upgraded.address}
+    for worker in (legacy, upgraded):
+        assert worker.resolve_calls == [("auto", None)]
+        assert worker.launch_kwargs[0]["download_hub"] == "modelscope"
+
+
+@pytest.mark.asyncio
 async def test_distributed_launch_rejects_worker_hub_disagreement_before_fanout():
     launched = []
     worker1 = DummyWorkerRef(
