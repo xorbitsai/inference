@@ -1989,6 +1989,65 @@ async def test_sentence_transformers_unsupported_sparse_output_isolated(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("model_name", "valid_task"),
+    [
+        ("jina-embeddings-v3", "query"),
+        ("jina-embeddings-v4", "text-matching"),
+        ("jina-embeddings-v5-text-nano", "classification"),
+    ],
+)
+async def test_sentence_transformers_invalid_jina_task_isolated(
+    api_client, model_name: str, valid_task: str
+) -> None:
+    import torch
+    from sentence_transformers import SentenceTransformer, models
+    from sentence_transformers.models.tokenizer import WhitespaceTokenizer
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = match_embedding(model_name, "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=4, batch_interval=1
+    )
+    vocabulary = ["hello", "query"]
+    vectors = torch.eye(2, 32)
+    words = models.WordEmbeddings(WhitespaceTokenizer(vocabulary), vectors)
+    engine._model = SentenceTransformer(
+        modules=[words, models.Pooling(32)],
+        prompts={"retrieval.query": "lookup "},
+        device="cpu",
+    )
+
+    with patch.object(engine._func, "batch", wraps=engine._func.batch) as batch:
+        responses = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                {"input": "hello", "task": "bogus"},
+                {"input": "hello", "task": valid_task},
+                {"input": "query"},
+                {"input": "hello", "task": valid_task, "dimensions": 16},
+            ],
+        )
+
+    batch.assert_called_once()
+    assert [response.status_code for response in responses] == [400, 200, 200, 200], [
+        response.text for response in responses
+    ]
+    bad, hello, query, reduced = responses
+    assert bad.json()["detail"].startswith("Invalid task: bogus. Must be one of ")
+    hello_vector, query_vector = vectors.tolist()
+    assert hello.json()["data"][0]["embedding"] == hello_vector
+    assert query.json()["data"][0]["embedding"] == query_vector
+    assert reduced.json()["data"][0]["embedding"] == hello_vector[:16]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("engine_name", "invalid"),
     [("sentence_transformers", 100), ("transformers", 256.0)],
 )
