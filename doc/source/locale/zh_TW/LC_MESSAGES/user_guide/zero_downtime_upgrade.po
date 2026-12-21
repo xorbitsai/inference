@@ -630,6 +630,14 @@ msgstr "使用 LMCache 進行 Xavier 縮容時，副本策略提供者必須設�
 msgid "Providers must await ``call()`` directly in the callback task. Task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Call ``restore_worker`` while management is paused. Once admission is active, ``restore_model_routes`` takes the model lock and checks each replica's registration on a single Worker. A busy lock or a changed registration raises ``ControlSessionRejected``. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
 msgstr "提供者必須在回呼所在任務中直接 await ``call()``；不支援 ``asyncio.wait_for``、``asyncio.shield`` 等建立任務的包裝。管理操作暫停時呼叫 ``restore_worker``。恢復接受管理請求後，``restore_model_routes`` 會取得模型鎖，並確認每個副本只在一個 Worker 上註冊。鎖定中或註冊狀態變更時會引發 ``ControlSessionRejected``。呼叫方應獨立於副本篩選選擇明確的 coordinator UID，因為 Worker 可能只承載 coordinator。"
 
+#: user_guide/zero_downtime_upgrade.rst:45
+msgid "Pass ``restore_model_routes(model_uid, services, groups)`` a list of ``(worker_ref, incarnation, rows)`` groups. Use current replica rows with their ``registration_id`` from ``controller_inventory(include_services=True)``. Include a service-only Worker with empty ``rows`` to verify its incarnation."
+msgstr "呼叫 ``restore_model_routes(model_uid, services, groups)`` 時，傳入由 ``(worker_ref, incarnation, rows)`` 組成的清單。使用 ``controller_inventory(include_services=True)`` 傳回的目前複本記錄及其 ``registration_id``。對於僅承載服務的 Worker，可傳入空的 ``rows`` 來驗證其程序實例。"
+
+#: user_guide/zero_downtime_upgrade.rst:47
+msgid "After registration commits, ``worker_inventory_applied(address)`` is a best-effort notification. It does not confirm route restoration. The provider must retry failed restores. The authority can set ``worker_registration_timeout`` to a finite positive number of seconds for the registration hook. The default is 60. Only values above 60 extend the Worker’s registration budget."
+msgstr "註冊提交後，系統會盡力傳送 ``worker_inventory_applied(address)`` 通知。收到通知不代表路由已還原。還原失敗時，由提供者負責重試。控制權提供者可將註冊掛鉤的 ``worker_registration_timeout`` 設為有限正數，單位為秒，預設值為 60。只有大於 60 的值才會延長 Worker 的註冊時限。"
+
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
 msgstr "API、Supervisor 或 Worker 替換完成後，Web UI 會重新整理叢集資源資料。GPU 指標與頁面操作說明請見 :ref:`cluster_information`。"

@@ -43,6 +43,7 @@ from typing import (
     AsyncGenerator,
     Awaitable,
     Callable,
+    Collection,
     Coroutine,
     DefaultDict,
     Dict,
@@ -1073,6 +1074,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self,
         worker_address: str,
         skip_replica_uids: Optional[Set[str]] = None,
+        *,
+        superseded: Collection[str] = (),
     ) -> List[str]:
         """Record replicas on a now-dead worker into the unexpected-termination
         tracking dict.
@@ -1104,6 +1107,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if parsed is None:
                 continue
             base_uid, replica_idx = parsed
+            if base_uid in superseded:
+                continue
             m_name = "unknown"
             if self._status_guard_ref is not None:
                 try:
@@ -1120,6 +1125,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # _clear_unexpected_down_replicas and removed stale entries — blindly
         # writing collected items back would resurrect them.
         for base_uid, replica_idx, m_name in collected:
+            if base_uid in superseded:
+                continue
             rep_uid = build_replica_model_uid(base_uid, replica_idx)
             worker_refs = self._replica_model_uid_to_worker.get(rep_uid)
             if worker_refs is not None:
@@ -1143,7 +1150,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return affected_replica_uids
 
     async def _mark_affected_replicas_terminated(
-        self, affected_replica_uids: List[str], *, strict: bool = False
+        self,
+        affected_replica_uids: List[str],
+        *,
+        strict: bool = False,
+        superseded: Collection[str] = (),
     ) -> Set[str]:
         base_uids_affected: Set[str] = set()
         for replica_model_uid in affected_replica_uids:
@@ -1151,6 +1162,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if parsed is None:
                 continue
             base_uid, replica_id = parsed
+            if base_uid in superseded:
+                continue
             base_uids_affected.add(base_uid)
             if self._status_guard_ref is not None:
                 try:
@@ -1169,11 +1182,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return base_uids_affected
 
     async def _reconcile_affected_model_statuses(
-        self, base_uids_affected: Set[str], *, strict: bool = False
+        self,
+        base_uids_affected: Set[str],
+        *,
+        strict: bool = False,
+        superseded: Collection[str] = (),
     ) -> None:
         if self._status_guard_ref is None:
             return
         for base_uid in base_uids_affected:
+            if base_uid in superseded:
+                continue
             replica_info = self._model_uid_to_replica_info.get(base_uid)
             updates: Dict[str, Any] = (
                 {"replica": replica_info.replica}
@@ -1396,6 +1415,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_states: List[Dict[str, Any]],
         *,
         replica_count: Optional[int] = None,
+        superseded: Collection[str] = (),
     ):
         if self._status_guard_ref is None or not replica_states:
             return
@@ -1483,6 +1503,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             existing_infos = await self._status_guard_ref.get_instance_info(
                 model_uid=model_uid
             )
+            if model_uid in superseded:
+                continue
             if existing_infos:
                 existing_info = existing_infos[0]
                 updates: Dict[str, Any] = {
@@ -1532,6 +1554,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
 
             for state in states:
+                if model_uid in superseded:
+                    break
                 replica_model_uid = state.get("replica_model_uid")
                 if not isinstance(replica_model_uid, str):
                     continue
@@ -9442,13 +9466,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         await SupervisorActor._publish_replica_eviction(self, base_uid)
 
     def _has_xavier_drain(self, model_uid: str) -> bool:
-        # Replay can withhold a donor until the policy settles its ticket.
-        # Its drain still owns the deployment even with no routable siblings.
+        # Retirement still owns the empty topology while a replayed sibling's
+        # READY write is pending, even after the policy released its ticket.
         return (
             getattr(self, "_controller_control", None) is not None
             and model_uid in self._xavier_cache_mapping
             and bool(
                 getattr(self._replica_autoscalers.get(model_uid), "draining", None)
+                or getattr(
+                    self._model_uid_to_replica_info.get(model_uid),
+                    "pending_xavier_ready",
+                    False,
+                )
             )
         )
 
@@ -9573,22 +9602,35 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     model_uid, {"replica": 0, "status": LaunchStatus.TERMINATED.name}
                 )
             )
-        current = self._model_uid_to_replica_info.get(model_uid)
-        if current is not None and current.active_replica_ids:
-            current.pending_xavier_ready = True
-            await self._publish_replica_eviction(model_uid, strict=True)
-            current.pending_xavier_ready = False
+
+        def still_owned():
+            return (
+                self._model_uid_to_replica_info.get(model_uid) is info
+                and self._replica_autoscalers.get(model_uid) is state
+                and self._xavier_cache_mapping.get(model_uid) is cache
+                and not state.draining
+            )
+
+        if not still_owned():
             return
-        if (
-            current is not info
-            or self._replica_autoscalers.get(model_uid) is not state
-            or self._xavier_cache_mapping.get(model_uid) is not cache
-            or state.draining
-        ):
+        if info.active_replica_ids:
+            members = tuple(info.active_replica_ids)
+            await _await_handoff_status_update(
+                self._status_guard_ref.update_instance_info(
+                    model_uid,
+                    {"replica": len(members), "status": LaunchStatus.READY.name},
+                )
+            )
+            # A second inventory can omit the sibling while READY is in
+            # flight. Leave the next tick to publish the current membership.
+            if still_owned() and tuple(info.active_replica_ids) == members:
+                info.pending_xavier_ready = False
             return
         # A late registration must not recreate destroyed services, even
         # after an idempotent DELETE. Only a fresh launch owns the UID again.
         self._retired_xavier_models.add(model_uid)
+        for superseded in self._ownership_registry().registrations.values():
+            superseded.add(model_uid)
         state.close()
         del self._replica_autoscalers[model_uid]
         del self._model_uid_to_replica_info[model_uid]
@@ -11348,25 +11390,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # the reported uids as skip means a worker that *did* recover its models
         # is not mis-flagged.
         reported_uids: Set[str] = set()
-        # A stale snapshot is not evidence that the new deployment's routes
-        # on this Worker disappeared. Keep this set live across the awaits.
+        # Keep the live set through the final status write. Retirement or a
+        # fresh launch may invalidate a row during any StatusGuard lookup.
         superseded = self._ownership_registry().registrations.get(
             asyncio.current_task(), set()
         )
-        if superseded:
-            for uid in self._replica_model_uid_to_worker:
-                key = self._get_model_uid_and_replica_index(uid)
-                if key and key[0] in superseded:
-                    reported_uids.add(uid)
         for state in normalized:
             replica_model_uid = state.get("replica_model_uid")
             if isinstance(replica_model_uid, str):
                 reported_uids.add(replica_model_uid)
         affected_replica_uids = await self._record_unexpected_down_replicas(
-            worker_address, skip_replica_uids=reported_uids
+            worker_address, skip_replica_uids=reported_uids, superseded=superseded
         )
         base_uids_affected = await self._mark_affected_replicas_terminated(
-            affected_replica_uids
+            affected_replica_uids, superseded=superseded
         )
 
         drains = getattr(self, "_manual_replica_drains", {})
@@ -11483,8 +11520,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if parsed is not None and parsed not in self._replicas_loading:
                     self._unexpected_down_replicas.pop(parsed, None)
         SupervisorActor._restore_replica_autoscalers(self, normalized)
-        await self._rebuild_worker_status_guard_state(worker_address, normalized)
-        await self._reconcile_affected_model_statuses(base_uids_affected)
+        await self._rebuild_worker_status_guard_state(
+            worker_address, normalized, superseded=superseded
+        )
+        await self._reconcile_affected_model_statuses(
+            base_uids_affected, superseded=superseded
+        )
 
     def _restore_replica_autoscalers(self, normalized):
         for row in normalized:

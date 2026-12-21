@@ -658,6 +658,14 @@ msgstr "LMCache を使って Xavier をスケールインするには、レプ�
 msgid "Providers must await ``call()`` directly in the callback task. Task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Call ``restore_worker`` while management is paused. Once admission is active, ``restore_model_routes`` takes the model lock and checks each replica's registration on a single Worker. A busy lock or a changed registration raises ``ControlSessionRejected``. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
 msgstr "プロバイダーはコールバックと同じタスクで ``call()`` を直接 await する必要があります。``asyncio.wait_for`` や ``asyncio.shield`` など、タスクを作成するラッパーはサポートされません。管理操作の一時停止中に ``restore_worker`` を呼び出します。管理要求の受付再開後、``restore_model_routes`` はモデルのロックを取得し、各レプリカが単一の Worker に登録されていることを確認します。ロックが使用中の場合や登録が変わった場合は ``ControlSessionRejected`` が発生します。Worker が coordinator のみを持つ場合があるため、明示的な coordinator UID はレプリカの絞り込みとは別に呼び出し元が選びます。"
 
+#: user_guide/zero_downtime_upgrade.rst:45
+msgid "Pass ``restore_model_routes(model_uid, services, groups)`` a list of ``(worker_ref, incarnation, rows)`` groups. Use current replica rows with their ``registration_id`` from ``controller_inventory(include_services=True)``. Include a service-only Worker with empty ``rows`` to verify its incarnation."
+msgstr "``restore_model_routes(model_uid, services, groups)`` に ``(worker_ref, incarnation, rows)`` のリストを渡します。``controller_inventory(include_services=True)`` で取得した最新のレプリカ行とその ``registration_id`` を使います。サービスのみをホストする Worker は ``rows`` を空にして含めると、プロセスの世代を検証できます。"
+
+#: user_guide/zero_downtime_upgrade.rst:47
+msgid "After registration commits, ``worker_inventory_applied(address)`` is a best-effort notification. It does not confirm route restoration. The provider must retry failed restores. The authority can set ``worker_registration_timeout`` to a finite positive number of seconds for the registration hook. The default is 60. Only values above 60 extend the Worker’s registration budget."
+msgstr "登録の確定後、``worker_inventory_applied(address)`` がベストエフォートで通知されます。この通知はルートの復元完了を保証しません。復元に失敗した場合、プロバイダーが再試行します。制御権限プロバイダーは登録フックの ``worker_registration_timeout`` に有限の正の秒数を指定できます。既定値は 60 です。60 を超える値を指定した場合のみ、Worker の登録期限が延長されます。"
+
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
 msgstr "API、Supervisor、Worker の置き換えが終了すると、Web UI がクラスターのリソース情報を更新します。GPU の指標と画面操作については :ref:`cluster_information` を参照してください。"

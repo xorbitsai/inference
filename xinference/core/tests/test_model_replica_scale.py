@@ -1856,9 +1856,12 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
         "ready",
         "retired",
         "gone",
+        "omission",
+        "late_ready",
         "replay",
         "gone_replay",
         "repair",
+        "lost_again",
         "late",
         "failed",
         "fenced",
@@ -1897,9 +1900,10 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
     )
     control.fence.ready = True
     handoff = ReplicaCacheHandoff(cache, "lease", donor, "token", True, ticket)
-    if outcome == "gone":
-        # Admit inventory from the old deployment. Finish registration
-        # only after a fresh deployment takes the UID on this same Worker.
+    relaunch = outcome in {"gone", "omission", "late_ready"}
+    if relaunch:
+        # Hold the old inventory at metadata refresh, missing-replica
+        # lookup or READY publication until a fresh deployment takes the UID.
         entered, resume = asyncio.Event(), asyncio.Event()
 
         async def metadata(*args):
@@ -1907,20 +1911,38 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
             await asyncio.wait_for(resume.wait(), 5)
             return True
 
-        owner._refresh_worker_metadata = metadata
+        owner._refresh_worker_metadata = AsyncMock(return_value=True)
+        if outcome == "gone":
+            owner._refresh_worker_metadata = metadata
+        else:
+            lookup = owner._status_guard_ref.get_instance_info
+
+            async def delayed_lookup(model_uid):
+                if model_uid == "demo" and not entered.is_set():
+                    await metadata()
+                return await lookup(model_uid)
+
+            owner._status_guard_ref.get_instance_info = delayed_lookup
         sibling.uid = b"worker"
         sibling.get_extension_resources = AsyncMock(return_value={"extensions": {}})
         sibling.update_system_settings = AsyncMock()
         monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=sibling))
+        rows = ["other-rep0"]
+        if outcome != "omission":
+            rows.insert(0, "demo-rep3" if outcome == "gone" else "demo-rep0")
         registration = asyncio.create_task(
-            owner.add_worker(
-                sibling.address, replica_model_uids=["demo-rep3", "other-rep0"]
-            )
+            owner.add_worker(sibling.address, replica_model_uids=rows)
         )
         await asyncio.wait_for(entered.wait(), 2)
 
     async def settle(owner, model_uid):
-        if outcome not in {"gone", "gone_replay", "repair", "late", "failed"}:
+        if not relaunch and outcome not in {
+            "gone_replay",
+            "repair",
+            "lost_again",
+            "late",
+            "failed",
+        }:
             if not await owner._reconcile_replica_cache_scale_in(
                 model_uid, 1, model, handoff
             ):
@@ -1970,7 +1992,7 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
             assert "demo-rep0" not in owner._replica_model_uid_to_worker
 
         owner._cleanup_distributed_actors.side_effect = late_replay
-    if outcome in {"replay", "gone_replay", "repair"}:
+    if outcome in {"replay", "gone_replay", "repair", "lost_again"}:
         donor.reconcile_scaled_in_model.return_value = "retired"
         guard = owner._status_guard_ref
         update = guard.update_instance_info
@@ -1982,15 +2004,29 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
                         sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
                     )
             elif (
-                outcome == "repair"
+                outcome in {"repair", "lost_again"}
                 and guard.instance_updates[-1][1].get("status") == "TERMINATED"
             ):
                 guard.update_instance_info = update
-                raise ConnectionError("lost corrective write")
+                if outcome == "repair":
+                    raise ConnectionError("lost corrective write")
+                async with owner._ownership_registry().lock(sibling.address):
+                    await owner._restore_worker_inventory(sibling, replica_states=[])
             await update(model_uid, changes)
 
         guard.update_instance_info = replay_before_commit
         await owner.reconcile_autoscaled_replicas("demo")
+        if outcome == "lost_again":
+            await owner.reconcile_autoscaled_replicas("demo")
+            assert state.closed and "demo" not in owner._replica_autoscalers
+            assert "demo" not in owner._model_uid_to_replica_info
+            assert guard.instance_updates[-1] == (
+                "demo",
+                {"replica": 0, "status": "TERMINATED"},
+            )
+            owner._cleanup_distributed_actors.assert_awaited_once()
+            owner._schedule_autostart.assert_called_once_with()
+            return
         if outcome == "repair":
             assert guard.instance_updates[-1][1]["status"] == "TERMINATED"
             await owner.reconcile_autoscaled_replicas("demo")
@@ -2022,14 +2058,14 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
             )
             assert "demo" not in owner._model_uid_to_replica_info
             assert "demo-rep0" not in owner._replica_model_uid_to_worker
-        if outcome == "gone":
+        if relaunch:
             assert owner.get_replica_autoscaling_status("demo") is None
             owner._xavier_cache_mapping.clear()
-            owner._worker_address_to_worker.pop(donor.address)
-            sibling.resolve_download_hub = AsyncMock(return_value="huggingface")
+            target = sibling if outcome == "gone" else donor
+            target.resolve_download_hub = AsyncMock(return_value="huggingface")
             owner._status_guard_ref.set_instance_info = AsyncMock()
             owner._launch_history_store = Mock()
-            owner._worker_address_to_worker[sibling.address] = sibling
+            owner._worker_address_to_worker = {target.address: target}
             await _launch_demo(owner, 1)
             assert "demo" not in owner._retired_xavier_models
             resume.set()
@@ -2042,6 +2078,12 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
                 "demo-rep1",
                 "other-rep0",
             }
+            statuses = await owner.get_replica_statuses("demo")
+            assert [
+                (s["replica_id"], s["status"], s["worker_address"]) for s in statuses
+            ] == [(i, "READY", target.address) for i in range(2)]
+            if target is donor:
+                return
             sibling.launch_args = dict(sibling.launches[0])
             await owner.add_model_replica("demo")
             await owner.terminate_model_replica("demo", 2)
@@ -4226,10 +4268,10 @@ async def test_worker_reregistration_keeps_xavier_rank_cleanup(
             assert supervisor._upgrade_state.maintenance.idle()
             publish = supervisor._rebuild_worker_status_guard_state
 
-            async def publish_status(*args):
+            async def publish_status(*args, **kwargs):
                 publishing_inventory.set()
                 await resume_publication.wait()
-                await publish(*args)
+                await publish(*args, **kwargs)
 
             monkeypatch.setattr(
                 supervisor, "_rebuild_worker_status_guard_state", publish_status
