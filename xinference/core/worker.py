@@ -31,6 +31,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -135,7 +136,12 @@ from .control_session import (
     run_worker_control_callback,
 )
 from .event import Event, EventCollectorActor, EventType
-from .exceptions import DrainReplicaChanged, ModelNotReadyError, ModelReloadInProgress
+from .exceptions import (
+    DrainReplicaChanged,
+    ModelNotReadyError,
+    ModelReloadInProgress,
+    ScaleInNotStarted,
+)
 from .lifecycle import (
     WorkerLifecycle,
     WorkerPhase,
@@ -645,6 +651,8 @@ _PERSIST_RETRY_MAX = 3
 _VRAM_RECLAIM_TIMEOUT = 30
 # VRAM free ratio threshold — ratio >= this means "released".
 _VRAM_READY_RATIO = 0.90
+_SCALE_IN_POOL_TIMEOUT = 10.0
+_SCALE_IN_RENEW_INTERVAL = 45.0
 # nvmlInit timeout (seconds) — bounds a stuck GPU driver so worker startup
 # and pre-launch VRAM checks cannot hang indefinitely.
 _NVML_INIT_TIMEOUT = 10
@@ -1025,14 +1033,30 @@ async def _wait_vram_reclaim_after_terminate(
     return True
 
 
-def _stop_reload_children(processes: List[Any]) -> None:
+def _scale_in_children(process) -> List[Any]:
+    """Capture PID and creation time while the engine still has its parent."""
+    import psutil
+
+    if process.returncode is not None or process.pid is None:
+        raise DrainReplicaChanged()
+    return psutil.Process(process.pid).children(recursive=True)
+
+
+def _stop_reload_children(processes: List[Any]) -> bool:
     """Reap retained process identities after force-removing their actor pool."""
     import psutil
 
+    unconfirmed = False
+
     def live(process: Any) -> bool:
+        nonlocal unconfirmed
         try:
             return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.NoSuchProcess:
+            return False
+        except psutil.AccessDenied:
+            # A failed lookup cannot establish process exit for GPU reuse.
+            unconfirmed = True
             return False
 
     def wait(processes: List[Any], timeout: float) -> List[Any]:
@@ -1050,7 +1074,9 @@ def _stop_reload_children(processes: List[Any]) -> None:
             owned.update(
                 (child.pid, child) for child in process.children(recursive=True)
             )
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.AccessDenied:
+            unconfirmed = True
+        except psutil.NoSuchProcess:
             continue
     for process in owned.values():
         try:
@@ -1066,9 +1092,10 @@ def _stop_reload_children(processes: List[Any]) -> None:
             continue
     alive = wait(alive, 5)
     if alive:
-        logger.warning(
-            "Reload engine children did not exit: %s", [p.pid for p in alive]
-        )
+        logger.warning("Engine children did not exit: %s", [p.pid for p in alive])
+        # Remember late descendants even if their original parent has exited.
+        processes.extend(p for p in alive if p not in processes)
+    return not alive and not unconfirmed
 
 
 def _process_or_ancestor_has_uid(proc: Any, uid_lower: str) -> bool:
@@ -1274,6 +1301,19 @@ class ModelStatus:
     last_error: str = ""
     model_state: str = ""
     drain_instance: str = ""
+    cancelled_scale_in_token: str = ""
+
+
+async def _renew_scale_in_lease(cache, lease: str) -> None:
+    while True:
+        await asyncio.sleep(_SCALE_IN_RENEW_INTERVAL)
+        try:
+            if not await xo.wait_for(cache.renew_scale_in(lease), 5):
+                return
+        except Exception:
+            logger.warning(
+                "Could not renew the replica KV handoff lease", exc_info=True
+            )
 
 
 @dataclass
@@ -1398,6 +1438,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._replica_memory_lock = asyncio.Lock()
         self._pending_replica_memory: Dict[str, Tuple[List[int], int]] = {}
         self._model_uid_to_addr: Dict[str, str] = {}
+        self._scale_in_directories: Dict[str, tempfile.TemporaryDirectory] = {}
         self._model_uid_to_recover_count: Dict[str, Optional[int]] = {}
         self._model_uid_to_launch_args: Dict[str, Dict] = {}
         self._pending_recovery_launch_args: Dict[str, Dict] = {}
@@ -1736,6 +1777,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         recovering = self.__dict__.setdefault("_recovering_models_by_pool", {})
         if address in recovering:
             return
+        # A single-token claim is a cache handoff. Only its teardown owner
+        # may remove the donor pools, even if stop() triggers the monitor.
+        for uid, tokens in getattr(self, "_drained_model_terminations", {}).items():
+            if len(tokens) == 1 and (
+                self._model_uid_to_addr.get(uid) == address
+                or address in self._model_uid_to_subpool_addresses.get(uid, ())
+            ):
+                return
         pending = getattr(self, "_pending_control_faults", {}).get(address, {})
         # Teardown drops the model and address mappings before relaunch can
         # install its launch guard. Keep the affected UIDs visible throughout.
@@ -6887,6 +6936,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     # model instantiation, so they still spawn immediately.
                     subpool_address: Optional[str] = None
                     all_subpool_addresses: List[str] = []
+                    handoff_dir = None
                     try:
                         # Multi-worker/sharded launches spawn the subpool up
                         # front (the address is needed in model_kwargs before
@@ -7293,6 +7343,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             all_subpool_addresses.append(subpool_address)
                         if xavier_config is not None:
                             xavier_config["rank_address"] = subpool_address
+                            if xavier_config.get("autoscaling_lmcache"):
+                                # The Worker survives forced model exits. Never
+                                # persist or reuse a previous launch's path.
+                                handoff_dir = tempfile.TemporaryDirectory(
+                                    prefix="xinference-scale-in-"
+                                )
+                                xavier_config = dict(
+                                    xavier_config,
+                                    scale_in_path=os.path.join(
+                                        handoff_dir.name, "handoff"
+                                    ),
+                                )
                         model.model_family.address = subpool_address
                         model.model_family.accelerators = devices
 
@@ -7386,7 +7448,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 await self._main_pool.remove_sub_pool(addr)
                             except KeyError:
                                 continue
+                        if handoff_dir is not None:
+                            with suppress(OSError):
+                                handoff_dir.cleanup()
                         raise
+                    if handoff_dir is not None:
+                        self._scale_in_directories[model_uid] = handoff_dir
                     self._model_uid_to_model[model_uid] = model_ref
                     try:
                         self._model_uid_to_pid[model_uid] = await model_ref.get_pid()
@@ -8155,19 +8222,160 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     ) -> None:
         if len(tokens) != 2 or model_uid not in tokens:
             raise DrainReplicaChanged()
-        tokens = dict(tokens)
+        await self._terminate_confirmed_replica(model_uid, dict(tokens))
+
+    async def terminate_scaled_in_model(
+        self,
+        model_uid: str,
+        token: str,
+        cache_address: str,
+        cache_uid: bytes,
+        lease: str,
+    ) -> None:
+        await self._terminate_confirmed_replica(
+            model_uid,
+            {model_uid: token},
+            cache_identity=(cache_address, cache_uid, lease),
+        )
+
+    @management_operation
+    async def reconcile_scaled_in_model(self, model_uid: str, token: str) -> str:
+        claim = self._drained_model_terminations.get(model_uid)
+        if claim or self._is_model_recovering(model_uid):
+            return "retiring"
+        state = self.controller_resource_state(model_uid)
+        if state["empty"]:
+            return "retired"
+        status = self._model_uid_to_model_status.get(model_uid)
+        if (
+            status is not None
+            and status.model_state == "stopping"
+            and status.drain_instance == token
+        ):
+            return "retiring"
+        if state["ready"] and status is not None and status.drain_instance == token:
+            # A delayed termination RPC must fail its token check before we
+            # let the Supervisor return the original replica to admission.
+            status.drain_instance = ""
+            status.cancelled_scale_in_token = token
+            return "ready"
+        if (
+            state["ready"]
+            and status is not None
+            and not status.drain_instance
+            and status.cancelled_scale_in_token == token
+        ):
+            return "ready"
+        if state["ready"] and state["present"] and status is not None:
+            # The ready registration cannot accept the old token, and no
+            # termination owns it. Never reopen admission on its behalf.
+            return "fenced"
+        return "changed"
+
+    async def _terminate_confirmed_replica(
+        self,
+        model_uid: str,
+        tokens: Dict[str, str],
+        *,
+        cache_identity: Optional[Tuple[str, bytes, str]] = None,
+    ) -> None:
+        try:
+            await self._run_confirmed_termination(model_uid, tokens, cache_identity)
+        except Exception as exc:
+            # Only this exact invocation's claim proves that teardown began.
+            # Keep it through shielded cleanup, including any failure there.
+            if (
+                cache_identity is not None
+                and model_uid not in self._drained_model_terminations
+            ):
+                raise ScaleInNotStarted(
+                    f"Scale-in rejected for {model_uid}: {exc}"
+                ) from exc
+            raise
+        finally:
+            if self._drained_model_terminations.get(model_uid) is tokens:
+                self._drained_model_terminations.pop(model_uid)
+
+    @management_operation
+    async def _run_confirmed_termination(
+        self,
+        model_uid: str,
+        tokens: Dict[str, str],
+        cache_identity: Optional[Tuple[str, bytes, str]],
+    ) -> None:
+        cache_handoff = None
+        if cache_identity is not None:
+            cache_address, cache_uid, lease = cache_identity
+            cache = await xo.wait_for(
+                xo.actor_ref(address=cache_address, uid=cache_uid), 5
+            )
+            cache_handoff = (cache, lease)
 
         async def terminate() -> None:
             # The shielded task must have its own lifecycle admission for
             # the control-session teardown checkpoints.
-            async with self._lifecycle.operation():
-                await self._terminate_model(model_uid, drain_replica_tokens=tokens)
+            renewal = (
+                asyncio.create_task(_renew_scale_in_lease(*cache_handoff))
+                if cache_handoff is not None
+                else None
+            )
+            try:
+                async with self._lifecycle.operation():
+                    await self._terminate_model(
+                        model_uid,
+                        drain_replica_tokens=tokens,
+                        cache_handoff=cache_handoff,
+                    )
+            finally:
+                if cache_handoff is not None:
+                    cache, lease = cache_handoff
+                    if renewal is not None:
+                        renewal.cancel()
+                    if (
+                        self._drained_model_terminations.get(model_uid) is tokens
+                        and model_uid not in self._model_uid_to_addr
+                    ):
+                        try:
+                            await xo.wait_for(cache.release_scale_in(lease), timeout=5)
+                        except Exception:
+                            logger.warning(
+                                "Could not release the replica KV handoff lease",
+                                exc_info=True,
+                            )
 
-        try:
-            await finish_before_cancelling(terminate())
-        finally:
-            if self._drained_model_terminations.get(model_uid) is tokens:
-                self._drained_model_terminations.pop(model_uid)
+        await finish_before_cancelling(terminate())
+
+    async def _remove_scale_in_pools(
+        self, model_uid: str, addresses: List[str]
+    ) -> None:
+        # Xoscar drops the handle before waiting for sibling sync_config
+        # replies. A missing address alone does not prove exit.
+        pool = self._main_pool
+        processes = {addr: pool.sub_processes[addr] for addr in addresses}
+        results = await asyncio.gather(
+            *(
+                xo.wait_for(
+                    pool.remove_sub_pool(addr, force=True), _SCALE_IN_POOL_TIMEOUT
+                )
+                for addr in addresses
+            ),
+            return_exceptions=True,
+        )
+        for addr, result in zip(addresses, results):
+            if isinstance(result, BaseException):
+                logger.warning(
+                    "Scale-in pool %s removal did not acknowledge: %r", addr, result
+                )
+        for addr, process in processes.items():
+            # The monitor no longer owns a removed process. Keep the shielded
+            # retirement and lease renewal alive until each captured handle
+            # confirms exit. A new process can already be using the address.
+            if process.returncode is None:
+                logger.warning(
+                    "Waiting for scale-in donor %s at %s to exit", model_uid, addr
+                )
+            while process.returncode is None or pool.sub_processes.get(addr) is process:
+                await asyncio.sleep(0.2)
 
     async def _terminate_model(
         self,
@@ -8176,6 +8384,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         *,
         failed_launch_ref=None,
         drain_replica_tokens: Optional[Dict[str, str]] = None,
+        cache_handoff: Optional[Tuple[xo.ActorRefType, str]] = None,
     ):
         fence = getattr(self, "_control_fence", None)
         cleanup_ref = failed_launch_ref
@@ -8197,7 +8406,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     raise ControlSessionRejected("cleanup_resource_changed")
 
         def can_report():
-            if failed_launch_ref is not None:
+            # The Supervisor removes the replica row and updates the remaining
+            # instance after scale-in. Reporting whole-model termination here
+            # can overwrite that state or stall the claim and cache release.
+            if failed_launch_ref is not None or cache_handoff is not None:
                 return False
             if fence is not None:
                 try:
@@ -8207,6 +8419,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return True
 
         await checkpoint()
+        if (
+            len(getattr(self, "_drained_model_terminations", {}).get(model_uid, ()))
+            == 1
+        ):
+            # A concurrent delete must not release devices behind the owner
+            # that is still waiting for the donor processes to exit.
+            raise DrainReplicaChanged()
         if drain_replica_tokens is not None:
             self._check_drain_replica_tokens(drain_replica_tokens)
         # Terminate model while its launching is not allow
@@ -8219,6 +8438,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 for records in self._pending_control_faults.values():
                     records.pop(model_uid, None)
         model_status = self._model_uid_to_model_status.get(model_uid)
+        handoff_dir = getattr(self, "_scale_in_directories", {}).get(model_uid)
         was_reloading = (
             model_status is not None and model_status.model_state == "reloading"
         ) or model_uid in self.__dict__.get("_model_reload_active", ())
@@ -8275,7 +8495,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if not pool_addresses and model_ref is not None and not was_reloading:
             try:
                 # pool addresses if model.need_create_pools()
-                pool_addresses = await model_ref.get_pool_addresses()
+                if cache_handoff is None:
+                    pool_addresses = await model_ref.get_pool_addresses()
+                else:
+                    pool_addresses = await xo.wait_for(
+                        model_ref.get_pool_addresses(), 5
+                    )
             except Exception as e:
                 # process may disappear, we just ignore it.
                 logger.debug("Fail to get pool addresses, error: %s", e)
@@ -8344,6 +8569,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         exc_info=True,
                     )
 
+        native_children = []
+        if cache_handoff is not None and model_uid in self._model_uid_to_addr:
+            primary = self._main_pool.sub_processes[self._model_uid_to_addr[model_uid]]
+            native_children = await asyncio.to_thread(_scale_in_children, primary)
+
+        if cache_handoff is not None:
+            # Preparation may outlive the lease. Require a fresh acknowledgement
+            # before the final registration check and synchronous claim.
+            cache, lease = cache_handoff
+            if await xo.wait_for(cache.renew_scale_in(lease), 5) is not True:
+                raise RuntimeError("Replica KV handoff lease is no longer active")
+
         try:
             await checkpoint()
             if drain_replica_tokens is not None:
@@ -8357,7 +8594,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             logger.debug("Start to destroy model actor: %s", model_ref)
             if model_ref is not None and not was_reloading:
                 try:
-                    await model_ref.stop()
+                    if cache_handoff is None:
+                        await model_ref.stop()
+                    else:
+                        await xo.wait_for(model_ref.stop(), 30)
                 except Exception as e:
                     logger.debug(
                         "Stop model actor failed, model uid: %s, error: %s",
@@ -8377,23 +8617,52 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         except (ControlSessionRejected, DrainReplicaChanged):
             raise
         except Exception as e:
+            if (
+                drain_replica_tokens is not None
+                and self._drained_model_terminations.get(model_uid)
+                is not drain_replica_tokens
+            ):
+                # A failed final admission check must not fall through into
+                # forced pool removal.
+                raise
             logger.debug(
                 "Destroy model actor failed, model uid: %s, error: %s", model_uid, e
             )
-        try:
-            to_remove_addresses = []
-            subpool_address = self._model_uid_to_addr[model_uid]
-            to_remove_addresses.append(subpool_address)
-            if pool_addresses:
-                to_remove_addresses.extend(pool_addresses)
-            to_remove_addresses = list(dict.fromkeys(to_remove_addresses))
-            logger.debug("Remove sub pools: %s", to_remove_addresses)
-            coros = []
-            for to_remove_addr in to_remove_addresses:
-                coros.append(
-                    self._main_pool.remove_sub_pool(to_remove_addr, force=True)
+
+        def removal_addresses():
+            return list(
+                dict.fromkeys(
+                    [self._model_uid_to_addr[model_uid], *(pool_addresses or [])]
                 )
-            await asyncio.gather(*coros)
+            )
+
+        if cache_handoff is not None:
+            # Confirm process exit before entering the unconditional local
+            # cleanup used by ordinary deletion and recovery.
+            await self._remove_scale_in_pools(model_uid, removal_addresses())
+            # Keep the claim, device allocation and lease renewer until the
+            # entire native engine has exited, including orphaned TP/PP ranks.
+            while native_children and not await asyncio.to_thread(
+                _stop_reload_children, native_children
+            ):
+                await asyncio.sleep(0.2)
+            if (
+                self._model_uid_to_model_status.get(model_uid) is not model_status
+                or self._model_uid_to_model.get(model_uid) is not model_ref
+                or self._drained_model_terminations.get(model_uid)
+                is not drain_replica_tokens
+            ):
+                raise DrainReplicaChanged()
+        try:
+            if cache_handoff is None:
+                addresses = removal_addresses()
+                logger.debug("Remove sub pools: %s", addresses)
+                await asyncio.gather(
+                    *(
+                        self._main_pool.remove_sub_pool(addr, force=True)
+                        for addr in addresses
+                    )
+                )
         except Exception as e:
             logger.debug(
                 "Remove sub pool failed, model uid: %s, error: %s", model_uid, e
@@ -8406,6 +8675,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     pass
             if reload_children:
                 await asyncio.to_thread(_stop_reload_children, reload_children)
+            if (
+                handoff_dir is not None
+                and self._scale_in_directories.get(model_uid) is handoff_dir
+            ):
+                del self._scale_in_directories[model_uid]
+                with suppress(OSError):
+                    handoff_dir.cleanup()
             self._release_virtual_env_usage(model_uid)
             await WorkerActor._finish_launch_progress(self, model_uid, False)
 

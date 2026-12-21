@@ -36,6 +36,7 @@ from typing import (
     Dict,
     List,
     Mapping,
+    NoReturn,
     Optional,
     Set,
     Tuple,
@@ -654,6 +655,10 @@ class VLLMModel(WeightCachedModel, LLM):
     support_draft_model = True
     support_split_gguf = False
     supports_tool_controls = True
+
+    if TYPE_CHECKING:
+        _enable_weight_cache: bool
+        _weight_cache_option: Optional[bool]
 
     def _model_family_name(self) -> Optional[str]:
         family = getattr(self, "model_family", None)
@@ -1419,12 +1424,81 @@ class VLLMModel(WeightCachedModel, LLM):
             self._weight_cache_option = False
 
     def enable_engine_load_reporting(self) -> None:
-        if self._xavier_config is not None or self._nixl_config is not None:
+        if self._nixl_config is not None or (
+            self._xavier_config is not None
+            and not self._xavier_config.get("autoscaling_lmcache")
+        ):
             raise ValueError("vLLM replica autoscaling requires ordinary replicas")
         self._autoscaling_abort_at = 0.0
         self._autoscaling_abort_confirmed_at = 0.0
         self._autoscaling_pending_aborts = 0
         self._autoscaling_abort_failed_at = 0.0
+
+    _CACHE_HANDOFF_TIMEOUT = 120.0
+    _CACHE_HANDOFF_RESUME_GRACE = 5.0
+    _CACHE_HANDOFF_REPLY_GRACE = 5.0
+
+    def _exit_unsettled_cache_handoff(self) -> NoReturn:
+        import psutil
+
+        logger.exception("Replica KV handoff did not settle; restarting the replica")
+        # A cancelled frontend RPC cannot cancel a worker's copy. Stop this
+        # model subpool's local EngineCore and ranks before triggering recovery.
+        try:
+            for child in reversed(psutil.Process().children(recursive=True)):
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+                except psutil.AccessDenied:
+                    logger.warning("Could not stop replica child %d", child.pid)
+        finally:
+            os._exit(1)
+
+    async def preserve_replica_prefix_cache(self, lease: str) -> None:
+        from pathlib import Path
+
+        engine = self._engine
+        marker_path = (self._xavier_config or {}).get("scale_in_path")
+        if engine is None or marker_path is None:
+            raise RuntimeError("Replica has no running Xavier LMCache engine")
+        marker = Path(marker_path)
+        deadline = time.monotonic() + self._CACHE_HANDOFF_TIMEOUT
+        pause_deadline = deadline - self._CACHE_HANDOFF_RESUME_GRACE
+        copy_deadline = pause_deadline - self._CACHE_HANDOFF_REPLY_GRACE
+
+        async def pause():
+            await asyncio.wait_for(
+                engine.pause_generation(mode="wait", clear_cache=False),
+                timeout=max(0.0, pause_deadline - time.monotonic()),
+            )
+
+        async def handoff():
+            try:
+                # First complete any existing offload jobs. The second pause
+                # dispatches the explicit handoff with the GPU pool quiescent.
+                await pause()
+                marker.write_text(json.dumps([lease, copy_deadline]))
+                # A completed copy says nothing about the following rank
+                # barrier. Any pause error can leave untagged replies queued.
+                await pause()
+                result = json.loads(marker.read_text())
+                if not isinstance(result, dict) or result.get("lease") != lease:
+                    raise RuntimeError("vLLM did not run the replica KV handoff")
+                export_error = result["error"]
+                marker.unlink()
+                await asyncio.wait_for(
+                    engine.resume_generation(),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except (Exception, asyncio.CancelledError):
+                with contextlib.suppress(OSError):
+                    marker.unlink(missing_ok=True)
+                self._exit_unsettled_cache_handoff()
+            if export_error is not None:
+                raise RuntimeError(export_error)
+
+        await finish_before_cancelling(handoff())
 
     async def get_engine_load(self) -> Optional[EngineLoad]:
         engine = self._engine
@@ -1597,7 +1671,10 @@ class VLLMModel(WeightCachedModel, LLM):
 
     def _native_mp_route(self) -> Tuple[bool, str]:
         backend = self._get_xinference_executor_backend()
+        autoscaling_lmcache = (self._xavier_config or {}).get("autoscaling_lmcache")
         if backend == "xoscar":
+            if autoscaling_lmcache:
+                raise ValueError("Autoscaled LMCache requires the native vLLM executor")
             if self._enable_weight_cache:
                 raise ValueError("Weight caching requires the native vLLM executor")
             return False, "explicit xoscar backend"
@@ -1610,7 +1687,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             return False, "n_worker is not 1"
 
-        if self._xavier_config is not None:
+        if self._xavier_config is not None and not autoscaling_lmcache:
             if backend == "native_mp":
                 raise ValueError("native_mp is not supported with Xavier")
             return False, "Xavier is enabled"
@@ -1643,6 +1720,9 @@ class VLLMModel(WeightCachedModel, LLM):
         if backend == "native_mp":
             self._get_native_mp_parallelism()
             return True, "explicit native_mp backend"
+        if autoscaling_lmcache:
+            self._get_native_mp_parallelism()
+            return True, "deployment-scoped LMCache"
         if self._enable_weight_cache:
             self._get_native_mp_parallelism()
             return True, "persistent GPU weight cache"
@@ -1952,7 +2032,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             configure_nixl_engine(self._model_config, VLLM_VERSION, enable_lora)
         use_native_mp, native_mp_reason = self._native_mp_route()
-        if self._xavier_config is not None:
+        if self._xavier_config is not None and not use_native_mp:
             from .xavier.engine import XavierEngine
 
             xavier_transfer_block_num = self._model_config.pop(
@@ -2021,9 +2101,19 @@ class VLLMModel(WeightCachedModel, LLM):
                     os.environ.get("CUDA_VISIBLE_DEVICES"),
                 )
                 try:
-                    self._engine = AsyncLLMEngine.from_engine_args(
-                        engine_args, **self._scheduler_stat_logger_options(engine_args)
-                    )
+                    stat_loggers = self._scheduler_stat_logger_options(engine_args)
+                    if self._xavier_config is None:
+                        self._engine = AsyncLLMEngine.from_engine_args(
+                            engine_args, **stat_loggers
+                        )
+                    else:
+                        from .xavier.engine import XavierEngine
+
+                        self._engine = XavierEngine.from_engine_args(
+                            engine_args,
+                            xavier_config=self._xavier_config,
+                            **stat_loggers,
+                        )
                 except Exception:
                     logger.exception("Creating vllm native mp engine failed")
                     self._loading_error = sys.exc_info()

@@ -14,6 +14,9 @@
 import logging
 import os
 import sys
+from copy import copy, deepcopy
+from importlib import import_module
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from packaging import version
@@ -22,6 +25,8 @@ from vllm import __version__ as VLLM_VERSION
 from vllm.engine.async_llm_engine import AsyncLLMEngine
 from vllm.usage.usage_lib import UsageContext
 
+from .....constants import XINFERENCE_CACHE_DIR
+from ...xavier.contract import fingerprint_files, fingerprint_metadata
 from ..utils import get_vllm_config_hash
 from .transport import (
     XAVIER_CONNECTOR,
@@ -42,8 +47,154 @@ logger = logging.getLogger(__name__)
 _ASYNC_KV_QUEUE_ENABLED = sys.maxsize
 
 
+def _checkpoint_hashes(model_config: "ModelConfig") -> tuple[str, str]:
+    """Identify local assets and the effective model config across workers."""
+    normalized = copy(model_config)
+    digests: dict[Path, str] = {}
+    assets = {}
+    for field in ("model", "model_weights", "tokenizer", "hf_config_path"):
+        location = getattr(model_config, field, None)
+        if not location:
+            continue
+        root = Path(location).resolve()
+        if root not in digests:
+            files = (
+                {"checkpoint": root}
+                if root.is_file()
+                else {
+                    file.relative_to(root).as_posix(): file
+                    for file in root.rglob("*")
+                    if file.is_file()
+                    and not any(
+                        part.startswith(".") for part in file.relative_to(root).parts
+                    )
+                }
+            )
+            if not files:
+                raise ValueError(
+                    f"Autoscaled LMCache requires local model assets for {field}"
+                )
+            digests[root] = fingerprint_files(
+                files,
+                cache_dir=Path(XINFERENCE_CACHE_DIR) / "xavier-fingerprints",
+                workers=4,
+            )
+        assets[field] = digests[root]
+        setattr(normalized, field, digests[root])
+    checkpoint = fingerprint_metadata(assets)
+    for field in ("hf_config", "hf_text_config"):
+        config = getattr(normalized, field, None)
+        if config is not None:
+            config = deepcopy(config)
+            config._name_or_path = checkpoint
+            setattr(normalized, field, config)
+    return checkpoint, get_vllm_config_hash(normalized)
+
+
 class XavierEngine:
     _xavier_config: Optional[Dict] = None
+
+    @staticmethod
+    def _offload_connector_config(
+        engine_args: AsyncEngineArgs,
+        model_config: "ModelConfig",
+        cache_config: Dict[str, Any],
+        checkpoint_hashes: Optional[tuple[str, str]] = None,
+    ) -> Dict[str, Any]:
+        tier = {
+            "type": "XavierOffloadTier",
+            "module_path": "xinference.model.llm.vllm.xavier.offload_tier",
+            "address": cache_config["address"],
+            "uid": cache_config["uid"],
+            "state_dtypes": [
+                getattr(engine_args, name, "auto")
+                for name in ("mamba_cache_dtype", "mamba_ssm_cache_dtype")
+            ],
+        }
+        if checkpoint_hashes is None:
+            tier["model_hash"] = get_vllm_config_hash(model_config)
+        else:
+            tier["checkpoint_identity"], tier["model_hash"] = checkpoint_hashes
+            tier["prefix_hash_algorithm"] = getattr(
+                engine_args, "prefix_caching_hash_algo", "sha256"
+            )
+        return dict(
+            kv_connector="OffloadingConnector",
+            kv_connector_module_path=None,
+            kv_role="kv_both",
+            kv_connector_extra_config={
+                "spec_name": "TieringOffloadingSpec",
+                "cpu_bytes_to_use": cache_config["capacity_bytes"],
+                "secondary_tiers": [tier],
+            },
+        )
+
+    @classmethod
+    def _patch_autoscaling_lmcache_args(
+        cls, engine_args: AsyncEngineArgs, xavier_config: Dict[str, Any]
+    ) -> None:
+        from vllm.config import KVTransferConfig
+
+        if getattr(engine_args, "prefix_caching_hash_algo", "sha256") not in {
+            "sha256",
+            "sha256_cbor",
+        }:
+            raise ValueError(
+                "Autoscaled LMCache requires sha256 or sha256_cbor prefix keys"
+            )
+        if (
+            getattr(engine_args, "enable_prefix_caching", None) is False
+            or getattr(engine_args, "speculative_config", None) is not None
+            or getattr(engine_args, "kv_offloading_size", None) is not None
+            or getattr(engine_args, "kv_transfer_config", None) is not None
+            or any(
+                getattr(engine_args, name, 1) != 1
+                for name in (
+                    "data_parallel_size",
+                    "prefill_context_parallel_size",
+                    "decode_context_parallel_size",
+                )
+            )
+        ):
+            raise ValueError(
+                "Autoscaled LMCache requires prefix caching and DP=PCP=DCP=1, "
+                "without speculation or separate KV offloading or transfer"
+            )
+        # Let EngineCore complete queued offloads before releasing the CPU tier.
+        engine_args.shutdown_timeout = max(
+            5, getattr(engine_args, "shutdown_timeout", 0)
+        )
+        model_config = engine_args.create_model_config()
+        if model_config.is_hybrid:
+            raise ValueError("Replica KV handoff currently requires full attention")
+        if getattr(engine_args, "scheduler_cls", None) is not None:
+            raise ValueError("Replica KV handoff manages the vLLM scheduler")
+        if getattr(engine_args, "distributed_executor_backend", None) not in (
+            None,
+            "uni",
+            "mp",
+        ):
+            raise ValueError("Replica KV handoff requires the native vLLM executor")
+        parallel = (
+            engine_args.tensor_parallel_size * engine_args.pipeline_parallel_size > 1
+        )
+        executor = "ScaleInMultiprocExecutor" if parallel else "ScaleInUniProcExecutor"
+        engine_args.distributed_executor_backend = getattr(
+            import_module(f"{__package__}.scale_in"), executor
+        )
+        engine_args.enable_prefix_caching = True
+        connector = cls._offload_connector_config(
+            engine_args,
+            model_config,
+            xavier_config["cpu_prefix_cache"],
+            checkpoint_hashes=_checkpoint_hashes(model_config),
+        )
+        connector["kv_connector_extra_config"]["xavier_scale_in_path"] = xavier_config[
+            "scale_in_path"
+        ]
+        engine_args.kv_transfer_config = KVTransferConfig(
+            **connector, kv_load_failure_policy="recompute"
+        )
 
     @staticmethod
     def _patch_hybrid_prefix_args(
@@ -153,30 +304,8 @@ class XavierEngine:
             )
         if cache_config is not None:
             connectors.append(
-                dict(
-                    kv_connector="OffloadingConnector",
-                    kv_connector_module_path=None,
-                    kv_role="kv_both",
-                    kv_connector_extra_config={
-                        "spec_name": "TieringOffloadingSpec",
-                        "cpu_bytes_to_use": cache_config["capacity_bytes"],
-                        "secondary_tiers": [
-                            {
-                                "type": "XavierOffloadTier",
-                                "module_path": "xinference.model.llm.vllm.xavier.offload_tier",
-                                "address": cache_config["address"],
-                                "uid": cache_config["uid"],
-                                "model_hash": get_vllm_config_hash(model_config),
-                                "state_dtypes": [
-                                    getattr(engine_args, name, "auto")
-                                    for name in (
-                                        "mamba_cache_dtype",
-                                        "mamba_ssm_cache_dtype",
-                                    )
-                                ],
-                            }
-                        ],
-                    },
+                XavierEngine._offload_connector_config(
+                    engine_args, model_config, cache_config
                 )
             )
         config = (
@@ -204,6 +333,9 @@ class XavierEngine:
 
         if xavier_config is None:
             xavier_config = {}
+        if xavier_config.get("autoscaling_lmcache"):
+            cls._patch_autoscaling_lmcache_args(engine_args, xavier_config)
+            return
         xavier_config = dict(xavier_config)
         set_xavier_transport_backend(xavier_config, XAVIER_TRANSPORT_XAVIER)
 
@@ -417,6 +549,11 @@ class XavierEngine:
             and version.parse(VLLM_VERSION) < version.parse("0.21.0")
         ):
             raise RuntimeError("Xavier GPU transfer requires vLLM >= 0.21.0")
+        if (xavier_config or {}).get("autoscaling_lmcache"):
+            # vLLM 0.35 replaces FullAttentionSpec and the per-group KV API.
+            installed = version.parse(VLLM_VERSION)
+            if installed < version.parse("0.34.0") or installed.release[:2] != (0, 34):
+                raise ValueError("Autoscaled LMCache requires vLLM >= 0.34.0, < 0.35")
         if (
             xavier_config
             and xavier_config.get("cache_backend", {}).get("name") == "lmcache"
