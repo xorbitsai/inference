@@ -238,19 +238,34 @@ def handoff_worker_cls(handoff_engine, monkeypatch):
     return handoff_engine.HandoffWorker
 
 
-def test_generation_path_does_not_invalidate_compiled_graphs(
-    handoff_worker_cls, tmp_path
-):
+@pytest.mark.parametrize("save_format", ["binary", "unpacked"])
+def test_handoff_compile_cache_isolation(handoff_worker_cls, tmp_path, save_format):
+    from vllm.config import CompilationConfig, DeviceConfig, VllmConfig
+    from vllm.config.utils import hash_factors
+
+    def config(extra):
+        return VllmConfig(
+            device_config=DeviceConfig(device="cpu"),
+            compilation_config=CompilationConfig(compile_cache_save_format=save_format),
+            additional_config=extra.copy(),
+        )
+
+    options = {"custom_option": 42}
+    native = hash_factors(config(options).compile_factors())
+    keys = []
     source = None
     for _ in range(2):
-        launch = {"additional_config": {"custom_option": 42}}
+        launch = {"additional_config": options}
         path = generation(tmp_path, launch, source)
-        config = SimpleNamespace(additional_config=launch["additional_config"].copy())
-        worker = handoff_worker_cls(vllm_config=config)
+        rank = config(launch["additional_config"])
+        worker = handoff_worker_cls(vllm_config=rank)
         assert worker._path == path
-        assert config.additional_config == {"custom_option": 42}
+        assert rank.additional_config["custom_option"] == 42
         assert launch["additional_config"]["xinference_kv_generation"] == str(path)
+        keys.append(hash_factors(rank.compile_factors()))
         source = path.name
+    assert native not in keys
+    assert (keys[0] == keys[1]) == (save_format == "binary")
 
 
 def test_shared_compiler_index_is_published_atomically(
@@ -263,7 +278,12 @@ def test_shared_compiler_index_is_published_atomically(
 
     launch = {}
     generation(tmp_path, launch, None)
-    handoff_worker_cls(vllm_config=SimpleNamespace(**launch))
+    handoff_worker_cls(
+        vllm_config=SimpleNamespace(
+            **launch,
+            compilation_config=SimpleNamespace(compile_cache_save_format="binary"),
+        )
+    )
 
     def replica():
         manager = object.__new__(backends.CompilerManager)
@@ -326,6 +346,7 @@ def test_lower_budget_ignores_persisted_startup_plan(
     generation(tmp_path, launch, None)
     config = SimpleNamespace(
         cache_config=CacheConfig(gpu_memory_utilization=0.3),
+        compilation_config=SimpleNamespace(compile_cache_save_format="binary"),
         additional_config=launch["additional_config"],
     )
     # vLLM 0.34 omits the fraction from its key and would skip profiling.

@@ -64,9 +64,13 @@ class HandoffWorker(gpu_worker.Worker):
         from vllm.compilation.backends import CompilerManager
 
         super().__init__(*args, **kwargs)
-        # vLLM includes additional_config in the torch.compile cache key.
-        # Consume the per-launch path only in this MP worker's private copy.
-        self._path = Path(self.vllm_config.additional_config.pop(GENERATION_KEY))
+        # vLLM hashes additional_config. Keep unpacked artifacts generation-local
+        # because PyTorch replaces their directories in place. Binary artifacts
+        # can be shared, but only with ranks using our atomic index writer.
+        extra = self.vllm_config.additional_config
+        self._path = Path(extra[GENERATION_KEY])
+        if self.vllm_config.compilation_config.compile_cache_save_format == "binary":
+            extra[GENERATION_KEY] = f"handoff-v{PROTOCOL}"
         # Identical replicas can now share a rank directory. Never truncate
         # the index another replica may be reading. This MP rank is dedicated
         # to one worker, including profiling and later lazy compilation.

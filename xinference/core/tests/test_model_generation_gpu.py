@@ -90,6 +90,11 @@ try:
             if not probe:
                 return status
             if arm:
+                # Xoscar reapplies an empty PYTHONPATH after the target launcher
+                # runs sitecustomize. Export just the probe directory so the next
+                # parameter-only reload must inherit it from the serving actor.
+                if not os.environ.get("PYTHONPATH"):
+                    os.environ["PYTHONPATH"] = os.path.dirname(__file__)
                 self._arm_overlap = True
             if execution:
                 config = self._model._engine.vllm_config
@@ -916,9 +921,7 @@ async def _verify_handoff(
         lender = await model.get_reload_status(lender=True)
         await lender.get_reload_status(probe=True, arm=True)
         payload = {"model_config": {"max_num_seqs": limit}}
-        # The target's sys.executable bypasses the test launcher. Keep the
-        # execution probe installed on both cross-interpreter replacements.
-        if target_python:
+        if limit == 6 and target_python:
             payload["python_executable"] = target_python
         response = await http.post(reload_url, json=payload)
         print("RELOAD", response.text, flush=True)
