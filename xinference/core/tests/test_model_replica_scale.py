@@ -1850,6 +1850,72 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ready", "retired", "gone"])
+async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
+    sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
+    owner = _make_supervisor([sibling, donor], {})
+    info = owner._model_uid_to_replica_info["demo"] = owner._build_replica_info(2)
+    uid, ticket = "demo-rep1", ("reg", 1)
+    info.replica_to_worker_refs.update({0: [sibling], 1: [donor]})
+    owner._replica_model_uid_to_worker[uid] = donor
+    owner._ownership_registry().incarnations[donor.address] = "boot"
+    cache = owner._xavier_cache_mapping["demo"] = SimpleNamespace(
+        address="cache", uid=b"kv"
+    )
+    model = SimpleNamespace(
+        settle_scale_in_drain=AsyncMock(),
+        scale_in_registration=AsyncMock(return_value=ticket[0]),
+    )
+    donor.controller_inventory = AsyncMock(
+        return_value={
+            "incarnation": "boot",
+            "replicas": [{"replica_model_uid": uid}],
+            "unsupported": [],
+        }
+    )
+    donor.get_drain_replica_tokens = AsyncMock()
+    donor.release_scale_in_drain = AsyncMock()
+    donor.reconcile_scaled_in_model = AsyncMock(return_value=outcome)
+    owner._schedule_autostart = Mock()
+    owner._cleanup_distributed_actors = AsyncMock()
+    session = ControllerSession("cluster", "candidate", "boot", 1)
+    control = owner._controller_control = SupervisorControl(
+        owner, SimpleNamespace(session=session, validate=AsyncMock())
+    )
+    control.fence.ready = True
+    handoff = ReplicaCacheHandoff(cache, "lease", donor, "token", True, ticket)
+
+    async def settle(owner, model_uid):
+        if outcome != "gone":
+            assert await owner._reconcile_replica_cache_scale_in(
+                model_uid, 1, model, handoff
+            )
+        state.draining.clear()
+
+    state = owner._replica_autoscalers["demo"] = SimpleNamespace(
+        draining={1}, reconcile=settle
+    )
+    owner._rebuild_worker_replica_state(donor, [])
+    await owner.mark_replica_dead("demo-rep0")
+    assert owner._model_uid_to_replica_info["demo"] is info
+    assert not info.active_replica_ids
+    owner._cleanup_distributed_actors.assert_not_awaited()
+    owner._schedule_autostart.assert_not_called()
+    await owner.reconcile_autoscaled_replicas("demo")
+    if outcome == "ready":
+        assert info.active_replica_ids == [1] and next(info.scheduler) == 1
+        assert owner._replica_model_uid_to_worker[uid] is donor
+        assert owner._xavier_cache_mapping["demo"] is cache
+        donor.get_drain_replica_tokens.assert_awaited_once_with(
+            {uid: model}, drain_ticket=ticket, validate_only=True
+        )
+        owner._cleanup_distributed_actors.assert_not_awaited()
+    else:
+        assert "demo" not in owner._model_uid_to_replica_info
+        owner._cleanup_distributed_actors.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["sibling_replay", "donor_death"])
 async def test_scale_in_rechecks_route_after_status_write(event):
     donor, sibling = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (1, 0)]

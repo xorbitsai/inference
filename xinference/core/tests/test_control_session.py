@@ -253,6 +253,7 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         "monitor",
         "fault_teardown",
         "fault_exited",
+        "reregister",
         "rolled_back",
         "stale_fault",
     ],
@@ -268,6 +269,10 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
     teardown = outcome in {"fault_teardown", "fault_exited"}
 
     async def remove(address, *, force=False):
+        if outcome == "reregister":
+            if address in pools:
+                pools.pop(address).returncode = -9
+            return
         if not force:
             assert address == "actor" and pools.pop(address) is primary
             if teardown:
@@ -398,6 +403,51 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             )
     renewal = worker._scale_in_drains[uid].renewal
     assert renewal is not None
+    if outcome == "reregister":
+        # Keep a native child alive across monitor cleanup and status retry.
+        stop.side_effect = [False, False, True]
+        primary.returncode = 1
+        pool._monitor_task = asyncio.create_task(
+            worker._recover_sub_pool_event("actor")
+        )
+        await pool._monitor_task
+        assert uid in worker._pending_control_faults["actor"]
+        supervisor = SimpleNamespace(
+            add_worker=AsyncMock(), report_worker_status=AsyncMock()
+        )
+        worker._supervisor_ref = supervisor
+        worker._supervisor_ref_address = worker._supervisor_address
+        worker._record_model_versions_best_effort = AsyncMock()
+        monkeypatch.setattr(xo, "actor_ref", AsyncMock())
+        monkeypatch.setattr(worker_module, "gather_node_info", lambda: {})
+        assert not worker._registered
+        worker._pending_control_faults["other-fault"] = {}
+        await worker.report_status(**context)
+        assert "other-fault" not in worker._pending_control_faults
+        pool.remove_sub_pool.assert_awaited_with("other-fault")
+        assert worker._registered
+        rows = supervisor.add_worker.await_args.kwargs["replica_states"]
+        assert [row["replica_model_uid"] for row in rows] == [survivor]
+        supervisor.report_worker_status.assert_awaited_once()
+        assert uid in worker._pending_control_faults["actor"]
+        cache.release_scale_in.assert_not_awaited()
+        renewed.clear()
+        await asyncio.wait_for(renewed.wait(), 1)
+
+        async def recover(args):
+            worker._model_uid_to_model[uid] = object()
+            worker._model_uid_to_model_spec[uid] = {}
+            worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+
+        monkeypatch.setitem(sys.modules, "pynvml", None)
+        worker.recover_model = recover
+        await worker.report_status(**context)
+        assert supervisor.add_worker.await_count == 2
+        rows = supervisor.add_worker.await_args.kwargs["replica_states"]
+        assert {row["replica_model_uid"] for row in rows} == {uid, survivor}
+        cache.release_scale_in.assert_awaited_once_with("lease")
+        assert not worker._pending_control_faults
+        return
     if outcome == "rolled_back":
         await worker.release_scale_in_drain(uid, actor, ticket, **context)
         worker._retry_control_faults = AsyncMock()

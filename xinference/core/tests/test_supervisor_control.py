@@ -1902,7 +1902,10 @@ async def test_inventory_filter_failure_does_not_publish_worker(monkeypatch, fai
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalidate", ["worker", "replica", "before", "reuse", None])
+@pytest.mark.parametrize(
+    "invalidate",
+    ["worker", "replica", "before", "reuse", "cleanup", "replacement", None],
+)
 async def test_deferred_status_cannot_recreate_replica_after_delete(invalidate):
     from ..worker import ModelStatus
 
@@ -1978,6 +1981,33 @@ async def test_deferred_status_cannot_recreate_replica_after_delete(invalidate):
     assert not await owner.get_instance_info(None, "model")
     assert await owner.get_instance_count("model") == 0
     assert not await owner.get_replica_statuses("model")
+    if invalidate is None:
+        entry = {"launch": {"model_uid": "model"}, "retry_interval_seconds": 7}
+        assert await owner._autostart_one_model(entry) == 7
+        result = await owner._build_autostart_response([entry])
+        state = result["models"][0]["state"]
+        assert state["status"] == "waiting_model"
+        assert state["instance_status"] == "UPDATING"
+    if invalidate in ("cleanup", "replacement"):
+        await owner.mark_replica_dead("model-rep0")
+        update_info = owner._status_guard_ref.update_instance_info
+        update_info.side_effect = ConnectionError("guard unavailable")
+        resume.set()
+        with pytest.raises(ConnectionError):
+            await publish
+        assert not await owner.get_instance_info(None, "model")
+        assert guard.get_instance_info(model_uid="model")
+        update_info.side_effect = None
+        if invalidate == "replacement":
+            owner._model_uid_to_replica_info["model"] = owner._build_replica_info(1)
+            assert not await owner.can_launch_model_uid("model")
+            update_info.assert_awaited_once()
+            assert await owner.get_instance_info(None, "model")
+        else:
+            assert await owner.can_launch_model_uid("model")
+            assert not guard.get_instance_info(model_uid="model")
+        assert not owner._unpublished_model_status
+        return
     if invalidate:
         if invalidate == "replica":
             await owner.mark_replica_dead("model-rep0")

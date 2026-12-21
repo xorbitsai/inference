@@ -263,8 +263,8 @@ class SupervisorControl:
 class SupervisorControlPort:
     """Process-local extension capabilities; never a remote recovery workflow.
 
-    No method discovers endpoints, contacts Workers, selects observations, changes
-    authority phase, or combines these primitives into a workflow.
+    The provider discovers endpoints and selects observations. Route publication
+    rechecks those registrations without changing the authority phase.
     """
 
     def __init__(self, owner):
@@ -496,6 +496,7 @@ class SupervisorControlPort:
         if lock.locked():
             raise ControlSessionRejected("model_routes_changed")
         async with lock:
+            await owner._discard_unpublished_status(model_uid)
             replicas = self._check_model_routes(model_uid, groups)
             owner._unpublished_model_status.add(model_uid)
             owner._publishing_replicas.update(replicas)
@@ -530,20 +531,7 @@ class SupervisorControlPort:
             except BaseException:
                 # Worker loss cannot find an unpublished route. Undo partial
                 # writes while the model lock still excludes delete/reuse.
-                if owner._status_guard_ref is not None:
-                    from .status_guard import LaunchStatus
-
-                    with contextlib.suppress(KeyError):
-                        await finish_before_cancelling(
-                            owner._status_guard_ref.update_instance_info(
-                                model_uid,
-                                {
-                                    "status": LaunchStatus.TERMINATED.name,
-                                    "replica_statuses": [],
-                                },
-                            )
-                        )
-                owner._unpublished_model_status.discard(model_uid)
+                await owner._discard_unpublished_status(model_uid)
                 raise
             finally:
                 owner._publishing_replicas.difference_update(replicas)

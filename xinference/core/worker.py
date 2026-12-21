@@ -1948,7 +1948,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._retrying_control_faults = True
         try:
             for address in list(self._pending_control_faults):
-                await self.recover_sub_pool(address)
+                try:
+                    await self.recover_sub_pool(address)
+                except ControlSessionRejected as exc:
+                    if exc.reason not in {"scale_in_pending", "scale_in_unconfirmed"}:
+                        raise
+                    # A retained rank blocks its own placement, not status
+                    # reporting or recovery of the next pool in this term.
+                    await check_control_session(self)
         finally:
             self._retrying_control_faults = False
 
@@ -1981,10 +1988,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             }
             | pending.keys()
         )
+        donors = recovering[address].intersection(getattr(self, "_scale_in_drains", ()))
         try:
             return await self._recover_sub_pool(address)
         finally:
             recovering.pop(address)
+            # Registration during a pending exit omitted this donor. Replay
+            # the recovered registration on the next full status report.
+            if any(
+                uid in self._model_uid_to_model and uid not in self._scale_in_drains
+                for uid in donors
+            ):
+                self._registered = False
 
     def _is_model_recovering(self, model_uid: str) -> bool:
         return any(
@@ -1997,7 +2012,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         logger.warning("Process %s is down.", address)
         fence = getattr(self, "_control_fence", None)
         pending = None
+        retrying_donor = False
         if fence is not None:
+            retrying_donor = any(
+                uid in self._scale_in_drains
+                for uid in self._pending_control_faults.get(address, {})
+            )
             # Capture before native removal or local termination destroys the
             # lookup needed to retry. This is transient fault intent, not a
             # second persistence store. Retain the exact original registration.
@@ -2013,11 +2033,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if addr == address and uid in self._model_uid_to_launch_args
                 },
             )
-        # Xoscar does not remove the address from sub_processes.
-        try:
-            await self._main_pool.remove_sub_pool(address)
-        except Exception:
-            pass
+        # A retry uses the captured handles in _settle_scale_in_drain.
+        # Removing the address again could kill a replacement pool.
+        if not retrying_donor:
+            with suppress(Exception):
+                await self._main_pool.remove_sub_pool(address)
         await check_control_session(self)
         failed_generations = set()
         for model_uid, addresses in list(self._model_uid_to_subpool_addresses.items()):
@@ -3311,6 +3331,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         )
         replica_states: List[Dict[str, Any]] = []
         for replica_model_uid in sorted(self._model_uid_to_model_spec):
+            if replica_model_uid in getattr(
+                self, "_scale_in_drains", {}
+            ) and self._is_model_recovering(replica_model_uid):
+                # The dead donor retains its devices but cannot serve traffic.
+                continue
             launch_args = self._model_uid_to_launch_args.get(replica_model_uid, {})
             model_spec = self._model_uid_to_model_spec.get(replica_model_uid, {})
             origin_uid, _ = parse_replica_model_uid(replica_model_uid)
