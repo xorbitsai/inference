@@ -622,6 +622,10 @@ msgid "``restore_worker(..., coordinators=...)`` accepts a list or tuple of ``-r
 msgstr "``restore_worker(..., coordinators=...)`` 接受 ``-rank0`` UID 的列表或元组，并在修改注册表前验证。异步 ``filter_worker_inventory(ref, replicas)`` 只能缩小观测范围；异常或十秒超时会在发布注册前拒绝注册。Worker 目录替换受管理准入和 drain 跟踪；提供方应将快照选择与目录写入串行化。API 扩展可设置异步 ``app.state.system_settings_provider(operation, data)``，处理 ``get``、``save`` 和 ``reset``，并负责持久化及 token 脱敏；``save`` 抛出 ``ValueError`` 时返回 HTTP 422。"
 
 
+#: user_guide/zero_downtime_upgrade.rst:33
+msgid "For Xavier scale-in with LMCache, the replica policy provider must set ``SUPPORTS_XAVIER_SCALE_IN = True``. If a Supervisor authority is configured, it must also set ``supports_model_service_recovery = True`` and be able to restore the shared cache service after failover."
+msgstr "使用 LMCache 进行 Xavier 缩容时，副本策略提供方必须设置 ``SUPPORTS_XAVIER_SCALE_IN = True``。如果配置了 Supervisor 控制权提供方，该提供方还必须设置 ``supports_model_service_recovery = True``，并能在故障切换后恢复共享缓存服务。"
+
 msgid "Providers must await ``call()`` directly in the callback task. Task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Call ``restore_worker`` while management is paused. Once admission is active, ``restore_model_routes`` takes the model lock and checks each replica's registration on a single Worker. A busy lock or a changed registration raises ``ControlSessionRejected``. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
 msgstr "提供方必须在回调所在任务中直接 await ``call()``；不支持 ``asyncio.wait_for``、``asyncio.shield`` 等创建任务的包装。管理操作暂停时调用 ``restore_worker``。恢复接收管理请求后，``restore_model_routes`` 会获取模型锁，并核实每个副本只在一个 Worker 上注册。锁被占用或注册发生变化时会抛出 ``ControlSessionRejected``。调用方应独立于副本过滤选择显式 coordinator UID，因为 Worker 可能只承载 coordinator。"
 

@@ -353,7 +353,9 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         assert fence.ready and worker._exited_scale_in_replicas == {uid: 0}
         assert worker._gpu_to_model_uids == {0: {survivor}}
         return
-    stop = MagicMock(side_effect=[False, True] if outcome == "child" else [True])
+    stop = MagicMock(
+        side_effect=[False, True] if outcome in {"child", "reused"} else [True]
+    )
     monkeypatch.setattr(worker_module, "_stop_reload_children", stop)
     monkeypatch.setattr(worker_module, "_SCALE_IN_RENEW_INTERVAL", 0.01)
     renewed = asyncio.Event()
@@ -581,7 +583,7 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         cache.release_scale_in.assert_not_awaited()
     primary.returncode = 1
     if outcome == "reused":
-        pools["rank"] = SimpleNamespace(returncode=None)
+        replacement = pools["rank"] = SimpleNamespace(returncode=None)
     if outcome == "replaced":
         primary.returncode = None
 
@@ -591,7 +593,6 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             raise ConnectionError
 
         actor.settle_scale_in_drain.side_effect = replace_actor
-    if outcome in {"reused", "replaced"}:
         with pytest.raises(DrainReplicaChanged):
             await install()
         assert not fence.ready
@@ -602,10 +603,18 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         renewal.cancel()
         return
 
-    if outcome in {"rank", "child"}:
+    if outcome == "reused":
+        # The address belongs to another model. The detached rank and
+        # its native children still have to exit independently.
         with pytest.raises(ControlSessionRejected, match="scale_in_pending"):
             await install()
-        assert not fence.ready and pools == {"other": healthy}
+        stop.assert_not_called()
+        cache.release_scale_in.assert_not_awaited()
+        rank.returncode = -9
+    if outcome in {"rank", "child", "reused"}:
+        with pytest.raises(ControlSessionRejected, match="scale_in_pending"):
+            await install()
+        assert not fence.ready and pools["other"] is healthy
         assert worker._gpu_to_model_uids[1] == {uid}
         cache.release_scale_in.assert_not_awaited()
         assert not renewal.done()
@@ -620,7 +629,11 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
     assert renewal.cancelled()
     stop.assert_called_with([child])
     cache.release_scale_in.assert_awaited_once_with("lease")
-    assert pool.remove_sub_pool.await_count == 2
+    if outcome == "reused":
+        pool.remove_sub_pool.assert_awaited_once_with("actor", force=True)
+        assert pools.pop("rank") is replacement and replacement.returncode is None
+    else:
+        assert pool.remove_sub_pool.await_count == 2
     assert worker.controller_resource_state(uid)["empty"]
     assert worker._gpu_to_model_uids == {0: {survivor}}
     assert pools == {"other": healthy}

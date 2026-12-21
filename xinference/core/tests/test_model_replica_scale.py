@@ -1864,7 +1864,7 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
         "fenced",
     ],
 )
-async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
+async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monkeypatch):
     sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
     owner = _make_supervisor([sibling, donor], {})
     info = owner._model_uid_to_replica_info["demo"] = owner._build_replica_info(2)
@@ -1897,6 +1897,27 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     )
     control.fence.ready = True
     handoff = ReplicaCacheHandoff(cache, "lease", donor, "token", True, ticket)
+    if outcome == "gone":
+        # Admit inventory from the old deployment. Finish registration
+        # only after a fresh deployment takes the UID on this same Worker.
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def metadata(*args):
+            entered.set()
+            await asyncio.wait_for(resume.wait(), 5)
+            return True
+
+        owner._refresh_worker_metadata = metadata
+        sibling.uid = b"worker"
+        sibling.get_extension_resources = AsyncMock(return_value={"extensions": {}})
+        sibling.update_system_settings = AsyncMock()
+        monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=sibling))
+        registration = asyncio.create_task(
+            owner.add_worker(
+                sibling.address, replica_model_uids=["demo-rep3", "other-rep0"]
+            )
+        )
+        await asyncio.wait_for(entered.wait(), 2)
 
     async def settle(owner, model_uid):
         if outcome not in {"gone", "gone_replay", "repair", "late", "failed"}:
@@ -2008,8 +2029,19 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
             sibling.resolve_download_hub = AsyncMock(return_value="huggingface")
             owner._status_guard_ref.set_instance_info = AsyncMock()
             owner._launch_history_store = Mock()
+            owner._worker_address_to_worker[sibling.address] = sibling
             await _launch_demo(owner, 1)
             assert "demo" not in owner._retired_xavier_models
+            resume.set()
+            await registration
+            assert not owner._ownership_registry().registrations
+            assert not owner._unexpected_down_replicas
+            assert owner._model_uid_to_replica_info["demo"].active_replica_ids == [0, 1]
+            assert set(owner._replica_model_uid_to_worker) == {
+                "demo-rep0",
+                "demo-rep1",
+                "other-rep0",
+            }
             sibling.launch_args = dict(sibling.launches[0])
             await owner.add_model_replica("demo")
             await owner.terminate_model_replica("demo", 2)

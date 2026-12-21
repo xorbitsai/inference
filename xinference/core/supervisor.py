@@ -746,8 +746,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         task = asyncio.create_task(launch)
         operation = InitialModelLaunch(task)
         self._initial_model_launches[model_uid] = operation
-        if retired := getattr(self, "_retired_xavier_models", None):
-            retired.discard(model_uid)
+        if model_uid in getattr(self, "_retired_xavier_models", ()):
+            self._retired_xavier_models.remove(model_uid)
+            for superseded in self._ownership_registry().registrations.values():
+                superseded.add(model_uid)
 
         def done(completed: asyncio.Task) -> None:
             if (
@@ -988,7 +990,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             for replica_model_uid in (replica_model_uids or [])
         ]
 
-    def _remove_worker_from_replica_mappings(self, worker_address: str):
+    def _remove_worker_from_replica_mappings(
+        self, worker_address: str, *, preserve: Optional[Set[str]] = None
+    ):
         model_uids_to_prune = set()
         replica_model_uids = list(self._replica_model_uid_to_worker)
         for replica_model_uid in replica_model_uids:
@@ -1006,6 +1010,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             parsed = self._get_model_uid_and_replica_index(replica_model_uid)
             if parsed is not None:
                 model_uid, replica_idx = parsed
+                if preserve and model_uid in preserve:
+                    continue
                 replica_info = self._model_uid_to_replica_info.get(model_uid)
                 if replica_info is not None:
                     replica_info.replica_to_worker_refs[replica_idx] = [
@@ -1266,8 +1272,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self,
         worker_ref: xo.ActorRefType["WorkerActor"],
         replica_states: List[Dict[str, Any]],
+        *,
+        preserve: Optional[Set[str]] = None,
     ):
-        self._remove_worker_from_replica_mappings(worker_ref.address)
+        self._remove_worker_from_replica_mappings(worker_ref.address, preserve=preserve)
         SupervisorActor._add_worker_replica_state(self, worker_ref, replica_states)
 
     def _add_worker_replica_state(self, worker_ref, replica_states):
@@ -11340,6 +11348,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # the reported uids as skip means a worker that *did* recover its models
         # is not mis-flagged.
         reported_uids: Set[str] = set()
+        # A stale snapshot is not evidence that the new deployment's routes
+        # on this Worker disappeared. Keep this set live across the awaits.
+        superseded = self._ownership_registry().registrations.get(
+            asyncio.current_task(), set()
+        )
+        if superseded:
+            for uid in self._replica_model_uid_to_worker:
+                key = self._get_model_uid_and_replica_index(uid)
+                if key and key[0] in superseded:
+                    reported_uids.add(uid)
         for state in normalized:
             replica_model_uid = state.get("replica_model_uid")
             if isinstance(replica_model_uid, str):
@@ -11389,8 +11407,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # Route publication and drain reconciliation must stay synchronous.
         # The pending DELETE may be waiting on this add_worker call.
-        retired_models = getattr(self, "_retired_xavier_models", None)
-        if retired_models:
+        retired_models = getattr(self, "_retired_xavier_models", ())
+        if retired_models or superseded:
             # A registration that arrives after terminal commit cannot
             # resurrect a route whose service actors are being destroyed.
             def retired(row):
@@ -11398,10 +11416,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 key = isinstance(uid, str) and self._get_model_uid_and_replica_index(
                     uid
                 )
-                return key and key[0] in retired_models
+                return key and (key[0] in retired_models or key[0] in superseded)
 
             normalized = [row for row in normalized if not retired(row)]
-        self._rebuild_worker_replica_state(worker_ref, normalized)
+        self._rebuild_worker_replica_state(worker_ref, normalized, preserve=superseded)
         # The reported model actors may have replaced the ones a pending lookup
         # reached, so every replayed replica starts a new instance.
         for state in normalized:

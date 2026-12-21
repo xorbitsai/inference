@@ -8731,24 +8731,20 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         # Xoscar drops the handle, kills the process, then waits for sibling
         # sync_config replies. A missing address alone does not prove exit.
         pool = self._main_pool
-        if captured is None:
-            processes = {addr: pool.sub_processes[addr] for addr in addresses}
-        else:
-            # A previous installation attempt may have detached a rank that
-            # is still exiting. Retain its handle without removing it twice.
-            processes = captured
-            addresses = [addr for addr in addresses if addr in pool.sub_processes]
-            if any(
-                pool.sub_processes[addr] is not captured[addr] for addr in addresses
-            ):
-                raise DrainReplicaChanged()
+        processes = (
+            captured
+            if captured is not None
+            else {addr: pool.sub_processes[addr] for addr in addresses}
+        )
+
+        async def remove(addr: str) -> None:
+            # Check in the scheduled task, immediately before Xoscar detaches
+            # the handle. A replacement at the same address is unrelated.
+            if pool.sub_processes.get(addr) is processes[addr]:
+                await pool.remove_sub_pool(addr, force=True)
+
         results = await asyncio.gather(
-            *(
-                xo.wait_for(
-                    pool.remove_sub_pool(addr, force=True), _SCALE_IN_POOL_TIMEOUT
-                )
-                for addr in addresses
-            ),
+            *(xo.wait_for(remove(addr), _SCALE_IN_POOL_TIMEOUT) for addr in addresses),
             return_exceptions=True,
         )
         for addr, result in zip(addresses, results):

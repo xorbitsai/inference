@@ -18,6 +18,7 @@ import asyncio
 import functools
 import logging
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
@@ -88,6 +89,7 @@ class WorkerOwnership:
         self.pending: dict = {}
         self.completed: dict = {}
         self._locks: dict = {}
+        self.registrations: Dict[asyncio.Task, Set[str]] = {}
         if self.store is not None:
             data = self.store.load({"version": 1})
             if not isinstance(data, dict) or data.get("version") != 1:
@@ -153,6 +155,18 @@ class WorkerOwnership:
     def lock(self, address):
         return self._locks.setdefault(address, asyncio.Lock())
 
+    @asynccontextmanager
+    async def registration(self, address):
+        # Track the snapshot even while queued behind another registration.
+        # A UID reclaimed during this call invalidates only that model's rows.
+        task = asyncio.current_task()
+        self.registrations[task] = set()
+        try:
+            async with self.lock(address):
+                yield
+        finally:
+            del self.registrations[task]
+
     def check(self, address, incarnation, registration=False):
         if address in self.retired and (
             incarnation is None or incarnation in self.retired[address]
@@ -197,7 +211,8 @@ def worker_message(*, registration=False, forward_incarnation=False):
         @functools.wraps(method)
         async def checked(self, worker_address, *args, incarnation=None, **kwargs):
             registry = self._ownership_registry()
-            async with registry.lock(worker_address):
+            lock = registry.registration if registration else registry.lock
+            async with lock(worker_address):
                 registry.check(worker_address, incarnation, registration)
                 if registration and registry.protected(worker_address):
                     state = registry.pending[worker_address]
