@@ -248,7 +248,7 @@ def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):
 
 
 def test_scale_in_unlinks_native_region_before_forced_exit(monkeypatch):
-    pytest.importorskip("vllm.v1.kv_offload.tiering.base")
+    _scale_in_module()
     from vllm.v1.kv_offload.cpu.shared_offload_region import SharedOffloadRegion
 
     from ..offload_tier import XavierOffloadTier
