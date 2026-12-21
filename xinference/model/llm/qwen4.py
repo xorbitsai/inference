@@ -1,8 +1,47 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 import inspect
+from itertools import groupby
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 QWEN4_MOE_ARCHITECTURE = "Qwen4MoeForConditionalGeneration"
+
+
+def qwen4_order_tool_images(messages: List[Dict]) -> List[Dict]:
+    """Match the native encoder's tool-result order before collecting images."""
+    ordered = []
+    call_positions: Dict[str, int] = {}
+    for role, group in groupby(messages, key=lambda message: message.get("role")):
+        batch = list(group)
+        if role == "assistant":
+            call_positions = {}
+            for position, call in enumerate(batch[-1].get("tool_calls") or []):
+                if isinstance(call, dict) and call.get("id") is not None:
+                    call_positions.setdefault(str(call["id"]), position)
+        if (
+            role == "tool"
+            and len(batch) > 1
+            and any(
+                part["type"] == "image"
+                for message in batch
+                for part in (message.get("content") or [])
+            )
+        ):
+            result_ids = [
+                message.get("tool_call_id", message.get("id")) for message in batch
+            ]
+            if all(
+                result_id is not None and str(result_id) in call_positions
+                for result_id in result_ids
+            ):
+                batch = [
+                    message
+                    for _, message in sorted(
+                        zip(result_ids, batch),
+                        key=lambda result: call_positions[str(result[0])],
+                    )
+                ]
+        ordered.extend(batch)
+    return ordered
 
 
 def qwen4_chat_context(

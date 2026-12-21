@@ -598,7 +598,9 @@ export default function LaunchDialog({
         new Set(matchingSpecs.map((spec) => toOptionValue(spec.model_hub)).filter(Boolean))
       );
       if (hubs.length > 0) {
-        return [...(hubs.length > 1 ? ['auto'] : []), ...hubs, 'none'].map((hub) => ({
+        const options = hubs.length > 1 ? ['auto', ...hubs] : hubs;
+        if (hubs.length === 1 && modelType === ModelType.LLM) options.push('auto');
+        return [...options, 'none'].map((hub) => ({
           label: hub,
           value: hub,
         }));
@@ -638,6 +640,7 @@ export default function LaunchDialog({
     model?.modelSpecs,
     modelEngineValue,
     modelFormatValue,
+    modelType,
   ]);
   useEffect(() => {
     if (modelType === ModelType.LLM && modelFormatValue === 'mlx' && !downloadHubValue) return;

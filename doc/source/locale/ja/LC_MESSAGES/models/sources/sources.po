@@ -75,3 +75,15 @@ msgid ""
 msgstr ""
 "モデルの詳細ページで、ModelScopeからのダウンロードに対応しているかどうかをご確認ください。モデルがModelScopeからのダウンロードに対応している場合、モデル情報の「Model"
 " Hubs」項目にModelScopeが含まれます。"
+
+#: models/sources/sources.rst:12
+msgid "Automatic selection checks Hugging Face offline mode first. When ``HF_HUB_OFFLINE=1`` or ``TRANSFORMERS_OFFLINE=1`` is set, the Worker uses the local Hugging Face cache. Otherwise, if the selected MLX LLM checkpoint is registered on exactly one hub, the Worker uses that hub."
+msgstr "自動選択では、まず Hugging Face のオフラインモードを確認します。``HF_HUB_OFFLINE=1`` または ``TRANSFORMERS_OFFLINE=1`` が設定されている場合、Worker はローカルの Hugging Face キャッシュを使用します。それ以外で、選択した MLX LLM チェックポイントが単一のハブにのみ登録されている場合、Worker はそのハブを使用します。"
+
+#: models/sources/sources.rst:17
+msgid "For the remaining automatic selections, Xinference probes whether the Hugging Face endpoint is reachable (mirrors set via ``HF_ENDPOINT`` are honored). If requests would use a proxy, Xinference selects ModelScope without probing to avoid routing large downloads through the proxy. The default HTTPS endpoint uses ``HTTPS_PROXY`` or ``ALL_PROXY``. For an HTTP ``HF_ENDPOINT``, ``HTTP_PROXY`` applies. ``NO_PROXY`` exclusions are probed directly. An HTTP error response counts as unreachable. The result is cached per process. Set ``XINFERENCE_HUB_DETECT_TIMEOUT`` to change the probe timeout from its default of 3 seconds."
+msgstr "それ以外の場合、Xinference は Hugging Face のエンドポイントに接続できるか確認します。``HF_ENDPOINT`` で設定したミラーも対象です。リクエストがプロキシを経由する場合、大容量のダウンロードをプロキシに通さないように、接続確認を行わず ModelScope を選びます。既定の HTTPS エンドポイントには ``HTTPS_PROXY`` または ``ALL_PROXY`` が適用されます。HTTP の ``HF_ENDPOINT`` には ``HTTP_PROXY`` が適用されます。``NO_PROXY`` で除外されたエンドポイントには直接接続して確認します。HTTP エラー応答は接続不可として扱います。結果はプロセスごとにキャッシュされます。既定のタイムアウトは 3 秒で、``XINFERENCE_HUB_DETECT_TIMEOUT`` で変更できます。"
+
+#: models/sources/sources.rst:46
+msgid "During connectivity detection, Xinference falls back to `ModelScope <https://modelscope.cn/models>`_ if the Hugging Face endpoint would use a proxy or is unreachable."
+msgstr "接続確認の際、Hugging Face のエンドポイントがプロキシを経由するか接続できない場合、Xinference は `ModelScope <https://modelscope.cn/models>`_ を使用します。"

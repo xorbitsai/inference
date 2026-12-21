@@ -438,6 +438,59 @@ def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
     decode.assert_called_once_with("https://example.com/a.png")
 
 
+@pytest.mark.parametrize("second_result_id", ["call-a", "unknown"])
+def test_mlx_qwen4_tool_images_follow_rendered_results(monkeypatch, second_result_id):
+    vision = object.__new__(mlx.MLXVisionModel)
+    vision.model_family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    vision.prepare_parse_reasoning_content(True, enable_thinking=False)
+    tokenizer = SimpleNamespace(apply_chat_template=Mock(return_value=[11, 12]))
+    vision._tokenizer = tokenizer
+    monkeypatch.setattr(mlx, "_decode_image", lambda url: url)
+    monkeypatch.setattr(mlx, "validate_messages_media", Mock())
+    first_image = "https://example.com/first.png"
+    second_image = "https://example.com/second.png"
+    messages = [
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": "lookup"}}
+                for call_id in ("call-a", "call-b")
+            ],
+        },
+        *(
+            {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": [{"type": "image_url", "image_url": {"url": url}}],
+            }
+            for call_id, url in (
+                ("call-b", second_image),
+                (second_result_id, first_image),
+            )
+        ),
+    ]
+    expected = [(second_result_id, first_image), ("call-b", second_image)]
+    if second_result_id == "unknown":
+        expected.reverse()
+    _, config = vision._prepare_chat_controls({})
+    inputs, _, _, _ = Context().run(vision._prepare_chat_inputs, messages, config)
+
+    rendered = tokenizer.apply_chat_template.call_args.args[0]
+    assert (
+        list(
+            zip(
+                [
+                    message["tool_call_id"]
+                    for message in rendered
+                    if message["role"] == "tool"
+                ],
+                inputs["multi_modal_data"]["image"],
+            )
+        )
+        == expected
+    )
+
+
 def test_vllm_virtualenv_discovery_without_worker_vllm(monkeypatch):
     if sys.version_info < (3, 11):
         pytest.skip("The vLLM nightly requires Python 3.11 or newer")

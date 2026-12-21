@@ -738,6 +738,7 @@ it('shows only download progress for download-only operations', async () => {
 const mlxHubCases = [
   [ModelType.LLM, 'qwen4-35b-a3b', 35, '3bit', ['huggingface', 'modelscope'], undefined],
   [ModelType.Decision, 'clef-flash', 9, '8bit', ['huggingface'], 'huggingface'],
+  [ModelType.LLM, 'glm-5.1', 744, '4bit', ['modelscope'], 'auto', '8bit-MXFP8'],
 ] as const;
 const mlxHubRequests = mlxHubCases.flatMap((scenario) =>
   (['/v1/models', '/v1/cache/models'] as const).map((endpoint) => [endpoint, ...scenario] as const)
@@ -750,8 +751,9 @@ for (const [
   quantization,
   hubs,
   expectedHub,
+  initialQuantization,
 ] of mlxHubRequests) {
-  it(`uses the ${modelType} MLX download hub default when posting to ${endpoint}`, async () => {
+  it(`posts the ${modelName} MLX download hub ${expectedHub ?? 'default'} to ${endpoint}`, async () => {
     const get = request.get;
     const post = request.post;
     let payload: Record<string, unknown> | undefined;
@@ -760,7 +762,13 @@ for (const [
       if (url.startsWith('/v1/engines/')) {
         return {
           MLX: [
-            { model_format: 'mlx', model_size_in_billions: size, quantizations: [quantization] },
+            {
+              model_format: 'mlx',
+              model_size_in_billions: size,
+              quantizations: initialQuantization
+                ? [initialQuantization, quantization]
+                : [quantization],
+            },
           ],
         };
       }
@@ -775,13 +783,20 @@ for (const [
       {
         ...model,
         model_name: modelName,
-        modelSpecs: hubs.map((model_hub) => ({
+        modelSpecs: [
+          ...hubs.map((hub) => ({ quantization, model_hub: hub })),
+          ...(initialQuantization
+            ? ['huggingface', 'modelscope'].map((hub) => ({
+                quantization: initialQuantization,
+                model_hub: hub,
+              }))
+            : []),
+        ].map((spec) => ({
           engines: ['MLX'],
           model_format: 'mlx',
           model_size_in_billions: size,
           model_uri: '',
-          quantization,
-          model_hub,
+          ...spec,
         })),
       },
       'en',
@@ -793,9 +808,23 @@ for (const [
         model_engine: 'MLX',
         model_format: 'mlx',
         model_size_in_billions: size,
-        quantization,
+        quantization: initialQuantization ?? quantization,
       });
     });
+    if (initialQuantization) {
+      const hubLabel = Array.from(document.querySelectorAll('label')).find((label) =>
+        label.textContent?.startsWith(translations.en.launchModel.downloadHub)
+      );
+      const trigger = hubLabel?.parentElement?.querySelector<HTMLElement>('.h-9');
+      assert.ok(trigger);
+      await act(async () => trigger.click());
+      const auto = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[data-slot="select-option"]')
+      ).find((option) => option.textContent === 'auto');
+      assert.ok(auto && !auto.disabled);
+      await act(async () => auto.click());
+      await act(async () => form.setFieldValue('quantization', quantization));
+    }
 
     await act(async () => {
       if (endpoint === '/v1/models') {

@@ -73,3 +73,15 @@ msgid ""
 "downloading from ModelScope, the \"Model Hubs\" section in the spec "
 "information will include \"ModelScope\"."
 msgstr "请在模型的详情页面上查看它是否支持从 ModelScope 进行下载。如果一个模型支持从 ModelScope 下载，模型信息中的 Model Hubs 这一项会包含 ModelScope。"
+
+#: models/sources/sources.rst:12
+msgid "Automatic selection checks Hugging Face offline mode first. When ``HF_HUB_OFFLINE=1`` or ``TRANSFORMERS_OFFLINE=1`` is set, the Worker uses the local Hugging Face cache. Otherwise, if the selected MLX LLM checkpoint is registered on exactly one hub, the Worker uses that hub."
+msgstr "自动选择会先检查 Hugging Face 的离线模式。如果设置了 ``HF_HUB_OFFLINE=1`` 或 ``TRANSFORMERS_OFFLINE=1``，Worker 会使用本地 Hugging Face 缓存。否则，如果所选 MLX LLM 检查点只在一个模型仓库中注册，Worker 会使用该仓库。"
+
+#: models/sources/sources.rst:17
+msgid "For the remaining automatic selections, Xinference probes whether the Hugging Face endpoint is reachable (mirrors set via ``HF_ENDPOINT`` are honored). If requests would use a proxy, Xinference selects ModelScope without probing to avoid routing large downloads through the proxy. The default HTTPS endpoint uses ``HTTPS_PROXY`` or ``ALL_PROXY``. For an HTTP ``HF_ENDPOINT``, ``HTTP_PROXY`` applies. ``NO_PROXY`` exclusions are probed directly. An HTTP error response counts as unreachable. The result is cached per process. Set ``XINFERENCE_HUB_DETECT_TIMEOUT`` to change the probe timeout from its default of 3 seconds."
+msgstr "在其余情况下，Xinference 会检查 Hugging Face 端点是否可达，并使用通过 ``HF_ENDPOINT`` 配置的镜像。如果请求需要经过代理，Xinference 会跳过检查并选择 ModelScope，避免大文件下载占用代理流量。默认的 HTTPS 端点使用 ``HTTPS_PROXY`` 或 ``ALL_PROXY``。对于 HTTP 的 ``HF_ENDPOINT``，使用 ``HTTP_PROXY``。``NO_PROXY`` 排除的端点会直接探测。收到 HTTP 错误响应视为端点不可达。探测结果按进程缓存。可通过 ``XINFERENCE_HUB_DETECT_TIMEOUT`` 修改默认的 3 秒探测超时。"
+
+#: models/sources/sources.rst:46
+msgid "During connectivity detection, Xinference falls back to `ModelScope <https://modelscope.cn/models>`_ if the Hugging Face endpoint would use a proxy or is unreachable."
+msgstr "在连通性检测阶段，如果 Hugging Face 端点会经过代理或不可达，Xinference 会改用 `ModelScope <https://modelscope.cn/models>`_。"

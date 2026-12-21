@@ -65,7 +65,12 @@ from ..context_length import ContextLengthExceeded
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
 from ..media import validate_messages_media
-from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
+from ..qwen4 import (
+    QWEN4_MOE_ARCHITECTURE,
+    qwen4_chat_context,
+    qwen4_order_tool_images,
+    qwen4_prompt_ids,
+)
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
@@ -3424,6 +3429,7 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
                 or {}
             )
             chat_context_var.set(chat_template_kwargs)
+            messages = qwen4_order_tool_images(messages)
             images = []
             for message in messages:
                 for part in message.get("content") or []:

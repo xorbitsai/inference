@@ -76,3 +76,15 @@ msgid ""
 msgstr ""
 "請在模型的詳情頁面上查看它是否支援從 ModelScope 進行下載。如果一個模型支援從 ModelScope 下載，模型資訊中的 Model Hubs"
 " 這一項會包含 ModelScope。"
+
+#: models/sources/sources.rst:12
+msgid "Automatic selection checks Hugging Face offline mode first. When ``HF_HUB_OFFLINE=1`` or ``TRANSFORMERS_OFFLINE=1`` is set, the Worker uses the local Hugging Face cache. Otherwise, if the selected MLX LLM checkpoint is registered on exactly one hub, the Worker uses that hub."
+msgstr "自動選擇會先檢查 Hugging Face 的離線模式。如果設定了 ``HF_HUB_OFFLINE=1`` 或 ``TRANSFORMERS_OFFLINE=1``，Worker 會使用本機 Hugging Face 快取。否則，如果所選 MLX LLM 檢查點只在一個模型儲存庫註冊，Worker 會使用該儲存庫。"
+
+#: models/sources/sources.rst:17
+msgid "For the remaining automatic selections, Xinference probes whether the Hugging Face endpoint is reachable (mirrors set via ``HF_ENDPOINT`` are honored). If requests would use a proxy, Xinference selects ModelScope without probing to avoid routing large downloads through the proxy. The default HTTPS endpoint uses ``HTTPS_PROXY`` or ``ALL_PROXY``. For an HTTP ``HF_ENDPOINT``, ``HTTP_PROXY`` applies. ``NO_PROXY`` exclusions are probed directly. An HTTP error response counts as unreachable. The result is cached per process. Set ``XINFERENCE_HUB_DETECT_TIMEOUT`` to change the probe timeout from its default of 3 seconds."
+msgstr "在其餘情況下，Xinference 會檢查 Hugging Face 端點是否可連線，並使用透過 ``HF_ENDPOINT`` 設定的鏡像。如果請求會經過代理伺服器，Xinference 會略過檢查並選擇 ModelScope，避免大型檔案下載占用代理伺服器的流量。預設的 HTTPS 端點使用 ``HTTPS_PROXY`` 或 ``ALL_PROXY``。對於 HTTP 的 ``HF_ENDPOINT``，則使用 ``HTTP_PROXY``。以 ``NO_PROXY`` 排除的端點會直接探測。收到 HTTP 錯誤回應視為端點無法連線。探測結果會依程序快取。可透過 ``XINFERENCE_HUB_DETECT_TIMEOUT`` 變更預設的 3 秒探測逾時。"
+
+#: models/sources/sources.rst:46
+msgid "During connectivity detection, Xinference falls back to `ModelScope <https://modelscope.cn/models>`_ if the Hugging Face endpoint would use a proxy or is unreachable."
+msgstr "在連線檢測階段，如果 Hugging Face 端點會經過代理伺服器或無法連線，Xinference 會改用 `ModelScope <https://modelscope.cn/models>`_。"
