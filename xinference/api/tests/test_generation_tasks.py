@@ -295,6 +295,11 @@ async def test_original_handler_and_public_route(tmp_path, monkeypatch, kind, pa
         )
         method = AsyncMock(return_value=output)
         model = SimpleNamespace(text_to_image=method, text_to_video=method)
+
+        async def generate_media(operation, params):
+            assert operation == kind
+            return await method(**params)
+
         monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=model))
         for name in (
             "_set_trace_model",
@@ -312,11 +317,18 @@ async def test_original_handler_and_public_route(tmp_path, monkeypatch, kind, pa
         direct = await client.post(path, json=payload["parameters"])
         assert direct.status_code == 200 and direct.json() == json.loads(output)
         assert (await client.get(BASE)).json() == {"items": []}
+        old = (await client.post(BASE, json=payload)).json()
+        rejected = await _wait_for_status(client, BASE + "/" + old["task_id"], "failed")
+        assert "Upgrade the worker" in rejected["error"]
+        assert method.await_count == 1
+        model.generate_media = generate_media
+        payload["client_request_id"] = str(uuid4())
         res = await client.post(BASE, json=payload)
         assert res.status_code == 202, res.text
         job = await _wait_for_status(
             client, BASE + "/" + res.json()["task_id"], "succeeded"
         )
+        assert job["client_request_id"] == payload["client_request_id"]
         assert job["parameters"]["negative_prompt"] == "blurry"
         kwargs = method.await_args.kwargs
         assert kwargs["request_id"] == job["request_id"]
@@ -544,6 +556,11 @@ async def test_history_cursor_preserves_active_and_older_tasks(tmp_path, monkeyp
         ids = [row["task_id"] for row in first["items"]]
         assert ids[0] == active and len(ids) == 101
         store.delete("user:1", ids[-1])
+        older = next(iter(history.difference(ids)))
+        check = {"check": f"{older},{ids[-1]}"}
+        assert (await client.get(BASE, params=check)).json()["missing"] == [ids[-1]]
+        other = await client.get(BASE, params=check, headers={"x-user": "2"})
+        assert set(other.json()["missing"]) == {older, ids[-1]}
         params = {"cursor": first["next_cursor"]}
         assert (
             await client.get(BASE, params=params, headers={"x-user": "2"})
@@ -609,7 +626,7 @@ async def test_retry_cancel_read(tmp_path, monkeypatch, stop, status, code):
         else:
             release.set()
             await jobs.close()
-        assert read.call_count == 2
+        assert read.call_count == (2 if stop else 0)
         assert get(owner, key)["status"] == status
         assert api._record_admin_audit.call_args.kwargs["status_code"] == code
 
@@ -862,8 +879,115 @@ async def test_delete_during_artifact_download(tmp_path, monkeypatch, before_ope
         response = await download
         if before_open:
             assert response.status_code == 404
+        elif not hasattr(routes.FileResponse, "_parse_range_header"):
+            assert response.status_code == 200
+            assert response.content == PNG
         else:
             assert response.status_code == 206
             assert response.content == PNG[2:8]
             assert response.headers["content-range"] == f"bytes 2-7/{len(PNG)}"
         assert (await client.get(artifact)).status_code == 404
+
+
+@pytest.mark.parametrize("code", [400, 429])
+async def test_rejection_code_in_log_and_audit(tmp_path, monkeypatch, code):
+    log = AsyncMock()
+    monkeypatch.setattr(
+        routes.request_log.ModelRequestLoggingRoute, "_log_response", log
+    )
+    async with _client(tmp_path, monkeypatch) as (client, api, *_):
+        api._advanced_auth_service = True
+        api._record_admin_audit = Mock()
+        api.create_images = AsyncMock(
+            side_effect=routes.HTTPException(code, "Rejected")
+        )
+        job = (await client.post(BASE, json=_payload())).json()
+        await _wait_for_status(client, BASE + "/" + job["task_id"], "failed")
+        assert api._record_admin_audit.call_args.kwargs["status_code"] == code
+        assert log.await_args.args[5] == code
+
+
+async def test_shutdown_overrides_unsupported_stop(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        api._advanced_auth_service = True
+        api._record_admin_audit = Mock()
+        api.abort_request = AsyncMock(return_value=JSONResponse({"msg": "NO_OP"}))
+        job = (await client.post(BASE, json=_payload())).json()
+        await asyncio.wait_for(started.wait(), 5)
+        url = BASE + "/" + job["task_id"]
+        assert (await client.post(url + "/cancel")).json()[
+            "error"
+        ] == "abort_unsupported"
+        jobs = api._app.state.generation_tasks
+        closing = asyncio.create_task(jobs.close())
+        await asyncio.sleep(0)
+        release.set()
+        await closing
+        assert api._record_admin_audit.call_args.kwargs["status_code"] == 503
+        assert (await client.get(url)).json()["status"] == "interrupted"
+
+
+@pytest.mark.parametrize("kind", ["text_to_video", "text_to_image"])
+async def test_stop_during_progress_registration(kind):
+    import inspect
+
+    from xinference.core.model import ModelActor
+
+    sample = Mock()
+    actor = _fixed_actor(SimpleNamespace(**{kind: sample}))
+    started = asyncio.Event()
+
+    async def wait(_):
+        started.set()
+        await asyncio.Event().wait()
+
+    actor._get_progressor = wait
+    call = asyncio.create_task(
+        inspect.unwrap(getattr(ModelActor, kind))(actor, "cat", request_id="register")
+    )
+    await asyncio.wait_for(started.wait(), 5)
+    await actor.abort_request("register", 0)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(call, 2)
+    sample.assert_not_called()
+
+
+async def test_stop_before_adapter_task_starts(monkeypatch):
+    import inspect
+
+    from xinference.core.model import ModelActor
+
+    sample = AsyncMock()
+    actor = _fixed_actor(SimpleNamespace(text_to_image=sample))
+    create = asyncio.create_task
+
+    def schedule(coro, **kwargs):
+        if coro.__name__ == "dispatch":
+            create(actor.abort_request("batch", 0))
+        return create(coro, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_task", schedule)
+    with pytest.raises(asyncio.CancelledError):
+        await create(
+            inspect.unwrap(ModelActor.text_to_image)(actor, "cat", request_id="batch")
+        )
+    sample.assert_not_called()
+
+
+async def test_media_rpc_registers_before_admission_and_preserves_context():
+    from xinference.core.rpc_context import (
+        correlate_model_ref,
+        get_current_rpc_metadata,
+    )
+
+    actor = _fixed_actor(None)
+
+    async def video(request_id):
+        assert actor._running_tasks[request_id] is asyncio.current_task()
+        return get_current_rpc_metadata()
+
+    actor.text_to_video = video
+    ref = correlate_model_ref(actor, "http-id")
+    meta = await ref.generate_media("text_to_video", {"request_id": "job-id"})
+    assert meta.correlation_id == "http-id"
+    assert meta.operation_request_id == "job-id"

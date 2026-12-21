@@ -192,10 +192,13 @@ class GenerationTasks:
             future.add_done_callback(lambda _: self.running.pop(task_id, None))
         return item
 
-    async def _record_outcome(self, request, item, status, started):
-        code = {"succeeded": 200, "failed": 500, "cancelled": 499, "interrupted": 503}[
-            status
-        ]
+    async def _record_outcome(self, request, item, status, started, failure_code):
+        code = {
+            "succeeded": 200,
+            "failed": failure_code,
+            "cancelled": 499,
+            "interrupted": 503,
+        }[status]
         model_type = "image" if item["type"] == "text_to_image" else "video"
         if getattr(self.api, "_advanced_auth_service", None):
             request.state.audit_model_id = item["model_uid"]
@@ -236,6 +239,7 @@ class GenerationTasks:
     async def execute(self, request, item, owner):
         task_id = item["task_id"]
         status = "failed"
+        failure_code = 500
         files = None
         error = None
         started = time.perf_counter()
@@ -284,9 +288,15 @@ class GenerationTasks:
                         )
                     except Exception:
                         logger.exception("Failed to log generation start")
-                current = await asyncio.to_thread(self.store.get, owner, task_id)
-                if self.closing or current["status"] == "cancelling":
-                    raise asyncio.CancelledError()
+
+                async def check_dispatch():
+                    current = await asyncio.to_thread(self.store.get, owner, task_id)
+                    if self.closing or current["status"] == "cancelling":
+                        raise asyncio.CancelledError()
+
+                # Model lookup can take longer than the worker's abort block.
+                model_request.state.before_generation = check_dispatch
+                await check_dispatch()
                 # require_model reads this context even when HTTP logging is off.
                 token = request_log._set_current_model_request_id(item["request_id"])
                 try:
@@ -311,7 +321,9 @@ class GenerationTasks:
                 if self.closing:
                     raise asyncio.CancelledError()
                 if response.status_code >= 400:
-                    raise ValueError("Unexpected generation response")
+                    raise HTTPException(
+                        response.status_code, "Unexpected generation response"
+                    )
                 files = await asyncio.to_thread(
                     self.store.save_media, task_id, response.body, item["type"]
                 )
@@ -320,15 +332,22 @@ class GenerationTasks:
                 if observation is not None and trace_id:
                     observation["response_body"] = response.body
         except asyncio.CancelledError:
-            status = "interrupted"
-            status = await self._cancellation_status(owner, task_id)
+            status = (
+                "interrupted"
+                if self.closing
+                else await self._cancellation_status(owner, task_id)
+            )
         except Exception as exc:
             logger.warning("Generation %s failed (%s)", task_id, type(exc).__name__)
+            if isinstance(exc, HTTPException):
+                failure_code = exc.status_code
             error = _failure_reason(exc)
         finally:
             if model_request is not None:
                 try:
-                    await self._record_outcome(model_request, item, status, started)
+                    await self._record_outcome(
+                        model_request, item, status, started, failure_code
+                    )
                 except Exception:
                     logger.exception("Failed to log generation outcome")
             # Keep the executor and artifacts until the terminal write commits.
@@ -497,8 +516,9 @@ def register_routes(api) -> None:
     async def list_generation_tasks(
         identity: str = Depends(owner),
         cursor: Optional[str] = None,
+        check: str = "",
     ) -> Response:
-        page = await asyncio.to_thread(jobs.store.recent, identity, cursor)
+        page = await asyncio.to_thread(jobs.store.recent, identity, cursor, check)
         return JSONResponse(page, headers={"Cache-Control": "no-store"})
 
     @router.get(PREFIX + "/{task_id}", dependencies=guard)

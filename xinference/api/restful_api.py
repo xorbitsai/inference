@@ -226,6 +226,23 @@ _MULTIMODAL_PREFLIGHT_DIAGNOSTIC_CODES = frozenset(
 _ENGINE_ERROR_TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
 
 
+async def _invoke_media(request, model, operation, /, **params):
+    check = getattr(request.state, "before_generation", None)
+    if check is None:
+        return await getattr(model, operation)(**params)
+    await check()
+    try:
+        # A dedicated RPC prevents an API-only upgrade from dispatching to a
+        # retained actor that can release its lock before native work drains.
+        return await model.generate_media(operation, params)
+    except AttributeError as exc:
+        if "generate_media" not in str(exc):
+            raise
+        raise HTTPException(
+            503, "Upgrade the worker and relaunch the model to enable generation tasks"
+        ) from exc
+
+
 def _check_media_count(n: Optional[int], *, video: bool = False) -> None:
     if n is None or n < 1:
         detail = "n must be at least 1" if video else "n must be a positive integer"
@@ -5618,7 +5635,10 @@ class RESTfulAPI(CancelMixin):
         try:
             request_id = kwargs.get("request_id")
             self._add_running_task(request_id)
-            image_list = await model.text_to_image(
+            image_list = await _invoke_media(
+                request,
+                model,
+                "text_to_image",
                 prompt=body.prompt,
                 n=body.n,
                 size=body.size,
@@ -5626,6 +5646,8 @@ class RESTfulAPI(CancelMixin):
                 **kwargs,
             )
             return Response(content=image_list, media_type="application/json")
+        except HTTPException:
+            raise
         except asyncio.CancelledError:
             err_str = f"The request has been cancelled: {request_id}"
             logger.error(err_str)
@@ -6490,12 +6512,17 @@ class RESTfulAPI(CancelMixin):
         try:
             request_id = kwargs.get("request_id")
             self._add_running_task(request_id)
-            video_list = await model.text_to_video(
+            video_list = await _invoke_media(
+                request,
+                model,
+                "text_to_video",
                 prompt=body.prompt,
                 n=body.n,
                 **kwargs,
             )
             return Response(content=video_list, media_type="application/json")
+        except HTTPException:
+            raise
         except asyncio.CancelledError:
             err_str = f"The request has been cancelled: {request_id or 'unknown'}"
             logger.error(err_str)

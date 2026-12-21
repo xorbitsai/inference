@@ -375,7 +375,11 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                     ret = await fn(self, *args, **kwargs)
                 else:
                     request_id = kwargs.get("request_id")
-                    self._add_running_task(request_id)
+                    if (
+                        self._running_tasks.get(request_id)
+                        is not asyncio.current_task()
+                    ):
+                        self._add_running_task(request_id)
                     try:
                         async with serial:
                             ret = await fn(self, *args, **kwargs)
@@ -1893,9 +1897,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             )
         ):
             raise RequestIdConflictError(f"Duplicate request id: {request_id}")
-        if (
+        if task is not asyncio.current_task() or (
             "_serialized_replica_admission" not in self.__dict__
-            or task is not asyncio.current_task()
+            and "_media_request_id" not in kwargs
         ):
             self._add_running_task(request_id)
         if priority is None:
@@ -2052,12 +2056,21 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             # async adapters may own native threads until the call returns.
             if media_id is None or autoscaled:
                 return await _run()
-            active = self.__dict__.setdefault("_fixed_media_requests", set())
-            active.add(media_id)
-            try:
-                return await _await_owned_task(asyncio.create_task(_run()))
-            finally:
-                active.discard(media_id)
+            owner = self._running_tasks.get(media_id)
+
+            async def dispatch():
+                # Stop can run after create_task but before scheduler admission.
+                # Do not shield an invocation that lost its registration.
+                if owner is not None and self._running_tasks.get(media_id) is not owner:
+                    raise asyncio.CancelledError()
+                active = self.__dict__.setdefault("_fixed_media_requests", set())
+                active.add(media_id)
+                try:
+                    return await _run()
+                finally:
+                    active.discard(media_id)
+
+            return await _await_owned_task(asyncio.create_task(dispatch()))
 
         async def _run():
             if diagnostics is not None:
@@ -2921,6 +2934,22 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             f"Model {self._model.model_spec} is not for creating speech."
         )
 
+    @rpc_context
+    async def generate_media(self, operation: str, params: dict):
+        """Detached RPC. Older workers lack the cancellation/drain contract."""
+        if operation not in ("text_to_image", "text_to_video"):
+            raise ValueError("Invalid generation operation")
+        self._add_running_task(params["request_id"])
+        return await getattr(self, operation)(**params)
+
+    def _register_media(self, request_id):
+        # Register before remote progress setup, which may outlive an abort block.
+        if (
+            request_id is not None
+            and self._running_tasks.get(request_id) is not asyncio.current_task()
+        ):
+            self._add_running_task(request_id)
+
     @request_limit
     @log_async(logger=logger)
     async def text_to_image(
@@ -2934,8 +2963,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     ):
         self._require_ready()
         if hasattr(self._model, "text_to_image"):
-            # Get progressor (don't pop request_id, let _call_wrapper handle cancellation)
             request_id = kwargs.get("request_id")
+            self._register_media(request_id)
             progressor = kwargs["progressor"] = await self._get_progressor(request_id)  # type: ignore
             kwargs["_media_request_id"] = request_id
             with progressor:
@@ -3177,6 +3206,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     ):
         self._require_ready()
         request_id = kwargs.pop("request_id", None)
+        self._register_media(request_id)
         progressor = kwargs["progressor"] = await self._get_progressor(request_id)
         if hasattr(self._model, "text_to_video"):
             kwargs["_media_request_id"] = request_id

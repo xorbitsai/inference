@@ -114,7 +114,7 @@ class GenerationStore:
             raise HTTPException(404, "Task not found")
         return self._item(row)
 
-    def recent(self, owner: str, cursor: Optional[str] = None):
+    def recent(self, owner: str, cursor: Optional[str] = None, check: str = ""):
         # Active tasks must always be visible to the model page. Page only
         # finished rows, using a stable boundary even if a row is deleted.
         query = """SELECT task_id,model_uid,model_name,type,request_id,created_at,finished_at,
@@ -122,8 +122,21 @@ class GenerationStore:
                 AND (expires_at IS NULL OR expires_at>?)"""
         args = [owner, time.time()]
         active = []
+        missing = set(check.split(",")) if check else set()
+        if len(missing) > PAGE_SIZE + 1 or any(len(key) != 32 for key in missing):
+            raise HTTPException(422, "Invalid generation history check")
         with self.connect() as db:
             db.execute("BEGIN")
+            # Check the previous tail and followed result in this same snapshot.
+            # A displaced row and a deletion otherwise look identical to the UI.
+            if missing:
+                marks = ",".join("?" for _ in missing)
+                present = db.execute(
+                    "SELECT task_id FROM tasks WHERE owner=? AND (expires_at IS NULL OR expires_at>?) "
+                    f"AND task_id IN ({marks})",
+                    [*args, *missing],
+                ).fetchall()
+                missing.difference_update(row[0] for row in present)
             if cursor is None:
                 active = db.execute(
                     query + " AND finished_at IS NULL ORDER BY created_at DESC", args
@@ -148,6 +161,8 @@ class GenerationStore:
         page: Dict[str, Any] = {
             "items": [self._item(row) for row in active + rows[:PAGE_SIZE]]
         }
+        if missing:
+            page["missing"] = sorted(missing)
         if len(rows) > PAGE_SIZE:
             last = rows[PAGE_SIZE - 1]
             page["next_cursor"] = f"{last['finished_at']}:{last['task_id']}"
@@ -156,8 +171,10 @@ class GenerationStore:
     @staticmethod
     def _item(row: sqlite3.Row):
         t = dict(row)
-        for key in ("owner", "pid", "digest", "client_id"):
+        for key in ("owner", "pid", "digest"):
             t.pop(key, None)
+        if "client_id" in t:
+            t["client_request_id"] = t.pop("client_id")
         if "parameters" in t:
             t["parameters"] = json.loads(t["parameters"])
         t["artifacts"] = json.loads(t["artifacts"])

@@ -278,6 +278,7 @@ _CORRELATED_MODEL_METHODS = frozenset(
         "transcriptions",
         "translations",
         "speech",
+        "generate_media",
         "text_to_image",
         "txt2img",
         "image_to_image",
