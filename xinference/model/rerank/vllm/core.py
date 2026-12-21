@@ -877,7 +877,15 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             kwargs = group["kwargs"]
             offsets = group["offsets"]
             indices = group["indices"]
-            score_list = self._rerank(documents, query, **kwargs)
+            try:
+                score_list = self._rerank(documents, query, **kwargs)
+            except Exception as error:
+                # Requests with other options are scored in their own group;
+                # do not fail them with this group's error.
+                results_with_index.extend(
+                    (idx, BatchRequestError(error)) for idx in indices
+                )
+                continue
 
             top_n = kwargs.pop("top_n", None)
             return_documents = kwargs.pop("return_documents", None)
