@@ -1850,7 +1850,7 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["ready", "retired", "gone"])
+@pytest.mark.parametrize("outcome", ["ready", "retired", "gone", "replay"])
 async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
     owner = _make_supervisor([sibling, donor], {})
@@ -1901,6 +1901,28 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome):
     assert not info.active_replica_ids
     owner._cleanup_distributed_actors.assert_not_awaited()
     owner._schedule_autostart.assert_not_called()
+    if outcome == "replay":
+        donor.reconcile_scaled_in_model.return_value = "retired"
+        guard = owner._status_guard_ref
+        update = guard.update_instance_info
+
+        async def replay_before_commit(model_uid, changes):
+            if changes.get("status") == "TERMINATED":
+                async with owner._ownership_registry().lock(sibling.address):
+                    await owner._restore_worker_inventory(
+                        sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
+                    )
+            await update(model_uid, changes)
+
+        guard.update_instance_info = replay_before_commit
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert owner._model_uid_to_replica_info["demo"].active_replica_ids == [0]
+        assert owner._replica_model_uid_to_worker["demo-rep0"] is sibling
+        assert guard.instance_updates[-1] == ("demo", {"replica": 1, "status": "READY"})
+        assert owner._xavier_cache_mapping["demo"] is cache
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        owner._schedule_autostart.assert_not_called()
+        return
     await owner.reconcile_autoscaled_replicas("demo")
     if outcome == "ready":
         assert info.active_replica_ids == [1] and next(info.scheduler) == 1

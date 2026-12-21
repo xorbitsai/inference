@@ -9128,6 +9128,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._clear_replica_model_gpu_memory(replica_model_uid)
         self._unexpected_down_replicas.pop((model_uid, replica_id), None)
         self._invalidate_list_models_debounce_cache()
+        # A Worker can replay a sibling under its own lock while the
+        # terminal write is in flight. Never destroy its shared cache.
+        wake_autostart = SupervisorActor._has_xavier_drain(self, model_uid)
+        if wake_autostart:
+            current = self._model_uid_to_replica_info.get(model_uid)
+            if current is not replica_info or (
+                current is not None
+                and len(current.active_replica_ids) != remaining_replica_count
+            ):
+                return await self._publish_replica_eviction(model_uid, strict=True)
         if remaining_replica_count > 0:
             return remaining_replica_count
 
@@ -9136,7 +9146,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # Scale-in cannot intentionally remove the last replica. If the
         # sibling died during a ticketed drain, its eviction deferred this wake.
-        wake_autostart = SupervisorActor._has_xavier_drain(self, model_uid)
         await self._cleanup_distributed_actors(
             model_uid, terminate_rank0_on_worker=True
         )
@@ -10877,6 +10886,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         control = getattr(self, "_controller_control", None)
         if control is not None:
             control.fence.ready = False
+            control.fence.lifecycle.stop_background()
         try:
             autoscalers = list(getattr(self, "_replica_autoscalers", {}).values())
             for state in autoscalers:

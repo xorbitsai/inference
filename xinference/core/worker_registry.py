@@ -230,16 +230,26 @@ def worker_message(*, registration=False, forward_incarnation=False):
                 if control and callable(
                     getattr(control.authority, "worker_inventory_applied", None)
                 ):
-                    try:
-                        await control.invoke(
-                            "worker_inventory_applied", worker_address, timeout=60
-                        )
-                    except Exception:
-                        logger.warning(
-                            "Worker inventory notification failed for %s",
-                            worker_address,
-                            exc_info=True,
-                        )
+
+                    async def notify():
+                        try:
+                            await control.check()
+                            if registry.incarnations.get(worker_address) == incarnation:
+                                await control.invoke(
+                                    "worker_inventory_applied",
+                                    worker_address,
+                                    timeout=60,
+                                )
+                        except Exception:
+                            logger.warning(
+                                "Worker inventory notification failed for %s",
+                                worker_address,
+                                exc_info=True,
+                            )
+
+                    # The Worker sends heartbeats on the same loop that awaits
+                    # add_worker. Track the hook for pause without holding its reply.
+                    control.fence.lifecycle.start_background(notify())
             return result
 
         return checked

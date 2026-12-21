@@ -542,7 +542,6 @@ class SupervisorControlPort:
                     *(
                         self._check_replica_registrations(ref, incarnation, rows)
                         for ref, incarnation, rows in groups
-                        if rows
                     )
                 )
                 self._check_model_routes(model_uid, groups)

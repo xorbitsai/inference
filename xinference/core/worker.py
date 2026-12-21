@@ -9391,6 +9391,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @log_sync(logger=logger)
     def get_model(self, model_uid: str) -> xo.ActorRefType["ModelActor"]:
+        # A controlled route can be published while a peer is still being
+        # probed. Skip this registration throughout teardown and relaunch,
+        # including the interval when no ModelStatus exists.
+        if getattr(
+            self, "_control_fence", None
+        ) is not None and self._is_model_recovering(model_uid):
+            raise ModelNotReadyError(f"Model {model_uid} is recovering")
         model_status = self._model_uid_to_model_status.get(model_uid)
         if model_status:
             if model_status.model_state in ("registering", "loading"):
