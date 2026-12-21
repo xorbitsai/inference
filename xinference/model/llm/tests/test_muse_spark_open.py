@@ -1477,10 +1477,13 @@ def test_muse_named_string_arguments(ref, expected):
         '<atem:invoke name="b"><atem:parameter name="z">42</atem:parameter></atem:invoke>world',
     ],
 )
-def test_muse_complete_quoted_invocation(embedded, suffix):
+@pytest.mark.parametrize("branch", [None, "oneOf", "anyOf"])
+def test_muse_complete_quoted_invocation(embedded, suffix, branch):
     from ..tool_parsers.abstract_tool_parser import request_tools_var
 
     schema = {"properties": {"x": {"type": "string"}}}
+    if branch:
+        schema = {branch: [schema, {"required": ["other"]}]}
     token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
     try:
         inner = (
@@ -2338,6 +2341,96 @@ def test_muse_nested_branch_arguments():
         ]
     }
     _check_muse_parameters(root, {"x": "42", "y": "true"}, {"x": "42", "y": "true"})
+
+
+@pytest.mark.parametrize("count", [4, 8])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_muse_independent_pairs(count, reverse):
+    groups = []
+    values = {}
+    expected = {}
+    for i in range(count):
+        a, b = f"a{i}", f"b{i}"
+        branches = [
+            {"properties": {a: {"type": x}, b: {"type": y}}}
+            for x, y in [("string", "integer"), ("integer", "string")]
+        ]
+        groups.append({"oneOf": branches[::-1] if reverse else branches})
+        values.update({a: "42", b: "42"})
+        expected.update({a: "42", b: 42})
+    _check_muse_parameters({"allOf": groups}, values, expected)
+
+
+@pytest.mark.parametrize("extra", ["a", "z"])
+def test_muse_independent_unconstrained_value(extra):
+    root = {
+        "oneOf": [
+            {"properties": {"x": {"type": a}, "y": {"type": b}}}
+            for a, b in [("string", "integer"), ("integer", "string")]
+        ]
+    }
+    _check_muse_parameters(
+        root, {extra: "42", "x": "42", "y": "42"}, {extra: 42, "x": "42", "y": 42}
+    )
+    root["properties"] = {extra: {}}
+    _check_muse_parameters(
+        root, {extra: "42", "x": "42", "y": "42"}, {extra: 42, "x": "42", "y": 42}
+    )
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("branch", [True, False])
+@pytest.mark.parametrize("inner_first", [True, False])
+def test_muse_mixed_literal_tags(before, branch, inner_first):
+    schema = {"properties": {"x": {"type": "string"}}}
+    if branch:
+        schema = {"oneOf": [schema, {"required": ["missing"]}]}
+    inner = '<atem:invoke name="b"><atem:parameter name="y">quoted</atem:parameter></atem:invoke>'
+    literal = "write </atem:parameter> here"
+    value = literal + inner if before else inner + literal
+    if inner_first:
+        value = inner + value
+    _check_muse_parameters(schema, {"x": value, "n": "2"}, {"x": value, "n": 2})
+
+
+def test_muse_literal_closer():
+    value = "Write </atem:parameter> here literally"
+    _check_muse_scalar({"properties": {"x": {"type": "string"}}}, value, value)
+
+
+@pytest.mark.parametrize("value", ["NaN", "1e999", "Infinity", "-Infinity"])
+def test_muse_branch_finite_reading(value):
+    _check_muse_scalar(
+        {"oneOf": [{"properties": {"x": {"type": t}}} for t in ("number", "string")]},
+        value,
+        value,
+    )
+
+
+def test_muse_unsatisfiable_branches():
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    root = {
+        "oneOf": [{"properties": {"x": {"type": kind}}} for kind in ("array", "object")]
+    }
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": root}}])
+    try:
+        text = "<|start|>assistant" + _CALL.replace(
+            "</atem:invoke>", _PARAM + "</atem:invoke>"
+        )
+        parser = MuseToolParser()
+        assert parser.extract_tool_calls(text) == [("", None, None)]
+        assert parser.extract_tool_calls_streaming([], text, text) is None
+    finally:
+        request_tools_var.reset(token)
+
+
+def test_muse_local_anchor():
+    root = {
+        "$defs": {"counter": {"$anchor": "Count", "type": "integer"}},
+        "properties": {"x": {"$ref": "#Count"}},
+    }
+    _check_muse_scalar(root, "42", 42)
 
 
 def _check_muse_scalar(root, value, expected):

@@ -231,16 +231,18 @@ def _schema_layers(root: Dict[str, Any], schema: Any):
         if "$ref" not in schema:
             return
         ref = schema["$ref"]
-        if not isinstance(ref, str) or not ref.startswith("#/") or ref in seen:
+        if not isinstance(ref, str) or not ref.startswith("#") or ref in seen:
             break
         seen.add(ref)
-        schema = root
-        for part in ref[2:].split("/"):
-            key = part.replace("~1", "/").replace("~0", "~")
-            if not isinstance(schema, dict) or key not in schema:
-                yield None
-                return
-            schema = schema[key]
+        from referencing import Registry
+        from referencing.exceptions import Unresolvable
+        from referencing.jsonschema import DRAFT202012
+
+        try:
+            resolver = Registry().resolver_with_root(DRAFT202012.create_resource(root))
+            schema = resolver.lookup(ref).contents
+        except (Unresolvable, ValueError, TypeError, AttributeError, KeyError):
+            break
     # Unresolved types must not coerce a string identifier to a number.
     yield None
 
@@ -369,6 +371,9 @@ _LITERAL_TAG = re.compile(
 )
 
 
+_AFTER_PARAMETER = re.compile(r'\s*(?:<atem:parameter name="[^"]+">|</atem:invoke>|\Z)')
+
+
 def _literal_end(
     body: str, start: int, end: int, name: str, *, allow_fallback: bool
 ) -> int:
@@ -392,6 +397,10 @@ def _literal_end(
                 fallback = -1
             pending.append(_INVOKE_CLOSE)
         elif tag[0] == pending[-1]:
+            # A closer followed by prose belongs to the string. Keep scanning
+            # the same nesting stack for further literal calls and closers.
+            if len(pending) == 1 and not _AFTER_PARAMETER.match(body, tag.end()):
+                continue
             pending.pop()
             if not pending:
                 return tag.start()
@@ -416,9 +425,11 @@ def _invocations(body: str, settled: bool, recipient: str, parser: "MuseToolPars
             # tool recipient. Preserve sibling recovery for malformed calls.
             limit = end if end >= 0 else len(body)
             quoted = _QUOTED_INVOKE.search(body, start, limit)
-            if quoted and end >= 0:
+            if end >= 0 and (
+                quoted or not _AFTER_PARAMETER.match(body, end + len(_PARAMETER_CLOSE))
+            ):
                 name = html.unescape(opening[1])
-                direct = (
+                direct = not quoted or (
                     not body[start : quoted.start()].rstrip().endswith(_INVOKE_CLOSE)
                 )
                 param = _PARAMETER.match(body, boundary.start())
@@ -477,10 +488,14 @@ def _property_constraints(layer: Dict[str, Any], key: str):
         yield layer["additionalProperties"]
 
 
-def _object_readings(root, values, validator):
+def _object_readings(root, values, validator, fixed=None):
     """Track possible readings per key. Index 0 is verbatim, 1 is JSON."""
     initial = {key: set(range(len(options))) for key, options in values.items()}
+    if fixed:
+        initial.update(fixed)
     cache = {}
+    constrained = set()
+    discriminators = set()
 
     def visit(branch):
         # A recursive edge adds no new information. The full validator
@@ -496,6 +511,7 @@ def _object_readings(root, values, validator):
                 for constraint in _property_constraints(layer, key):
                     if not isinstance(constraint, (dict, bool)):
                         continue
+                    constrained.add(key)
                     check = validator.evolve(schema=constraint)
                     allowed[key] = {
                         i for i in allowed[key] if check.is_valid(options[i])
@@ -515,6 +531,8 @@ def _object_readings(root, values, validator):
                 if not viable:
                     return None
                 for key in allowed:
+                    if any(child[key] != viable[0][key] for child in viable[1:]):
+                        discriminators.add(key)
                     allowed[key] = allowed[key].intersection(
                         set().union(*(child[key] for child in viable))
                     )
@@ -527,15 +545,13 @@ def _object_readings(root, values, validator):
             cache[id(branch)] = visit(branch)
         return cache[id(branch)]
 
-    allowed = resolve(root)
-    return allowed, cache.values()
+    return resolve(root), constrained, discriminators
 
 
 def _resolve_object_arguments(
     root: Dict[str, Any], args: Dict[str, Any], raw: Dict[str, str]
-) -> Dict[str, Any]:
+) -> Optional[Dict[str, Any]]:
     """Resolve ambiguous ATEM values against the complete object schema."""
-    from itertools import chain, combinations, islice
 
     from jsonschema import Draft202012Validator
     from jsonschema.exceptions import UnknownType
@@ -548,61 +564,47 @@ def _resolve_object_arguments(
         for key, text in raw.items():
             try:
                 decoded = json.loads(text)
+                json.dumps(decoded, allow_nan=False, ensure_ascii=False).encode("utf-8")
             except ValueError:
                 values[key] = [text]
             else:
                 values[key] = [text, decoded]
 
-        allowed, branches = _object_readings(root, values, validator)
-        if allowed is None:
-            return args
-        preferred = args.copy()
-        alternatives: Dict[str, Any] = {}
-        for key, indices in allowed.items():
-            options = values[key]
-            if len(indices) == 1:
-                preferred[key] = options[next(iter(indices))]
-            else:
-                # Quoted strings are emitted verbatim by ATEM. Otherwise
-                # retain the property-level decision when both readings fit.
-                use_raw = isinstance(options[1], str) or args[key] == options[0]
-                preferred[key] = options[0 if use_raw else 1]
-                alternatives[key] = options[1 if use_raw else 0]
-
-        # Check literal strings before accepting an already-valid decoded
-        # object. Independent allOf branches may need several changes at once.
-        if validator.is_valid(preferred):
-            return preferred
-        if preferred != args and validator.is_valid(args):
-            return args
-        # Keep correlated fields together. Try complete branch choices
-        # before individual flips, independent of schema declaration order.
-        groups = set()
-        for branch in branches:
-            if branch is None or any(not branch[k] & allowed[k] for k in allowed):
-                continue
-            flips = tuple(
-                sorted(
-                    key
-                    for key in alternatives
-                    if all(values[key][i] != preferred[key] for i in branch[key])
-                )
+        # Pin one ambiguous field at a time. Re-evaluating the branches
+        # propagates its constraints to siblings before the next choice.
+        pending: List[Dict[str, set]] = [{}]
+        for _ in range(64):
+            if not pending:
+                break
+            fixed = pending.pop()
+            allowed, constrained, discriminators = _object_readings(
+                root, values, validator, fixed
             )
-            if flips:
-                groups.add(flips)
-        ordered = sorted(groups, key=lambda keys: (len(keys), keys))
-        # Bound full-schema checks even for highly ambiguous inputs.
-        changes = (
-            keys
-            for count in range(1, len(alternatives) + 1)
-            for keys in combinations(sorted(alternatives), count)
-            if keys not in groups
-        )
-        for keys in islice(chain(ordered, changes), 64):
-            candidate = preferred.copy()
-            candidate.update((key, alternatives[key]) for key in keys)
+            if allowed is None:
+                continue
+            candidate = {}
+            ambiguous = []
+            for key in sorted(allowed):
+                indices = allowed[key]
+                options = values[key]
+                if key not in constrained and len(indices) > 1:
+                    candidate[key] = args[key]
+                elif len(indices) == 1:
+                    candidate[key] = options[next(iter(indices))]
+                else:
+                    # Only split on a field that can distinguish viable branches.
+                    if key in discriminators:
+                        ambiguous.append(key)
+                    literal = isinstance(options[1], str) or args[key] == options[0]
+                    candidate[key] = options[0 if literal else 1]
             if validator.is_valid(candidate):
                 return candidate
+            if ambiguous:
+                key = ambiguous[0]
+                pending.append({**fixed, key: {1}})
+                pending.append({**fixed, key: {0}})
+        # Never publish a candidate already rejected by the complete schema.
+        return None
     except (
         UnknownType,
         Unresolvable,
@@ -635,6 +637,31 @@ class MuseToolParser(ToolParser):
             root = function.get("parameters")
             if not isinstance(root, dict):
                 return False
+            # Framing must preserve a possible string before sibling values
+            # are available to select the actual object branch.
+            if raw is None:
+                pending = [root]
+                seen = set()
+                while pending:
+                    branch = pending.pop()
+                    if id(branch) in seen:
+                        continue
+                    seen.add(id(branch))
+                    for layer in _object_constraints(branch):
+                        if layer is None or any(
+                            _schema_includes_string(root, prop)
+                            for prop in _property_constraints(layer, parameter_name)
+                        ):
+                            return True
+                        for keyword in ("oneOf", "anyOf"):
+                            options = layer.get(keyword)
+                            if isinstance(options, list):
+                                pending.extend(
+                                    child
+                                    for child in options
+                                    if isinstance(child, dict)
+                                )
+                return False
             # Constraints from the root, local references and allOf apply together.
             constraints = []
             for layer in _object_constraints(root):
@@ -657,7 +684,11 @@ class MuseToolParser(ToolParser):
             key, value = html.unescape(param[1]), param[2]
             is_string = self._is_string_parameter(name, key, value)
             end = param.end(2)
-            if is_string and _QUOTED_INVOKE.search(value):
+            if (
+                _QUOTED_INVOKE.search(value)
+                or not _AFTER_PARAMETER.match(body, param.end())
+            ) and (is_string or self._is_string_parameter(name, key)):
+                is_string = True
                 # _invocations already verified the enclosing call. The
                 # fallback must consume the entire remaining argument list.
                 end = _literal_end(
@@ -701,7 +732,10 @@ class MuseToolParser(ToolParser):
                     ):
                         return None
                 if alternatives:
-                    args = _resolve_object_arguments(schema, args, raw)
+                    resolved = _resolve_object_arguments(schema, args, raw)
+                    if resolved is None:
+                        return None
+                    args = resolved
             break
         else:
             # Standalone parsing has no request schema. An explicit list is authoritative.
