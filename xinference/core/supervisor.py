@@ -8735,12 +8735,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 or not await self._filter_worker_inventory(current, rows)
             ):
                 raise ModelNotReadyError("Retained replica has not been readmitted")
-            await xo.wait_for(
-                current.get_drain_replica_tokens(
-                    {uid: model}, drain_ticket=ticket, validate_only=True
-                ),
-                3,
-            )
             info = self._model_uid_to_replica_info.get(model_uid)
             if (
                 info is None
@@ -8753,6 +8747,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             members = set(info.active_replica_ids)
             self._publishing_replicas.add(key)
             try:
+                await xo.wait_for(
+                    current.get_drain_replica_tokens(
+                        {uid: model}, drain_ticket=ticket, validate_only=True
+                    ),
+                    3,
+                )
                 await self._rebuild_worker_status_guard_state(
                     current.address, rows, replica_count=len(members | {replica_id})
                 )

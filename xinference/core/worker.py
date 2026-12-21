@@ -1305,6 +1305,9 @@ class ModelStatus:
     scale_in_owner: Optional[ControllerSession] = None
     scale_in_ticket: Optional[Tuple[str, int]] = None
     settled_scale_in_ticket: Optional[Tuple[str, int]] = None
+    registration_id: str = field(
+        default_factory=lambda: uuid.uuid4().hex, compare=False
+    )
 
 
 @dataclass
@@ -1702,99 +1705,106 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 )
         return result
 
+    async def _settle_scale_in_drain(
+        self, uid: str, status: ModelStatus, *, fault: bool = False
+    ) -> None:
+        """Settle the captured registration under the install fence or its own monitor."""
+        model = self._model_uid_to_model[uid]
+        ticket = status.scale_in_ticket
+        drain = self._scale_in_drains[uid]
+        pools = drain.pools
+        primary = self._model_uid_to_addr.get(uid, "")
+        process = pools.get(primary)
+        pending = self._pending_control_faults.get(primary, {}).get(uid)
+
+        def check_registration():
+            if fault:
+                self._control_fence.check_cleanup()
+            if (
+                self._model_uid_to_model_status.get(uid) is not status
+                or self._model_uid_to_model.get(uid) is not model
+                or self._scale_in_drains.get(uid) is not drain
+                or status.scale_in_ticket != ticket
+                or self._model_uid_to_addr.get(uid, "") != primary
+                or self._pending_control_faults.get(primary, {}).get(uid) is not pending
+                or any(
+                    uid in active and not (fault and addr == primary)
+                    for addr, active in self._recovering_models_by_pool.items()
+                )
+                or any(
+                    uid in faults and (addr != primary or faults[uid] is not pending)
+                    for addr, faults in self._pending_control_faults.items()
+                )
+                or (pending is not None and pending.model_ref is not model)
+            ):
+                raise DrainReplicaChanged()
+            # The old monitor may have detached this exact pool and
+            # lost authority at its next checkpoint. Deferred intent is
+            # consumable only after the captured handle confirms exit.
+            if fault and pending is None:
+                raise DrainReplicaChanged()
+            if pending is not None and (process is None or process.returncode is None):
+                raise ControlSessionRejected("scale_in_unconfirmed")
+
+        check_registration()
+        try:
+            if process is None or process.returncode is None:
+                await xo.wait_for(model.settle_scale_in_drain(ticket), 130)
+        except Exception as exc:
+            # A closed actor connection can precede process reaping.
+            # Neither a timeout nor an absent pool is exit evidence.
+            check_registration()
+            if process is None:
+                raise
+            if process.returncode is None:
+                raise ControlSessionRejected("scale_in_unconfirmed") from exc
+        check_registration()
+        if process is not None and process.returncode is not None:
+            addresses = {
+                primary,
+                *self._model_uid_to_subpool_addresses.get(uid, ()),
+            }
+            if addresses != pools.keys():
+                raise DrainReplicaChanged()
+            # The monitor and a successor must prove the same process exits.
+            await self._remove_scale_in_pools(uid, list(pools), captured=pools)
+            check_registration()
+            if drain.children and not await asyncio.to_thread(
+                _stop_reload_children, drain.children
+            ):
+                raise ControlSessionRejected("scale_in_pending")
+            check_registration()
+            if drain.handoff is not None:
+                cache, lease = drain.handoff
+                try:
+                    await xo.wait_for(cache.release_scale_in(lease), 5)
+                except Exception:
+                    logger.warning(
+                        "Failed to release abandoned scale-in lease", exc_info=True
+                    )
+            check_registration()
+            shard = self._model_uid_to_launch_args[uid].get("shard", 0)
+            self._release_virtual_env_usage(uid)
+            handoff_dir = self._scale_in_directories.pop(uid, None)
+            if handoff_dir is not None:
+                with suppress(OSError):
+                    handoff_dir.cleanup()
+            self._discard_model_registration(uid, pre_ready=not fault)
+            self._model_uid_to_model_status.pop(uid, None)
+            if pending is not None:
+                faults = self._pending_control_faults[primary]
+                del faults[uid]
+                if not faults:
+                    del self._pending_control_faults[primary]
+            self._exited_scale_in_replicas[uid] = shard
+            return
+        self._finish_scale_in_reservation(uid, status)
+
     async def _settle_previous_drains(self, session: ControllerSession) -> None:
         # Management has drained, so no previous termination can still claim
         # this registration. An export runs independently on the ModelActor.
-        async def settle(uid, status):
-            model = self._model_uid_to_model[uid]
-            ticket = status.scale_in_ticket
-            drain = self._scale_in_drains[uid]
-            pools = drain.pools
-            primary = self._model_uid_to_addr.get(uid)
-            process = pools.get(primary)
-            pending = self._pending_control_faults.get(primary, {}).get(uid)
-
-            def check_registration():
-                if (
-                    self._model_uid_to_model_status.get(uid) is not status
-                    or self._model_uid_to_model.get(uid) is not model
-                    or status.scale_in_ticket != ticket
-                    or self._model_uid_to_addr.get(uid) != primary
-                    or self._pending_control_faults.get(primary, {}).get(uid)
-                    is not pending
-                    or any(
-                        uid in active
-                        for active in self._recovering_models_by_pool.values()
-                    )
-                    or any(
-                        uid in faults
-                        and (addr != primary or faults[uid] is not pending)
-                        for addr, faults in self._pending_control_faults.items()
-                    )
-                    or (pending is not None and pending.model_ref is not model)
-                ):
-                    raise DrainReplicaChanged()
-                # The old monitor may have detached this exact pool and
-                # lost authority at its next checkpoint. Deferred intent is
-                # consumable only after the captured handle confirms exit.
-                if pending is not None and (
-                    process is None or process.returncode is None
-                ):
-                    raise ControlSessionRejected("scale_in_unconfirmed")
-
-            check_registration()
-            try:
-                if process is None or process.returncode is None:
-                    await xo.wait_for(model.settle_scale_in_drain(ticket), 130)
-            except Exception as exc:
-                # A closed actor connection can precede process reaping.
-                # Neither a timeout nor an absent pool is exit evidence.
-                check_registration()
-                if process is None:
-                    raise
-                if process.returncode is None:
-                    raise ControlSessionRejected("scale_in_unconfirmed") from exc
-            check_registration()
-            if process is not None and process.returncode is not None:
-                addresses = {
-                    primary,
-                    *self._model_uid_to_subpool_addresses.get(uid, ()),
-                }
-                if addresses != pools.keys():
-                    raise DrainReplicaChanged()
-                # Native recovery requires an active session. Under the
-                # exclusive installation fence, retire only this dead actor
-                # and its captured rank processes before publishing inventory.
-                await self._remove_scale_in_pools(uid, list(pools), captured=pools)
-                check_registration()
-                if drain.children and not await asyncio.to_thread(
-                    _stop_reload_children, drain.children
-                ):
-                    raise ControlSessionRejected("scale_in_pending")
-                if drain.handoff is not None:
-                    cache, lease = drain.handoff
-                    try:
-                        await xo.wait_for(cache.release_scale_in(lease), 5)
-                    except Exception:
-                        logger.warning(
-                            "Failed to release abandoned scale-in lease", exc_info=True
-                        )
-                check_registration()
-                shard = self._model_uid_to_launch_args[uid].get("shard", 0)
-                self._release_virtual_env_usage(uid)
-                self._discard_model_registration(uid, pre_ready=True)
-                self._model_uid_to_model_status.pop(uid, None)
-                if pending is not None:
-                    faults = self._pending_control_faults[primary]
-                    del faults[uid]
-                    if not faults:
-                        del self._pending_control_faults[primary]
-                self._exited_scale_in_replicas[uid] = shard
-                return
-            self._finish_scale_in_reservation(uid, status)
-
         pending = [
-            settle(uid, status)
+            self._settle_scale_in_drain(uid, status)
             for uid, status in self._model_uid_to_model_status.items()
             if status.scale_in_owner is not None
             and status.scale_in_owner != session
@@ -1890,6 +1900,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             ),
         }
         if include_services:
+            # A restarted replica can reuse its UID, address and launch time
+            # without changing the Worker's incarnation.
+            for row in replicas:
+                uid = row["replica_model_uid"]
+                try:
+                    status = self._get_ready_drain_replica(uid)
+                except DrainReplicaChanged:
+                    continue
+                row["registration_id"] = status.registration_id
             # Keep GPU visibility and extension metadata in the same
             # incarnation-bound snapshot as the surviving replicas.
             result["extension_resources"] = self.get_extension_resources()
@@ -8437,6 +8456,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             and status.scale_in_ticket == ticket
             and self._model_uid_to_model.get(model_uid) == model
             and model_uid not in self._drained_model_terminations
+            and not self._is_model_recovering(model_uid)
         ):
             self._finish_scale_in_reservation(model_uid, status)
 
@@ -8700,10 +8720,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._model_uid_to_model_spec.pop(model_uid, None)
         if pre_ready:
             # The installation fence owns cleanup before command admission.
-            handoff_dir = self._scale_in_directories.pop(model_uid, None)
-            if handoff_dir is not None:
-                with suppress(OSError):
-                    handoff_dir.cleanup()
             self._release_devices(model_uid)
         else:
             self.release_devices(model_uid)
@@ -8783,6 +8799,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 for records in self._pending_control_faults.values():
                     records.pop(model_uid, None)
         model_status = self._model_uid_to_model_status.get(model_uid)
+        if is_model_die and model_uid in getattr(self, "_scale_in_drains", {}):
+            # Ordinary fault cleanup would drop the ticket and its renewal
+            # before the native ranks have exited. Keep it retryable instead.
+            if model_status is None:
+                raise ControlSessionRejected("scale_in_unconfirmed")
+            try:
+                await self._settle_scale_in_drain(model_uid, model_status, fault=True)
+            except ControlSessionRejected:
+                raise
+            except Exception as exc:
+                raise ControlSessionRejected("scale_in_pending") from exc
+            return
         handoff_dir = getattr(self, "_scale_in_directories", {}).get(model_uid)
         was_reloading = (
             model_status is not None and model_status.model_state == "reloading"

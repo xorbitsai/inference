@@ -251,6 +251,8 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         "child",
         "before_prepare",
         "monitor",
+        "fault_teardown",
+        "fault_exited",
         "rolled_back",
         "stale_fault",
     ],
@@ -263,12 +265,29 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
     primary, rank, healthy = (SimpleNamespace(returncode=None) for _ in range(3))
     pools = {"actor": primary, "rank": rank, "other": healthy}
     removed, resume = asyncio.Event(), asyncio.Event()
+    teardown = outcome in {"fault_teardown", "fault_exited"}
 
     async def remove(address, *, force=False):
         if not force:
             assert address == "actor" and pools.pop(address) is primary
+            if teardown:
+                return
             removed.set()
             await resume.wait()
+            return
+        if teardown:
+            if address == "actor":
+                assert address not in pools
+                return
+            # Ordinary fault teardown is already admitted. Change term only
+            # after the monitor has advanced past its first checkpoint.
+            assert fence.ready
+            removed.set()
+            await resume.wait()
+            assert not fence.ready
+            assert address == "rank" and pools.pop(address) is rank
+            if outcome == "fault_exited":
+                rank.returncode = -9
             return
         assert not fence.ready
         process = pools.pop(address)
@@ -383,7 +402,9 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         await worker.release_scale_in_drain(uid, actor, ticket, **context)
         worker._retry_control_faults = AsyncMock()
     monitor = None
-    if outcome in {"monitor", "stale_fault", "rolled_back"}:
+    if teardown or outcome in {"monitor", "stale_fault", "rolled_back"}:
+        worker.get_supervisor_ref = AsyncMock()
+        monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
         primary.returncode = 1
         monitor = pool._monitor_task = asyncio.create_task(
             worker._recover_sub_pool_event("actor")
@@ -417,6 +438,18 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             assert uid in worker._gpu_to_model_uids[1] and not fence.ready
             renewal.cancel()
             return
+        if outcome == "fault_teardown":
+            with pytest.raises(ControlSessionRejected, match="scale_in_pending"):
+                await takeover
+            assert not fence.ready and rank.returncode is None
+            assert worker._gpu_to_model_uids[1] == {uid}
+            assert not worker._exited_scale_in_replicas
+            assert worker._pending_control_faults["actor"][uid] is fault
+            cache.release_scale_in.assert_not_awaited()
+            renewed.clear()
+            await asyncio.wait_for(renewed.wait(), 1)
+            rank.returncode = -9
+            takeover = asyncio.create_task(install())
         assert (await takeover)["ready"]
         if outcome == "rolled_back":
             # The fault belongs to ordinary recovery, not the old handoff.

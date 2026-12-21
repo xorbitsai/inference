@@ -1902,8 +1902,10 @@ async def test_inventory_filter_failure_does_not_publish_worker(monkeypatch, fai
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalidate", ["worker", "replica", None])
+@pytest.mark.parametrize("invalidate", ["worker", "replica", "before", "reuse", None])
 async def test_deferred_status_cannot_recreate_replica_after_delete(invalidate):
+    from ..worker import ModelStatus
+
     owner = SupervisorActor()
     state = SimpleNamespace(owner=session(), phase="active", failed=False)
     control = owner._controller_control = SupervisorControl(
@@ -1937,7 +1939,39 @@ async def test_deferred_status_cannot_recreate_replica_after_delete(invalidate):
     owner._worker_address_to_worker[worker.address] = worker
     owner._ownership_registry().incarnations[worker.address] = "boot"
     owner._cleanup_distributed_actors = AsyncMock()
-    groups = [(worker, "boot", [{"replica_model_uid": "model-rep0"}])]
+    # Take the provider's last snapshot, then let the Worker change while
+    # service decoding and authority validation are still in progress.
+    uid = "model-rep0"
+    source = WorkerActor("supervisor:1234", None, SimpleNamespace(), [])
+    source._incarnation = "boot"
+    source._model_uid_to_model[uid] = object()
+    source._model_uid_to_model_spec[uid] = {}
+    source._model_uid_to_launch_args[uid] = {"launch_ts": 100}
+    source._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    worker.controller_inventory = AsyncMock(wraps=source.controller_inventory)
+    rows = (await worker.controller_inventory(include_services=True))["replicas"]
+    groups = [(worker, "boot", rows)]
+    if invalidate in ("before", "reuse"):
+        del source._model_uid_to_model[uid]
+        del source._model_uid_to_model_spec[uid]
+        await owner.mark_replica_dead(uid)
+        if invalidate == "reuse":
+            source._model_uid_to_model[uid] = object()
+            source._model_uid_to_model_spec[uid] = {}
+            source._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+        resume.set()
+        with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
+            await port.restore_model_routes("model", {}, groups)
+        assert not owner._replica_model_uid_to_worker
+        assert not guard.get_instance_info(model_uid="model")
+        assert not owner._publishing_replicas
+        if invalidate == "reuse":
+            fresh = await worker.controller_inventory(include_services=True)
+            await port.restore_model_routes(
+                "model", {}, [(worker, "boot", fresh["replicas"])]
+            )
+            assert owner._replica_model_uid_to_worker[uid] is worker
+        return
     publish = asyncio.create_task(port.restore_model_routes("model", {}, groups))
     await asyncio.wait_for(entered.wait(), 2)
     assert guard.get_instance_info(model_uid="model")
@@ -1994,7 +2028,10 @@ async def test_publish_only_deferred_routes_after_registration(monkeypatch):
     control.fence.ready = True
     port = SupervisorControlPort(owner)
     fields = {"_xavier_cache_mapping": object()}
-    rows = [{"replica_model_uid": "held-rep0"}]
+    rows = [{"replica_model_uid": "held-rep0", "registration_id": "reg"}]
+    worker.controller_inventory = AsyncMock(
+        return_value={"incarnation": "boot", "replicas": rows, "unsupported": []}
+    )
 
     async def publish(address):
         ref = owner._worker_address_to_worker[address]

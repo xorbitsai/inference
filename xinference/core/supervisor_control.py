@@ -16,6 +16,8 @@ from contextvars import ContextVar
 from types import MethodType
 from typing import Any, Optional, Tuple
 
+import xoscar as xo
+
 from .control_invocation import ControlInvocation, invoke_control_hook
 from .control_session import (
     CONTROL_CONTEXT_KEY,
@@ -498,8 +500,24 @@ class SupervisorControlPort:
             owner._unpublished_model_status.add(model_uid)
             owner._publishing_replicas.update(replicas)
             try:
-                for ref, _, rows in groups:
+                for ref, incarnation, rows in groups:
                     if rows:
+                        # The last provider read predates staging. Check the
+                        # exact registrations again with death callbacks armed.
+                        live = await xo.wait_for(
+                            ref.controller_inventory(include_services=True), 5
+                        )
+                        registrations = {
+                            row["replica_model_uid"]: row.get("registration_id")
+                            for row in live["replicas"]
+                        }
+                        if live["incarnation"] != incarnation or any(
+                            not row.get("registration_id")
+                            or registrations.get(row["replica_model_uid"])
+                            != row["registration_id"]
+                            for row in rows
+                        ):
+                            raise ControlSessionRejected("model_routes_changed")
                         await finish_before_cancelling(
                             owner._rebuild_worker_status_guard_state(
                                 ref.address, rows, replica_count=len(replicas)
