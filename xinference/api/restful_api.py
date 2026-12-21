@@ -196,6 +196,26 @@ from .utils import get_request_route_path, require_chat_model, require_model
 
 logger = logging.getLogger(__name__)
 
+INFERENCE_ADMISSION_VERSION = 1
+
+
+async def _run_inference_admission(
+    request: Request, model_uid: str
+) -> Optional[Response]:
+    callback = getattr(request.state, "inference_admission", None)
+    if callback is None:
+        return None
+    try:
+        response = await callback(request, model_uid)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Inference admission callback failed for model %s", model_uid)
+        raise HTTPException(500, "Inference admission check failed") from exc
+    if response is not None and not isinstance(response, Response):
+        raise HTTPException(500, "Inference admission check failed")
+    return response
+
 _PREFILL_CLEANUPS: set[asyncio.Task] = set()
 
 _MULTIMODAL_PREFLIGHT_OPERATIONS = frozenset(
@@ -3775,6 +3795,9 @@ class RESTfulAPI(CancelMixin):
         model = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
         )
+        admission_response = await _run_inference_admission(request, model_uid)
+        if admission_response is not None:
+            return admission_response
         is_vllm_backend = await model.is_vllm_backend()
         model_desc = await (await self._get_supervisor_ref()).describe_model(
             model_uid, selected_replica_uid=model.uid.decode()
@@ -4204,6 +4227,9 @@ class RESTfulAPI(CancelMixin):
         model_uid = canonical.requested_model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("llm")
+        admission_response = await _run_inference_admission(request, model_uid)
+        if admission_response is not None:
+            return admission_response
 
         token_router_runtime = None
         try:
@@ -4789,6 +4815,9 @@ class RESTfulAPI(CancelMixin):
             return self._responses_error(
                 exc.status_code, str(exc.detail), headers=exc.headers
             )
+        admission_response = await _run_inference_admission(request, model_uid)
+        if admission_response is not None:
+            return admission_response
 
         token_router_runtime = None
         try:
@@ -6915,6 +6944,10 @@ class RESTfulAPI(CancelMixin):
                 )
             scope = json.dumps([_request_credential(request), routing_key])
             routing_key = hashlib.sha256(scope.encode()).hexdigest()
+
+        admission_response = await _run_inference_admission(request, model_uid)
+        if admission_response is not None:
+            return admission_response
 
         supervisor_ref = await self._get_supervisor_ref()
         token_router_runtime = None
