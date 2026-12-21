@@ -1,4 +1,5 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
+import inspect
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 QWEN4_MOE_ARCHITECTURE = "Qwen4MoeForConditionalGeneration"
@@ -29,7 +30,12 @@ def qwen4_prompt_ids(
     context: Dict[str, Any],
 ) -> List[int]:
     """Keep control tokens distinct from the same text typed by a user."""
-    return tokenizer.apply_chat_template(
+    apply_chat_template = tokenizer.apply_chat_template
+    options = {}
+    # The native tokenizer already encodes chat segments separately.
+    if "sanitize_control_tokens" in inspect.signature(apply_chat_template).parameters:
+        options["sanitize_control_tokens"] = True
+    return apply_chat_template(
         messages,
         tools=tools,
         tokenize=True,
@@ -38,4 +44,5 @@ def qwen4_prompt_ids(
         enable_thinking=context["enable_thinking"],
         reasoning_effort=context.get("reasoning_effort"),
         preserve_thinking=context.get("preserve_thinking", True),
+        **options,
     )

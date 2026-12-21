@@ -313,6 +313,7 @@
         "xllamacpp>=2026.12.13007 ; #engine# == \"llama.cpp\"",
         "#mlx_dependencies# ; #engine# == \"MLX\"",
         "mlx-vlm>=0.8.5 ; #engine# == \"MLX\"",
+        "transformers>=5.20.0 ; #engine# == \"MLX\"",
         "torchvision ; #engine# == \"MLX\"",
         "tiktoken ; #engine# == \"MLX\"",
         "xgrammar ; #engine# == \"MLX\"",

@@ -958,6 +958,11 @@ def check_engine_by_spec_parameters_with_virtual_env(
                 model_engine.lower() in ("vllm", "llama.cpp", "mlx")
                 and family.has_architecture(QWEN4_MOE_ARCHITECTURE)
             )
+            or (
+                model_engine.lower() == "mlx"
+                and isinstance(spec, MLXLLMSpecV2)
+                and spec.language_model_only
+            )
         ):
             # On-demand installation satisfies runtime dependencies but cannot
             # extend the engine's checkpoint support.

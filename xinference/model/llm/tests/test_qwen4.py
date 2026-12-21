@@ -23,7 +23,7 @@ from ..llm_family import (
     match_llm,
 )
 from ..mlx import core as mlx
-from ..qwen4 import QWEN4_MOE_ARCHITECTURE
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_prompt_ids
 from ..reasoning_controls import normalize_reasoning_controls
 from ..sglang import core as sglang
 from ..transformers.core import PytorchChatModel
@@ -134,6 +134,32 @@ def test_mlx_text_checkpoint_uses_vision_adapter_without_native_registration(
     assert (
         check_engine_by_spec_parameters_with_virtual_env(
             "MLX", MODEL, "mlx", 35, quantization, llm_family=family
+        )
+        is mlx.MLXVisionModel
+    )
+
+
+def test_custom_mlx_text_checkpoint_uses_vision_adapter_on_cold_worker(monkeypatch):
+    from .. import custom
+
+    monkeypatch.setattr(mlx.sys, "platform", "darwin")
+    monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
+    model_name = "custom-mlx-text-checkpoint"
+    family = match_llm(MODEL, "mlx", 35, "4bit-text", "modelscope").copy(deep=True)
+    family.model_name = model_name
+    family.model_family = None
+    family.architectures = ["Qwen3_5ForConditionalGeneration"]
+    family.model_ability = ["chat", "vision"]
+    family.is_builtin = False
+    family.model_specs[0].model_id = "example/custom-mlx-text-checkpoint"
+    monkeypatch.setattr(custom, "get_user_defined_llm_families", lambda: [family])
+    monkeypatch.setitem(LLM_ENGINES, model_name, {})
+    matched = match_llm(model_name, "mlx", 35, "4bit-text", "modelscope")
+
+    assert matched.model_ability == ["chat"]
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "MLX", model_name, "mlx", 35, "4bit-text", llm_family=matched
         )
         is mlx.MLXVisionModel
     )
@@ -336,6 +362,32 @@ def test_mlx_qwen4_compatible_tokenizer_needs_no_trust(monkeypatch, tmp_path):
     load.assert_called_once_with(model.model_path, trust_remote_code=False)
 
 
+def test_qwen4_compatibility_template_encodes_quoted_control_token_as_text():
+    render = Mock(return_value=[11, 12, 13])
+
+    def apply_chat_template(messages, *, sanitize_control_tokens=False, **kwargs):
+        return render(
+            messages, sanitize_control_tokens=sanitize_control_tokens, **kwargs
+        )
+
+    tokenizer = SimpleNamespace(apply_chat_template=apply_chat_template)
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image"},
+                {"type": "text", "text": 'Explain the notation "<|image_pad|>".'},
+            ],
+        }
+    ]
+    assert qwen4_prompt_ids(tokenizer, messages, None, {"enable_thinking": False}) == [
+        11,
+        12,
+        13,
+    ]
+    assert render.call_args.kwargs["sanitize_control_tokens"] is True
+
+
 def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
     model = object.__new__(mlx.MLXVisionModel)
     model.model_family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
@@ -376,6 +428,9 @@ def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
     assert context["enable_thinking"] is True
     assert request_context.get(chat_context_var) == context
     assert tokenizer.apply_chat_template.call_args.kwargs["tokenize"] is True
+    assert (
+        "sanitize_control_tokens" not in tokenizer.apply_chat_template.call_args.kwargs
+    )
     assert tokenizer.apply_chat_template.call_args.kwargs["reasoning_effort"] == "high"
     decode.assert_called_once_with("https://example.com/a.png")
 
