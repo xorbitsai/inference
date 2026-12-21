@@ -18,6 +18,7 @@ from typing import Any, Dict, Optional
 
 PROTOCOL = 5
 MODULE = "xinference.model.llm.vllm.kv_handoff_engine"
+GENERATION_KEY = "xinference_kv_generation"
 
 
 def configure(config: Dict[str, Any], version: str) -> None:
@@ -30,8 +31,6 @@ def configure(config: Dict[str, Any], version: str) -> None:
         )
     for key, required in dict(
         enable_prefix_caching=True,
-        enforce_eager=True,
-        async_scheduling=False,
         prefix_caching_hash_algo="sha256",
         distributed_executor_backend="mp",
     ).items():
@@ -183,7 +182,7 @@ def generation(
     config["scheduler_cls"] = MODULE + ".HandoffScheduler"
     config["additional_config"] = {
         **(config.get("additional_config") or {}),
-        "xinference_kv_generation": str(path),
+        GENERATION_KEY: str(path),
     }
     return path
 

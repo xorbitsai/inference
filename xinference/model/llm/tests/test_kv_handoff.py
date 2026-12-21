@@ -117,19 +117,18 @@ def test_all_tensor_and_pipeline_ranks_required(tmp_path, error):
         assert partition.lend(target.name)["blocks"] == 0
 
 
-def test_only_fixed_eager_engine_supported(monkeypatch):
+def test_handoff_preserves_native_execution_defaults(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     config = {}
     configure(config, "0.34.0")
     assert "kv_cache_memory_bytes" not in config
     assert "enable_extensible_kv_cache" not in config
-    assert config["enforce_eager"] and config["enable_prefix_caching"]
+    assert config["enable_prefix_caching"]
     assert config["distributed_executor_backend"] == "mp"
-    assert not config["async_scheduling"]
+    assert "enforce_eager" not in config and "async_scheduling" not in config
     for key, value in dict(
         kv_cache_memory_bytes=1025,
         enable_prefix_caching=False,
-        enforce_eager=False,
         enable_extensible_kv_cache=True,
         enable_lora=True,
         kv_cache_dtype="fp8",
@@ -190,14 +189,65 @@ def handoff_engine():
     return kv_handoff_engine
 
 
+@pytest.mark.parametrize("asynchronous", [True, False])
+def test_handoff_uses_resolved_scheduler(
+    handoff_engine, monkeypatch, tmp_path, asynchronous
+):
+    from vllm.config import SchedulerConfig
+    from vllm.v1.core.sched.async_scheduler import AsyncScheduler
+    from vllm.v1.core.sched.scheduler import Scheduler
+
+    launch = {}
+    path = generation(tmp_path, launch, None)
+    (path / "unsupported").touch()
+    config = SchedulerConfig(
+        scheduler_cls=launch["scheduler_cls"],
+        async_scheduling=asynchronous,
+        max_model_len=4096,
+        is_encoder_decoder=False,
+    )
+    engine = SimpleNamespace(
+        additional_config=launch["additional_config"],
+        scheduler_config=config,
+    )
+
+    def init(self, **kwargs):
+        self.parallel_config = SimpleNamespace(pipeline_parallel_size=2)
+
+    monkeypatch.setattr(Scheduler, "__init__", init)
+    scheduler = config.get_scheduler_cls()(vllm_config=engine)
+    assert isinstance(scheduler, AsyncScheduler) is asynchronous
+    assert isinstance(scheduler, handoff_engine.HandoffScheduler)
+    assert scheduler.partition is None
+    if asynchronous:
+        assert scheduler.decode_stagger == 2
+
+
+def test_generation_path_does_not_invalidate_compiled_graphs(
+    handoff_engine, monkeypatch, tmp_path
+):
+    def init(self, vllm_config):
+        self.vllm_config = vllm_config
+
+    monkeypatch.setattr(handoff_engine.gpu_worker.Worker, "__init__", init)
+    source = None
+    for _ in range(2):
+        launch = {"additional_config": {"custom_option": 42}}
+        path = generation(tmp_path, launch, source)
+        config = SimpleNamespace(additional_config=launch["additional_config"].copy())
+        worker = handoff_engine.HandoffWorker(vllm_config=config)
+        assert worker._path == path
+        assert config.additional_config == {"custom_option": 42}
+        assert launch["additional_config"]["xinference_kv_generation"] == str(path)
+        source = path.name
+
+
 def test_unsupported_attention_never_joins_a_live_pool(
     handoff_engine, monkeypatch, tmp_path
 ):
     base = handoff_engine.gpu_worker.Worker
     worker = object.__new__(handoff_engine.HandoffWorker)
-    worker.vllm_config = SimpleNamespace(
-        additional_config={"xinference_kv_generation": str(tmp_path)}
-    )
+    worker._path = tmp_path
     specs = {"layer": object()}
     monkeypatch.setattr(base, "get_kv_cache_spec", lambda self: specs)
     monkeypatch.setattr(base, "determine_available_memory", lambda self: 8192)
@@ -268,9 +318,7 @@ def test_fixed_pool_preserves_vllm_memory_check(
     path = tmp_path / "generation"
     path.mkdir()
     worker.rank = 0
-    worker.vllm_config = SimpleNamespace(
-        additional_config={"xinference_kv_generation": str(path)}
-    )
+    worker._path = path
     with pytest.raises(ValueError, match="Free memory"):
         worker.init_device()
     # A native launch with an extensible cache can still serve. Every

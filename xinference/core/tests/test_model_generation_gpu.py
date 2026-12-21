@@ -90,6 +90,12 @@ try:
                 return status
             if arm:
                 self._arm_overlap = True
+                config = self._model._engine.vllm_config
+                return {
+                    "eager": config.model_config.enforce_eager,
+                    "async": config.scheduler_config.async_scheduling,
+                    "graph": config.compilation_config.cudagraph_mode.name,
+                }
             if cutover:
                 self._cutover.set()
             return {
@@ -874,7 +880,12 @@ async def _verify_handoff(
     await reject_bad_handoff()
     for limit in (6, 4):
         lender = await model.get_reload_status(lender=True)
-        await lender.get_reload_status(probe=True, arm=True)
+        # Inspect the original and its replacement after vLLM has resolved
+        # the native defaults, including on a separate target interpreter.
+        mode = await lender.get_reload_status(probe=True, arm=True)
+        report.setdefault("execution", []).append(mode)
+        report["cuda_graph"] = mode["graph"] != "NONE"
+        assert not mode["eager"] and mode["async"] and report["cuda_graph"], mode
         payload = {"model_config": {"max_num_seqs": limit}}
         if limit == 6 and target_python:
             payload["python_executable"] = target_python

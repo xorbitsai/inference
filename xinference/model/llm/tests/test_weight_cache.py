@@ -998,13 +998,32 @@ def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, leg
     assert model._enable_weight_cache and model._kv_handoff
     assert "enable_kv_cache_handoff" not in model._reload_config
     assert model.get_reload_config()["kv_cache_handoff"]
-    model._model_config.update(enforce_eager=False, pipeline_parallel_size=1)
+    model._model_config.update(enable_prefix_caching=False, pipeline_parallel_size=1)
     model._resolve_weight_cache()
     assert not model._kv_handoff and not model.get_reload_config()["enabled"]
     assert "max_num_seqs" not in model.get_reload_config()["parameters"]
-    assert model._model_config["enforce_eager"] is False
+    assert model._model_config["enable_prefix_caching"] is False
     with pytest.raises(ValueError, match="shared GPU KV pool"):
         model.validate_reload({"max_num_seqs": 16})
+
+
+@pytest.mark.parametrize("eager", [True, False, None])
+@pytest.mark.parametrize("asynchronous", [True, False, None])
+def test_kv_handoff_preserves_execution_settings(
+    monkeypatch, tmp_path, eager, asynchronous
+):
+    config = {"tensor_parallel_size": 2, "pipeline_parallel_size": 2}
+    if eager is not None:
+        config["enforce_eager"] = eager
+    if asynchronous is not None:
+        config["async_scheduling"] = asynchronous
+    model = _vllm_cache_model(monkeypatch, tmp_path, config)
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    launch = model._sanitize_model_config(model._model_config)
+    for key in ("enforce_eager", "async_scheduling"):
+        assert (key in launch) == (key in config)
+        assert launch.get(key) is config.get(key)
 
 
 @pytest.mark.parametrize(
@@ -1030,9 +1049,8 @@ def test_mistral_effective_window_selects_kv_layout(
     assert model.get_reload_config()["enabled"] is eligible
     launch = model._sanitize_model_config(model._model_config)
     if eligible:
-        assert launch["disable_sliding_window"] and launch["enforce_eager"]
-    else:
-        assert "enforce_eager" not in launch and "async_scheduling" not in launch
+        assert launch["disable_sliding_window"]
+    assert "enforce_eager" not in launch and "async_scheduling" not in launch
 
 
 @pytest.mark.parametrize("nested", [False, True])
