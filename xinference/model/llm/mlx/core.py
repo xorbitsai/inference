@@ -1617,7 +1617,7 @@ class MLXModel(LLM, ChatModelMixin):
         # create actors and so forth
         model.prepare()
         # real load the partial weights
-        model.pipeline()
+        model.partition_layers()
         mx.eval(model.parameters())
 
         self._tokenizer = load_tokenizer(
