@@ -222,9 +222,11 @@ class MingImageModel(SDAPIDiffusionModelMixin):
                 or seed < -1
                 or seed > 2**31 - 1
             ):
-                raise InvalidModelRequestError(
-                    "seed must be -1 or between 0 and 2147483647"
-                )
+                if kwargs.get("seed") is not None:
+                    raise InvalidModelRequestError(
+                        "seed must be -1 or between 0 and 2147483647"
+                    )
+                raise ValueError("seed must be -1 or between 0 and 2147483647")
             seeds = [
                 (
                     random.randrange(2**31)
