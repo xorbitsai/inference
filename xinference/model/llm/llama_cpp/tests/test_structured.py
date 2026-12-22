@@ -765,3 +765,28 @@ def test_llamacpp_qwen3_json_schema(setup):
     finally:
         if model_uid is not None:
             client.terminate_model(model_uid)
+
+
+@pytest.mark.parametrize("reasoning_content", [True, False])
+@pytest.mark.parametrize("tool_first", [True, False])
+def test_server_split_never_inserts_think_tag(reasoning_content, tool_first):
+    chunks = [_server_split_chunk({"role": "assistant"})]
+    if tool_first:
+        chunks.append(_server_split_chunk({"tool_calls": [{"index": 0, "id": "a"}]}))
+    chunks.extend(
+        [
+            _server_split_chunk(
+                {"reasoning_content": "thought" if tool_first else "\n"}
+            ),
+            _server_split_chunk({"content": "answer"}),
+            _server_split_chunk({}, "stop"),
+        ]
+    )
+    model = _new_fake_llamacpp_model(chunks)
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content, "<think>", "</think>", auto_insert_start_tag=True
+    )
+    content, _ = _collect_stream(
+        model.chat([{"role": "user", "content": "q"}], {"stream": True})
+    )
+    assert content == "answer"

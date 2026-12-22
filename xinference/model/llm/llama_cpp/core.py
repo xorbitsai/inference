@@ -220,6 +220,21 @@ class _ServerReasoningGuard:
     def check_content_parser(self) -> bool:
         return not self.server_split and self._parser.check_content_parser()
 
+    def prepare_reasoning_content_sync(self, chunks: Iterator[Any]) -> Iterator[Any]:
+        # Once the server splits reasoning, stop synthesizing start tags too.
+        boundary = []
+
+        def raw_chunks() -> Iterator[Any]:
+            for chunk in chunks:
+                if self.server_split:
+                    boundary.append(chunk)
+                    break
+                yield chunk
+
+        yield from self._parser.prepare_reasoning_content_sync(raw_chunks())
+        yield from boundary
+        yield from chunks
+
     def watch(self, chunks: Iterator[Any]) -> Iterator[Any]:
         for chunk in chunks:
             if not self.server_split and _has_server_reasoning(chunk):
