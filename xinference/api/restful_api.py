@@ -222,6 +222,15 @@ async def _await_admission(request: Request, model_uid: str, callback) -> Any:
 async def _run_inference_admission(
     request: Request, model_uid: str
 ) -> Optional[Response]:
+    """
+    Run the optional async admission hook installed by synchronous
+    ``configure_api`` middleware.  The hook is available to Completions, Chat
+    Completions, Responses, and Anthropic Messages after authorization and
+    before dispatch.  ``None`` proceeds unchanged; a Starlette ``Response``
+    is returned unchanged; ``HTTPException`` is handled by the route protocol;
+    other errors and invalid results fail closed with 500.  Disconnects cancel
+    pending admission work.
+    """
     callback = getattr(request.state, "inference_admission", None)
     if callback is None:
         return None

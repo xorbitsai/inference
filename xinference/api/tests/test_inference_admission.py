@@ -94,9 +94,8 @@ _ROUTE_CASES = [
 async def test_inference_admission_allowed_routes(
     monkeypatch, method, body, headers, path, raises
 ):
-    monkeypatch.setattr(
-        "xinference.api.restful_api.require_model", AsyncMock(return_value=object())
-    )
+    require_model_mock = AsyncMock(return_value=object())
+    monkeypatch.setattr("xinference.api.restful_api.require_model", require_model_mock)
     api = _new_api()
     request = _Request(body, headers=headers)
     request.scope = {
@@ -116,6 +115,7 @@ async def test_inference_admission_allowed_routes(
     response = await getattr(api, method)(request)
 
     callback.assert_awaited_once_with(request, "m")
+    require_model_mock.assert_not_awaited()
     assert response is callback.return_value
     assert response.status_code == 429
 
@@ -215,4 +215,43 @@ async def test_disconnect_short_circuits_completion_before_model_lookup(monkeypa
     response = await api.create_completion(request)
 
     assert response.status_code == 499
+    require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_response_admission_disconnect_drains_without_lookup(monkeypatch):
+    entered = asyncio.Event()
+    drained = asyncio.Event()
+    disconnect_event = asyncio.Event()
+
+    async def callback(_request, _model_uid):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            drained.set()
+
+    async def receive():
+        await disconnect_event.wait()
+        return {"type": "http.disconnect"}
+
+    request = _Request({"model": "m", "input": "hello"})
+    request.scope = {
+        "type": "http",
+        "path": "/v1/responses",
+        "route": MagicMock(path="/v1/responses"),
+        "headers": [],
+    }
+    request.receive = receive
+    request.state.inference_admission = callback
+    require_model = AsyncMock()
+    monkeypatch.setattr("xinference.api.restful_api.require_model", require_model)
+
+    task = asyncio.create_task(_new_api().create_response(request))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    disconnect_event.set()
+    response = await asyncio.wait_for(task, timeout=2)
+
+    assert response.status_code == 499
+    assert drained.is_set()
     require_model.assert_not_awaited()
