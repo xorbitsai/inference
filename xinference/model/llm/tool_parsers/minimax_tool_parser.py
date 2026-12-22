@@ -95,8 +95,32 @@ class MiniMaxToolParser(ToolParser):
         )
 
     def _tool_markup(self, text: str) -> str:
-        """Return ``text``, at the same offsets, as tool tags should be read from it."""
-        return text
+        """Blank reasoning, which may still be open, so tags quoted in it stay text."""
+        parts = []
+        position = 0
+        while True:
+            think = text.find(self.think_start_token, position)
+            if think == -1:
+                break
+            block = text.find(self.tool_call_start_token, position, think)
+            if block != -1:
+                # A tool call argument may quote the reasoning tag.
+                close = text.find(
+                    self.tool_call_end_token, block + len(self.tool_call_start_token)
+                )
+                if close == -1:
+                    break
+                end = close + len(self.tool_call_end_token)
+                parts.append(text[position:end])
+                position = end
+                continue
+            close = text.find(self.think_end_token, think + len(self.think_start_token))
+            end = len(text) if close == -1 else close + len(self.think_end_token)
+            parts.append(text[position:think])
+            parts.append(" " * (end - think))
+            position = end
+        parts.append(text[position:])
+        return "".join(parts)
 
     def _settled_events(
         self, text: str, markup: str, start: int, end: int

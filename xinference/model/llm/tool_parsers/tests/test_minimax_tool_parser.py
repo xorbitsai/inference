@@ -193,3 +193,154 @@ def test_text_ending_in_a_partial_start_tag_reaches_the_chat_stream(
     assert content == text
     assert calls == []
     assert choices[-1]["finish_reason"] == "stop"
+
+
+def _minimax_call(city):
+    return (
+        "<minimax:tool_call>\n"
+        '<invoke name="get_weather">\n'
+        f'<parameter name="city">{city}</parameter>\n'
+        "</invoke>\n"
+        "</minimax:tool_call>"
+    )
+
+
+def _minimax_model(reasoning_content=False):
+    from ...reasoning_parser import ReasoningParser
+    from ...utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.tool_parser = MiniMaxToolParser()
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=bool(reasoning_content),
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        auto_insert_start_tag=False,
+    )
+    model.model_family = None
+    model.model_uid = "test-model"
+    return model
+
+
+async def _run_minimax(model, text, finish_reason, stream, reasoning_content):
+    from ...core import chat_context_var
+
+    ctx = (
+        {"reasoning_content": reasoning_content}
+        if reasoning_content is not None
+        else {}
+    )
+    token = chat_context_var.set(ctx)
+    try:
+        if not stream:
+            choice = model._post_process_completion(
+                None, "test-model", _completion(text, finish_reason)
+            )["choices"][0]
+            content = choice["message"].get("content") or ""
+            calls = [
+                (call["function"]["name"], call["function"]["arguments"])
+                for call in choice["message"].get("tool_calls") or []
+            ]
+            return content, calls, choice["finish_reason"]
+
+        async def chunks():
+            for i in range(0, len(text), 7):
+                yield _completion(text[i : i + 7], None)
+            yield _completion("", finish_reason)
+
+        content, calls, reason = "", [], None
+        async for chunk in model._async_to_tool_completion_chunks(chunks(), ctx=ctx):
+            choice = chunk["choices"][0]
+            content += choice["delta"].get("content") or ""
+            for call in choice["delta"].get("tool_calls") or []:
+                calls.append(
+                    (call["function"].get("name"), call["function"].get("arguments"))
+                )
+            reason = choice["finish_reason"] or reason
+        return content, calls, reason
+    finally:
+        chat_context_var.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_content", [None, False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_call_quoted_in_think_is_not_emitted(stream, reasoning_content):
+    text = f"<think>Maybe {_minimax_call('Paris')}</think>No tool needed."
+    content, calls, finish_reason = await _run_minimax(
+        _minimax_model(reasoning_content), text, "stop", stream, reasoning_content
+    )
+    assert calls == []
+    assert finish_reason == "stop"
+    assert content.endswith("No tool needed.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_content", [None, False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_only_call_after_think_is_emitted(stream, reasoning_content):
+    text = f"<think>Maybe {_minimax_call('Paris')}</think>{_minimax_call('Beijing')}"
+    _, calls, finish_reason = await _run_minimax(
+        _minimax_model(reasoning_content), text, "stop", stream, reasoning_content
+    )
+    assert calls == [("get_weather", '{"city": "Beijing"}')]
+    assert finish_reason == "tool_calls"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_content", [None, False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_output_cut_off_in_think_keeps_length(stream, reasoning_content):
+    text = f"<think>Maybe {_minimax_call('Paris')}"
+    _, calls, finish_reason = await _run_minimax(
+        _minimax_model(reasoning_content), text, "length", stream, reasoning_content
+    )
+    assert calls == []
+    assert finish_reason == "length"
+
+
+def test_every_two_chunk_split_keeps_think_out_of_tool_calls():
+    reasoning = f"<think>Maybe {_minimax_call('Paris')}</think>"
+    text = f"{reasoning}Now.{_minimax_call('Beijing')}"
+    for split in range(1, len(text)):
+        content, calls = _stream(MiniMaxToolParser(), [text[:split], text[split:]])
+        assert content == f"{reasoning}Now."
+        assert calls == [("get_weather", {"city": "Beijing"})]
+
+
+def test_call_argument_may_quote_think_tag():
+    text = f"{_minimax_call('<think>')}Done."
+    assert MiniMaxToolParser().extract_tool_calls(text) == [
+        (None, "get_weather", {"city": "<think>"}),
+        ("Done.", None, None),
+    ]
+    for split in range(1, len(text)):
+        content, calls = _stream(MiniMaxToolParser(), [text[:split], text[split:]])
+        assert content == "Done."
+        assert calls == [("get_weather", {"city": "<think>"})]
+
+
+def test_locate_argument_start_ignores_call_quoted_in_think():
+    from ..abstract_tool_parser import request_tools_var
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                },
+            },
+        }
+    ]
+    text = (
+        "<think>Example: <minimax:tool_call>"
+        '<invoke name="get_weather"><parameter name="city">Par'
+    )
+    token = request_tools_var.set(tools)
+    try:
+        assert MiniMaxToolParser().locate_argument_start(text) is None
+    finally:
+        request_tools_var.reset(token)
