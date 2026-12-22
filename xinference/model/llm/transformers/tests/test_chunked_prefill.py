@@ -2789,3 +2789,31 @@ async def test_empty_stop_string_in_list_is_ignored(
         assert (await run([stop_word]))[1] == "stop"
     finally:
         await model.stop_scheduler()
+
+
+@pytest.mark.parametrize("stop,expected", [([""], []), (["", "end"], ["end"])])
+@pytest.mark.parametrize("endpoint", ["completions", "messages"])
+def test_generate_only_empty_stop(endpoint, stop, expected):
+    from .....api.restful_api import (
+        CreateCompletionRequest,
+        _parse_llm_request,
+        parse_anthropic_request,
+    )
+    from ..core import PytorchModel
+
+    if endpoint == "messages":
+        body = parse_anthropic_request(
+            {
+                "model": "test",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 4,
+                "stop_sequences": stop,
+            }
+        ).to_openai_body()
+    else:
+        body = _parse_llm_request(
+            CreateCompletionRequest, {"model": "test", "prompt": "hi", "stop": stop}
+        ).dict(exclude_unset=True)
+    model = types.SimpleNamespace(model_uid="generate-only")
+    config = PytorchModel._sanitize_generate_config(model, {"stop": body["stop"]})
+    assert config["stop"] == expected
