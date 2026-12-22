@@ -70,6 +70,13 @@ def prepare_logits_processor(
     return processor_list
 
 
+def _widen_fp16_scores(scores: torch.Tensor) -> torch.Tensor:
+    # Dividing fp16 scores by a small temperature can pass the fp16 maximum
+    # (65504). The inf turns the softmax into nan. bf16 and fp32 have the range
+    # for it and are left alone.
+    return scores.float() if scores.dtype == torch.float16 else scores
+
+
 def _get_token_from_logits(
     req: InferenceRequest, i: int, logits, temperature, repetition_penalty, top_p, top_k
 ):
@@ -77,6 +84,7 @@ def _get_token_from_logits(
         temperature, repetition_penalty, top_p, top_k
     )
 
+    last_token_logits = _widen_fp16_scores(logits[i : i + 1, -1, :])
     if logits_processor:
         if repetition_penalty > 1.0:
             tmp_output_ids = torch.as_tensor(
@@ -84,11 +92,8 @@ def _get_token_from_logits(
             )
         else:
             tmp_output_ids = None
-        last_token_logits = logits_processor(tmp_output_ids, logits[i : i + 1, -1, :])[
-            0
-        ]
-    else:
-        last_token_logits = logits[i, -1, :]
+        last_token_logits = logits_processor(tmp_output_ids, last_token_logits)
+    last_token_logits = last_token_logits[0]
 
     if temperature < 1e-5 or top_p < 1e-8:  # greedy
         _, indices = torch.topk(last_token_logits, 2)
