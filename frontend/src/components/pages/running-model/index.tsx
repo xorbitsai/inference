@@ -1189,6 +1189,8 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
 
   return (
     <PageContainer
+      className="h-full min-h-0"
+      contentClassName="flex min-h-0 flex-1 flex-col"
       title={t('menu.runningModels')}
       extraContent={
         <Button
@@ -1207,8 +1209,8 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
           {t('runningModels.statusUnavailable')}
         </p>
       )}
-      <div className="flex gap-6 h-[calc(100vh-130px)]">
-        <div className="w-80 rounded-xl bg-card text-card-foreground shadow-sm shrink-0 border border-border flex flex-col overflow-hidden overflow-y-auto">
+      <div className="flex min-h-72 flex-1 gap-6">
+        <div className="w-80 rounded-xl bg-card text-card-foreground shadow-sm shrink-0 border border-border flex flex-col overflow-hidden">
           <div className="px-4 pt-6 pb-2 shrink-0">
             <Input
               placeholder={t('runningModels.searchPlaceholder')}

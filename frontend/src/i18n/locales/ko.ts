@@ -1,4 +1,17 @@
 const ko = {
+  preferences: {
+    accountSettings: '계정 설정',
+    languageHint: '화면에 표시할 언어를 선택하세요.',
+    themeHint: '라이트, 다크 또는 시스템 설정을 선택하세요.',
+    title: '환경 설정',
+    language: '언어',
+    theme: '테마',
+    light: '라이트',
+    dark: '다크',
+    system: '시스템 설정',
+    save: '저장',
+    saved: '설정이 저장되었습니다.',
+  },
   generations: {
     modelMismatch: '모델이 변경되어 이전 설정을 재사용할 수 없습니다.',
     cannotStop: '중지할 수 없습니다. 생성이 끝날 때까지 기다리는 중입니다.',

@@ -1,6 +1,6 @@
 'use client';
 
-import { ComponentType, FC, useEffect, useMemo, useState } from 'react';
+import { ComponentType, FC, useMemo, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { FaGithub } from 'react-icons/fa';
@@ -24,20 +24,16 @@ import {
   ShieldCheck,
   Settings2,
   Users,
-  UserRound,
   KeyRound,
   Database,
   ArrowUpCircle,
 } from 'lucide-react';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 
 import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
-import { getAuthSnapshot, isAuthStorageEvent, removeAuthTokens } from '@/lib/auth-storage';
-import { withAuthMutation } from '@/lib/auth-refresh-lock';
-import { ChangePasswordDialog } from '@/components/pages/login/change-password-dialog';
 import { navigationExtensions, navigationGroupExtensions } from '@/lib/ui-extensions';
-import { cn, decodeJwtPayload } from '@/lib/utils';
+import { cn } from '@/lib/utils';
 import { getBrandingFromEnv } from '@/lib/branding';
 import {
   XINFERENCE_DOCS_URL,
@@ -46,13 +42,8 @@ import {
   XINFERENCE_CN_URL,
   XINFERENCE_GITHUB,
   XAGENT_BASE_URL,
-  NO_AUTH,
 } from '@/constants';
-import { useGenerationTasks } from './generation-context';
-import ThemeToggle from '@/components/layout/theme-toggle';
 import OpenSourceSupport from '@/components/layout/open-source-support';
-import LanguageSwitcher from '@/components/layout/language-switcher';
-import LoginOut from '@/components/layout/login-out';
 import { SoftwareUpdateDialog } from '@/components/layout/software-update';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
@@ -158,11 +149,8 @@ const NavGroupSection: FC<NavGroup & { collapsed: boolean; showDivider: boolean 
 };
 
 export function Sidebar() {
-  const generations = useGenerationTasks();
-  const router = useRouter();
   const { t, locale } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
-  const [passwordOpen, setPasswordOpen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const branding = getBrandingFromEnv();
   const { clusterVersion, clusterAuth, clusterUIConfig, globalReady } = useGlobal();
@@ -179,72 +167,7 @@ export function Sidebar() {
     canAccessRouterPage,
     canAccessCacheManagement,
     hasPageAccess,
-    canChangePassword,
   } = useMenuAuth();
-  const [token, setToken] = useState<string | undefined>();
-  const showLoginOut = useMemo(
-    () => Boolean(clusterAuth?.auth && token && token !== NO_AUTH),
-    [clusterAuth, token]
-  );
-  const username = useMemo(() => {
-    if (!showLoginOut || !token || token === NO_AUTH) {
-      return '';
-    }
-
-    const payload = decodeJwtPayload(token);
-    if (!payload) {
-      return '';
-    }
-
-    const usernameKeys = ['username', 'preferred_username', 'name', 'sub', 'user_name'];
-    const usernameValue = usernameKeys
-      .map((key) => payload[key])
-      .find((value) => typeof value === 'string' && value.trim());
-
-    if (typeof usernameValue === 'string') {
-      return usernameValue;
-    }
-
-    const userId = payload.user_id;
-    return typeof userId === 'string' || typeof userId === 'number' ? String(userId) : '';
-  }, [showLoginOut, token]);
-
-  useEffect(() => {
-    let session = getAuthSnapshot().session;
-    const syncIdentity = () => {
-      const current = getAuthSnapshot();
-      if (current.session !== session) {
-        session = current.session;
-        setPasswordOpen(false);
-      }
-      setToken(current.accessToken);
-    };
-    const syncVisibleIdentity = () => {
-      if (document.visibilityState === 'visible') syncIdentity();
-    };
-    let active = true;
-    const syncSharedIdentity = (event: StorageEvent) => {
-      if (!isAuthStorageEvent(event)) return;
-      void withAuthMutation(() => {
-        if (active) syncIdentity();
-      }).catch(() => {
-        if (active) syncIdentity();
-      });
-    };
-    syncIdentity();
-    window.addEventListener('storage', syncSharedIdentity);
-    window.addEventListener('focus', syncIdentity);
-    window.addEventListener('xinference-auth-change', syncIdentity);
-    document.addEventListener('visibilitychange', syncVisibleIdentity);
-    return () => {
-      active = false;
-      window.removeEventListener('storage', syncSharedIdentity);
-      window.removeEventListener('focus', syncIdentity);
-      window.removeEventListener('xinference-auth-change', syncIdentity);
-      document.removeEventListener('visibilitychange', syncVisibleIdentity);
-    };
-  }, []);
-
   const navGroups = useMemo<NavGroup[]>(() => {
     const groups: NavGroup[] = [
       {
@@ -510,101 +433,30 @@ export function Sidebar() {
 
       <OpenSourceSupport collapsed={collapsed} />
 
-      {!collapsed ? (
-        <div className="border-t border-border px-4 py-3">
-          <div className="flex h-8 items-center justify-between gap-3">
-            <div className="flex shrink-0 items-center gap-1">
-              {generations?.launcher}
-              <ThemeToggle className="flex h-8 w-8 items-center justify-center rounded-md" />
-              <LanguageSwitcher className="flex h-8 w-8 items-center justify-center rounded-md" />
-            </div>
-            {clusterVersion?.version &&
-              (isAdmin ? (
-                <button
-                  type="button"
-                  disabled={!globalReady}
-                  title={t('softwareUpdate.check')}
-                  aria-label={t('softwareUpdate.check')}
-                  onClick={() => setUpdateOpen(true)}
-                  className="flex min-w-0 max-w-[132px] items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-                >
-                  <ArrowUpCircle className="size-3.5 shrink-0" />
-                  <span className="truncate">v:{clusterVersion.version}</span>
-                </button>
-              ) : (
-                <span className="truncate text-xs text-muted-foreground">
-                  v:{clusterVersion.version}
-                </span>
-              ))}
-          </div>
-          {showLoginOut && (
-            <div className="mt-2 flex h-8 min-w-0 items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-1 text-sm text-muted-foreground">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center">
-                  <UserRound className="h-5 w-5" />
-                </span>
-                <span className="truncate" title={username}>
-                  {username}
-                </span>
-              </div>
-              {canChangePassword && (
-                <button
-                  type="button"
-                  title={t('userManagement.changePassword')}
-                  aria-label={t('userManagement.changePassword')}
-                  onClick={() => setPasswordOpen(true)}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
-                >
-                  <KeyRound className="h-4 w-4" />
-                </button>
-              )}
-              <LoginOut className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md" />
-            </div>
+      {clusterVersion?.version && (
+        <div className="flex min-w-0 justify-center border-t px-3 py-2 text-xs text-muted-foreground">
+          {isAdmin ? (
+            <button
+              type="button"
+              disabled={!globalReady}
+              title={t('softwareUpdate.check') + ' · v' + clusterVersion.version}
+              aria-label={t('softwareUpdate.check')}
+              onClick={() => setUpdateOpen(true)}
+              className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent hover:text-foreground"
+            >
+              <ArrowUpCircle className="size-4 shrink-0" />
+              {!collapsed && <span className="truncate">v{clusterVersion.version}</span>}
+            </button>
+          ) : (
+            <span className="truncate py-1.5" title={'v' + clusterVersion.version}>
+              {collapsed
+                ? 'v' + clusterVersion.version.split('.')[0]
+                : 'v' + clusterVersion.version}
+            </span>
           )}
         </div>
-      ) : (
-        (generations || showLoginOut || (isAdmin && clusterVersion?.version)) && (
-          <div className="flex flex-wrap justify-center gap-1 border-t border-border py-3">
-            {generations?.launcher}
-            {isAdmin && clusterVersion?.version && (
-              <button
-                type="button"
-                disabled={!globalReady}
-                title={t('softwareUpdate.check')}
-                aria-label={t('softwareUpdate.check')}
-                onClick={() => setUpdateOpen(true)}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
-              >
-                <ArrowUpCircle className="size-4" />
-              </button>
-            )}
-            {showLoginOut && (
-              <LoginOut className="flex h-8 w-8 items-center justify-center rounded-md" />
-            )}
-          </div>
-        )
       )}
       <SoftwareUpdateDialog open={updateOpen} onOpenChange={setUpdateOpen} />
-      {passwordOpen && (
-        <ChangePasswordDialog
-          open
-          userId={Number(decodeJwtPayload(token ?? '')?.user_id)}
-          forced={false}
-          onCancel={() => setPasswordOpen(false)}
-          onChanged={async (session) => {
-            try {
-              if (!(await removeAuthTokens({ session }, 'session'))) return;
-            } catch {
-              // Cleanup can fail after the server commits. Recover only this login.
-              if (getAuthSnapshot().session === session) {
-                router.replace('/login?reauthenticate=' + encodeURIComponent(session ?? ''));
-              }
-              return;
-            }
-            window.location.assign('/login');
-          }}
-        />
-      )}
     </div>
   );
 }

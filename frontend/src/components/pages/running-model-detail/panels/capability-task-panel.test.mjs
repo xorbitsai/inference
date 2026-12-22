@@ -2069,6 +2069,38 @@ test('query-only navigation mounts a fresh detail for each namespaced model', as
   }
 });
 
+test('an unsaved preference survives header changes through the draft value', async (t) => {
+  const { root, dom } = mountTestDom(t);
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  let theme = 'light';
+  const save = t.mock.fn();
+  const { PreferenceForm } = withPageMocks(require.resolve('@/components/pages/preferences'), {
+    'next-themes': { useTheme: () => ({ theme }) },
+  });
+  const render = () =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(PreferenceForm, { onSave: save })
+        )
+      )
+    );
+  await render();
+  await act(async () => document.querySelectorAll('[role=radio]')[1].click());
+  theme = 'dark';
+  await render();
+  theme = 'light';
+  await render();
+  await act(async () =>
+    document
+      .querySelector('form')
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.equal(save.mock.calls[0].arguments[0].theme, 'dark');
+});
+
 test('concurrent anonymous requests use a single committed owner', async (t) => {
   mountTestDom(t);
   const request = require('@/lib/request').default;

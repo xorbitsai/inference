@@ -1,4 +1,17 @@
 const en = {
+  preferences: {
+    accountSettings: 'Account settings',
+    languageHint: 'Choose the language used throughout the interface.',
+    themeHint: 'Choose a light or dark appearance, or follow your system.',
+    title: 'Preferences',
+    language: 'Language',
+    theme: 'Theme',
+    light: 'Light',
+    dark: 'Dark',
+    system: 'System',
+    save: 'Save',
+    saved: 'Preferences saved.',
+  },
   generations: {
     modelMismatch: 'This model instance has changed. Its previous settings cannot be reused.',
     cannotStop: 'Unable to stop. Waiting for the model to finish.',

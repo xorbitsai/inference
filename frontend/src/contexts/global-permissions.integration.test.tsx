@@ -60,6 +60,10 @@ require.cache[require.resolve('next/navigation')]!.exports = {
 };
 require('@/components/layout/sidebar');
 require.cache[require.resolve('@/components/layout/sidebar')]!.exports = { Sidebar: () => null };
+require('@/components/layout/app-header');
+require.cache[require.resolve('@/components/layout/app-header')]!.exports = {
+  AppHeader: () => null,
+};
 const { LayoutContent } =
   require('@/components/layout/layout-content') as typeof import('@/components/layout/layout-content');
 

@@ -1,11 +1,11 @@
 'use client';
 
 import { usePathname } from 'next/navigation';
-import { AssistantWidget } from '@/components/layout/assistant-widget';
 import { GenerationProvider } from './generation-tasks';
+import { AssistantWidget } from '@/components/layout/assistant-widget';
 import { Sidebar } from '@/components/layout/sidebar';
 import { HIDE_SIDEBAR_PATHS } from '@/constants';
-import { cn } from '@/lib/utils';
+import { AppHeader } from './app-header';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
@@ -20,44 +20,43 @@ export function LayoutContent({ children }: LayoutContentProps) {
   const auth = useMenuAuth();
   const { t } = useI18n();
   const { globalReady } = useGlobal();
+  const ready = globalReady && auth.permissionsReady;
+  const allowed = ready && auth.hasPageAccess(pathname);
+  const content = (
+    <>
+      <AppHeader />
+      <main className="flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-background p-4 sm:p-8">
+        {!ready ? (
+          <div
+            role="status"
+            aria-busy="true"
+            className="flex min-h-[60vh] items-center justify-center"
+          >
+            <Loader2 className="size-8 animate-spin text-muted-foreground" />
+          </div>
+        ) : allowed ? (
+          children
+        ) : (
+          <p role="status">{t('common.accessDenied')}</p>
+        )}
+      </main>
+    </>
+  );
   return (
     <div className="relative flex h-dvh overflow-hidden bg-background">
-      <AssistantWidget
-        eligible={!hiddenSidebar && globalReady && auth.permissionsReady && auth.hasModelsList}
-      >
-        <GenerationProvider
-          enabled={
-            !hiddenSidebar &&
-            globalReady &&
-            auth.permissionsReady &&
-            auth.hasModelsRead &&
-            auth.hasPageAccess(pathname)
-          }
-        >
-          {!hiddenSidebar && <Sidebar />}
-          <main
-            className={cn(
-              'flex min-w-0 flex-1 flex-col overflow-hidden overflow-y-auto bg-background',
-              hiddenSidebar ? '' : 'p-8'
-            )}
-          >
-            {hiddenSidebar ? (
-              children
-            ) : !globalReady || !auth.permissionsReady ? (
-              <div
-                role="status"
-                aria-busy="true"
-                className="flex min-h-[60vh] items-center justify-center"
-              >
-                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-              </div>
-            ) : auth.hasPageAccess(pathname) ? (
-              children
-            ) : (
-              <p role="status">{t('common.accessDenied')}</p>
-            )}
+      <AssistantWidget eligible={!hiddenSidebar && ready && auth.hasModelsList}>
+        {!hiddenSidebar && <Sidebar />}
+        {hiddenSidebar ? (
+          <main className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-background">
+            {children}
           </main>
-        </GenerationProvider>
+        ) : (
+          <div className="flex min-w-0 flex-1 flex-col">
+            <GenerationProvider enabled={allowed && Boolean(auth.hasModelsRead)}>
+              {content}
+            </GenerationProvider>
+          </div>
+        )}
       </AssistantWidget>
     </div>
   );

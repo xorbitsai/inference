@@ -106,6 +106,7 @@ require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
 const extensions = require('@/lib/ui-extensions') as typeof import('@/lib/ui-extensions');
 const items = extensions.navigationExtensions as NavigationExtension[];
 const groups = extensions.navigationGroupExtensions as NavigationGroupExtension[];
+const { AppHeader } = require('./app-header') as typeof import('./app-header');
 const { Sidebar } = require('./sidebar') as typeof import('./sidebar');
 const { LayoutContent } = require('./layout-content') as typeof import('./layout-content');
 const { default: PageContainer } =
@@ -132,7 +133,14 @@ afterEach(async () => {
   items.length = groups.length = 0;
 });
 async function render() {
-  await act(async () => root.render(<Sidebar />));
+  await act(async () =>
+    root.render(
+      <>
+        <Sidebar />
+        <AppHeader />
+      </>
+    )
+  );
 }
 function section(path: string) {
   return host.querySelector(`a[href="${path}"]`)?.closest('section');
@@ -496,6 +504,40 @@ function accountToken(id: number, name: string) {
     '.signature'
   );
 }
+it('keeps generation history and account controls outside the page action bar', async () => {
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  const { GenerationContext } = require('./generation-context');
+  await auth.setAuthTokens(accountToken(11, 'alice'), 'refresh-A');
+  await act(async () => {
+    root.render(
+      <GenerationContext.Provider value={{ launcher: <button>Recent generations</button> }}>
+        <AppHeader />
+        <main>
+          <PageContainer title="Fine tuning" extraContent={<button>Create task</button>} />
+        </main>
+      </GenerationContext.Provider>
+    );
+  });
+  const header = host.querySelector('header')!;
+  assert.ok(header.textContent?.includes('Recent generations'));
+  assert.ok(host.querySelector('main header')?.textContent?.includes('Create task'));
+  assert.ok(!host.querySelector('main')?.textContent?.includes('Recent generations'));
+  const account = header.querySelector<HTMLButtonElement>('[aria-label="alice"]')!;
+  assert.equal(account.getAttribute('aria-expanded'), 'false');
+  await act(async () => account.click());
+  assert.equal(account.getAttribute('aria-expanded'), 'true');
+  assert.equal(
+    header.querySelector('a[href="/account"]')?.textContent,
+    'preferences.accountSettings'
+  );
+  assert.equal(header.querySelectorAll('a[href^="/account"]').length, 1);
+  assert.ok(header.querySelector('[aria-label="common.loginOut"]'));
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  });
+  assert.equal(account.getAttribute('aria-expanded'), 'false');
+});
+
 async function openPassword() {
   const button = host.querySelector<HTMLButtonElement>(
     '[aria-label="userManagement.changePassword"]'

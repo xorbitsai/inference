@@ -1,4 +1,17 @@
 const ja = {
+  preferences: {
+    accountSettings: 'アカウント設定',
+    languageHint: '画面に表示する言語を選択します。',
+    themeHint: 'ライト、ダーク、またはシステムの外観を選択します。',
+    title: '環境設定',
+    language: '言語',
+    theme: 'テーマ',
+    light: 'ライト',
+    dark: 'ダーク',
+    system: 'システムに従う',
+    save: '保存',
+    saved: '設定を保存しました。',
+  },
   generations: {
     modelMismatch: 'モデルが変更されたため、以前の設定は再利用できません。',
     cannotStop: '停止できません。生成の完了を待っています。',

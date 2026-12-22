@@ -300,10 +300,10 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
       size="icon"
       title={t('generations.recent')}
       aria-label={t('generations.recent')}
-      className="relative size-8 shrink-0 rounded-md text-muted-foreground hover:text-foreground dark:hover:bg-accent"
+      className="relative size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground dark:hover:bg-accent"
       onClick={() => open()}
     >
-      <History className="size-4" />
+      <History className="size-5" />
       {count > 0 ? (
         <span className="absolute -right-0.5 -top-0.5 grid size-[18px] place-items-center rounded-full bg-primary text-[10px] font-medium leading-none tabular-nums text-primary-foreground ring-2 ring-background">
           {count > 9 ? '9+' : count}

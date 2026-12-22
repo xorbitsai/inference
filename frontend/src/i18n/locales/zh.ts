@@ -1,4 +1,17 @@
 const zh = {
+  preferences: {
+    accountSettings: '账号设置',
+    languageHint: '选择界面显示使用的语言。',
+    themeHint: '选择喜欢的外观，或跟随系统设置。',
+    title: '偏好设置',
+    language: '语言',
+    theme: '主题',
+    light: '浅色',
+    dark: '深色',
+    system: '跟随系统',
+    save: '保存',
+    saved: '设置已保存',
+  },
   generations: {
     modelMismatch: '该实例已更换模型，无法复用原模型的参数。',
     cannotStop: '模型无法停止，正在等待生成结束。',

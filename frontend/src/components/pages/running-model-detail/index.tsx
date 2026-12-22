@@ -80,7 +80,7 @@ function ModelDetails({
           : t('runningModels.detail.modelDetailsDescription')
       }
       icon={<Info className="size-5 text-primary" />}
-      className="rounded-xl"
+      className="shrink-0 rounded-xl"
       contentClassName="p-5"
     >
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -166,7 +166,7 @@ function ModelDetails({
 const EmptyForAbility = () => {
   const { t } = useI18n();
   return (
-    <div className="flex min-h-[calc(100vh-216px)] flex-col items-center justify-center rounded-3xl border bg-card text-center">
+    <div className="flex min-h-64 flex-1 flex-col items-center justify-center rounded-3xl border bg-card text-center">
       <WandSparkles className="mb-4 size-10 text-muted-foreground" />
       <h2 className="text-lg font-semibold">{t('runningModels.detail.noInteractiveCapability')}</h2>
       <p className="mt-2 text-sm text-muted-foreground">
@@ -324,7 +324,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
         </div>
       }
       loading={loading}
-      className="gap-5"
+      className="h-full min-h-0 gap-5"
+      contentClassName="min-h-0 flex-1"
       headerClassName="flex-col items-stretch gap-3 sm:flex-row sm:items-center"
       extraContent={
         <div className="flex min-w-0 items-center gap-2">
@@ -352,7 +353,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       }
     >
       {model && (
-        <div className="space-y-5">
+        <div className="flex h-full flex-col gap-5">
           <ModelDetails model={model} modelUid={modelUid} runtime={runtime} />
           {!routerCanServe && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">

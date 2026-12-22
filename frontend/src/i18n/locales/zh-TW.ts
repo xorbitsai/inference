@@ -11,6 +11,19 @@
 // All 1240 leaf entries in upstream main zh.ts are present here.
 
 const zhTW = {
+  preferences: {
+    accountSettings: '帳號設定',
+    languageHint: '選擇介面顯示使用的語言。',
+    themeHint: '選擇喜歡的外觀，或跟隨系統設定。',
+    title: '偏好設定',
+    language: '語言',
+    theme: '主題',
+    light: '淺色',
+    dark: '深色',
+    system: '跟隨系統',
+    save: '儲存',
+    saved: '設定已儲存',
+  },
   generations: {
     modelMismatch: '該執行個體已更換模型，無法重用原模型的參數。',
     cannotStop: '模型無法停止，正在等待生成結束。',
