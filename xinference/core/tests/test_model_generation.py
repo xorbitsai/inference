@@ -1903,6 +1903,8 @@ async def test_kv_stream_eof_allows_id_reuse_before_rest_cleanup(forwarded, limi
         owner = target if forwarded else anchor
         first = await anchor.chat(stream=True, request_id="same")
         first._gc_destroy = False
+        assert first._actor_ref.address == owner.address
+        assert first._actor_ref.uid == owner.uid
         assert len([chunk async for chunk in first]) == 3
         assert await owner.generation_serve_count() == 0
         second = await anchor.chat(stream=True, request_id="same")
