@@ -25,6 +25,7 @@ from ..batching.config import ImageBatchingConfig
 from ..batching.features import detect_pipeline_capability, request_ineligibility_reason
 from ..batching.fusion import (
     BatchCoordinator,
+    ForwardCoalescer,
     FusionError,
     fuse_tree,
     rows_of,
@@ -1043,6 +1044,137 @@ def _submit_request(scheduler, request_id, n=1, size="64*64"):
             generate_kwargs={"request_id": request_id},
         )
     )
+
+
+class _OOMDenoiser(_FakeDenoiser):
+    def __init__(self, fail_forwards: int, error_type: type[RuntimeError]):
+        super().__init__()
+        self._fail_forwards = fail_forwards
+        self._error_type = error_type
+        self.forward_sizes: list[int] = []
+        self.errors: list[RuntimeError] = []
+
+    def forward(self, sample: torch.Tensor, *args, **kwargs) -> tuple[torch.Tensor]:
+        self.forward_sizes.append(sample.shape[0])
+        if len(self.errors) < self._fail_forwards:
+            error = self._error_type("CUDA Out Of Memory (injected)")
+            self.errors.append(error)
+            raise error
+        return super().forward(sample, *args, **kwargs)
+
+
+class _CoalescedOOMBackend(_FakeBackend):
+    def __init__(
+        self, *, fail_forwards: int = 1, error_type: type[RuntimeError] = RuntimeError
+    ):
+        super().__init__(delay=0)
+        self.denoiser = _OOMDenoiser(fail_forwards, error_type)
+        self._active_requests = 0
+        self.peak_active = 0
+
+    def prepare(self) -> None:
+        super().prepare()
+        self._coordinator = BatchCoordinator(
+            self.denoiser.forward,
+            window_ms=1000.0,
+            active_provider=lambda: self._active_requests,
+        )
+        self._coalescer = ForwardCoalescer(self.denoiser, self._coordinator)
+        self._coalescer.install()
+
+    def set_active_requests(self, count: int) -> None:
+        self._active_requests = count
+        self.peak_active = max(self.peak_active, count)
+
+    def run(self, request: BatchingRequest):
+        self._coalescer.tls.active = True
+        try:
+            self.denoiser(torch.zeros(1, 1, 1, 1), torch.tensor(1.0))
+        finally:
+            self._coalescer.tls.active = False
+        return super().run(request)
+
+    def close(self) -> None:
+        self._coalescer.uninstall()
+        self._coordinator.close()
+        super().close()
+
+
+async def _run_oom_bursts(backend: _CoalescedOOMBackend, *burst_sizes: int):
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=8, delay_ms=50.0))
+    outcomes = []
+    scheduler.start()
+    try:
+        for burst, count in enumerate(burst_sizes):
+            backend.peak_active = 0
+            results = await asyncio.wait_for(
+                asyncio.gather(
+                    *[_submit_request(scheduler, f"{burst}-{i}") for i in range(count)],
+                    return_exceptions=True,
+                ),
+                timeout=10,
+            )
+            outcomes.append((results, scheduler.describe_stats(), backend.peak_active))
+    finally:
+        scheduler.shutdown()
+    return outcomes
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize("error_type", [RuntimeError, torch.cuda.OutOfMemoryError])
+def test_scheduler_backs_off_once_for_a_fused_oom(error_type, monkeypatch):
+    backend = _CoalescedOOMBackend(error_type=error_type)
+    empty_cache = Mock()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+
+    [(results, stats, _)] = asyncio.run(_run_oom_bursts(backend, 4))
+
+    assert backend.denoiser.forward_sizes == [4]
+    [error] = backend.denoiser.errors
+    assert type(error) is error_type
+    assert all(result is error for result in results)
+    assert stats["errors"] == 4
+    assert stats["oom_backoffs"] == 1
+    assert stats["max_num_seqs_current"] == 4
+    empty_cache.assert_called_once_with()
+
+
+@pytest.mark.timeout(30)
+def test_scheduler_backs_off_for_independent_ooms():
+    backend = _CoalescedOOMBackend(fail_forwards=2)
+
+    (first, first_stats, _), (second, second_stats, _) = asyncio.run(
+        _run_oom_bursts(backend, 2, 2)
+    )
+
+    assert backend.denoiser.forward_sizes == [2, 2]
+    first_error, second_error = backend.denoiser.errors
+    assert first_error is not second_error
+    assert str(first_error) == str(second_error)
+    assert all(result is first_error for result in first)
+    assert all(result is second_error for result in second)
+    assert second_stats["oom_backoffs"] == 2
+    assert first_stats["oom_backoffs"] == 1
+    assert first_stats["max_num_seqs_current"] == 4
+    assert second_stats["max_num_seqs_current"] == 2
+
+
+@pytest.mark.timeout(30)
+def test_scheduler_keeps_reduced_concurrency_after_fused_oom():
+    backend = _CoalescedOOMBackend()
+
+    (failed, _, _), (clean, stats, peak_active) = asyncio.run(
+        _run_oom_bursts(backend, 4, 6)
+    )
+
+    [error] = backend.denoiser.errors
+    assert backend.denoiser.forward_sizes[0] == 4
+    assert all(result is error for result in failed)
+    assert clean == [{"data": [f"image-1-{i}"]} for i in range(6)]
+    assert peak_active == 4
+    assert stats["max_num_seqs_current"] == 4
+    assert stats["oom_backoffs"] == 1
 
 
 @pytest.mark.timeout(30)
