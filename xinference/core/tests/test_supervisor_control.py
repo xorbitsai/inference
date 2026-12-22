@@ -4,6 +4,7 @@
 import asyncio
 import itertools
 import pickle
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -835,6 +836,60 @@ async def test_failed_initial_launch_stale_inventory(
 
 
 @pytest.mark.asyncio
+async def test_extended_registration_does_not_block_health_scan(
+    failed_launch_runtime, monkeypatch
+):
+    from .. import supervisor as module
+
+    rt = failed_launch_runtime
+    owner, (slow, dead) = rt.owner, rt.workers
+    owner._actor_loop = asyncio.get_running_loop()
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def hold(ref):
+        entered.set()
+        await resume.wait()
+
+    rt.authority.worker_registration_timeout = 300
+    rt.authority.worker_registered = hold
+    slow.ping = AsyncMock()
+    for worker in rt.workers:
+        owner._worker_status[worker.address] = WorkerStatus(0, 1, {})
+
+    async def sweep():
+        with monkeypatch.context() as scan:
+            scan.setattr(
+                module.asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError)
+            )
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(owner._check_dead_nodes(), 2)
+
+    registration = asyncio.create_task(owner.add_worker(slow.address))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await sweep()
+        assert not registration.done()
+        assert dead.address not in owner._worker_address_to_worker
+        assert slow.address in owner._worker_address_to_worker
+        slow.ping.assert_awaited_once()
+    finally:
+        resume.set()
+        await registration
+    # A second sweep can precede the Worker's first post-registration report.
+    assert not await owner._remove_dead_worker(
+        slow.address,
+        owner._worker_address_to_worker[slow.address],
+        owner._worker_metadata_generation[slow.address],
+    )
+    await sweep()
+    assert slow.address in owner._worker_address_to_worker
+    assert (
+        owner._worker_status[slow.address].failure_remaining_count
+        == module.XINFERENCE_HEALTH_CHECK_FAILURE_THRESHOLD
+    )
+
+
+@pytest.mark.asyncio
 async def test_failed_initial_launch_stale_retirement(
     failed_launch_runtime, monkeypatch
 ):
@@ -1067,6 +1122,7 @@ def controlled_owner():
         _activate_supervisor=AsyncMock(),
         _schedule_autostart=Mock(),
         _worker_address_to_worker={},
+        _extension_worker_resources={},
         _ownership_registry=Mock(return_value=SimpleNamespace(incarnations={})),
         _restore_worker_inventory=AsyncMock(),
         _filter_worker_inventory=AsyncMock(side_effect=lambda ref, rows: rows),
@@ -1085,6 +1141,44 @@ async def test_invalid_pause_preserves_admission(timeout):
     with pytest.raises(ValueError):
         await port.pause(timeout)
     assert port.status()["ready"]
+
+
+@pytest.mark.asyncio
+async def test_takeover_restores_worker_gpu_policy_from_service_inventory(monkeypatch):
+    extension = SimpleNamespace(
+        name="test",
+        worker_metadata=lambda: {"node": "first"},
+        filter_worker_resources=lambda worker, workers: [1],
+    )
+    monkeypatch.setattr(extensions, "get_extensions", lambda: [extension])
+    owner, _, port = controlled_owner()
+    owner._check_worker_name = Mock()
+    await port.pause(1)
+    worker = WorkerActor("supervisor:1234", None, SimpleNamespace(), [0, 1])
+    worker.address = "worker:1234"
+    ref = SimpleNamespace(address=worker.address, uid=b"worker")
+    inventory = worker.controller_inventory(include_services=True)
+    resources = inventory["extension_resources"]
+    for invalid in ({"address": "other:1234"}, {"extensions": {}}):
+        with pytest.raises(ControlSessionRejected, match="worker_resources_changed"):
+            await port.restore_worker(
+                ref,
+                [],
+                inventory["incarnation"],
+                extension_resources={**resources, **invalid},
+            )
+        assert not owner._worker_address_to_worker
+    await port.restore_worker(
+        ref, [], inventory["incarnation"], extension_resources=resources
+    )
+    assert SupervisorActor.get_worker_resource_policy(owner, worker.address) == [1]
+    await port.restore_worker(ref, [], inventory["incarnation"])
+    assert SupervisorActor.get_worker_resource_policy(owner, worker.address) == [1]
+    await port.restore_worker(ref, [], "new-boot")
+    assert not owner._extension_worker_resources
+    await port.restore_worker(ref, [], "new-boot", extension_resources=resources)
+    await port.restore_worker(ref, [], "new-boot", extension_resources=None)
+    assert not owner._extension_worker_resources
 
 
 @pytest.mark.asyncio
@@ -1161,7 +1255,8 @@ async def test_generic_operation_requires_provider_and_does_not_implement_workfl
 
 
 @pytest.mark.asyncio
-async def test_registration_delegates_without_installing_or_probing_workers():
+@pytest.mark.parametrize("timeout", [None, 300])
+async def test_registration_delegates_without_installing_or_probing_workers(timeout):
     owner, _, _ = controlled_owner()
     control = owner._controller_control
     ref = SimpleNamespace(
@@ -1171,10 +1266,66 @@ async def test_registration_delegates_without_installing_or_probing_workers():
         controller_inventory=AsyncMock(),
     )
     control.authority.worker_registered = AsyncMock()
+    if timeout is not None:
+        control.authority.worker_registration_timeout = timeout
+    control.invoke = AsyncMock(wraps=control.invoke)
     assert (await control.register(ref)).address == ref.address
+    control.invoke.assert_awaited_once_with(
+        "worker_registered", ref, timeout=timeout or 60
+    )
     control.authority.worker_registered.assert_awaited_once_with(ref)
     ref.install_controller_session.assert_not_awaited()
     ref.controller_inventory.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extended", [False, True])
+@pytest.mark.parametrize("fenced", [False, True])
+async def test_worker_registration_honors_provider_deadline(
+    monkeypatch, extended, fenced
+):
+    from .. import worker as module
+
+    owner = SupervisorActor()
+    fence, authority = setup_fence()
+    await fence.install(authority.owner, 1)
+    control = owner._controller_control = SupervisorControl(
+        owner, SimpleNamespace(session=authority.owner, validate=authority.validate)
+    )
+    control.fence.ready = True
+    if extended:
+        control.authority.worker_registration_timeout = 300
+    worker = WorkerActor("supervisor:1234", None, SimpleNamespace(), [])
+    worker.address = "worker:1234"
+    if fenced:
+        worker._control_fence, worker._lifecycle = fence, fence.lifecycle
+    worker._record_model_versions_best_effort = AsyncMock()
+
+    async def register(*args, **kwargs):
+        await control.register(SimpleNamespace(address=worker.address, uid=b"worker"))
+
+    async def settle(ref):
+        await asyncio.sleep(0.06)
+
+    control.authority.worker_registered = AsyncMock(side_effect=settle)
+    supervisor = SimpleNamespace(
+        add_worker=AsyncMock(side_effect=register),
+        worker_handoff_protocol=AsyncMock(return_value=1),
+        controller_session_status=AsyncMock(wraps=owner.controller_session_status),
+    )
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=supervisor))
+    # A read-only lookup can cache the bound reference before the first
+    # full status report. The registration budget must survive that path.
+    async with fence.command(command(authority.owner)):
+        await worker._get_supervisor_ref_with_generation(add_worker=False)
+        monkeypatch.setattr(module, "_SUPERVISOR_INIT_TIMEOUT", 0.02)
+        if extended:
+            await worker._get_supervisor_ref_with_generation(add_worker=True)
+        else:
+            with pytest.raises(asyncio.TimeoutError):
+                await worker._get_supervisor_ref_with_generation(add_worker=True)
+    assert worker._registered is extended
+    control.authority.worker_registered.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1302,6 +1453,8 @@ class ServingWorker(WorkerActor):
         xo.StatelessActor.__init__(self)
         self._model_uid_to_model = {build_replica_model_uid("model", 0): model}
         self._model_uid_to_model_status = {}
+        self._recovering_models_by_pool = {}
+        self._pending_control_faults = {}
         self._control_fence, _ = setup_fence()
 
     async def __post_create__(self):
@@ -1618,14 +1771,16 @@ async def test_rejected_provider_registration_removes_stale_capacity(monkeypatch
 async def test_provider_close_is_attempted_when_runtime_cleanup_fails():
     owner = SupervisorActor()
     close = AsyncMock()
-    owner._controller_control = SimpleNamespace(
-        fence=SimpleNamespace(ready=True), invoke=close
-    )
+    fence, _ = setup_fence()
+    fence.ready = True
+    notification = fence.lifecycle.start_background(asyncio.Event().wait())
+    owner._controller_control = SimpleNamespace(fence=fence, invoke=close)
     owner._worker_relaunch_manager = SimpleNamespace(
         close=AsyncMock(side_effect=RuntimeError("cleanup failed"))
     )
     with pytest.raises(RuntimeError, match="cleanup failed"):
         await owner.__pre_destroy__()
+    assert notification.cancelled()
     close.assert_awaited_once_with("close")
 
 
@@ -1853,6 +2008,342 @@ async def test_inventory_filter_failure_does_not_publish_worker(monkeypatch, fai
     assert ref.address not in owner._worker_address_to_worker
     assert ref.address not in owner._extension_worker_resources
     assert ref.address not in owner._worker_metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invalidate",
+    [
+        "worker",
+        "replica",
+        "before",
+        "reuse",
+        "cleanup",
+        "replacement",
+        "absent",
+        "loading",
+        "recovering",
+        "restarted",
+        "cache_host",
+        "term",
+        None,
+    ],
+)
+async def test_deferred_status_cannot_recreate_replica_after_delete(
+    invalidate, monkeypatch
+):
+    from ..worker import ModelStatus
+
+    owner = SupervisorActor()
+    state = SimpleNamespace(owner=session(), phase="active", failed=False)
+    control = owner._controller_control = SupervisorControl(
+        owner, Provider(state, state.owner)
+    )
+    control.fence.ready = True
+    port = SupervisorControlPort(owner)
+    guard = StatusGuardActor()
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def update(*args):
+        entered.set()
+        await resume.wait()
+        guard.update_replica_status(*args)
+
+    owner._status_guard_ref = SimpleNamespace(
+        get_instance_info=AsyncMock(wraps=guard.get_instance_info),
+        set_instance_info=AsyncMock(wraps=guard.set_instance_info),
+        update_instance_info=AsyncMock(wraps=guard.update_instance_info),
+        get_replica_statuses=AsyncMock(wraps=guard.get_replica_statuses),
+        update_replica_status=update,
+    )
+
+    async def terminate(model_uid):
+        assert model_uid == "model-rep0"
+        guard.remove_replica_status("model", 0)
+
+    worker = SimpleNamespace(
+        address="worker:1234", terminate_model=AsyncMock(side_effect=terminate)
+    )
+    owner._worker_address_to_worker[worker.address] = worker
+    owner._ownership_registry().incarnations[worker.address] = "boot"
+    owner._cleanup_distributed_actors = AsyncMock()
+    # Take the provider's last snapshot, then let the Worker change while
+    # service decoding and authority validation are still in progress.
+    uid = "model-rep0"
+    source = WorkerActor("supervisor:1234", None, SimpleNamespace(), [])
+    source._incarnation = "boot"
+    source._model_uid_to_model[uid] = object()
+    source._model_uid_to_model_spec[uid] = {}
+    source._model_uid_to_launch_args[uid] = {"launch_ts": 100}
+    source._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    worker.controller_inventory = AsyncMock(wraps=source.controller_inventory)
+    rows = (await worker.controller_inventory(include_services=True))["replicas"]
+    groups = [(worker, "boot", rows)]
+    if invalidate == "cache_host":
+        host = SimpleNamespace(
+            address="cache:1234",
+            controller_inventory=AsyncMock(side_effect=ConnectionError()),
+        )
+        owner._worker_address_to_worker[host.address] = host
+        owner._ownership_registry().incarnations[host.address] = "host"
+        groups.append((host, "host", []))
+    if invalidate in ("before", "reuse"):
+        del source._model_uid_to_model[uid]
+        del source._model_uid_to_model_spec[uid]
+        await owner.mark_replica_dead(uid)
+        if invalidate == "reuse":
+            source._model_uid_to_model[uid] = object()
+            source._model_uid_to_model_spec[uid] = {}
+            source._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+        resume.set()
+        with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
+            await port.restore_model_routes("model", {}, groups)
+        assert not owner._replica_model_uid_to_worker
+        assert not guard.get_instance_info(model_uid="model")
+        assert not owner._publishing_replicas
+        if invalidate == "reuse":
+            fresh = await worker.controller_inventory(include_services=True)
+            await port.restore_model_routes(
+                "model", {}, [(worker, "boot", fresh["replicas"])]
+            )
+            assert owner._replica_model_uid_to_worker[uid] is worker
+        return
+    publish = asyncio.create_task(port.restore_model_routes("model", {}, groups))
+    await asyncio.wait_for(entered.wait(), 2)
+    assert guard.get_instance_info(model_uid="model")
+    assert not await owner.get_instance_info(None, "model")
+    assert await owner.get_instance_count("model") == 0
+    assert not await owner.get_replica_statuses("model")
+    if invalidate is None:
+        owner.address = "supervisor:1234"
+        monkeypatch.setattr(
+            xo, "actor_ref", AsyncMock(return_value=owner._status_guard_ref)
+        )
+        guard.set_instance_info(
+            "other",
+            SimpleNamespace(model_uid="other", model_name="other", status="READY"),
+        )
+        metrics = await owner.get_cluster_metrics_data()
+        assert [row["model_uid"] for row in metrics["instance_infos"]] == ["other"]
+        entry = {"launch": {"model_uid": "model"}, "retry_interval_seconds": 7}
+        assert await owner._autostart_one_model(entry) == 7
+        result = await owner._build_autostart_response([entry])
+        state = result["models"][0]["state"]
+        assert state["status"] == "waiting_model"
+        assert state["instance_status"] == "UPDATING"
+    if invalidate in ("cleanup", "replacement"):
+        await owner.mark_replica_dead("model-rep0")
+        update_info = owner._status_guard_ref.update_instance_info
+        update_info.side_effect = ConnectionError("guard unavailable")
+        resume.set()
+        with pytest.raises(ConnectionError):
+            await publish
+        assert not await owner.get_instance_info(None, "model")
+        assert guard.get_instance_info(model_uid="model")
+        update_info.side_effect = None
+        if invalidate == "replacement":
+            owner._model_uid_to_replica_info["model"] = owner._build_replica_info(1)
+            assert not await owner.can_launch_model_uid("model")
+            update_info.assert_awaited_once()
+            assert await owner.get_instance_info(None, "model")
+        else:
+            assert await owner.can_launch_model_uid("model")
+            assert not guard.get_instance_info(model_uid="model")
+        assert not owner._unpublished_model_status
+        return
+    if invalidate:
+        error = "model_routes_changed"
+        if invalidate == "replica":
+            await owner.mark_replica_dead("model-rep0")
+            assert owner._worker_address_to_worker[worker.address] is worker
+        elif invalidate == "term":
+            # The Worker and registration are unchanged, but the previous
+            # controller loses authority during the final inventory probe.
+            def change_term(**kwargs):
+                state.owner = session(2)
+                return source.controller_inventory(**kwargs)
+
+            worker.controller_inventory.side_effect = change_term
+            error = "stale_session"
+        elif invalidate == "cache_host":
+            resume.set()
+            with pytest.raises(ConnectionError):
+                await publish
+            assert not owner._replica_model_uid_to_worker
+            assert not guard.get_instance_info(model_uid="model")
+            return
+        elif invalidate == "absent":
+            del source._model_uid_to_model[uid]
+        elif invalidate == "loading":
+            source._model_uid_to_model_status[uid].model_state = "loading"
+        elif invalidate == "recovering":
+            source._recovering_models_by_pool["pool"] = {uid}
+        elif invalidate == "restarted":
+            source._model_uid_to_model[uid] = object()
+            source._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+        else:
+            owner._worker_address_to_worker.pop(worker.address)
+            error = "worker_registration_changed"
+        resume.set()
+        with pytest.raises(ControlSessionRejected, match=error):
+            await publish
+        assert not guard.get_instance_info(model_uid="model")
+        assert not guard.get_replica_statuses("model")
+        assert not owner._replica_model_uid_to_worker
+        assert not owner._model_uid_to_replica_info
+        assert not owner._publishing_replicas
+        assert not owner._unpublished_model_status
+        return
+    delete = asyncio.create_task(owner.terminate_model("model"))
+    try:
+        await asyncio.sleep(0)
+        assert not delete.done()
+        assert "model" not in owner._model_uid_to_replica_info
+    finally:
+        resume.set()
+        await asyncio.gather(publish, delete)
+    worker.terminate_model.assert_awaited_once()
+    assert not guard.get_replica_statuses("model")
+    assert not owner._replica_model_uid_to_worker
+
+
+@pytest.mark.asyncio
+async def test_deferred_lookup_skips_worker_recovering_during_peer_probe():
+    from ..worker import ModelStatus
+
+    owner = SupervisorActor()
+    owner._status_guard_ref = None
+    state = SimpleNamespace(owner=session(), phase="active", failed=False)
+    control = owner._controller_control = SupervisorControl(
+        owner, Provider(state, state.owner)
+    )
+    control.fence.ready = True
+    groups = []
+    workers = []
+    for i in range(2):
+        uid = f"model-rep{i}"
+        source = WorkerActor("supervisor:1234", None, SimpleNamespace(), [])
+        source._control_fence, _ = setup_fence()
+        source._model_uid_to_model[uid] = object()
+        source._model_uid_to_model_spec[uid] = {}
+        source._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+        ref = SimpleNamespace(
+            address=f"worker-{i}:1234",
+            controller_inventory=AsyncMock(wraps=source.controller_inventory),
+            get_model=AsyncMock(wraps=source.get_model),
+        )
+        workers.append(source)
+        owner._worker_address_to_worker[ref.address] = ref
+        owner._ownership_registry().incarnations[ref.address] = source._incarnation
+        rows = source.controller_inventory(include_services=True)["replicas"]
+        groups.append((ref, source._incarnation, rows))
+
+    first, second = workers
+    answered = asyncio.Event()
+
+    async def probe(index, **kwargs):
+        if groups[index][0].controller_inventory.await_count == 2:
+            if index == 0:
+                answered.set()
+            else:
+                await answered.wait()
+                first._recovering_models_by_pool["pool"] = {"model-rep0"}
+                del first._model_uid_to_model["model-rep0"]
+        return workers[index].controller_inventory(**kwargs)
+
+    for index, (worker, _, _) in enumerate(groups):
+        worker.controller_inventory.side_effect = partial(probe, index)
+    await SupervisorControlPort(owner).restore_model_routes("model", {}, groups)
+    assert await owner.get_model("model") is second._model_uid_to_model["model-rep1"]
+
+
+@pytest.mark.asyncio
+async def test_publish_only_deferred_routes_after_registration(monkeypatch):
+    monkeypatch.setattr(extensions, "get_extensions", lambda: ())
+    worker = SimpleNamespace(
+        address="worker:1234",
+        uid=b"worker",
+        worker_incarnation=AsyncMock(return_value="boot"),
+        get_extension_resources=AsyncMock(return_value={"extensions": {}}),
+        update_system_settings=AsyncMock(),
+    )
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=worker))
+    owner = SupervisorActor()
+    owner._status_guard_ref = None
+    owner._refresh_worker_metadata = AsyncMock(return_value=True)
+    owner._schedule_autostart = Mock()
+    state = SimpleNamespace(owner=session(), phase="active", failed=False)
+    authority = Provider(state, state.owner)
+    control = owner._controller_control = SupervisorControl(owner, authority)
+    control.fence.ready = True
+    port = SupervisorControlPort(owner)
+    fields = {"_xavier_cache_mapping": object()}
+    rows = [{"replica_model_uid": "held-rep0", "registration_id": "reg"}]
+    worker.controller_inventory = AsyncMock(
+        return_value={"incarnation": "boot", "replicas": rows, "unsupported": []}
+    )
+
+    entered, resume, published = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def publish(address):
+        entered.set()
+        await resume.wait()
+        ref = owner._worker_address_to_worker[address]
+        await port.restore_model_routes("held", fields, [(ref, "boot", rows)])
+        published.set()
+
+    await owner.add_worker(worker.address, incarnation="boot")
+    await owner.receive_heartbeat(worker.address, incarnation="boot")
+    authority.worker_inventory_applied = AsyncMock(side_effect=publish)
+    check = control.check
+    control.check = AsyncMock(
+        side_effect=ControlSessionRejected("authority_unavailable")
+    )
+    registration = asyncio.create_task(
+        owner.add_worker(
+            worker.address,
+            replica_states=[{"replica_model_uid": "other-rep0"}],
+            incarnation="boot",
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(registration, 2)
+        # The serial report loop is free to heartbeat throughout a slow hook.
+        status = owner._worker_status[worker.address]
+        status.update_time -= 40
+        previous = status.update_time
+        await owner.receive_heartbeat(worker.address, incarnation="boot")
+        assert status.update_time >= previous + 40
+        assert "other-rep0" in owner._replica_model_uid_to_worker
+        with pytest.raises(RuntimeError, match="active management"):
+            await port.pause(1)
+    finally:
+        control.check = check
+        resume.set()
+    await asyncio.wait_for(published.wait(), 2)
+    await asyncio.wait_for(control.fence.lifecycle._idle.wait(), 2)
+    authority.worker_inventory_applied.assert_awaited_once_with(worker.address)
+    assert set(owner._replica_model_uid_to_worker) == {"held-rep0", "other-rep0"}
+    assert owner._xavier_cache_mapping == {"held": fields["_xavier_cache_mapping"]}
+    ref = owner._worker_address_to_worker[worker.address]
+    late = [{"replica_model_uid": "late-rep0", "registration_id": "old"}]
+    worker.controller_inventory.return_value["replicas"] = late
+    owner._retired_xavier_models.add("late")
+    with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
+        await port.restore_model_routes("late", fields, [(ref, "boot", late)])
+    owner._retired_xavier_models.clear()
+    await port.pause(1)
+    with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
+        await port.restore_model_routes("late", fields, [(ref, "boot", [])])
+    control.fence.ready = True
+    with pytest.raises(ControlSessionRejected, match="worker_registration_changed"):
+        await port.restore_model_routes(
+            "late", fields, [(ref, "old", [{"replica_model_uid": "late-rep0"}])]
+        )
+    with pytest.raises(ControlSessionRejected, match="model_routes_changed"):
+        await port.restore_model_routes("late", fields, [(ref, "boot", rows)])
+    assert "late" not in owner._xavier_cache_mapping
 
 
 @pytest.mark.asyncio
