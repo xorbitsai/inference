@@ -199,6 +199,26 @@ logger = logging.getLogger(__name__)
 INFERENCE_ADMISSION_VERSION = 1
 
 
+async def _await_admission(request: Request, model_uid: str, callback) -> Any:
+    """Run an optional middleware-installed callback until admission or disconnect."""
+    inference = asyncio.create_task(callback(request, model_uid))
+    listener = asyncio.create_task(_wait_for_disconnect(request))
+    try:
+        done, _ = await asyncio.wait(
+            {inference, listener}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if listener in done:
+            exc = listener.exception()
+            if exc is not None:
+                raise exc
+            return Response(status_code=499)
+        return inference.result()
+    finally:
+        inference.cancel()
+        listener.cancel()
+        await asyncio.gather(inference, listener, return_exceptions=True)
+
+
 async def _run_inference_admission(
     request: Request, model_uid: str
 ) -> Optional[Response]:
@@ -206,7 +226,7 @@ async def _run_inference_admission(
     if callback is None:
         return None
     try:
-        response = await callback(request, model_uid)
+        response = await _await_admission(request, model_uid, callback)
     except HTTPException:
         raise
     except Exception as exc:
@@ -3792,13 +3812,12 @@ class RESTfulAPI(CancelMixin):
         self._check_model_access(request, model_uid, "LLM")
 
         self._apply_cache_salt(request, raw_body, kwargs, raw_kwargs)
-
-        model = await require_model(
-            self._get_supervisor_ref, model_uid, self._report_error_event
-        )
         admission_response = await _run_inference_admission(request, model_uid)
         if admission_response is not None:
             return admission_response
+        model = await require_model(
+            self._get_supervisor_ref, model_uid, self._report_error_event
+        )
         is_vllm_backend = await model.is_vllm_backend()
         model_desc = await (await self._get_supervisor_ref()).describe_model(
             model_uid, selected_replica_uid=model.uid.decode()
@@ -4228,7 +4247,12 @@ class RESTfulAPI(CancelMixin):
         model_uid = canonical.requested_model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("llm")
-        admission_response = await _run_inference_admission(request, model_uid)
+        try:
+            admission_response = await _run_inference_admission(request, model_uid)
+        except HTTPException as exc:
+            return self._anthropic_error(
+                exc.status_code, str(exc.detail), request_id, headers=exc.headers
+            )
         if admission_response is not None:
             return admission_response
 
@@ -4811,12 +4835,12 @@ class RESTfulAPI(CancelMixin):
         try:
             self._check_model_access(request, model_uid, "LLM")
             self._apply_cache_salt(request, raw_body, req.chat_body)
+            admission_response = await _run_inference_admission(request, model_uid)
         except HTTPException as exc:
             mark_inference_rejection(request, getattr(exc, "reason", "untagged"))
             return self._responses_error(
                 exc.status_code, str(exc.detail), headers=exc.headers
             )
-        admission_response = await _run_inference_admission(request, model_uid)
         if admission_response is not None:
             return admission_response
 

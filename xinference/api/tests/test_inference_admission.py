@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -16,7 +17,10 @@ from .test_llm_request_abort import _new_api, _Request
 
 
 def _request():
-    return Request({"type": "http", "method": "POST", "path": "/"})
+    async def receive():
+        await asyncio.sleep(3600)
+
+    return Request({"type": "http", "method": "POST", "path": "/"}, receive)
 
 
 @pytest.mark.asyncio
@@ -101,6 +105,11 @@ async def test_inference_admission_allowed_routes(
         "route": MagicMock(path=path),
         "headers": [],
     }
+
+    async def receive():
+        await asyncio.sleep(3600)
+
+    request.receive = receive
     callback = AsyncMock(return_value=PlainTextResponse("blocked", status_code=429))
     request.state.inference_admission = callback
 
@@ -128,6 +137,11 @@ async def test_inference_admission_denied_routes(
         "route": MagicMock(path=path),
         "headers": [],
     }
+
+    async def receive():
+        await asyncio.sleep(3600)
+
+    request.receive = receive
     callback = AsyncMock(return_value=PlainTextResponse("blocked", status_code=429))
     request.state.inference_admission = callback
 
@@ -139,3 +153,39 @@ async def test_inference_admission_denied_routes(
         response = await getattr(api, method)(request)
         assert response.status_code == 403
     callback.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500])
+@pytest.mark.parametrize("method,body,headers,path,raises", _ROUTE_CASES[2:])
+async def test_native_inference_admission_errors(
+    method, body, headers, path, raises, status
+):
+    import json
+
+    request = _Request(body, headers=headers)
+    request.scope = {
+        "type": "http",
+        "path": path,
+        "route": MagicMock(path=path),
+        "headers": [],
+    }
+    request.receive = asyncio.Event().wait
+    request.state.inference_admission = AsyncMock(
+        side_effect=(
+            HTTPException(429, "quota", headers={"Retry-After": "9"})
+            if status == 429
+            else RuntimeError("internal detail")
+        )
+    )
+    response = await getattr(_new_api(), method)(request)
+    payload = json.loads(response.body)
+    assert response.status_code == status
+    assert isinstance(payload.get("error"), dict)
+    assert "detail" not in payload
+    serialized = json.dumps(payload)
+    assert "internal detail" not in serialized
+    if status == 429:
+        assert response.headers.get("retry-after") == "9"
+    if method == "create_message":
+        assert payload.get("request_id") is not None
