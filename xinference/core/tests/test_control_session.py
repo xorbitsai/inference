@@ -139,7 +139,9 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
     uid = "model-rep1"
     actor = ModelActor.__new__(ModelActor)
     started, finish = asyncio.Event(), asyncio.Event()
-    cache = SimpleNamespace(release_scale_in=AsyncMock())
+    cache = SimpleNamespace(
+        release_scale_in=AsyncMock(), renew_scale_in=AsyncMock(return_value=True)
+    )
 
     async def export(lease):
         started.set()
@@ -172,6 +174,14 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         await worker.install_controller_session(authority.owner.to_dict())
         assert not actor._can_accept_chat_request()
     if phase in {"exporting", "exported"}:
+        await worker.prepare_scale_in_handoff(
+            uid,
+            actor,
+            old,
+            cache,
+            "lease",
+            **{CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()},
+        )
         task = asyncio.create_task(
             actor.preserve_replica_prefix_cache("lease", old, cache)
         )
@@ -179,6 +189,12 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         if phase == "exported":
             finish.set()
             await task
+        drain = worker._scale_in_drains[uid]
+        with pytest.raises(DrainReplicaChanged):
+            await reserve()
+        assert worker._scale_in_drains[uid] is drain
+        assert drain.renewal is not None and not drain.renewal.done()
+        worker._check_drain_replica_tokens(tokens)
     authority.owner = session(2)
     takeover = asyncio.create_task(
         worker.install_controller_session(authority.owner.to_dict())

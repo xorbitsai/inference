@@ -8451,9 +8451,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 )
             ):
                 raise DrainReplicaChanged()
-        previous = status.scale_in_ticket or status.settled_scale_in_ticket
+        # Registration and process capture yield. A competing reservation may
+        # now own the donor, its process handles and the lease renewer.
+        if status.scale_in_ticket is not None or model_uid in self._scale_in_drains:
+            raise DrainReplicaChanged()
+        previous = status.settled_scale_in_ticket
         serial = previous[1] if previous else 0
-        self._forget_scale_in_drain(model_uid)
         self._scale_in_drains[model_uid] = _ScaleInDrain(pools, children)
         status.scale_in_owner = command.session
         status.scale_in_ticket = (registration, serial + 1)
