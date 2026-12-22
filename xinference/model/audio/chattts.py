@@ -112,7 +112,10 @@ class ChatTTSModel:
 
         from .utils import audio_stream_generator, audio_to_bytes
 
-        requested_seed = resolve_media_seed(kwargs.pop("seed", None))
+        try:
+            requested_seed = resolve_media_seed(kwargs.pop("seed", None))
+        except ValueError as exc:
+            raise InvalidModelRequestError(str(exc)) from exc
         rnd_spk_emb = None
 
         if len(voice) > 400:

@@ -18,7 +18,9 @@ import copy
 import hashlib
 import importlib
 import inspect
+import json
 import logging
+import os
 import pathlib
 import platform
 import sys
@@ -63,7 +65,12 @@ from ..context_length import ContextLengthExceeded
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
 from ..media import validate_messages_media
-from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
+from ..qwen4 import (
+    QWEN4_MOE_ARCHITECTURE,
+    qwen4_chat_context,
+    qwen4_order_tool_images,
+    qwen4_prompt_ids,
+)
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
@@ -92,6 +99,11 @@ logger = logging.getLogger(__name__)
 _mlx_vlm_stream_lock = threading.Lock()
 _mlx_executor_lock = threading.Lock()
 _DEFAULT_MLX_PROMPT_CACHE_SIZE = 2
+_QWEN4_MLX_TRUST_REMOTE_CODE_ERROR = (
+    "This Qwen4 checkpoint requires its native tokenizer. Set "
+    "XINFERENCE_TRUST_REMOTE_CODE=1 in the model environment or on the "
+    "worker. If the launch request sets trust_remote_code, set it to true."
+)
 
 
 async def _await_mlx_cleanup(task: asyncio.Future) -> None:
@@ -1036,11 +1048,16 @@ class MLXModel(LLM, ChatModelMixin):
         if model_config is None:
             model_config = MLXModelConfig()
         model_config.setdefault("revision", self.model_spec.model_revision)
-        # Respect the XINFERENCE_TRUST_REMOTE_CODE setting.
-        model_config["trust_remote_code"] = (
-            bool(model_config.get("trust_remote_code", XINFERENCE_TRUST_REMOTE_CODE))
-            and XINFERENCE_TRUST_REMOTE_CODE
-        )
+        if not (
+            isinstance(self, MLXVisionModel)
+            and self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+        ):
+            model_config["trust_remote_code"] = (
+                bool(
+                    model_config.get("trust_remote_code", XINFERENCE_TRUST_REMOTE_CODE)
+                )
+                and XINFERENCE_TRUST_REMOTE_CODE
+            )
         model_config.setdefault("reasoning_content", False)
         model_config.setdefault("enable_thinking", False)
         return model_config
@@ -1786,6 +1803,8 @@ class MLXModel(LLM, ChatModelMixin):
             return False, "MLX base engine requires generate ability"
         if "chat" in llm_family.model_ability or "vision" in llm_family.model_ability:
             return False, "MLX base engine does not handle chat or vision models"
+        if getattr(llm_spec, "language_model_only", False):
+            return False, "This MLX checkpoint requires mlx-vlm"
         return True
 
     def _get_prompt_cache(
@@ -1844,15 +1863,30 @@ class MLXModel(LLM, ChatModelMixin):
             repetition_context_size=kwargs.pop("repetition_context_size"),
         )
         logits_processors.extend(kwargs.pop("logits_processors", []))
+        first_tokens = []
         try:
-            yield from stream_generate(
+            for response in stream_generate(
                 self._model,
                 self._tokenizer,
                 prompt_token_ids,
                 sampler=sampler,
                 logits_processors=logits_processors,
                 **kwargs,
-            )
+            ):
+                if first_tokens is not None:
+                    # mlx-lm flushes buffered text on EOS without decoding EOS.
+                    reason = getattr(response, "finish_reason", None)
+                    if reason != "stop":
+                        first_tokens.append(response.token)
+                    if first_tokens and (response.text or reason is not None):
+                        # mlx-lm's BPE detokenizer drops the output's leading space.
+                        decoded = self._tokenizer.decode(
+                            first_tokens, clean_up_tokenization_spaces=False
+                        )
+                        if decoded == " " + response.text:
+                            response.text = decoded
+                        first_tokens = None
+                yield response
         finally:
             # after completing the inference, clear the memory.
             self._cleanup_memory()
@@ -2495,6 +2529,8 @@ class MLXChatModel(MLXModel, ChatModelMixin):
             return False, "MLX chat engine requires chat ability"
         if "vision" in llm_family.model_ability:
             return False, "MLX chat engine does not support vision models"
+        if getattr(llm_spec, "language_model_only", False):
+            return False, "This MLX checkpoint requires mlx-vlm"
         return True
 
     async def async_chat(
@@ -2750,7 +2786,9 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             return False, "MLX vision engine only supports mlx format"
         if sys.platform != "darwin" or platform.processor() != "arm":
             return False, "MLX vision engine only works on Apple silicon Macs"
-        if "vision" not in llm_family.model_ability:
+        if "vision" not in llm_family.model_ability and not getattr(
+            llm_spec, "language_model_only", False
+        ):
             return False, "MLX vision engine requires vision ability"
         return True
 
@@ -2864,14 +2902,40 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
                 raise err.with_traceback(tb)
 
     def _load_model(self, **kwargs):
+        load_kwargs = {}
+        if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            model_config = Path(self.model_path) / "config.json"
+            if model_config.is_file() and json.loads(
+                model_config.read_text(encoding="utf-8")
+            ).get("omlx_oqh"):
+                raise ValueError("This Qwen4 oQh checkpoint requires the oMLX runtime")
+            # The worker builds the adapter before the model process receives
+            # its environment, so resolve the opt-in here.
+            trust = bool(kwargs.get("trust_remote_code", True)) and os.environ.get(
+                "XINFERENCE_TRUST_REMOTE_CODE", ""
+            ).lower() in ("1", "true", "yes")
+            if not trust:
+                tokenizer_config = Path(self.model_path) / "tokenizer_config.json"
+                if tokenizer_config.is_file():
+                    config = json.loads(tokenizer_config.read_text(encoding="utf-8"))
+                    requires_trust = config.get(
+                        "tokenizer_class"
+                    ) == "Qwen4Tokenizer" and bool(
+                        (config.get("auto_map") or {}).get("AutoTokenizer")
+                    )
+                else:
+                    requires_trust = "XINFERENCE_TRUST_REMOTE_CODE" in (
+                        getattr(self.model_spec, "environment_variables", None) or {}
+                    )
+                if requires_trust:
+                    raise ValueError(_QWEN4_MLX_TRUST_REMOTE_CODE_ERROR)
+            load_kwargs["trust_remote_code"] = trust
+
         with dependency_import_guard("mlx_vlm"):
             from mlx_vlm import load
 
         self._prompt_cache = PromptCache()
 
-        load_kwargs = {}
-        if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
-            load_kwargs["trust_remote_code"] = kwargs["trust_remote_code"]
         model, processor = load(self.model_path, **load_kwargs)
         from .yarn import apply_auto_yarn, configured_yarn_parameters
 
@@ -2946,7 +3010,7 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         kwargs["revision"] = self._model_config.get(
             "revision", self.model_spec.model_revision
         )
-        kwargs["trust_remote_code"] = self._model_config.get("trust_remote_code")
+        kwargs["trust_remote_code"] = self._model_config.get("trust_remote_code", True)
         kwargs["cache_limit_gb"] = self._model_config.pop("cache_limit_gb", None)
 
         draft_model_path = self._model_config.pop("draft_model_path", None)
@@ -3226,7 +3290,8 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         import mlx.core as mx
         from mlx_vlm import prepare_inputs
 
-        prompt = cast(Dict[str, Any], prompt)
+        if isinstance(prompt, str):
+            prompt = {"prompt": prompt}
         prompt_str = prompt.get("prompt")
         native_ids = prompt.get("prompt_token_ids")
         images = prompt.get("multi_modal_data", {}).get("image")
@@ -3380,10 +3445,13 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
                 or {}
             )
             chat_context_var.set(chat_template_kwargs)
+            messages = qwen4_order_tool_images(messages)
             images = []
             for message in messages:
                 for part in message.get("content") or []:
                     if part["type"] == "image":
+                        if "vision" not in self.model_family.model_ability:
+                            raise ValueError("This Qwen4 checkpoint accepts text only")
                         images.append(_decode_image(part["image"]))
                     elif part["type"] in ("video", "audio"):
                         raise ValueError("Qwen4 on MLX supports text and image inputs")

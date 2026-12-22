@@ -819,6 +819,7 @@ const ja = {
     virtualEnvFindLinks: 'ローカル Wheel ディレクトリ',
     envVariable: '環境変数',
     envVariableConfig: '環境変数の設定',
+    modelEnvironmentDefaults: 'モデルの既定の環境変数',
     additionalQuantizationParametersForInferenceEngine:
       '推論エンジンに渡される追加の量子化パラメータ',
     additionalParametersForInferenceEngine: '推論エンジンに渡される追加のパラメータ',
@@ -908,8 +909,12 @@ const ja = {
       title: 'モデルの再設定 / 更新',
       description:
         '新しい設定の準備中もモデルはサービスを継続します。レプリカは一つずつ更新されます。',
+      vllmWorkerIncompatible:
+        'まず各レプリカの Worker のバージョンを確認してください。互換性のあるバージョンに更新または復元してから再確認してください。GPU 上に重みが保持されていない場合、または互換性のある共有 KV プールがない場合にのみ、モデルを再起動してください。',
+      vllmDisabled:
+        'vLLM エンジンの置き換えには、GPU 上に保持した重みと互換性のある共有 KV プールが必要です。Worker を更新しても実行中のモデルにはプールが追加されません。対応する構成でモデルを一度再起動してプールを作成してください。',
       handoffDescription:
-        'レプリカは 1 つずつ更新されます。エンジンの置換時、新しいリクエストは、処理中のリクエストが完了して新しいエンジンが KV キャッシュを引き継ぐまで待機します。',
+        '変更にエンジンの入れ替えが必要な場合、新しいエンジンの起動中も現在のエンジンがリクエストを処理します。準備が整うと新規リクエストは新しいエンジンに切り替わり、処理中のリクエストは元のエンジンで完了します。同時実行には追加の GPU メモリが必要です。',
       replicaProgress: '更新済みレプリカ：{{completed}} / {{total}}',
       mixed: 'レプリカごとに値が異なります',
       partial:

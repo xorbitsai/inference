@@ -597,13 +597,18 @@ class DiffusionBatchScheduler:
 
     def _handle_oom(self, exc: BaseException) -> None:
         with self._cv:
+            # A failed fused forward delivers the same exception to every waiter.
+            if exc.__dict__.get("_image_batching_oom_counted"):
+                return
+            exc.__dict__["_image_batching_oom_counted"] = True
             if self._max_seqs_current > 1:
                 self._max_seqs_current = max(1, self._max_seqs_current // 2)
             self.stats["oom_backoffs"] += 1
+            concurrency = self._max_seqs_current
         logger.warning(
             "Image batching ran out of memory (%s); reduced concurrency to %d",
             exc,
-            self._max_seqs_current,
+            concurrency,
         )
         try:
             import torch

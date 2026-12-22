@@ -160,6 +160,36 @@ def test_multi_vector_batch_keeps_request_options_indices_and_weights(monkeypatc
     assert results[-1]["usage"]["total_tokens"] == 3
 
 
+def test_batch_groups_by_option_name_and_type(monkeypatch):
+    model = _make_stub_model()
+    create = model._create_embedding
+    groups = []
+
+    def encode(sentences, **kwargs):
+        size = kwargs["batch_size"]
+        groups.append((sentences, type(size), size))
+        return create(sentences, **kwargs)
+
+    monkeypatch.setattr(model, "_create_embedding", encode)
+    delay = _ExtensibleWrapper.delay
+    results = model.create_embedding.batch(
+        delay("a", batch_size=1, normalize_embeddings=True),
+        delay("b", batch_size=True, normalize_embeddings=True),
+        delay("c", normalize_embeddings=True, batch_size=1),
+        delay("d", batch_size=1.0, normalize_embeddings=True),
+        delay("e", batch_size=True, normalize_embeddings=True),
+        delay("f", batch_size=1, return_sparse=True),
+    )
+    assert groups == [
+        (["a", "c"], int, 1),
+        (["b", "e"], bool, True),
+        (["d"], float, 1.0),
+        (["f"], int, 1),
+    ]
+    # The stub embeds each input's position within its group.
+    assert [r["data"][0]["embedding"][0] for r in results] == [0, 0, 1, 0, 1, 0]
+
+
 def test_create_embedding_batch_single_input_at_nonzero_offset():
     """A single-input call batched behind another request sits at offset > 0.
 

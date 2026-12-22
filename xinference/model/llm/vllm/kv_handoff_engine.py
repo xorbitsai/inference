@@ -5,41 +5,130 @@ import copy
 import fcntl
 import hashlib
 import json
+import os
+import pprint
+import time
 from pathlib import Path
 
 import torch
+from vllm import envs
 from vllm.distributed.parallel_state import get_pp_group, get_tp_group
 from vllm.utils.hashing import get_hash_fn_by_name
 from vllm.v1.core.kv_cache_utils import resolve_none_hash_seed
+from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.scheduler import Scheduler
-from vllm.v1.kv_cache_interface import FullAttentionSpec
+from vllm.v1.kv_cache_interface import FullAttentionSpec, SlidingWindowSpec
 from vllm.v1.worker import gpu_worker
 from vllm.v1.worker.gpu import attn_utils
 from vllm.v1.worker.gpu.eplb_utils import preserve_serving_state
 
 from ..xavier.backends.torch.cuda_ipc import close_imports, import_caches
-from .kv_handoff import PROTOCOL, restore, snapshot, validated_entries, write_record
+from .kv_handoff import (
+    GENERATION_KEY,
+    PROTOCOL,
+    LivePartition,
+    read_slot,
+    write_record,
+    writer_lease,
+)
 
 
-def _directory(config) -> Path:
-    return Path(config.additional_config["xinference_kv_generation"])
+def _supports_handoff(spec) -> bool:
+    if type(spec) is SlidingWindowSpec:
+        return not spec.extra_retained_tokens
+    return (
+        type(spec) is FullAttentionSpec
+        and spec.sliding_window is None
+        and spec.attention_chunk_size is None
+        and not spec.non_causal
+    )
+
+
+def _save_compile_cache(manager) -> None:
+    # Keep vLLM 0.34's save conditions and Python-literal index format.
+    if (
+        not manager.use_aot_compile
+        or manager.disable_cache
+        or not manager.is_cache_updated
+    ):
+        return
+    from torch._inductor.codecache import write_atomic
+
+    write_atomic(manager.cache_file_path, pprint.pformat(manager.cache, indent=4))
 
 
 class HandoffWorker(gpu_worker.Worker):
     _imports = None
     _lease = None
+    _writer = None
+
+    def __init__(self, *args, **kwargs):
+        from vllm.compilation.backends import CompilerManager
+
+        super().__init__(*args, **kwargs)
+        # vLLM hashes additional_config. Keep unpacked artifacts generation-local
+        # because PyTorch replaces their directories in place. Binary artifacts
+        # can be shared, but only with ranks using our atomic index writer.
+        extra = self.vllm_config.additional_config
+        self._path = Path(extra[GENERATION_KEY])
+        compilation = self.vllm_config.compilation_config
+        if compilation.compile_cache_save_format == "binary":
+            extra[GENERATION_KEY] = f"handoff-v{PROTOCOL}"
+        else:
+            # Retirement and rollback remove this generation's directory.
+            # AOT reads the rank's cache root directly. Let the backend derive
+            # its subgraph directory from that root even with a cache override.
+            os.environ["VLLM_CACHE_ROOT"] = str(self._path / "vllm")
+            compilation.cache_dir = ""
+        # Identical replicas can now share a rank directory. Never truncate
+        # the index another replica may be reading. This MP rank is dedicated
+        # to one worker, including profiling and later lazy compilation.
+        CompilerManager.save_to_file = _save_compile_cache
+        # vLLM 0.34 keys startup plans by compile factors, which omit the
+        # memory fraction. Disable plan loading and saving in this dedicated
+        # rank before vLLM caches its environment. Compiled graphs still match.
+        if envs.VLLM_ENABLE_STARTUP_PLAN:
+            os.environ["VLLM_ENABLE_STARTUP_PLAN"] = "0"
 
     def init_device(self):
         original = gpu_worker.request_memory
 
         def request_memory(snapshot, config, external_weight_memory=0):
+            from ..weight_cache import _gpu_memory_snapshot
+
             if external_weight_memory <= 0:
                 raise RuntimeError("KV handoff requires external IPC weights")
+            # Match the native check, before runner buffers sized by the
+            # serving generation's batch limits have been allocated.
+            try:
+                self._startup_baseline = max(
+                    (pids.get(os.getpid()) or 0)
+                    for _, _, pids in _gpu_memory_snapshot().values()
+                )
+            except Exception:
+                self._startup_baseline = 0
             # Reconstruct free memory before the parent allocated the fixed
             # pool. Only IPC weights count against vLLM's fractional budget.
-            before_pool = copy.copy(snapshot)
-            before_pool.free_memory += config.kv_cache_memory_bytes
-            return original(before_pool, config, external_weight_memory)
+            path = self._path
+            if (path / "source").exists():
+                with (path.parent / f"{self.rank}.ipc").open("rb") as ipc:
+                    size = int.from_bytes(ipc.read(8), "little")
+                limit = config.kv_cache_memory_bytes
+                if not size or (limit is not None and size > limit):
+                    raise ValueError("KV allocation size does not match the owner")
+                # Preserve an explicit budget for the native planner. Only the
+                # physical bytes held by this rank count towards free memory.
+                if limit is None:
+                    config.kv_cache_memory_bytes = size
+                before_pool = copy.copy(snapshot)
+                before_pool.free_memory += size
+                return original(before_pool, config, external_weight_memory)
+            requested = original(snapshot, config, external_weight_memory)
+            if config.enable_extensible_kv_cache and requested > snapshot.free_memory:
+                # Native extensible storage treats the fraction as a cap. A
+                # fixed allocation would fail admission on this rank.
+                (path / "unsupported").touch()
+            return requested
 
         gpu_worker.request_memory = request_memory
         try:
@@ -47,28 +136,78 @@ class HandoffWorker(gpu_worker.Worker):
         finally:
             gpu_worker.request_memory = original
 
+    def get_kv_cache_spec(self):
+        specs = super().get_kv_cache_spec()
+        path = self._path
+        # EngineCore collects all ranks' specs before profiling any rank.
+        # Unsupported models can still launch, but cannot replace their engine.
+        if not specs or not all(_supports_handoff(s) for s in specs.values()):
+            if (path / "source").exists():
+                raise ValueError("Replacement engine cannot share the KV pool")
+            (path / "unsupported").touch()
+        return specs
+
+    def extensible_kv_cache_unsupported_reason(self):
+        # EngineCore queries this after collecting every worker's specs.
+        # Let it switch all ranks to fixed storage together, or retain the
+        # native decision if any stage cannot participate.
+        if (self._path / "unsupported").exists():
+            return super().extensible_kv_cache_unsupported_reason()
+        return "Xinference shared KV storage requires fixed blocks"
+
+    def _provision_kv(self, kv_cache_config) -> int:
+        # vLLM has already validated each stage against its local budget and
+        # harmonized block counts. Its tensor views share one backing buffer.
+        sizes = {tensor.size for tensor in kv_cache_config.kv_cache_tensors}
+        if len(sizes) != 1:
+            raise ValueError("Expected one KV backing allocation per rank")
+        size = sizes.pop()
+        limit = self.cache_config.kv_cache_memory_bytes
+        if size <= 0 or (limit is not None and size > limit):
+            raise ValueError("KV allocation exceeds the configured budget")
+        path = self._path
+        if (path / "source").exists():
+            return size
+        write_record(path / f"{self.rank}.bytes", size)
+        deadline = time.monotonic() + envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
+        while not (path / "pool_ready").exists():
+            if (path / "allocation_failed").exists():
+                raise RuntimeError("Shared KV pool allocation failed")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Timed out waiting for the shared KV pool")
+            time.sleep(0.05)
+        return size
+
     def initialize_from_config(self, kv_cache_config):
+        if (self._path / "unsupported").exists():
+            return super().initialize_from_config(kv_cache_config)
         groups = kv_cache_config.kv_cache_groups
-        spec = groups[0].kv_cache_spec if groups else None
         if (
-            len(groups) != 1
-            or type(spec) is not FullAttentionSpec
-            or spec.sliding_window is not None
-            or spec.attention_chunk_size is not None
-            or spec.non_causal
+            not groups
+            or any(
+                g.host_resident or not _supports_handoff(g.kv_cache_spec)
+                for g in groups
+            )
             or self.cache_config.enable_extensible_kv_cache
             or self.device.index != self.rank
         ):
             raise ValueError(
-                "KV handoff requires one full-attention group with fixed GPU placement"
+                "KV handoff requires supported attention groups with fixed GPU placement"
             )
-        self._path = _directory(self.vllm_config)
+        size = self._provision_kv(kv_cache_config)
+        # Match by worker PID, not CUDA ordinal (visible devices can be remapped).
+        write_record(
+            self._path / f"{os.getpid()}.startup",
+            [self.requested_memory + self._startup_baseline, size],
+        )
         root = self._path.parent
-        # Never admit two writers, even on a lost shutdown reply. The kernel
-        # also releases the lock if a worker dies without running shutdown().
+        # The owner takes the exclusive pool lease before freeing storage.
+        # Each live writer also needs one of the two rank-local slots.
         self._lease = (root / f"{self.rank}.ipc").open("rb")
-        fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        size = self.cache_config.kv_cache_memory_bytes
+        fcntl.flock(self._lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        self._writer = writer_lease(root, read_slot(self._path), self.rank)
+        if not self._path.is_dir() or (self._path / "revoked").exists():
+            raise RuntimeError("KV writer has been retired")
         if int.from_bytes(self._lease.read(8), "little") != size:
             raise ValueError("KV allocation size does not match the owner")
         desc = dict(
@@ -86,7 +225,7 @@ class HandoffWorker(gpu_worker.Worker):
         original = attn_utils.allocate_kv_cache
 
         def allocate(size):
-            if self._used or not 0 < size <= self._raw.numel():
+            if self._used or size != self._raw.numel():
                 raise ValueError(f"Unexpected KV buffer size {size}")
             self._used = size
             return self._raw[:size]
@@ -108,8 +247,22 @@ class HandoffWorker(gpu_worker.Worker):
         if not self._used:
             raise RuntimeError("vLLM bypassed the shared KV allocator")
 
-    def _record(self, suffix: str) -> None:
+        # Validate physical layout before warmup touches even the null page.
+        self._record()
+        if (self._path / "source").exists():
+            source = root / (self._path / "source").read_text()
+            record = f"{self.rank}.ready"
+            if (source / record).read_bytes() != (self._path / record).read_bytes():
+                raise ValueError(f"KV layout changed on rank {self.rank}")
+
+    def xinference_kv_fence(self):
         torch.cuda.synchronize(self.device)
+        return self.rank
+
+    def _record(self) -> None:
+        torch.cuda.synchronize(self.device)
+        runner = self.model_runner
+        groups = runner.kv_cache_config.kv_cache_groups
         views = {}
         for name, tensor in self.model_runner.kv_caches_by_layer.items():
             offset = tensor.data_ptr() - self._raw.data_ptr()
@@ -122,11 +275,15 @@ class HandoffWorker(gpu_worker.Worker):
                 list(tensor.stride()),
                 str(tensor.dtype),
             ]
-        # Extra diagnostic for accidental warmup writes. Ownership is enforced
-        # by the exclusive lease, never inferred from the checksum.
-        sample = self._raw.view(torch.int64).reshape(-1, 128).sum(0)
+        # Different groups may alias the same allocation. Bind each view to
+        # its ordered group and page mapping while keeping full-only records
+        # compatible with previous engines.
+        if len(groups) > 1:
+            for group_id, group in enumerate(groups):
+                for name in group.layer_names:
+                    views[name].extend([group_id, runner.kernel_block_sizes[group_id]])
         write_record(
-            self._path / f"{self.rank}.{suffix}",
+            self._path / f"{self.rank}.ready",
             {
                 "rank": [
                     get_pp_group().rank_in_group,
@@ -139,7 +296,6 @@ class HandoffWorker(gpu_worker.Worker):
                 "layout": hashlib.sha256(
                     json.dumps(views, sort_keys=True).encode()
                 ).hexdigest(),
-                "checksum": hashlib.sha256(sample.cpu().numpy().tobytes()).hexdigest(),
             },
         )
 
@@ -147,14 +303,19 @@ class HandoffWorker(gpu_worker.Worker):
         if not (self._path / "source").exists():
             return super().compile_or_warm_up_model()
 
-        # Even eager FlashInfer runs a mixed batch with real block IDs. Use
-        # vLLM's warmup guard on every PP rank to redirect writes to block 0.
-        # Restore that reserved block too, as the checksum covers all bytes.
+        # Graph capture uses padding slots, but the preceding kernel warmup
+        # runs real batches. Redirect their writes to block 0 on every rank.
         runner = self.model_runner
-        spec = runner.kv_cache_config.kv_cache_groups[0].kv_cache_spec
-        pages = spec.block_size // runner.kernel_block_sizes[0]
         with torch.inference_mode():
-            reserved = [view[:pages] for view in runner.kv_caches_by_layer.values()]
+            reserved = []
+            for group, kernel in zip(
+                runner.kv_cache_config.kv_cache_groups,
+                runner.kernel_block_sizes,
+                strict=True,
+            ):
+                pages = group.kv_cache_spec.block_size // kernel
+                for name in group.layer_names:
+                    reserved.append(runner.kv_caches_by_layer[name][:pages])
             saved = [block.clone() for block in reserved]
         try:
             with preserve_serving_state(runner):
@@ -163,32 +324,89 @@ class HandoffWorker(gpu_worker.Worker):
             with torch.inference_mode():
                 for block, data in zip(reserved, saved):
                     block.copy_(data)
-        self._record("ready")
         return result
 
     def shutdown(self):
         try:
-            if self._imports and (self._path / "export").exists():
-                self._record("closed")
+            super().shutdown()
         finally:
-            try:
-                super().shutdown()
-            finally:
-                if self._imports:
-                    torch.cuda.synchronize(self.device)
-                    self._raw = None
-                    close_imports(self._imports)
-                    self._imports = None
-                if self._lease is not None:
-                    self._lease.close()
+            if self._imports:
+                torch.cuda.synchronize(self.device)
+                self._raw = None
+                close_imports(self._imports)
+                self._imports = None
+            if self._writer is not None:
+                self._writer.close()
+            if self._lease is not None:
+                self._lease.close()
+
+
+def _kv_operation(core, operation, payload):
+    # EngineCore dispatches utility calls on its scheduling thread. Worker
+    # RPCs alone cannot safely change the scheduler's allocator.
+    partition = core.scheduler.partition
+    if operation == "lend":
+        try:
+            ranks = core.collective_rpc(
+                "xinference_kv_fence", timeout=envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
+            )
+            if sorted(ranks) != list(
+                range(partition.geometry["tp"] * partition.geometry["pp"])
+            ):
+                raise RuntimeError("Incomplete KV rank synchronization")
+            # The MP fence drains earlier replies but leaves their errors on
+            # the individual futures. An abort can already have returned a
+            # hashed block to the free list. Check every batch without popping
+            # the outputs that EngineCore still needs for scheduler updates.
+            for output, _, execution in core.batch_queue or ():
+                execution.result()
+                if output.result() is None:
+                    raise RuntimeError("Missing vLLM batch output before KV handoff")
+        except Exception as exc:
+            # A timeout or an early rank failure can leave replies in later
+            # FIFOs. Stop the busy loop before any subsequent inference RPC.
+            executor = core.model_executor
+            executor.is_failed = True
+            callback, executor.failure_callback = executor.failure_callback, None
+            if callback is not None:
+                callback()
+            # vLLM flattens utility exceptions to strings. Distinguish this
+            # fatal exit from a recoverable rejection by partition.lend().
+            return {"fence_error": str(exc)}
+        readers, drain_blocks = core.scheduler.handoff_plan()
+        _, waiting = core.scheduler.get_request_counts()
+        return partition.lend(payload, readers, drain_blocks, has_waiting=waiting > 0)
+    if operation == "accept":
+        return partition.accept(payload)
+    if operation == "retire":
+        return partition.publish_retired_prefixes()
+    if operation == "reclaim":
+        try:
+            return partition.reclaim(payload)
+        except BlockingIOError:
+            # A signalled rank can still own its writer lease. Let the actor
+            # retry without sleeping on EngineCore's scheduling thread.
+            return False
+    raise ValueError("Unknown KV operation")
 
 
 class HandoffScheduler(Scheduler):
+    def __new__(cls, *, vllm_config, **kwargs):
+        # A custom scheduler bypasses vLLM's native class selection. Wait for
+        # vLLM to resolve the executor's async support before choosing the base.
+        if cls is HandoffScheduler and vllm_config.scheduler_config.async_scheduling:
+            return super().__new__(AsyncHandoffScheduler)
+        return super().__new__(cls)
+
     def __init__(self, *, vllm_config, **kwargs):
         super().__init__(vllm_config=vllm_config, **kwargs)
-        self._path = _directory(vllm_config)
+        self._path = Path(vllm_config.additional_config[GENERATION_KEY])
+        if (self._path / "unsupported").exists():
+            self.partition = None
+            return
         pool = self.kv_cache_manager.block_pool
-        self._block_size = kwargs["block_size"]
+        specs = [g.kv_cache_spec for g in self.kv_cache_config.kv_cache_groups]
+        self._group_block_sizes = tuple(s.block_size for s in specs)
         parallel = vllm_config.parallel_config
         tp, pp = parallel.tensor_parallel_size, parallel.pipeline_parallel_size
         # EngineCore initializes NONE_HASH after constructing the scheduler.
@@ -207,28 +425,77 @@ class HandoffScheduler(Scheduler):
             tp=tp,
             pp=pp,
             blocks=len(pool.blocks),
-            block_size=self._block_size,
+            block_size=kwargs["block_size"],
             hash_block_size=pool.hash_block_size,
             seed=hashlib.sha256(seed.encode()).hexdigest(),
             lookahead=pool.num_hash_lookahead_tokens,
         )
-        entries = []
-        if (self._path / "source").exists():
-            entries = validated_entries(self._path, self._geometry, tp, pp)
-            restore(pool, entries, self._block_size)
+        from vllm.v1.engine.core import EngineCore
+
+        # The native MP process owns a single EngineCore. Register only
+        # the scoped command used by this scheduler.
+        setattr(EngineCore, "xinference_kv_overlap", _kv_operation)
+        if len(specs) > 1:
+            self._geometry["groups"] = [[s.block_size, s.sliding_window] for s in specs]
+        # Full groups hold the context. Sliding groups recycle old pages
+        # and account for the scheduler's in-flight batches separately.
+        self._group_capacities = tuple(
+            s.max_memory_usage_bytes(vllm_config) // s.page_size_bytes for s in specs
+        )
+        minimum = sum(self._group_capacities) + self.kv_cache_manager.watermark_blocks
+        self.partition = LivePartition(self._path, pool, self._geometry, minimum)
         write_record(
-            self._path / "ready.json", {"blocks": len(entries), "ranks": tp * pp}
+            self._path / "ready.json",
+            dict(
+                geometry=self._geometry,
+                minimum=minimum,
+                ranks=tp * pp,
+                supports_writable_prefixes=True,
+                supports_retired_prefixes=True,
+            ),
         )
 
-    def shutdown(self):
-        try:
-            if (
-                self._path / "export"
-            ).exists() and not self.get_num_unfinished_requests():
-                entries = snapshot(self.kv_cache_manager.block_pool, self._block_size)
-                write_record(
-                    self._path / "index.json",
-                    dict(geometry=self._geometry, entries=entries),
+    def handoff_plan(self):
+        # Async scheduling and PP count tokens optimistically. Publish only
+        # full blocks acknowledged by the model, never the in-flight tail.
+        readers = {}
+        # Until publication the lender can still receive a new prefix hit.
+        # Keep room for its first writable block even when currently idle.
+        drain_blocks = len(self._group_block_sizes)
+        for request in self.running:
+            confirmed = request.num_computed_tokens - request.num_in_flight_tokens
+            groups = self.kv_cache_manager.get_blocks(request.request_id).blocks
+            # The final sampled token does not need another forward pass.
+            limit = min(
+                self.max_model_len, request.num_prompt_tokens + request.max_tokens - 1
+            )
+            for group_id, (blocks, size, capacity) in enumerate(
+                zip(
+                    groups, self._group_block_sizes, self._group_capacities, strict=True
                 )
-        finally:
-            super().shutdown()
+            ):
+                required = (limit + size - 1) // size
+                # Cap new pages, not logical positions. A sliding window
+                # can recycle new pages but shared reader pins cannot move.
+                drain_blocks += min(capacity, max(0, required - len(blocks)))
+                # Sliding windows retain null placeholders at skipped positions.
+                complete = max(0, confirmed) // size
+                for i, block in enumerate(blocks[:complete], 1):
+                    if (
+                        not block.is_null
+                        and block.ref_cnt > 0
+                        and block.block_hash is not None
+                        and int.from_bytes(block.block_hash[-4:], "big") == group_id
+                        and block.block_hash_num_tokens == i * size
+                    ):
+                        readers[block.block_id] = block
+        return readers.values(), drain_blocks
+
+    def add_request(self, request):
+        if self.partition is not None and not self.partition.active:
+            raise RuntimeError("KV partition is not yet active")
+        return super().add_request(request)
+
+
+class AsyncHandoffScheduler(HandoffScheduler, AsyncScheduler):
+    """Keep vLLM's in-flight token accounting and pipeline decode staggering."""

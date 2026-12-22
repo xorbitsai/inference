@@ -402,7 +402,7 @@ class _SSERequestAbortController:
         )
 
     def bind_pending_stream(self, raw_params: Dict[str, Any]) -> None:
-        # A caller-supplied request ID can also belong to a live stream.
+        # Track the attempt until the iterator arrives, even for generated IDs.
         # Older actors discard raw_params before invoking the engine.
         self._pending_stream_id = raw_params["_pending_stream_id"] = uuid.uuid4().hex
 
@@ -711,6 +711,34 @@ def _observe_sse_disconnect(
     setattr(response, listener_name, listen_for_disconnect)
 
 
+def _model_stream_source(iterator):
+    from xoscar.api import IteratorWrapper
+
+    if not isinstance(iterator, IteratorWrapper):
+        return iterator
+    anchor = getattr(iterator, "_xinference_kv_anchor", None)
+    if anchor is None:
+        return iterator
+
+    async def read():
+        try:
+            async for chunk in iterator:
+                yield chunk
+        except (
+            OSError,
+            EOFError,
+            xo.ServerClosed,
+            xo.SendMessageFailed,
+            xo.ActorNotExist,
+        ):
+            # Only a confirmed abort of this exact iterator is a clean EOF.
+            # The request ID may already be in use by the replacement engine.
+            if not await anchor.kv_stream_aborted(iterator._uid):
+                raise
+
+    return read()
+
+
 async def _close_async_iterator(iterator: Any) -> None:
     from xoscar.api import IteratorWrapper
 
@@ -719,6 +747,7 @@ async def _close_async_iterator(iterator: Any) -> None:
         # This await owns cleanup; __del__ would synchronously join a thread
         # on the API event loop and retry even after an explicit destroy.
         iterator._gc_destroy = False
+        # Even after a confirmed abort a read fault can leave the owner live.
         close = iterator.destroy
     if close is None:
         return
@@ -870,11 +899,19 @@ async def _release_model_stream(model, iterator) -> None:
     from xoscar.api import IteratorWrapper
 
     if isinstance(iterator, IteratorWrapper):
+        anchor = getattr(iterator, "_xinference_kv_anchor", None)
+        if anchor is not None:
+            await anchor.decrease_serve_count(kv_lease=iterator._uid)
+            return
         model = iterator._actor_ref
         if model is None:
             model = await xo.actor_ref(
                 address=iterator._actor_addr, uid=iterator._actor_uid
             )
+        lease = getattr(iterator, "_xinference_kv_lease", None)
+        if lease is not None:
+            await model.decrease_serve_count(kv_lease=lease)
+            return
     await model.decrease_serve_count()
 
 
@@ -3761,7 +3798,7 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "generate"
             )
-            if is_vllm_backend and raw_body.get("request_id"):
+            if is_vllm_backend:
                 abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 
@@ -3782,7 +3819,7 @@ class RESTfulAPI(CancelMixin):
                         raise
                     abort_controller.bind_model_iterator(iterator)
                     observed_iterator = observe_stream(
-                        iterator,
+                        _model_stream_source(iterator),
                         get_stream_outcome_reporter(request),
                         failure_origin=FailureOrigin.MODEL_GENERATOR,
                     )
@@ -5484,6 +5521,23 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("audio")
         self._check_model_access(request, model_uid, "audio")
         parsed_kwargs = _parse_kwargs(body.kwargs)
+        if body.seed is not None:
+            if "seed" in parsed_kwargs:
+                raise HTTPException(
+                    status_code=400,
+                    detail="seed is specified in both the top-level field and kwargs; provide only one.",
+                )
+            seed = body.seed
+            if media_type == "multipart/form-data":
+                if not isinstance(seed, str) or not re.fullmatch(r"-?[0-9]+", seed):
+                    raise HTTPException(
+                        status_code=400, detail="Seed must be an integer"
+                    )
+                try:
+                    seed = int(seed)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="Invalid seed") from exc
+            parsed_kwargs["seed"] = seed
         parsed_kwargs.pop("_speech_call_id", None)
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
@@ -7329,7 +7383,7 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "chat"
             )
-            if is_vllm_backend and raw_body.get("request_id"):
+            if is_vllm_backend:
                 abort_controller.bind_pending_stream(raw_kwargs)
             null_usage = nulls_choice_usage(raw_body)
 
@@ -7351,7 +7405,7 @@ class RESTfulAPI(CancelMixin):
                     stream_reservations.pop_all()
                     abort_controller.bind_model_iterator(iterator)
                     observed_iterator = observe_stream(
-                        iterator,
+                        _model_stream_source(iterator),
                         get_stream_outcome_reporter(request),
                         failure_origin=FailureOrigin.MODEL_GENERATOR,
                     )

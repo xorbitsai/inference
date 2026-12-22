@@ -205,6 +205,7 @@ class XllamaCppRerankModel(RerankModel):
         if kwargs:
             raise RuntimeError("Unexpected keyword arguments: {}".format(kwargs))
         assert self._llm is not None
+        documents, query = self._unwrap_text_inputs(documents, query)
         load = self._scheduler_load
         with load.request() if load is not None else nullcontext():
             result = self._llm.handle_rerank({"query": query, "documents": documents})

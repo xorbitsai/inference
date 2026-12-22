@@ -369,7 +369,7 @@ msgstr ""
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:496
 msgid ""
-"With weight retention enabled and KV handoff disabled, Xinference prepares a replacement model "
+"With SGLang weight retention enabled, Xinference prepares a replacement model "
 "process while the current engine keeps serving. The replacement shares "
 "compatible cached weights and builds its own KV cache and CUDA graphs. New "
 "requests switch only after loading and a health check succeed; existing "
@@ -377,8 +377,8 @@ msgid ""
 "preparation leaves the current engine serving. The model UID and GPU "
 "reservation stay the same. Terminating the model releases its processes and "
 "cached weights."
-msgstr ""
-"保留權重且未啟用 KV 快取交接時，Xinference 會在原引擎繼續服務的同時準備新的模型程序。新程序共用相容的快取權重，並建立自己的 KV 快取和 CUDA "
+msgstr "SGLang "
+"保留權重時，Xinference 會在原引擎繼續服務的同時準備新的模型程序。新程序共用相容的快取權重，並建立自己的 KV 快取和 CUDA "
 "Graph。只有載入與健康檢查成功後，新請求才切換過去；既有請求（包括串流請求）仍由原引擎完成。準備失敗時，原引擎繼續服務。模型 UID 和 GPU "
 "預留保持不變。終止模型會釋放相關程序與快取權重。"
 
@@ -392,20 +392,15 @@ msgid ""
 "``GET /v1/models/{model_uid}/reload/config`` for supported parameters, "
 "current values, engine version and Python executable. Invalid patches return"
 " HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` "
-"limits how long parser-only updates and KV handoffs wait for existing requests to finish (default 300 seconds, maximum 3600). Engine replacements"
-" never force existing requests to stop."
+"limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). After a successful switch, existing requests finish on the original engine."
 msgstr ""
 "``POST /v1/models/{model_uid}/reload`` 接受部分 ``model_config``，以及選填的 "
 "``python_executable`` 和 ``drain_timeout`` 欄位，並回傳 HTTP 202 和 "
 "``operation_id``。輪詢 ``GET /v1/models/{model_uid}/reload``，直到 ``status`` 為 "
 "``ready`` 或 ``error``。發生錯誤時，``restored=true`` 表示原引擎仍在服務。透過 ``GET "
 "/v1/models/{model_uid}/reload/config`` 查詢支援的參數、目前值、引擎版本與 Python 執行檔。無效參數回傳 "
-"HTTP 400；已有重新載入作業時回傳 HTTP 409。``drain_timeout`` 限制僅修改解析器或交接 KV 快取時等待既有請求完成的時間（預設 300 秒，最多"
-" 3600 秒）；替換引擎不會強制停止既有請求。"
-
-#: ../../user_guide/launch.rst:423
-msgid "Without KV handoff, vLLM supports changing ``max_num_seqs``, ``max_num_batched_tokens``, ``max_model_len``, ``gpu_memory_utilization`` and ``enforce_eager``."
-msgstr "未啟用 KV 快取交接時，vLLM 支援修改 ``max_num_seqs``、``max_num_batched_tokens``、``max_model_len``、``gpu_memory_utilization`` 及 ``enforce_eager``。"
+"HTTP 400；已有重新載入作業時回傳 HTTP 409。``drain_timeout`` 限制僅修改解析器時等待既有請求完成的時間（預設 300 秒，最多"
+" 3600 秒）。切換成功後，既有請求會在原引擎上完成。"
 
 #: ../../user_guide/launch.rst:425
 msgid "SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
@@ -458,7 +453,7 @@ msgid ""
 "retention. Existing requests, including streams, finish before the new "
 "setting is applied; new requests wait until the parser change is applied. "
 "The ``hot_parameters`` field in reload metadata lists these settings; "
-"``enabled`` still indicates launch-time weight retention. Hot updates also "
+"``enabled`` indicates whether the engine can be replaced. Hot updates also "
 "require one Worker per replica and are applied sequentially across replicas."
 " ``weights_reused`` is true only when an engine rebuild uses retained "
 "weights."
@@ -466,30 +461,11 @@ msgstr ""
 "對於支援推理的模型，兩個引擎也接受透過相同重新載入 API 修改 ``reasoning_content``。此作業只修改 Xinference "
 "的推理解析器，保持引擎與 GPU 權重不變，不需啟用 "
 "``enable_weight_cache``，也不受權重保留所需最低引擎版本的限制。既有請求（包括串流請求）先完成，再套用新設定；新請求等待解析器修改完成。重新載入中繼資料的"
-" ``hot_parameters`` 列出這些設定，``enabled`` 仍表示啟動時是否保留權重。熱更新同樣要求每個副本僅使用一個 "
+" ``hot_parameters`` 列出這些設定，``enabled`` 表示是否支援替換引擎。熱更新同樣要求每個副本僅使用一個 "
 "Worker，並逐個副本套用。只有重建引擎並重用保留權重時，``weights_reused`` 才為 true。"
-
-msgid ""
-"For vLLM vision models launched with weight retention, "
-"``limit_mm_per_prompt`` can change a positive image count to another "
-"positive count, for example ``{\"image\": 8}``. Unspecified modality limits "
-"are preserved in the engine, recovery and automatic-startup configuration. "
-"The engine is rebuilt to apply multimodal memory profiling and cache budgets"
-" while reusing the retained weights. Setting the image count to zero or "
-"enabling images from an initially disabled encoder is rejected; limits for "
-"other modalities cannot change through this operation."
-msgstr ""
-"對於啟動時啟用了權重保留的 vLLM 視覺模型，``limit_mm_per_prompt`` 支援將正數圖片上限改為另一個正數，例如 "
-"``{\"image\": "
-"8}``。未指定的模態限制會保留在引擎、復原及自動啟動設定中。引擎會重新建立以進行多模態顯示記憶體分析並設定快取預算，同時重用保留的權重。不支援將圖片數量設為零，也不支援為初始已停用的編碼器啟用圖片；此操作不能修改其他模態的限制。"
 
 msgid "To change reasoning parsing without restarting the engine:"
 msgstr "不重新啟動引擎即可修改思考內容解析："
-
-msgid ""
-"For a vision model launched with weight retention and a positive image "
-"limit:"
-msgstr "對於啟動時啟用了權重保留且圖片上限為正數的視覺模型："
 
 msgid ""
 "For SGLang vision models launched with weight retention, "
@@ -552,15 +528,14 @@ msgstr "``GET /v1/model_favorites`` 傳回目前驗證帳號收藏的模型名�
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:500
 msgid ""
-"Without KV handoff, each engine needs its own KV cache and CUDA graphs during the switch."
+"With SGLang, each engine needs its own KV cache and CUDA graphs during the switch."
 " Reserve enough GPU memory for both engines. "
 "Before starting a replacement, Xinference checks free memory while "
 "preserving the current engine's configured budget, and rejects insufficient "
 "memory or unavailable driver process accounting. Both Xinference "
 "environments, and the version that originally launched the model, must "
 "support seamless model replacement."
-msgstr ""
-"未啟用 KV 快取交接時，切換期間兩個引擎各自需要獨立的 KV 快取和 CUDA Graph。請為兩個引擎預留足夠的 GPU 記憶體。兩個 "
+msgstr "使用 SGLang 時，切換期間兩個引擎各自需要獨立的 KV 快取和 CUDA Graph。請為兩個引擎預留足夠的 GPU 記憶體。兩個 "
 "Xinference 環境以及最初啟動模型的版本，都必須支援模型不中斷替換。 啟動替代引擎前，Xinference "
 "會檢查可用顯示記憶體，並保留原引擎設定的記憶體預算；記憶體不足或無法取得驅動程式的處理程序記憶體資訊時會拒絕操作。"
 
@@ -569,12 +544,12 @@ msgid ""
 "To change the model environment, set ``python_executable`` to an installed "
 "absolute Python path on the Worker machine. The target must already contain "
 "Xinference and the model engine; packages are not installed by reload. "
-"Compatible engine and PyTorch versions reuse the retained weights. Without KV handoff, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With KV handoff, Xinference rejects version mismatches before stopping the current engine."
+"Compatible engine and PyTorch versions reuse the retained weights. With SGLang, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With vLLM, Xinference rejects version mismatches before stopping the current engine."
 " In the Web UI, use "
 "**Reconfigure / upgrade model** in the running model's detail view."
 msgstr ""
 "要更換模型環境，將 ``python_executable`` 設為 Worker 機器上已安裝的 Python 絕對路徑。目標環境必須預先安裝 "
-"Xinference 與模型引擎；重新載入不會安裝套件。相容的引擎和 PyTorch 版本會重用保留的權重。未啟用 KV 快取交接時，不同版本使用獨立的權重快取，需要額外的 GPU 記憶體。上游相容性檢查仍然啟用。啟用交接後，若版本不一致，Xinference 會在停止原引擎前拒絕升級。"
+"Xinference 與模型引擎；重新載入不會安裝套件。相容的引擎和 PyTorch 版本會重用保留的權重。使用 SGLang 時，不同版本使用獨立的權重快取，需要額外的 GPU 記憶體。上游相容性檢查仍然啟用。使用 vLLM 時，若版本不一致，Xinference 會在停止原引擎前拒絕升級。"
 "在 Web 介面中，進入執行中模型的詳細資料頁，使用 **重新設定 / 升級模型**。"
 
 #: ../source/user_guide/launch.rst:502
@@ -894,9 +869,25 @@ msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to
 msgstr "短請求可略過佇列。將 ``prefill_admission`` 設為 ``false`` 可停用准入控制。在 Supervisor 上設定 ``XINFERENCE_PREFILL_ROUTING=0`` 可停用負載路由。以下範例手動指定批次預算。"
 
 #: ../../source/user_guide/launch.rst:726
-msgid "To reuse one GPU KV pool across reloads, launch with ``enable_kv_cache_handoff=True`` and set ``kv_cache_memory_bytes`` per GPU to a positive multiple of 1024. This opt-in mode requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0, eager execution and a text model with one full-attention group. Keep one Worker per replica, one GPU per rank, fixed TP and PP, and identical model, PyTorch and vLLM versions. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. Only batch limits and supported parser settings can change. P/D, adapters, speculative decoding and external KV connectors are unsupported."
-msgstr "若要在重新載入時重用同一個 GPU KV 快取池，請在啟動時設定 ``enable_kv_cache_handoff=True``，並將每張 GPU 的 ``kv_cache_memory_bytes`` 設為 1024 的正整數倍。此模式預設關閉，需保留權重，使用 Linux、NVIDIA GPU、vLLM 0.34.0 和 eager 執行模式，僅支援具有單一全注意力群組的文字模型。每個副本使用一個 Worker，每個 rank 使用一張 GPU，TP、PP、模型以及 PyTorch 和 vLLM 版本必須保持不變。兩個環境中的 Xinference 必須支援相同的 KV 快取交接協定，套件版本可以不同。僅能調整批次上限及支援的解析器設定。不支援 P/D、配接器、推測解碼及外部 KV 連接器。"
+msgid "vLLM in-place upgrades always reuse a shared GPU KV pool. At launch, vLLM selects a common block count across TP/PP ranks. Xinference allocates the corresponding bytes for each rank. vLLM keeps its default CUDA Graph and scheduling behavior unless you set ``enforce_eager`` or ``async_scheduling`` at launch. Upgrading a Worker cannot add a pool to a running model. Relaunch that model once on a supported configuration. To set an upper limit per GPU, set ``kv_cache_memory_bytes`` to a positive multiple of 1024. Without a shared pool, the upgrade fails and the current engine keeps serving. Engine replacement requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0 and a text model using full attention alone or combined with sliding-window attention. Keep one Worker per replica, one GPU per rank, fixed TP and PP, and identical model, PyTorch and vLLM versions. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. To keep CUDA Graph or asynchronous scheduling across an upgrade, the target Xinference build must support that mode with shared KV, even when the handoff protocol matches. Both Xinference builds must also support the model's KV layout, including any mix of full and sliding-window attention. Shared KV workers ignore ``VLLM_ENABLE_STARTUP_PLAN`` so each launch respects its current memory budget. With the ``binary`` cache format, compatible shared-KV engines can reuse compiled code across upgrades. With ``unpacked``, each generation uses a separate cache directory. Only batch limits (``max_num_seqs``, ``max_num_batched_tokens``) and supported parser settings can change. P/D, adapters, speculative decoding and external KV connectors are unsupported."
+msgstr "vLLM 原地升級一律重用共用的 GPU KV 快取池。啟動時，vLLM 會為所有 TP/PP 程序決定相同的區塊數，Xinference 會依各程序所需的位元組數分配 GPU 記憶體。CUDA Graph 和排程方式沿用 vLLM 的預設設定，您也可以在啟動時指定 ``enforce_eager`` 或 ``async_scheduling``。升級 Worker 無法為執行中的模型新增快取池。請在支援的設定下重新啟動一次該模型。也可以將 ``kv_cache_memory_bytes`` 設為 1024 的正整數倍來指定每張 GPU 的容量上限。沒有共用池時，升級失敗，原引擎繼續提供服務。替換引擎需保留權重，使用 Linux、NVIDIA GPU、vLLM 0.34.0，僅支援使用全注意力，或混用全注意力與滑動視窗注意力的文字模型。每個副本使用一個 Worker，每個 rank 使用一張 GPU，TP、PP、模型以及 PyTorch 和 vLLM 版本必須保持不變。兩個環境中的 Xinference 必須支援相同的 KV 快取交接協定，套件版本可以不同。即使交接協定相同，若要在升級後繼續使用 CUDA Graph 或非同步排程，目標版本的 Xinference 也必須支援在共用 KV 快取時使用對應模式。兩個版本的 Xinference 還必須支援模型的 KV 快取配置。若模型混用全注意力和滑動視窗注意力，兩個版本都要支援這種混合配置。共用 KV 快取的 Worker 會忽略 ``VLLM_ENABLE_STARTUP_PLAN``，以遵守本次啟動的顯示記憶體預算。使用 ``binary`` 快取格式時，共用 KV 快取的相容引擎可在升級後重複使用已編譯的程式碼。使用 ``unpacked`` 格式時，每一代引擎使用獨立的快取目錄。僅能調整批次上限 (``max_num_seqs``, ``max_num_batched_tokens``)及支援的解析器設定。不支援 P/D、配接器、推測解碼及外部 KV 連接器。"
+
+#: ../../source/user_guide/launch.rst:726
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "Xinference 會忽略已移除的 ``enable_kv_cache_handoff`` 參數，即使儲存的啟動設定將其設為 ``false``。符合條件的 vLLM 模型啟動時會自動使用共用 KV 快取池。啟動時設定 ``enable_weight_cache=False`` 會同時停用權重保留、共用快取池和原地引擎替換。"
 
 #: ../../source/user_guide/launch.rst:728
-msgid "In this mode new requests wait while existing requests drain and the replacement takes over the pool. If ``drain_timeout`` expires, the old engine keeps serving. If loading or validation fails after shutdown, Xinference tries to restart the previous configuration with a cold cache. Check ``restored`` on failure. On success, reload status reports the number of complete prefix blocks in ``kv_cache_reused_blocks`` and the number of participating ranks in ``kv_cache_ranks``."
-msgstr "此模式下，新請求須等待既有請求完成且新引擎接管快取池。若超過 ``drain_timeout``，原引擎會繼續服務。若原引擎停止後載入或驗證失敗，Xinference 會嘗試以原設定和冷快取重新啟動。失敗時請檢查 ``restored``。成功時，重新載入狀態中的 ``kv_cache_reused_blocks`` 表示重用的完整前綴區塊數，``kv_cache_ranks`` 表示參與的 rank 數。"
+msgid "New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving. The GPU driver must report per-process memory usage on every serving GPU. At startup, vLLM requires the running engine’s private memory and the new engine’s startup allocations to fit outside the fraction set by ``gpu_memory_utilization``. Shared weights and KV blocks count only once. If needed, lower this fraction at launch. It cannot be changed during handoff."
+msgstr "新引擎預熱完成後接收新請求，現有請求在原引擎上完成。兩個引擎以唯讀方式共用完整的前綴區塊，分別寫入各自的快取區塊。請為第二個引擎預留額外顯示記憶體，並確保閒置 KV 區塊足以容納兩個完整的上下文視窗及排程器所需的餘量。若容量或相容性檢查失敗，原引擎會繼續提供服務。GPU 驅動程式必須能回報每張提供服務的 GPU 上各處理程序的顯示記憶體用量。啟動新引擎時，舊引擎的專用顯示記憶體與新引擎的啟動開銷必須能容納於 ``gpu_memory_utilization`` 指定比例以外的剩餘顯示記憶體。共用的權重與 KV 區塊只計算一次。必要時請在啟動模型時調低該比例，交接期間無法修改。"
+
+#: ../../source/user_guide/launch.rst:728
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "如果原 vLLM 引擎在交接期間無法同步所有 KV rank，就會停止運作以保護快取。此時執行中的請求會中斷，重新載入狀態會顯示 ``restored=false``。"
+
+#: ../../source/user_guide/launch.rst:730
+msgid "At launch, keep the planned KV memory free on each GPU until allocation completes. If another process claims that memory after profiling, the launch can fail. Free the memory and retry."
+msgstr "啟動時，請在每張 GPU 上為 KV 快取保留所需的記憶體，直到配置完成。若其他程序在記憶體分析後占用這部分記憶體，啟動可能失敗。請釋放記憶體後重試。"
+
+#: ../../source/user_guide/launch.rst:730
+msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
+msgstr "重新載入成功後，``kv_cache_ranks`` 表示參與的 rank 數。``kv_cache_reused_blocks`` 只計算新請求切換至新引擎時匯入的完整前綴區塊。舊引擎結束執行時，新引擎還可能復原更多前綴區塊，這些區塊不計入此數值。"

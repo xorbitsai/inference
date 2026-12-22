@@ -158,6 +158,10 @@ class PytorchModel(LLM):
             )
         if not generate_config.get("max_tokens") and XINFERENCE_MAX_TOKENS:
             generate_config["max_tokens"] = XINFERENCE_MAX_TOKENS  # type: ignore
+        # An empty stop matches every output at offset zero.
+        stop = generate_config.get("stop")
+        if isinstance(stop, list):
+            generate_config["stop"] = [item for item in stop if item != ""]
         generate_config["model"] = self.model_uid
         return generate_config
 
@@ -1228,9 +1232,12 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         generate_config = super()._sanitize_generate_config(generate_config)
         if (not generate_config.get("stop")) and self.model_family.stop is not None:
             generate_config["stop"] = self.model_family.stop.copy()
+        # The family's stop ids are its end-of-turn tokens, which ignore_eos
+        # asks to generate past.
         if (
             generate_config.get("stop_token_ids", None) is None
             and self.model_family.stop_token_ids is not None
+            and not generate_config.get("ignore_eos", False)
         ):
             generate_config["stop_token_ids"] = self.model_family.stop_token_ids.copy()
 
@@ -1402,11 +1409,9 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
 
     def handle_chat_result_streaming(self, req: InferenceRequest):
         results = []
-        parse_tools = (
-            bool(req.tools)
-            and self.tool_parser is not None
-            and self._is_deepseek_v32_exp
-        )
+        # Every tool parser runs on streamed output, as it does without
+        # streaming and on the direct-chat path.
+        parse_tools = bool(req.tools) and self.tool_parser is not None
         tool_reasoning_parser = None
         inline_reasoning = False
         if parse_tools:

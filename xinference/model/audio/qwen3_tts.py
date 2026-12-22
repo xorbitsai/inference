@@ -17,6 +17,7 @@ import os
 import tempfile
 from typing import TYPE_CHECKING, List, Optional, Union
 
+from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_guard, make_hashable
 from ..utils import is_flash_attn_available, resolve_media_seed
 from .batch import AudioRequestBatcher
@@ -89,7 +90,10 @@ class Qwen3TTSModel:
         assert self._model is not None
         if stream:
             raise Exception("qwen-tts does not support stream generation.")
-        seed = resolve_media_seed(kwargs.pop("seed", None))
+        try:
+            seed = resolve_media_seed(kwargs.pop("seed", None))
+        except ValueError as exc:
+            raise InvalidModelRequestError(str(exc)) from exc
         prompt_speech = kwargs.pop("prompt_speech", None)
         prompt_text = kwargs.pop("prompt_text", None)
         language = kwargs.pop("language", "chinese")
