@@ -537,6 +537,7 @@ STRING = {"type": "string"}
         ({"allOf": [STRING]}, "True", "True"),
         ({"enum": ["True", "False"]}, "True", "True"),
         ({"anyOf": [STRING, {"type": "boolean"}]}, "True", True),
+        ({"anyOf": [STRING, {"$ref": "#/$defs/Options"}]}, "True", "True"),
         ({"anyOf": [STRING, {"$ref": "#/$defs/Options"}]}, "{'a': None}", {"a": None}),
         ({"enum": ["True", False]}, "True", "True"),
         (
@@ -555,6 +556,7 @@ def test_python_literals_follow_the_schema(parser_name, schema, text, expected):
     model = _model(parser_cls)
     tools = _tools("save")
     properties = tools[0]["function"]["parameters"]["properties"]
+    tools[0]["function"]["parameters"]["$defs"] = {"Options": {"type": "object"}}
     properties.pop("content")
     if schema is not None:
         properties["content"] = schema
