@@ -796,115 +796,63 @@ async def test_native_tts_default_voice_at_http_boundary(monkeypatch, voice):
     assert prompts[0]["additional_information"]["speaker"] == ["ryan"]
 
 
-@pytest.mark.parametrize("seed", ["not_a_number", -2])
-async def test_speech_top_level_invalid_seed_returns_400(monkeypatch, seed):
-    """POST /v1/audio/speech with an invalid top-level seed must return
-    400 and must not invoke the model's speech method."""
+@pytest.mark.parametrize(
+    "fields, multipart, expected",
+    [
+        *[
+            ({"seed": value}, False, None)
+            for value in ("not_a_number", -2, 2**31, True, 1.5, "7")
+        ],
+        ({"seed": 7}, False, 7),
+        ({"kwargs": '{"seed": 7}'}, False, 7),
+        ({"kwargs": '{"seed": "7"}'}, False, None),
+        ({"seed": 7, "kwargs": '{"seed": 1}'}, False, None),
+        ({"seed": "7"}, True, 7),
+        ({"seed": "1.5"}, True, None),
+    ],
+)
+async def test_speech_seed_validation(monkeypatch, fields, multipart, expected):
     from unittest.mock import AsyncMock
 
     import httpx
     from fastapi import FastAPI, Request
 
-    speech_calls = []
+    calls = []
 
-    async def model_speech(**kwargs):
-        speech_calls.append(kwargs)
+    def generate(*args, **kwargs):
+        calls.append(kwargs["seed"])
         return b"audio"
 
-    model = SimpleNamespace(speech=model_speech)
+    model = SimpleNamespace(
+        speech=generate,
+        model_family=SimpleNamespace(to_description=lambda: {"model_type": "audio"}),
+    )
+    actor = ModelActor("127.0.0.1:1", "127.0.0.1:2", model, "tts-rep0")
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
     monkeypatch.setattr(
-        restful_api_module, "require_model", AsyncMock(return_value=model)
+        restful_api_module, "require_model", AsyncMock(return_value=actor)
     )
     app = FastAPI()
 
     @app.post("/v1/audio/speech")
     async def speech(request: Request):
+        prompt = (await request.form())["prompt_speech"] if multipart else None
         return await RESTfulAPI.create_speech(
-            cast(RESTfulAPI, _API()), request, None, None
+            cast(RESTfulAPI, _API()), request, prompt, None
         )
 
+    body = {"model": "tts", "input": "Hello", **fields}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app), base_url="http://test"
     ) as client:
-        response = await client.post(
-            "/v1/audio/speech",
-            json={"model": "tts", "input": "Hello", "seed": seed},
-        )
-    assert response.status_code == 400
-    assert speech_calls == []
-
-
-async def test_speech_top_level_valid_seed_reaches_model(monkeypatch):
-    """A valid top-level integer seed must reach the model adapter."""
-    from unittest.mock import AsyncMock
-
-    import httpx
-    from fastapi import FastAPI, Request
-
-    speech_calls = []
-
-    async def model_speech(**kwargs):
-        speech_calls.append(kwargs)
-        return b"audio"
-
-    model = SimpleNamespace(speech=model_speech)
-    monkeypatch.setattr(
-        restful_api_module, "require_model", AsyncMock(return_value=model)
-    )
-    app = FastAPI()
-
-    @app.post("/v1/audio/speech")
-    async def speech(request: Request):
-        return await RESTfulAPI.create_speech(
-            cast(RESTfulAPI, _API()), request, None, None
-        )
-
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app), base_url="http://test"
-    ) as client:
-        response = await client.post(
-            "/v1/audio/speech",
-            json={"model": "tts", "input": "Hello", "seed": 42},
-        )
-    assert response.status_code == 200
-    assert speech_calls[0]["seed"] == 42
-
-
-async def test_speech_kwargs_seed_still_validated(monkeypatch):
-    """The existing JSON-encoded kwargs form must still validate seeds."""
-    from unittest.mock import AsyncMock
-
-    import httpx
-    from fastapi import FastAPI, Request
-
-    speech_calls = []
-
-    async def model_speech(**kwargs):
-        speech_calls.append(kwargs)
-        return b"audio"
-
-    model = SimpleNamespace(speech=model_speech)
-    monkeypatch.setattr(
-        restful_api_module, "require_model", AsyncMock(return_value=model)
-    )
-    app = FastAPI()
-
-    @app.post("/v1/audio/speech")
-    async def speech(request: Request):
-        return await RESTfulAPI.create_speech(
-            cast(RESTfulAPI, _API()), request, None, None
-        )
-
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app), base_url="http://test"
-    ) as client:
-        response = await client.post(
-            "/v1/audio/speech",
-            json={
-                "model": "tts",
-                "input": "Hello",
-                "kwargs": '{"seed": "bad"}',
-            },
-        )
-    assert response.status_code == 400
-    assert speech_calls == []
+        if multipart:
+            response = await client.post(
+                "/v1/audio/speech",
+                data=body,
+                files={"prompt_speech": ("a.wav", b"audio")},
+            )
+        else:
+            response = await client.post("/v1/audio/speech", json=body)
+    assert response.status_code == (400 if expected is None else 200)
+    assert calls == ([] if expected is None else [expected])

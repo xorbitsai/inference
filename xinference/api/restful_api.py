@@ -5527,7 +5527,17 @@ class RESTfulAPI(CancelMixin):
                     status_code=400,
                     detail="seed is specified in both the top-level field and kwargs; provide only one.",
                 )
-            parsed_kwargs["seed"] = body.seed
+            seed = body.seed
+            if media_type == "multipart/form-data":
+                if not isinstance(seed, str) or not re.fullmatch(r"-?[0-9]+", seed):
+                    raise HTTPException(
+                        status_code=400, detail="Seed must be an integer"
+                    )
+                try:
+                    seed = int(seed)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="Invalid seed") from exc
+            parsed_kwargs["seed"] = seed
         parsed_kwargs.pop("_speech_call_id", None)
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
