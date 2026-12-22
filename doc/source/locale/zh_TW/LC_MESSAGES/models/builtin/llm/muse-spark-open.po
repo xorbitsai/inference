@@ -44,8 +44,8 @@ msgid "Runtime requirements"
 msgstr "執行環境需求"
 
 #: models/builtin/llm/muse-spark-open.rst:17
-msgid "Use Python 3.11 or later with vLLM >= 0.33.0 or SGLang >= 0.5.23. For gated Hugging Face downloads, request access to the checkpoint and authenticate on the worker. Check the `deployment recipes <https://huggingface.co/blog/meta-muse-spark-open>`__ for GPU memory and parallelism requirements before downloading."
-msgstr "Python >= 3.11, vLLM >= 0.33.0 / SGLang >= 0.5.23. 從 Hugging Face 下載受限模型前，請申請存取權限並在工作節點上完成驗證。下載前請參閱部署指南，確認 GPU 記憶體和並行設定需求。 `Hugging Face <https://huggingface.co/blog/meta-muse-spark-open>`__"
+msgid "Use vLLM >= 0.33.0 with Python >= 3.11 or SGLang >= 0.5.23. The SGLang 0.5.23 Linux wheels support CPython 3.11, 3.12, and 3.13. For gated Hugging Face downloads, request access to the checkpoint and authenticate on the worker. Check the `deployment recipes <https://huggingface.co/blog/meta-muse-spark-open>`__ for GPU memory and parallelism requirements before downloading."
+msgstr "vLLM >= 0.33.0 (Python >= 3.11) / SGLang >= 0.5.23 (0.5.23 Linux wheels: CPython 3.11, 3.12, 3.13). 從 Hugging Face 下載受限模型前，請申請存取權限並在工作節點上完成驗證。下載前請參閱部署指南，確認 GPU 記憶體和並行設定需求。 `Hugging Face <https://huggingface.co/blog/meta-muse-spark-open>`__"
 
 #: models/builtin/llm/muse-spark-open.rst:21
 msgid "For OpenAI requests, ``tool_choice`` supports only ``auto`` and ``none``. Active tools cannot use the reserved message channel names ``self``, ``user``, or ``commentary``."

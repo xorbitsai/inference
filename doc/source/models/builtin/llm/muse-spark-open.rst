@@ -14,7 +14,7 @@ Muse-Spark-Open
 Runtime requirements
 ^^^^^^^^^^^^^^^^^^^^
 
-Use Python 3.11 or later with vLLM >= 0.33.0 or SGLang >= 0.5.23.
+Use vLLM >= 0.33.0 with Python >= 3.11 or SGLang >= 0.5.23. The SGLang 0.5.23 Linux wheels support CPython 3.11, 3.12, and 3.13.
 For gated Hugging Face downloads, request access to the checkpoint and authenticate on the worker.
 Check the `deployment recipes <https://huggingface.co/blog/meta-muse-spark-open>`__ for GPU memory and parallelism requirements before downloading.
 
@@ -56,4 +56,4 @@ Model Spec 2 (fp4, 816 Billion)
 For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP.
 Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::
 
-   xinference launch --model-engine SGLang --model-name Muse-Spark-Open --size-in-billions 816 --model-format fp4 --quantization FP4 --n-worker 1 --n-gpu 8 --tp_size 8 --ep_size 8
+   xinference launch --model-engine SGLang --model-name Muse-Spark-Open --size-in-billions 816 --model-format fp4 --quantization FP4 --n-worker 1 --n-gpu 8 --tp_size 8 --ep_size 8 --moe_runner_backend flashinfer_trtllm

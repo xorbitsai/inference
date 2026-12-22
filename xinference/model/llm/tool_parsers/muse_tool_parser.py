@@ -247,9 +247,9 @@ def _schema_layers(root: Dict[str, Any], schema: Any):
     yield None
 
 
-def _object_constraints(root: Dict[str, Any]):
+def _object_constraints(root: Dict[str, Any], branch: Optional[Dict[str, Any]] = None):
     """Only allOf and local references impose every branch's requirements."""
-    pending = [root]
+    pending = [root if branch is None else branch]
     seen = set()
     while pending:
         for layer in _schema_layers(root, pending.pop()):
@@ -371,7 +371,37 @@ _LITERAL_TAG = re.compile(
 )
 
 
-_AFTER_PARAMETER = re.compile(r'\s*(?:<atem:parameter name="[^"]+">|</atem:invoke>|\Z)')
+_AFTER_PARAMETER = re.compile(
+    r'\s*(?:<atem:parameter name="[^"]+">|</atem:invoke>\s*(?:<atem:invoke name="[^"]+">|</atem:function_calls>)|\Z)'
+)
+
+
+def _json_parameter_end(body: str, start: int, end: int) -> int:
+    """Skip literal closers in a complete JSON container before framing ATEM."""
+    if end < 0 or not body[start:end].lstrip().startswith(("{", "[")):
+        return end
+    try:
+        while body[start].isspace():
+            start += 1
+        _, stop = json.JSONDecoder().raw_decode(body, start)
+    except (ValueError, RecursionError):
+        # A complete ATEM wrapper can be part of an unfinished JSON string.
+        # Check the prefix even when the string has since closed but the
+        # surrounding container is still incomplete.
+        try:
+            json.loads(body[start:end])
+        except json.JSONDecodeError as exc:
+            if exc.msg.startswith("Unterminated string"):
+                return -1
+        except (ValueError, RecursionError):
+            pass
+        return end
+    if stop > end:
+        closer = body.find(_PARAMETER_CLOSE, stop)
+        if closer >= 0 and not body[stop:closer].strip():
+            return closer
+        return -1
+    return end
 
 
 def _literal_end(
@@ -409,7 +439,9 @@ def _literal_end(
     return fallback
 
 
-def _invocations(body: str, settled: bool, recipient: str, parser: "MuseToolParser"):
+def _invocations(
+    body: str, settled: bool, recipient: str, parser: "MuseToolParser", streaming: bool
+):
     """Only an invoke closer outside a parameter terminates the call."""
     offset = 0
     while opening := _INVOKE_OPEN.search(body, offset):
@@ -421,6 +453,22 @@ def _invocations(body: str, settled: bool, recipient: str, parser: "MuseToolPars
                 break
             start = boundary.end()
             end = body.find(_PARAMETER_CLOSE, start)
+            json_end = _json_parameter_end(body, start, end)
+            if json_end < 0 and end >= 0:
+                # A declared text field may intentionally contain a JSON
+                # fragment. Only a final channel can disambiguate that case.
+                param = _PARAMETER.match(body, boundary.start())
+                if (streaming and not settled) or not (
+                    param
+                    and parser._is_string_parameter(
+                        html.unescape(opening[1]), html.unescape(param[1])
+                    )
+                ):
+                    return
+                json_end = end
+            if json_end != end:
+                offset = json_end + len(_PARAMETER_CLOSE)
+                continue
             # Direct examples belong to the string even for the generic
             # tool recipient. Preserve sibling recovery for malformed calls.
             limit = end if end >= 0 else len(body)
@@ -456,6 +504,14 @@ def _invocations(body: str, settled: bool, recipient: str, parser: "MuseToolPars
                         return
                     offset = end + len(_PARAMETER_CLOSE)
                     continue
+            # Until the JSON container closes, a delimiter inside a JSON
+            # string can look like a complete invocation in a stream prefix.
+            if (
+                end >= 0
+                and body[start:end].lstrip().startswith(("{", "["))
+                and not _AFTER_PARAMETER.match(body, end + len(_PARAMETER_CLOSE))
+            ):
+                return
             first = _SIBLING.search(body, start, limit)
             if first and (end < 0 or quoted):
                 if settled:
@@ -497,16 +553,42 @@ def _object_readings(root, values, validator, fixed=None):
     constrained = set()
     discriminators = set()
 
+    seen_conditions = set()
+
+    def track_condition(condition):
+        # Conditional constraints guide search order but cannot prune values
+        # until we know which branch applies.
+        pending = [condition]
+        while pending:
+            for part in _object_constraints(root, pending.pop()):
+                if part is None or id(part) in seen_conditions:
+                    continue
+                seen_conditions.add(id(part))
+                for key in values:
+                    if any(True for _ in _property_constraints(part, key)):
+                        constrained.add(key)
+                        discriminators.add(key)
+                for keyword in ("if", "then", "else", "not", "anyOf", "oneOf"):
+                    children = part.get(keyword)
+                    if not isinstance(children, list):
+                        children = [children]
+                    pending.extend(c for c in children if isinstance(c, dict))
+
     def visit(branch):
         # A recursive edge adds no new information. The full validator
         # still checks the resulting object, including oneOf exclusivity.
         cache[id(branch)] = initial
         allowed = initial.copy()
-        for layer in _object_constraints(branch):
+        for layer in _object_constraints(root, branch):
             if layer is None:
                 continue
             if any(key not in values for key in layer.get("required", [])):
                 return None
+            # A condition may reference a key absent from direct properties.
+            for keyword in ("if", "then", "else", "not"):
+                condition = layer.get(keyword)
+                if isinstance(condition, dict):
+                    track_condition(condition)
             for key, options in values.items():
                 for constraint in _property_constraints(layer, key):
                     if not isinstance(constraint, (dict, bool)):
@@ -573,10 +655,11 @@ def _resolve_object_arguments(
         # Pin one ambiguous field at a time. Re-evaluating the branches
         # propagates its constraints to siblings before the next choice.
         pending: List[Dict[str, set]] = [{}]
+        deferred: List[Dict[str, set]] = []
         for _ in range(64):
-            if not pending:
+            if not pending and not deferred:
                 break
-            fixed = pending.pop()
+            fixed = (pending or deferred).pop()
             allowed, constrained, discriminators = _object_readings(
                 root, values, validator, fixed
             )
@@ -584,6 +667,7 @@ def _resolve_object_arguments(
                 continue
             candidate = {}
             ambiguous = []
+            fallback = []
             for key in sorted(allowed):
                 indices = allowed[key]
                 options = values[key]
@@ -592,17 +676,23 @@ def _resolve_object_arguments(
                 elif len(indices) == 1:
                     candidate[key] = options[next(iter(indices))]
                 else:
-                    # Only split on a field that can distinguish viable branches.
+                    # Try discriminators first, then fields affected by conditions.
                     if key in discriminators:
                         ambiguous.append(key)
+                    else:
+                        fallback.append(key)
                     literal = isinstance(options[1], str) or args[key] == options[0]
                     candidate[key] = options[0 if literal else 1]
             if validator.is_valid(candidate):
                 return candidate
-            if ambiguous:
-                key = ambiguous[0]
-                pending.append({**fixed, key: {1}})
-                pending.append({**fixed, key: {0}})
+            if ambiguous or fallback:
+                key = (ambiguous or fallback)[0]
+                first = 0 if ambiguous or candidate[key] != values[key][0] else 1
+                # Exhaust relevant combinations before spending the budget
+                # on unrelated fields in a rejected branch.
+                queue = pending if ambiguous else deferred
+                queue.append({**fixed, key: {1 - first}})
+                queue.append({**fixed, key: {first}})
         # Never publish a candidate already rejected by the complete schema.
         return None
     except (
@@ -647,7 +737,7 @@ class MuseToolParser(ToolParser):
                     if id(branch) in seen:
                         continue
                     seen.add(id(branch))
-                    for layer in _object_constraints(branch):
+                    for layer in _object_constraints(root, branch):
                         if layer is None or any(
                             _schema_includes_string(root, prop)
                             for prop in _property_constraints(layer, parameter_name)
@@ -683,8 +773,14 @@ class MuseToolParser(ToolParser):
         while param := _PARAMETER.search(body, offset):
             key, value = html.unescape(param[1]), param[2]
             is_string = self._is_string_parameter(name, key, value)
-            end = param.end(2)
-            if (
+            end = _json_parameter_end(body, param.start(2), param.end(2))
+            if end < 0:
+                # _invocations confirmed a final literal JSON fragment.
+                end = param.end(2)
+            if end != param.end(2):
+                value = body[param.start(2) : end]
+                is_string = self._is_string_parameter(name, key, value)
+            elif (
                 _QUOTED_INVOKE.search(value)
                 or not _AFTER_PARAMETER.match(body, param.end())
             ) and (is_string or self._is_string_parameter(name, key)):
@@ -725,7 +821,9 @@ class MuseToolParser(ToolParser):
                 for layer in _object_constraints(schema):
                     if layer is None:
                         continue
-                    alternatives |= "oneOf" in layer or "anyOf" in layer
+                    alternatives |= any(
+                        key in layer for key in ("oneOf", "anyOf", "if", "not")
+                    )
                     required = layer.get("required")
                     if isinstance(required, list) and any(
                         not isinstance(key, str) or key not in args for key in required
@@ -769,7 +867,12 @@ class MuseToolParser(ToolParser):
                 events.append((body, None, None))
             if name in {"user", "commentary", "self"}:
                 continue
-            for function_name, arguments in _invocations(body, settled, name, self):
+            # A channel boundary also confirms a final bare invocation.
+            if (settled or not streaming) and body.rstrip().endswith(_INVOKE_CLOSE):
+                body += _CALLS_CLOSE
+            for function_name, arguments in _invocations(
+                body, settled, name, self, streaming
+            ):
                 if name != "tool" and function_name != name:
                     continue
                 args = self._parse_parameters(function_name, arguments)
@@ -779,6 +882,24 @@ class MuseToolParser(ToolParser):
 
     def extract_tool_calls(self, model_output: str):
         return self._events(model_output) or [("", None, None)]
+
+    def flush_streaming_tool_calls(
+        self, current_text: str, finish_reason: str
+    ) -> List[_StreamToolEvent]:
+        """Release a bare invocation or a final ambiguous text parameter."""
+        if not current_text.rstrip().endswith((_INVOKE_CLOSE, _CALLS_CLOSE)):
+            return []
+        emitted = sum(1 for _, name, _ in self._events(current_text, True) if name)
+        calls = [
+            (name, args)
+            for _, name, args in self._events(current_text)
+            if name and args is not None
+        ]
+        return [
+            (None, name, args, i)
+            for i, (name, args) in enumerate(calls)
+            if i >= emitted
+        ]
 
     def flush_streaming_content(self, text: str) -> Optional[str]:
         if text and _START.startswith(text) and text != _START:

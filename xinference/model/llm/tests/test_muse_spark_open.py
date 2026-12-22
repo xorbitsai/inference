@@ -1658,9 +1658,13 @@ def test_muse_nested_parameter_boundaries(recipient, ending, complete):
         assert parser.extract_tool_calls(text) == (expected or [("", None, None)])
         for i, c in enumerate(text):
             event = parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
-            if complete and i + 1 == len(header + call(value)):
+            if complete and i + 1 == len(
+                header + call(value) + '<atem:invoke name="a">'
+            ):
                 assert event == (*expected[0], 0)
-            elif complete and i + 1 == len(header + body):
+            elif complete and i + 1 == len(
+                header + body + (ending.removesuffix("<|eom|>") or ending)
+            ):
                 assert event == (*expected[1], 1)
             else:
                 assert event is None
@@ -2433,11 +2437,144 @@ def test_muse_local_anchor():
     _check_muse_scalar(root, "42", 42)
 
 
+@pytest.mark.parametrize("keyword", ["oneOf", "anyOf"])
+@pytest.mark.parametrize("tag,expected", [("id", "42"), ("count", 42)])
+def test_muse_ref_union(keyword, tag, expected):
+    defs = {
+        name: {
+            "properties": {"kind": {"const": name}, "x": {"type": kind}},
+            "required": ["kind", "x"],
+        }
+        for name, kind in [("id", "string"), ("count", "integer")]
+    }
+    root = {"$defs": defs, keyword: [{"$ref": f"#/$defs/{name}"} for name in defs]}
+    _check_muse_parameters(root, {"kind": tag, "x": "42"}, {"kind": tag, "x": expected})
+
+
+def test_muse_condition_without_direct_property():
+    root = {"if": {"properties": {"x": {"type": "integer"}}}, "then": False}
+    _check_muse_scalar(root, "42", "42")
+
+
+def test_muse_flush_json_fragment_as_text():
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    root = {"properties": {"x": {"type": "string"}}}
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": root}}])
+    try:
+        value = '{"body": "unfinished'
+        param = f'<atem:parameter name="x">{value}</atem:parameter>'
+        text = "<|start|>assistant" + _CALL.replace(
+            "</atem:invoke>", param + "</atem:invoke>"
+        )
+        parser = MuseToolParser()
+        assert parser.extract_tool_calls(text) == [(None, "a", {"x": value})]
+        assert parser.extract_tool_calls_streaming([], text, text) is None
+        assert parser.flush_streaming_tool_calls(text, "stop") == [
+            (None, "a", {"x": value}, 0)
+        ]
+    finally:
+        request_tools_var.reset(token)
+
+
+def test_muse_flush_bare_invocation():
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    schema = {"properties": {"x": {"type": "string"}}}
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
+    try:
+        text = "<|start|>assistant" + _CALL.replace(
+            "</atem:function_calls>", ""
+        ).replace("</atem:invoke>", _PARAM + "</atem:invoke>")
+        parser = MuseToolParser()
+        assert parser.extract_tool_calls_streaming([], text, text) is None
+        assert parser.flush_streaming_tool_calls(text, "stop") == [
+            (None, "a", {"x": "1"}, 0)
+        ]
+        assert (
+            parser.flush_streaming_tool_calls(text + "</atem:function_calls>", "stop")
+            == []
+        )
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_muse_conditional_priority(nested):
+    values = dict.fromkeys([f"a{i}" for i in range(9)] + ["z"], "42")
+    target = {"properties": {"z": {"type": "integer"}}}
+    condition = {
+        "if": {"properties": {"a0": {"type": "string"}}},
+        "then": {"anyOf": [target]} if nested else target,
+        "else": False,
+    }
+    root = {
+        "properties": {key: {"type": ["integer", "string"]} for key in values},
+        "anyOf": [condition],
+    }
+    _check_muse_parameters(root, values, {**values, "z": 42}, incremental=True)
+
+
+def test_muse_conditional_exclusion():
+    root = {
+        "properties": {"x": {"type": ["string", "integer"]}},
+        "anyOf": [{"if": {"properties": {"x": {"type": "string"}}}, "then": False}],
+    }
+    _check_muse_scalar(root, "42", 42)
+
+
+@pytest.mark.parametrize("kind", ["object", "array"])
+@pytest.mark.parametrize("wrapper", ["", "</atem:function_calls>"])
+def test_muse_json_literal_closer(kind, wrapper):
+    import json
+
+    value = {"body": f"</atem:parameter></atem:invoke>{wrapper}Y"}
+    if kind == "array":
+        value = [value]
+    _check_muse_parameters(
+        {"properties": {"x": {"type": kind}}},
+        {"x": json.dumps(value)},
+        {"x": value},
+        incremental=True,
+    )
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+def test_muse_adjacent_literal_closers(sibling):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    value = "X</atem:parameter></atem:invoke>Y"
+    schema = {
+        "properties": {"x": {"type": "string"}},
+        "required": ["x", "n"] if sibling else ["x"],
+    }
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
+    try:
+        params = f'<atem:parameter name="x">{value}</atem:parameter>'
+        expected = {"x": value}
+        if sibling:
+            params += '<atem:parameter name="n">2</atem:parameter>'
+            expected["n"] = 2
+        text = "<|start|>assistant" + _CALL.replace(
+            "</atem:invoke>", params + "</atem:invoke>"
+        )
+        parser = MuseToolParser()
+        assert parser.extract_tool_calls(text) == [(None, "a", expected)]
+        events = []
+        for i, c in enumerate(text):
+            event = parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
+            if event:
+                events.append(event)
+        assert events == [(None, "a", expected, 0)]
+    finally:
+        request_tools_var.reset(token)
+
+
 def _check_muse_scalar(root, value, expected):
     _check_muse_parameters(root, {"x": value}, {"x": expected})
 
 
-def _check_muse_parameters(root, values, expected):
+def _check_muse_parameters(root, values, expected, *, incremental=False):
     from ..tool_parsers.abstract_tool_parser import request_tools_var
 
     token = request_tools_var.set([{"function": {"name": "a", "parameters": root}}])
@@ -2458,6 +2595,15 @@ def _check_muse_parameters(root, values, expected):
             expected,
             0,
         )
+        if incremental:
+            events = []
+            for i, char in enumerate(text):
+                event = parser.extract_tool_calls_streaming(
+                    [text[:i]], text[: i + 1], char
+                )
+                if event:
+                    events.append(event)
+            assert events == [(None, "a", expected, 0)]
     finally:
         request_tools_var.reset(token)
 
