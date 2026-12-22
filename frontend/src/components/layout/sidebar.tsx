@@ -48,6 +48,7 @@ import {
   XAGENT_BASE_URL,
   NO_AUTH,
 } from '@/constants';
+import { useGenerationTasks } from './generation-context';
 import ThemeToggle from '@/components/layout/theme-toggle';
 import OpenSourceSupport from '@/components/layout/open-source-support';
 import LanguageSwitcher from '@/components/layout/language-switcher';
@@ -157,6 +158,7 @@ const NavGroupSection: FC<NavGroup & { collapsed: boolean; showDivider: boolean 
 };
 
 export function Sidebar() {
+  const generations = useGenerationTasks();
   const router = useRouter();
   const { t, locale } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
@@ -512,6 +514,7 @@ export function Sidebar() {
         <div className="border-t border-border px-4 py-3">
           <div className="flex h-8 items-center justify-between gap-3">
             <div className="flex shrink-0 items-center gap-1">
+              {generations?.launcher}
               <ThemeToggle className="flex h-8 w-8 items-center justify-center rounded-md" />
               <LanguageSwitcher className="flex h-8 w-8 items-center justify-center rounded-md" />
             </div>
@@ -560,8 +563,9 @@ export function Sidebar() {
           )}
         </div>
       ) : (
-        (showLoginOut || (isAdmin && clusterVersion?.version)) && (
-          <div className="flex justify-center gap-1 border-t border-border py-3">
+        (generations || showLoginOut || (isAdmin && clusterVersion?.version)) && (
+          <div className="flex flex-wrap justify-center gap-1 border-t border-border py-3">
+            {generations?.launcher}
             {isAdmin && clusterVersion?.version && (
               <button
                 type="button"

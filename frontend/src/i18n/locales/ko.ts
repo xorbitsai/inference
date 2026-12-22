@@ -1,4 +1,33 @@
 const ko = {
+  generations: {
+    modelMismatch: '모델이 변경되어 이전 설정을 재사용할 수 없습니다.',
+    cannotStop: '중지할 수 없습니다. 생성이 끝날 때까지 기다리는 중입니다.',
+    duration: '소요 시간',
+    apiHint:
+      'API 키로 호출할 때는 아래 엔드포인트를 사용하세요. 웹 UI는 /v1/generation-tasks로 진행 상황을 복원합니다. 직접 API 호출은 최근 생성 기록에 표시되지 않습니다.',
+    recent: '최근 생성 기록',
+    personal:
+      '현재 텍스트로 이미지와 동영상을 생성하는 작업을 지원합니다. 보관 기간이 지나면 결과가 자동으로 삭제됩니다.',
+    empty: '생성 기록이 없습니다',
+    image: '이미지',
+    video: '동영상',
+    running: '생성 중',
+    cancelling: '중지 중',
+    cancelled: '중지됨',
+    failed: '생성 실패',
+    succeeded: '생성 완료',
+    interrupted: '생성 중단됨',
+    cancel: '생성 중지',
+    download: '다운로드',
+    retry: '다시 시도',
+    expires: '만료 시간',
+    reuse: '설정 재사용',
+    remove: '삭제',
+    removeConfirm: '이 기록과 생성된 파일을 삭제할까요? 이 작업은 되돌릴 수 없습니다.',
+    trace: '추적 보기',
+    view: '결과 보기',
+    error: '작업을 불러올 수 없습니다. 다시 시도하세요.',
+  },
   cloudModelApi: {
     menu: 'Model API',
     action: '클라우드에서 사용',

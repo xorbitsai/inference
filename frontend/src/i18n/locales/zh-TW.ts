@@ -11,6 +11,34 @@
 // All 1240 leaf entries in upstream main zh.ts are present here.
 
 const zhTW = {
+  generations: {
+    modelMismatch: '該執行個體已更換模型，無法重用原模型的參數。',
+    cannotStop: '模型無法停止，正在等待生成結束。',
+    duration: '耗時',
+    apiHint:
+      '使用 API Key 時請呼叫下方介面。網頁透過 /v1/generation-tasks 恢復進度，直接呼叫 API 不會寫入「最近生成」。',
+    recent: '最近生成',
+    personal: '目前支援文生圖和文生影片。生成結果到期後自動刪除。',
+    empty: '尚無生成紀錄',
+    image: '圖片',
+    video: '影片',
+    running: '生成中',
+    cancelling: '正在停止',
+    cancelled: '已停止',
+    failed: '生成失敗',
+    succeeded: '生成完成',
+    interrupted: '任務中斷',
+    cancel: '停止生成',
+    download: '下載',
+    retry: '重試',
+    expires: '到期時間',
+    reuse: '重用參數',
+    remove: '刪除',
+    removeConfirm: '刪除此紀錄和生成檔案？此操作無法復原。',
+    trace: '查看呼叫鏈路',
+    view: '查看結果',
+    error: '無法讀取任務，請重試。',
+  },
   cloudModelApi: {
     menu: 'Model API 雲端服務',
     action: '雲端使用',

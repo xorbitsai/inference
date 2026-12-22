@@ -85,6 +85,7 @@ require.cache[require.resolve('@/contexts/i18n-context')]!.exports = {
 };
 require('@/contexts/global-context');
 require.cache[require.resolve('@/contexts/global-context')]!.exports = {
+  ...require('@/contexts/global-context'),
   useGlobal: () => ({
     globalReady: true,
     fetchGlobalAfterAuth() {},

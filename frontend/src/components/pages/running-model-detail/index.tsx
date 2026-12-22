@@ -1,5 +1,14 @@
 'use client';
 
+import { toast } from 'sonner';
+import { useGenerationTasks } from '@/components/layout/generation-context';
+import {
+  generationReuseEvent,
+  takeGeneration,
+  matchesGenerationModel,
+  isActive,
+  type GenerationInput,
+} from '@/lib/generation-tasks';
 import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Info, WandSparkles, Code } from 'lucide-react';
@@ -179,6 +188,41 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
   const routerCanServe =
     !tokenRouterModel || ['ready', 'degraded'].includes(model?.router_status || '');
   const [selectAbility, setSelectAbility] = useState<ModelAbility | undefined>(undefined);
+  const [reuse, setReuse] = useState<GenerationInput>();
+  const tasks = useGenerationTasks()?.tasks;
+  const chosenUid = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!model || loading || !tasks || chosenUid.current === modelUid) return;
+    chosenUid.current = modelUid;
+    const task = tasks.find(
+      (item) =>
+        item.model_uid === modelUid && item.model_name === model.model_name && isActive(item)
+    );
+    if (!task) return;
+    const ability =
+      task.type === 'text_to_image' ? ModelAbility.Text2image : ModelAbility.Text2video;
+    if (model.model_ability.includes(ability)) setSelectAbility(ability);
+  }, [model, modelUid, loading, tasks]);
+  useEffect(() => {
+    if (!model || loading) return;
+    const receive = () => {
+      const input = takeGeneration(modelUid);
+      if (!input) return;
+      if (!matchesGenerationModel(input, modelUid, model.model_name || modelUid)) {
+        toast.error(t('generations.modelMismatch'));
+        return;
+      }
+      const ability =
+        input.type === 'text_to_image' ? ModelAbility.Text2image : ModelAbility.Text2video;
+      if (!model.model_ability.includes(ability)) return;
+      setSelectAbility(ability);
+      chosenUid.current = modelUid;
+      setReuse(input);
+    };
+    receive();
+    window.addEventListener(generationReuseEvent, receive);
+    return () => window.removeEventListener(generationReuseEvent, receive);
+  }, [model, modelUid, loading, t]);
   const [tryApiOpen, setTryApiOpen] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   const capabilityTaskPanelRef = useRef<CapabilityTaskPanelMethod>(null);
@@ -222,6 +266,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
   const handleAbility = (value?: ModelAbility) => {
     if (!value) return;
+    chosenUid.current = modelUid;
+    setReuse(undefined);
     setSelectAbility(value as ModelAbility);
     capabilityTaskPanelRef.current?.reset?.();
   };
@@ -248,7 +294,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
     return (
       <CapabilityTaskPanel
-        key={selectAbility}
+        key={modelUid + selectAbility}
+        reuse={reuse}
         config={CAPABILITY_CONFIGS[selectAbility]}
         model={model}
         modelUid={modelUid}
