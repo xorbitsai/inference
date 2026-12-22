@@ -903,8 +903,8 @@ msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,0
 msgstr "``long_tokens`` 按预计未命中的输入 token 数判断。输入 40,000 个 token，缓存命中 36,000 个时，只需预填充 4,000 个。普通 vLLM 副本根据引擎排队情况、KV 缓存使用率和短请求首个 token 的延迟，动态调整长请求预填充的准入量。"
 
 #: ../../source/user_guide/launch.rst:531
-msgid "With ``XavierConnector`` or without Xavier, admission estimates prefix reuse from recent prompts on the same replica. This requires prefix caching and a matching ``cache_salt``. Set ``prefix_ttl_seconds`` to 0 to disable this estimate. ``XavierHybridGPUConnector`` and ``XavierHybridTieredConnector`` use the replica’s published prefixes instead. For multimodal prompts the estimate excludes additional image and video tokens."
-msgstr "使用 ``XavierConnector`` 或未启用 Xavier 时，准入控制会根据同一副本近期处理的提示词估算可复用的前缀。只有开启前缀缓存且 ``cache_salt`` 相同时才会扣除这部分 token。将 ``prefix_ttl_seconds`` 设为 0 可关闭此估算。``XavierHybridGPUConnector`` 和 ``XavierHybridTieredConnector`` 直接使用该副本发布的前缀。多模态请求的估算不包含图片和视频额外产生的 token。"
+msgid "For text requests, admission checks GPU cache events on vLLM 0.34 or later with one data-parallel rank and no custom ``kv_events_config``. Xavier can also report published GPU prefixes or available snapshots. Only matching ``cache_salt`` scopes share prefixes. Unconfirmed tokens count as uncached. The obsolete ``prefix_ttl_seconds`` setting is ignored. Multimodal estimates exclude extra image and video tokens."
+msgstr "对于文本请求，当 vLLM 版本为 0.34 或更高、数据并行度为 1 且未自定义 ``kv_events_config`` 时，准入控制会检查 GPU 缓存事件。Xavier 还可报告已发布的 GPU 前缀或可用快照。只有 ``cache_salt`` 作用域相同的请求才能共享前缀。未确认命中的 token 按未缓存计算。已废弃的 ``prefix_ttl_seconds`` 设置会被忽略。多模态请求的估算不包含图片和视频额外产生的 token。"
 
 #: ../../source/user_guide/launch.rst:552
 msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` counts requests admitted as long whose uncached input fell below ``long_tokens`` after vLLM reported a cache hit."
