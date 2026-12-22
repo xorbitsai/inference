@@ -11,14 +11,14 @@
         "accelerate>=1.1.0,<2 ; #engine# == \"transformers\"",
         "#system_torch# ; #engine# == \"transformers\"",
         "#system_torchvision# ; #engine# == \"transformers\"",
-        "vllm==0.22.1 ; #engine# == \"vllm\"",
+        "vllm>=0.23,<0.24 ; #engine# == \"vllm\"",
         "transformers>=5.13.1,<6 ; #engine# == \"vllm\"",
-        "sglang==0.5.13 ; #engine# == \"sglang\"",
+        "sglang>=0.5.13,<0.5.14 ; #engine# == \"sglang\"",
+        "flash-attn-4==4.0.0b9 ; #engine# == \"sglang\"",
         "Pillow>=10.0.1,<=15.0",
         "#system_numpy#"
       ],
       "extra_index_url": [
-        "https://wheels.vllm.ai/0.22.1/cu130",
         "https://download.pytorch.org/whl/cu130"
       ],
       "index_strategy": "unsafe-best-match"

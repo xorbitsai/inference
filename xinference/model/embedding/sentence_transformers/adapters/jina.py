@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple, cast
 
 import torch
 
+from .....core.exceptions import InvalidModelRequestError
 from ...multimodal import EmbeddingInput
 from .base import EncodedEmbeddings, SentenceTransformerAdapter
 from .clip import ClipAdapter
@@ -31,6 +32,10 @@ JINA_V3_TASK_TO_PROMPT_NAME: Dict[str, str] = {
     "query": "retrieval.query",
     # v3 has no "document" adapter or prompt; documents use the passage one.
     "document": "retrieval.passage",
+    # The other LoRA adaptations; their prompts are empty.
+    "separation": "separation",
+    "classification": "classification",
+    "text-matching": "text-matching",
 }
 
 # jina-embeddings-v4: custom forward() consumes task param directly, bypasses prompt_name
@@ -90,7 +95,7 @@ def _resolve_jina_task(
         prompt_name = JINA_V3_TASK_TO_PROMPT_NAME.get(task)
         if prompt_name is None:
             valid = sorted(JINA_V3_TASK_TO_PROMPT_NAME.keys())
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"Invalid task: {task}. Must be one of {valid} for model {model_name}."
             )
         # The task also selects v3's LoRA adapter in model.forward(); the
@@ -99,7 +104,7 @@ def _resolve_jina_task(
     elif "jina-embeddings-v4" in model_lower:
         if task not in JINA_V4_VALID_TASKS:
             valid = sorted(JINA_V4_VALID_TASKS)
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"Invalid task: {task}. Must be one of {valid} for model {model_name}."
             )
         return None, task
@@ -113,7 +118,7 @@ def _resolve_jina_task(
             valid = sorted(
                 JINA_V5_VALID_TASKS | set(JINA_V5_PROMPT_NAME_ALIASES.keys())
             )
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"Invalid task: {task}. Must be one of {valid} for model {model_name}."
             )
         return None, task

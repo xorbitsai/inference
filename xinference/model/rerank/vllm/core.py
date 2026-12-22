@@ -619,6 +619,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     ) -> Rerank:
         from vllm.outputs import ScoringRequestOutput
 
+        documents, query = self._unwrap_text_inputs(documents, query)
         inputs = await asyncio.to_thread(
             self._prepare_native_inputs, documents, query, **kwargs
         )
@@ -757,6 +758,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         Returns:
             Rerank: The reranked results.
         """
+        documents, query = self._unwrap_text_inputs(documents, query)
         documents_size = len(documents)
         query_list = [query] * documents_size
         outputs = self._rerank(
@@ -830,6 +832,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         for i, (args, kwargs) in enumerate(zip(args_list, kwargs_list)):
 
             documents, query, extra_kwargs = self._extract_rerank_kwargs(args, kwargs)
+            documents, query = self._unwrap_text_inputs(documents, query)
             if is_nemotron:
                 try:
                     validate_nemotron_rerank_options(
@@ -877,7 +880,15 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             kwargs = group["kwargs"]
             offsets = group["offsets"]
             indices = group["indices"]
-            score_list = self._rerank(documents, query, **kwargs)
+            try:
+                score_list = self._rerank(documents, query, **kwargs)
+            except Exception as error:
+                # Requests with other options are scored in their own group;
+                # do not fail them with this group's error.
+                results_with_index.extend(
+                    (idx, BatchRequestError(error)) for idx in indices
+                )
+                continue
 
             top_n = kwargs.pop("top_n", None)
             return_documents = kwargs.pop("return_documents", None)

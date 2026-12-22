@@ -79,6 +79,7 @@ def create_snapshot_backend(
     namespace: str = "",
     schema: Optional[Dict[str, Tuple[tuple, torch.dtype]]] = None,
     retain_prefetched_pages: bool = True,
+    protect_scale_in: bool = False,
 ) -> SnapshotBackend:
     from ..config import normalize_cache_backend
     from .snapshot import KVSnapshotStore
@@ -90,4 +91,6 @@ def create_snapshot_backend(
 
     if not retain_prefetched_pages:
         options["_retain_prefetched_pages"] = False
+    if protect_scale_in:
+        options["_protect_scale_in"] = True
     return LMCacheSnapshotBackend(capacity, options, namespace, schema)

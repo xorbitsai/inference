@@ -117,6 +117,39 @@ def spec_name(spec: str) -> Optional[str]:
         return None
 
 
+def shared_model_constraints(specs: Set[str], runtime_torch: str) -> Dict[str, str]:
+    """Prefer existing wheels for model stacks that conflict with the full lock."""
+    preferred = {}
+    sglang_ranges = {}
+    pinned = set()
+    for spec in specs:
+        req = Requirement(spec)
+        name = canonicalize_name(req.name)
+        if name == "deepdoc-lib" and "gpu" in req.extras:
+            # DeepDoc needs older pandas but can share the runtime Torch build.
+            preferred[spec] = runtime_torch
+        elif name == "sglang" and not req.url:
+            # Keep each exact pin. Only unconditional pins guarantee that a
+            # wheel is needed on both architectures.
+            parts = list(req.specifier)
+            if (
+                len(parts) == 1
+                and parts[0].operator == "=="
+                and "*" not in parts[0].version
+            ):
+                if not req.marker:
+                    pinned.add(Version(parts[0].version))
+            else:
+                sglang_ranges[spec] = req.specifier
+
+    if pinned:
+        latest = max(pinned)
+        for spec, allowed in sglang_ranges.items():
+            if latest in allowed:
+                preferred[spec] = f"sglang=={latest}"
+    return preferred
+
+
 def wheel_name_version(filename: str) -> Optional[Tuple[str, str]]:
     """Return a normalized ``(name, version)`` pair for a wheel filename."""
     if not filename.endswith(".whl"):
@@ -372,6 +405,7 @@ def main() -> None:
     # Match the Ubuntu 22.04 runtime image's glibc 2.35. TensorRT's ARM64
     # bindings require manylinux_2_35 and disappear with a lower target.
     python_platform = f"{machine}-manylinux_2_35"
+    torch_reuse: List[str] = []
     unconstrained_fallbacks: List[str] = []
     raw_sdist_fallbacks: List[str] = []
     sdist_left: List[str] = []
@@ -504,17 +538,23 @@ def main() -> None:
         return proc
 
     pins = json.loads((manifest_dir / "pins.json").read_text())
+    preferred = shared_model_constraints(
+        {entry["spec"] for entry in pins}, runtime_pins["torch"]
+    )
     cached = model_wheels.cache_indexes(
         {args.pytorch_index}
         | {url for pin in pins for url in pin.get("extra_index_urls", [])},
         work,
     )
     plans = []
-    unique: Set[model_wheels.Wheel] = set()
 
     def model_constraints(spec: str) -> Path:
-        pin_name = spec_name(spec)
         pruned = work / "constraints-pruned.txt"
+        if spec in preferred:
+            print(f"Trying {preferred[spec]} for {spec}", flush=True)
+            pruned.write_text(preferred[spec] + "\n")
+            return pruned
+        pin_name = spec_name(spec)
         pruned.write_text(
             "".join(f"{line}\n" for n, line in merged.items() if n != pin_name)
         )
@@ -535,51 +575,73 @@ def main() -> None:
             args.python_version,
             python_platform,
         )
-        plans.append((spec, indexes, wheels, retried))
-        unique.update(wheels)
+        plans.append(model_wheels.Plan(spec, indexes, wheels, retried))
+
+    optimized = model_wheels.reuse_torch(
+        plans, dest, work, args.index_url, cached, args.python_version, python_platform
+    )
+    unique = {wheel for plan in optimized for wheel in plan.wheels}
 
     print(
         f"Fetching {len(unique)} distinct wheels for "
-        f"{sum(bool(plan) for _, _, plan, _ in plans)}/{len(pins)} model pins",
+        f"{sum(bool(plan.wheels) for plan in optimized)}/{len(pins)} model pins",
         flush=True,
     )
     missing = model_wheels.fetch_wheels(unique, dest, pip_download, package_build_env)
+    # pip can pull the newest Torch back in through source packages. Keep
+    # older pins eligible, and drop this ceiling if a newer build is required.
+    available = model_wheels.torch_versions(dest)
+    torch_ceiling = work / "constraints-torch-ceiling.txt"
+    if available:
+        torch_ceiling.write_text(f"torch<={max(available).public}\n")
+
+    def download_with_fallback(
+        spec: str, indexes: List[str], constraints: Path, label: str
+    ) -> subprocess.CompletedProcess:
+        proc = download_model_artifacts([spec], indexes, constraints)
+        if proc.returncode == 0:
+            return proc
+        if available:
+            proc = download_model_artifacts([spec], indexes, torch_ceiling)
+            if proc.returncode == 0:
+                torch_reuse.append(label)
+                return proc
+        print(f"WARN: retrying '{label}' without constraints", flush=True)
+        unconstrained_fallbacks.append(label)
+        return download_model_artifacts([spec], indexes)
+
     pip_fallbacks: List[str] = []
-    for spec, extra_index_urls, wheels, retried in plans:
+    for original, plan in zip(plans, optimized):
+        spec, extra_index_urls, wheels, retried = plan
         if wheels and wheels.isdisjoint(missing):
             if retried:
                 unconstrained_fallbacks.append(spec)
+            elif original.unconstrained:
+                torch_reuse.append(spec)
             continue
         # Source packages and incomplete wheel locks need the original pip
         # metadata / build path, with the pin's own indexes and extras.
         pip_fallbacks.append(spec)
         print(f"Falling back to pip for {spec}", flush=True)
-        pruned = model_constraints(spec)
-        proc = download_model_artifacts(
-            [spec],
-            extra_index_urls,
-            constraints=pruned,
+        proc = download_with_fallback(
+            spec, extra_index_urls, model_constraints(spec), spec
         )
         if proc.returncode != 0:
-            print(f"WARN: retrying '{spec}' without constraints", flush=True)
-            proc = download_model_artifacts([spec], extra_index_urls)
-            if proc.returncode != 0:
-                sdist = None
-                for index_url in dict.fromkeys([args.index_url, *extra_index_urls]):
-                    sdist = download_sdist_without_metadata(
-                        spec,
-                        dest,
-                        index_url=index_url,
-                        python_version=args.python_version,
-                    )
-                    if sdist is not None:
-                        artifact_indexes[sdist.name] = extra_index_urls.copy()
-                        artifact_extras[sdist.name].update(Requirement(spec).extras)
-                        break
-                if sdist is None:
-                    sys.exit(f"FATAL: pin '{spec}' cannot be downloaded")
-                raw_sdist_fallbacks.append(spec)
-            unconstrained_fallbacks.append(spec)
+            sdist = None
+            for index_url in dict.fromkeys([args.index_url, *extra_index_urls]):
+                sdist = download_sdist_without_metadata(
+                    spec,
+                    dest,
+                    index_url=index_url,
+                    python_version=args.python_version,
+                )
+                if sdist is not None:
+                    artifact_indexes[sdist.name] = extra_index_urls.copy()
+                    artifact_extras[sdist.name].update(Requirement(spec).extras)
+                    break
+            if sdist is None:
+                sys.exit(f"FATAL: pin '{spec}' cannot be downloaded")
+            raw_sdist_fallbacks.append(spec)
 
     # ------------------------------------------------------------------
     # 3. Direct wheel URLs. The generator records Git and non-wheel direct
@@ -591,26 +653,11 @@ def main() -> None:
         # WITH dependencies: these wheels declare their own requirements
         # (e.g. the spaCy models depend on spacy), which must also land in
         # the mirror for the offline install to succeed.
-        proc = pip_download(
-            [url.strip()],
-            dest,
-            index_url=args.index_url,
-            extra_index_urls=[args.pytorch_index],
-            constraints=master_constraints,
-            env=package_build_env,
+        proc = download_with_fallback(
+            url.strip(), [args.pytorch_index], master_constraints, url.strip()
         )
         if proc.returncode != 0:
-            print(f"WARN: retrying '{url}' without constraints", flush=True)
-            proc = pip_download(
-                [url.strip()],
-                dest,
-                index_url=args.index_url,
-                extra_index_urls=[args.pytorch_index],
-                env=package_build_env,
-            )
-            if proc.returncode != 0:
-                sys.exit(f"FATAL: failed to download '{url}'")
-            unconstrained_fallbacks.append(url.strip())
+            sys.exit(f"FATAL: failed to download '{url}'")
 
     # ------------------------------------------------------------------
     # 4. Build wheels for sdist-only downloads so the runtime never
@@ -673,24 +720,13 @@ def main() -> None:
             extras = sorted(artifact_extras[wheel.name])
             if extras:
                 wheel_spec += "[" + ",".join(extras) + "]"
-            proc = download_model_artifacts(
-                [wheel_spec],
-                extra_index_urls,
-                constraints=master_constraints,
+            proc = download_with_fallback(
+                wheel_spec, extra_index_urls, master_constraints, wheel.name
             )
             if proc.returncode != 0:
-                print(
-                    f"WARN: retrying dependencies of '{wheel.name}' "
-                    "without constraints",
-                    flush=True,
+                sys.exit(
+                    f"FATAL: failed to fetch dependencies of built wheel '{wheel.name}'"
                 )
-                proc = download_model_artifacts([wheel_spec], extra_index_urls)
-                if proc.returncode != 0:
-                    sys.exit(
-                        f"FATAL: failed to fetch dependencies of built "
-                        f"wheel '{wheel.name}'"
-                    )
-                unconstrained_fallbacks.append(wheel.name)
     sdist_left.extend(sorted(failed_sdists))
 
     # ------------------------------------------------------------------
@@ -707,6 +743,7 @@ def main() -> None:
             versions[name].add(version)
     report: Dict[str, object] = {
         "runtime_constraints": list(runtime_pins.values()),
+        "torch_constrained_fallbacks": torch_reuse,
         "unconstrained_fallbacks": unconstrained_fallbacks,
         "raw_sdist_fallbacks": raw_sdist_fallbacks,
         "model_pip_fallbacks": pip_fallbacks,
@@ -722,7 +759,12 @@ def main() -> None:
     (manifest_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(
         json.dumps(
-            {k: report[k] for k in ("file_count", "total_size_human")}, indent=None
+            {
+                "file_count": len(files),
+                "total_size_human": report["total_size_human"],
+                "torch_versions": sorted(versions.get("torch", set())),
+                "torch_constrained_fallbacks": torch_reuse,
+            }
         )
     )
 

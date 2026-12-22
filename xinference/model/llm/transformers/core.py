@@ -1228,9 +1228,12 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         generate_config = super()._sanitize_generate_config(generate_config)
         if (not generate_config.get("stop")) and self.model_family.stop is not None:
             generate_config["stop"] = self.model_family.stop.copy()
+        # The family's stop ids are its end-of-turn tokens, which ignore_eos
+        # asks to generate past.
         if (
             generate_config.get("stop_token_ids", None) is None
             and self.model_family.stop_token_ids is not None
+            and not generate_config.get("ignore_eos", False)
         ):
             generate_config["stop_token_ids"] = self.model_family.stop_token_ids.copy()
 

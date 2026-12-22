@@ -270,3 +270,49 @@ async def test_qwen3_asr_failed_group_does_not_fail_other_groups():
 
     assert isinstance(results[0], RuntimeError)
     assert results[1] == {"text": "other"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,match",
+    [
+        ({"response_format": "srt"}, "Unsupported response format"),
+        ({"response_format": "text"}, "Unsupported response format"),
+        (
+            {"response_format": "verbose_json", "timestamp_granularities": ["word"]},
+            "timestamp_granularities",
+        ),
+    ],
+    ids=["srt", "text", "word-timestamps"],
+)
+async def test_qwen3_asr_rejects_unsupported_options_as_invalid_request(options, match):
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = _new_model()
+    try:
+        with pytest.raises(InvalidModelRequestError, match=match):
+            await model.transcriptions(b"audio", **options)
+        assert model._model.calls == []
+    finally:
+        await _shutdown_batch_processor(model)
+
+
+@pytest.mark.asyncio
+async def test_qwen3_asr_does_not_retry_cuda_oom():
+    from unittest.mock import Mock
+
+    from torch.cuda import OutOfMemoryError
+
+    model = _new_model()
+    model._model.transcribe = Mock(side_effect=OutOfMemoryError("out of memory"))
+    try:
+        results = await asyncio.gather(
+            *(model.transcriptions(b"audio") for _ in range(8)),
+            return_exceptions=True,
+        )
+    finally:
+        await _shutdown_batch_processor(model)
+
+    model._model.transcribe.assert_called_once()
+    assert len(model._model.transcribe.call_args.kwargs["audio"]) == 8
+    assert all(isinstance(error, OutOfMemoryError) for error in results)

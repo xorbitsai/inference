@@ -55,6 +55,10 @@ def get_vllm_config_hash(config: Any) -> str:
 
 
 def _stop_after_engine_death(model: Any) -> None:
+    if getattr(model, "_kv_retired", False):
+        # The anchor still owns the IPC allocations. Its retirement task
+        # shuts down just this engine once the last iterator is released.
+        raise RuntimeError("Retiring vLLM EngineCore died") from None
     logger.exception("vLLM EngineCore is dead; terminating the model process")
     try:
         model.stop()

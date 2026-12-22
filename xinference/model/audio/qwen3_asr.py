@@ -255,6 +255,11 @@ class Qwen3ASRModel(BatchMixin):
                     group["transcription_kwargs"],
                 )
             except Exception as error:
+                from torch.cuda import OutOfMemoryError
+
+                # Let the actor recover immediately instead of retrying every upload.
+                if isinstance(error, (OutOfMemoryError, MemoryError)):
+                    raise
                 if len(group["indices"]) == 1:
                     results_with_indices.append(
                         (group["indices"][0], BatchRequestError(error))
@@ -303,7 +308,7 @@ class Qwen3ASRModel(BatchMixin):
                 temperature,
             )
         if timestamp_granularities is not None:
-            raise RuntimeError(
+            raise InvalidModelRequestError(
                 "`timestamp_granularities` is not supported for Qwen3-ASR"
             )
         if prompt is not None:
@@ -311,7 +316,9 @@ class Qwen3ASRModel(BatchMixin):
                 "Prompt for Qwen3-ASR transcriptions will be ignored: %s", prompt
             )
         if response_format not in ("json", "verbose_json"):
-            raise ValueError(f"Unsupported response format: {response_format}")
+            raise InvalidModelRequestError(
+                f"Unsupported response format: {response_format}"
+            )
 
         # qwen_asr takes language names ("Chinese"), not OpenAI's ISO-639-1 codes,
         # and treats a blank language as automatic detection.

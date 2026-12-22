@@ -37,7 +37,7 @@ from ...model.core import VirtualEnvSettings
 from .. import supervisor as supervisor_module
 from .. import system_settings_store as system_settings_store_module
 from .. import worker as worker_module
-from ..exceptions import DrainReplicaChanged
+from ..exceptions import DrainReplicaChanged, ScaleInNotStarted
 from ..status_guard import InstanceInfo, LaunchStatus, ReplicaStatus
 from ..supervisor import ReplicaInfo, SupervisorActor
 from ..utils import merge_virtual_env_packages
@@ -3139,6 +3139,28 @@ def test_prepare_virtual_env_direct_reference_disables_skip_installed(monkeypatc
     packages, kwargs = manager.calls[0]
     assert packages == [direct_reference]
     assert kwargs["skip_installed"] is False
+
+
+@pytest.mark.parametrize(
+    "model_engine,skip_installed", [("MLX", False), ("sglang", True)]
+)
+def test_prepare_virtual_env_resolves_mlx_torchvision_with_torch(
+    monkeypatch, model_engine, skip_installed
+):
+    manager = DummyVirtualEnvManager()
+    settings = VirtualEnvSettings(
+        packages=["mlx-vlm>=0.8.5", "torchvision>=0.22"],
+        inherit_pip_config=False,
+    )
+    monkeypatch.setattr(
+        "xinference.core.worker.XINFERENCE_VIRTUAL_ENV_SKIP_INSTALLED", True
+    )
+
+    WorkerActor._prepare_virtual_env(manager, settings, None, model_engine=model_engine)
+
+    packages, kwargs = manager.calls[0]
+    assert packages == settings.packages
+    assert kwargs["skip_installed"] is skip_installed
 
 
 @pytest.mark.parametrize(
@@ -6343,10 +6365,19 @@ async def test_terminate_missing_model_does_not_destroy_none(setup_pool, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scale_in", [False, True])
 async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     monkeypatch,
+    scale_in,
 ):
-    pool = SimpleNamespace(remove_sub_pool=AsyncMock())
+    pool = SimpleNamespace(
+        sub_processes={"target-pool": SimpleNamespace(returncode=None)}
+    )
+
+    async def remove(address, *, force=False):
+        pool.sub_processes.pop(address).returncode = -9
+
+    pool.remove_sub_pool = AsyncMock(side_effect=remove)
     worker = WorkerActor("test", None, pool, gpu_devices=[])
     worker.address = "worker:9978"
     uid, survivor_uid = "demo-rep1", "demo-rep0"
@@ -6373,7 +6404,19 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     monkeypatch.setattr(xo, "destroy_actor", destroy_actor)
 
     tokens = worker.get_drain_replica_tokens(replicas)
-    delete = asyncio.create_task(worker.terminate_drained_model(uid, tokens))
+    cache = SimpleNamespace(
+        release_scale_in=AsyncMock(), renew_scale_in=AsyncMock(return_value=True)
+    )
+    if scale_in:
+        monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=cache))
+        monkeypatch.setattr("xinference.core.worker._scale_in_children", lambda _: [])
+    delete = asyncio.create_task(
+        worker.terminate_scaled_in_model(
+            uid, tokens[uid], "cache:9979", b"cache", "lease"
+        )
+        if scale_in
+        else worker.terminate_drained_model(uid, tokens)
+    )
     try:
         await asyncio.wait_for(stopping.wait(), 5)
         with pytest.raises(DrainReplicaChanged):
@@ -6382,6 +6425,12 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
         await worker.recover_sub_pool("target-pool")
         assert worker._model_uid_to_model[uid] is target
         recover_model.assert_not_awaited()
+        cache.release_scale_in.assert_not_awaited()
+        if scale_in:
+            assert (
+                await worker.reconcile_scaled_in_model(uid, tokens[uid]) == "retiring"
+            )
+            cache.renew_scale_in.assert_awaited_once_with("lease")
     finally:
         resume.set()
     with pytest.raises(asyncio.CancelledError):
@@ -6390,6 +6439,249 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
     destroy_actor.assert_awaited_once_with(target)
     assert worker._model_uid_to_model == {survivor_uid: survivor}
     assert not worker._drained_model_terminations
+    if scale_in:
+        cache.release_scale_in.assert_awaited_once_with("lease")
+        assert await worker.reconcile_scaled_in_model(uid, tokens[uid]) == "retired"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exited", [True, False])
+async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited):
+    from tempfile import TemporaryDirectory
+
+    uid = "demo-rep1"
+    donor = SimpleNamespace(returncode=None, pid=os.getpid())
+    sibling = SimpleNamespace(returncode=None)
+    pool = SimpleNamespace(sub_processes={"target": donor, "sibling": sibling})
+    cancelled = asyncio.Event()
+
+    async def remove(address, *, force):
+        assert force and pool.sub_processes.pop(address) is donor
+        if exited:
+            donor.returncode = -9
+        try:
+            await asyncio.Event().wait()  # Unresponsive sync_config or stop.
+        finally:
+            cancelled.set()
+
+    pool.remove_sub_pool = remove
+    child = object()
+    capture = Mock(return_value=[child])
+    monkeypatch.setattr("xinference.core.worker._scale_in_children", capture)
+    stopping, child_exited = threading.Event(), threading.Event()
+
+    def stop_children(children):
+        assert children == [child]
+        stopping.set()
+        return child_exited.is_set()
+
+    monkeypatch.setattr("xinference.core.worker._stop_reload_children", stop_children)
+    worker = WorkerActor("test", None, pool, gpu_devices=[])
+    worker.address = "worker:9978"
+    target = SimpleNamespace(stop=AsyncMock())
+    worker._model_uid_to_model[uid] = target
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    worker._model_uid_to_addr[uid] = "target"
+    worker._model_uid_to_subpool_addresses[uid] = {"target"}
+    directory = worker._scale_in_directories[uid] = TemporaryDirectory(dir=tmp_path)
+    marker = Path(directory.name) / "handoff"
+    marker.touch()
+    worker._model_uid_to_launch_args[uid] = {"model_uid": uid}
+    worker._gpu_to_model_uids[0].update({uid, "survivor"})
+    worker._gpu_to_model_uids[1].add(uid)
+    token = worker.get_drain_replica_tokens({uid: target})[uid]
+    cache = SimpleNamespace(
+        release_scale_in=AsyncMock(), renew_scale_in=AsyncMock(return_value=True)
+    )
+
+    unblock_reports = asyncio.Event()
+
+    async def no_reply(*args):
+        await unblock_reports.wait()
+
+    guard = worker._status_guard_ref = SimpleNamespace(
+        update_replica_status=AsyncMock(side_effect=no_reply),
+        update_instance_info=AsyncMock(side_effect=no_reply),
+    )
+    target.stop.side_effect = asyncio.TimeoutError
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=cache))
+    monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
+    monkeypatch.setattr(worker, "_remove_persisted_launch_args", lambda _: None)
+    monkeypatch.setattr("xinference.core.worker._SCALE_IN_POOL_TIMEOUT", 0.01)
+    terminate = asyncio.create_task(
+        worker.terminate_scaled_in_model(uid, token, "cache:1234", b"cache", "lease")
+    )
+    replacement = SimpleNamespace(returncode=None)
+    try:
+        await asyncio.wait_for(cancelled.wait(), 5)
+        if not exited:
+            # The original handle has left the monitor. A different subpool
+            # taking the address does not establish the original one's exit.
+            pool.sub_processes["target"] = replacement
+            assert not terminate.done()
+            cache.release_scale_in.assert_not_awaited()
+            cache.renew_scale_in.assert_awaited_once_with("lease")
+            assert worker._drained_model_terminations[uid] == {uid: token}
+            assert await worker.reconcile_scaled_in_model(uid, token) == "retiring"
+            with pytest.raises(DrainReplicaChanged):
+                await worker.terminate_model(uid)
+            assert all(uid in worker._gpu_to_model_uids[dev] for dev in (0, 1))
+        donor.returncode = -9
+        assert await asyncio.to_thread(stopping.wait, 3)
+        capture.assert_called_once_with(donor)
+        assert marker.exists()
+        assert not terminate.done() and uid in worker._drained_model_terminations
+        assert all(uid in worker._gpu_to_model_uids[dev] for dev in (0, 1))
+        cache.renew_scale_in.assert_awaited_once_with("lease")
+        cache.release_scale_in.assert_not_awaited()
+    finally:
+        child_exited.set()
+        donor.returncode = -9
+        try:
+            await asyncio.wait_for(asyncio.shield(terminate), 5)
+        finally:
+            unblock_reports.set()
+    assert not marker.parent.exists() and uid not in worker._scale_in_directories
+    guard.update_replica_status.assert_not_awaited()
+    guard.update_instance_info.assert_not_awaited()
+    cache.release_scale_in.assert_awaited_once_with("lease")
+    assert worker._gpu_to_model_uids == {0: {"survivor"}}
+    assert worker.controller_resource_state(uid)["empty"]
+    assert await worker.reconcile_scaled_in_model(uid, token) == "retired"
+    assert not worker._drained_model_terminations
+    assert not worker._lifecycle._tasks
+    if not exited:
+        assert pool.sub_processes.pop("target") is replacement
+    assert pool.sub_processes == {"sibling": sibling}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    ["lookup", "token", "final_check", "expired", "timeout", "replaced", "after_claim"],
+)
+async def test_scale_in_rejection_is_only_reported_before_claim(monkeypatch, failure):
+    uid = "demo-rep1"
+    worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    target = SimpleNamespace(stop=AsyncMock())
+    worker._model_uid_to_model[uid] = target
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    token = worker.get_drain_replica_tokens({uid: target})[uid]
+    cache = SimpleNamespace(
+        release_scale_in=AsyncMock(), renew_scale_in=AsyncMock(return_value=True)
+    )
+    lookup = AsyncMock(return_value=cache)
+    monkeypatch.setattr(xo, "actor_ref", lookup)
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
+    if failure == "lookup":
+        lookup.side_effect = asyncio.TimeoutError()
+    elif failure == "token":
+        token = "stale"
+    elif failure in ("expired", "timeout", "replaced"):
+
+        async def renew(lease):
+            if failure == "timeout":
+                raise asyncio.TimeoutError
+            if failure == "replaced":
+                worker._model_uid_to_model_status[uid] = ModelStatus(
+                    model_state="ready"
+                )
+                return True
+            return False
+
+        cache.renew_scale_in.side_effect = renew
+    elif failure == "final_check":
+        monkeypatch.setattr(
+            worker,
+            "_check_drain_replica_tokens",
+            Mock(side_effect=[None, RuntimeError("rejected")]),
+        )
+    else:
+
+        async def fail_after_claim(model_uid, *, drain_replica_tokens, **kwargs):
+            worker._drained_model_terminations[model_uid] = drain_replica_tokens
+            raise ConnectionError("teardown lost")
+
+        monkeypatch.setattr(worker, "_terminate_model", fail_after_claim)
+
+    with pytest.raises(
+        ConnectionError if failure == "after_claim" else ScaleInNotStarted
+    ):
+        await worker.terminate_scaled_in_model(
+            uid, token, "cache:1234", b"cache", "lease"
+        )
+    assert not worker._drained_model_terminations
+    if failure in ("expired", "timeout", "replaced"):
+        cache.renew_scale_in.assert_awaited_once_with("lease")
+    if failure == "after_claim":
+        cache.release_scale_in.assert_awaited_once_with("lease")
+    else:
+        cache.release_scale_in.assert_not_awaited()
+        assert worker.controller_resource_state(uid)["ready"]
+        target.stop.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_scale_in_waits_for_crashed_donor_recovery_before_claim(monkeypatch):
+    # Keep this test independent of host GPUs and local VRAM cleanup.
+    monkeypatch.setitem(sys.modules, "pynvml", None)
+    uid = "demo-rep1"
+    pool = SimpleNamespace(remove_sub_pool=AsyncMock())
+    worker = WorkerActor("test", None, pool, gpu_devices=[])
+    worker.address = "worker:9978"
+    target = SimpleNamespace(stop=AsyncMock())
+    worker._model_uid_to_model[uid] = target
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    worker._model_uid_to_addr[uid] = "source"
+    worker._model_uid_to_subpool_addresses[uid] = {"source"}
+    worker._model_uid_to_launch_args[uid] = {"model_uid": uid}
+    token = worker.get_drain_replica_tokens({uid: target})[uid]
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def recover(args):
+        entered.set()
+        await resume.wait()
+        worker._model_uid_to_model[uid] = object()
+        worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
+    monkeypatch.setattr(worker, "recover_model", recover)
+    monkeypatch.setattr(worker, "_remove_persisted_launch_args", lambda _: None)
+    monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
+    recovery = asyncio.create_task(worker.recover_sub_pool("source"))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert worker.controller_resource_state(uid)["empty"]
+        assert await worker.reconcile_scaled_in_model(uid, token) == "retiring"
+    finally:
+        resume.set()
+        await recovery
+    assert await worker.reconcile_scaled_in_model(uid, token) == "fenced"
+    assert worker.get_model(uid) is not target
+    worker._pending_control_faults["source"] = {uid: object()}
+    assert await worker.reconcile_scaled_in_model(uid, token) == "retiring"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_scale_in_fences_a_delayed_termination():
+    worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    uid = "demo-rep1"
+    original = object()
+    worker._model_uid_to_model[uid] = original
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    tokens = worker.get_drain_replica_tokens({uid: original})
+    token = tokens[uid]
+    assert await worker.reconcile_scaled_in_model(uid, token) == "ready"
+    with pytest.raises(DrainReplicaChanged):
+        worker._check_drain_replica_tokens(tokens)
+    assert await worker.reconcile_scaled_in_model(uid, token) == "ready"
+    replacement = worker.get_drain_replica_tokens({uid: original})
+    assert replacement[uid] != token
+    assert await worker.reconcile_scaled_in_model(uid, token) == "fenced"
+    worker._check_drain_replica_tokens(replacement)
+    worker._model_uid_to_model_status[uid].model_state = "error"
+    assert await worker.reconcile_scaled_in_model(uid, token) == "changed"
 
 
 @pytest.mark.asyncio
