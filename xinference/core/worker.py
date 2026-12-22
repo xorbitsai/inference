@@ -130,7 +130,6 @@ from .control_session import (
     ControlContext,
     ControllerSession,
     ControlSessionRejected,
-    SessionBoundSupervisorRef,
     WorkerControlFence,
     bind_worker_control_method,
     check_control_session,
@@ -1306,9 +1305,6 @@ class ModelStatus:
     scale_in_owner: Optional[ControllerSession] = None
     scale_in_ticket: Optional[Tuple[str, int]] = None
     settled_scale_in_ticket: Optional[Tuple[str, int]] = None
-    registration_id: str = field(
-        default_factory=lambda: uuid.uuid4().hex, compare=False
-    )
 
 
 @dataclass
@@ -1390,7 +1386,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._supervisor_ref: Optional[xo.ActorRefType] = None
         self._supervisor_ref_lock = threading.Lock()
         self._supervisor_ref_generation = 0
-        self._supervisor_registration_timeout = 0.0
         self._supervisor_ref_address: Optional[str] = None
         self._supervisor_init_lock: Optional[asyncio.Lock] = None
         self._actor_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -1555,7 +1550,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 execute,
             )
 
-    def controller_resource_state(self, model_uid, *, include_recovery: bool = False):
+    def controller_resource_state(self, model_uid):
         """Current resource references, including unfinished allocation/cleanup."""
         status = self._model_uid_to_model_status.get(model_uid)
         tracked = any(
@@ -1577,14 +1572,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             any(uid == model_uid for uid, _ in uids)
             for uids in self._user_specified_gpu_to_model_uids.values()
         )
-        if include_recovery:
-            # A transient gap in registrations is not terminal evidence.
-            tracked = (
-                tracked
-                or self._is_model_recovering(model_uid)
-                or model_uid in self._drained_model_terminations
-                or model_uid in self._scale_in_drains
-            )
         return {
             "version": 1,
             "incarnation": self._incarnation,
@@ -1926,18 +1913,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             ),
         }
         if include_services:
-            # A restarted replica can reuse its UID, address and launch time
-            # without changing the Worker's incarnation.
-            for row in replicas:
-                uid = row["replica_model_uid"]
-                try:
-                    status = self._get_ready_drain_replica(uid)
-                except DrainReplicaChanged:
-                    continue
-                row["registration_id"] = status.registration_id
-            # Keep GPU visibility and extension metadata in the same
-            # incarnation-bound snapshot as the surviving replicas.
-            result["extension_resources"] = self.get_extension_resources()
+            result["coordinators"] = sorted(
+                uid for uid in self._model_uid_to_model if uid.endswith("-rank0")
+            )
             if self._exited_scale_in_replicas:
                 result["exited_scale_in_replicas"] = {
                     uid: shard
@@ -1945,9 +1923,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if not self._is_model_recovering(uid)
                     and self.controller_resource_state(uid)["empty"]
                 }
-            result["coordinators"] = sorted(
-                uid for uid in self._model_uid_to_model if uid.endswith("-rank0")
-            )
         return result
 
     async def _recover_sub_pool_event(self, address):
@@ -2020,14 +1995,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         try:
             return await self._recover_sub_pool(address)
         finally:
-            # Registration can acknowledge an empty snapshot while a donor
-            # or its sibling is between teardown and relaunch.
-            recovered = recovering.pop(address)
-            if getattr(self, "_control_fence", None) is not None:
-                for uid in recovered:
-                    args = self._model_uid_to_launch_args.get(uid, {})
-                    if (args.get("xavier_config") or {}).get("autoscaling_lmcache"):
-                        replay.add(uid)
+            # A donor withheld during settlement needs a fresh report.
+            recovering.pop(address)
             if any(
                 uid in self._model_uid_to_model and uid not in self._scale_in_drains
                 for uid in replay
@@ -3078,11 +3047,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 supervisor_ref = self._supervisor_ref
                 supervisor_address = self._supervisor_ref_address
                 generation = self._supervisor_ref_generation
-                registration_timeout = getattr(
-                    self, "_supervisor_registration_timeout", 0
-                )
 
-            async with timeout(_SUPERVISOR_INIT_TIMEOUT) as deadline:
+            async with timeout(_SUPERVISOR_INIT_TIMEOUT):
                 if supervisor_ref is None:
                     supervisor_address = self._supervisor_address
                     try:
@@ -3127,10 +3093,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
                     bound_ref = supervisor_ref
                     fence = getattr(self, "_control_fence", None)
-                    # Registration hooks can be Supervisor-only. Cache their
-                    # budget with the endpoint, independently of session binding.
-                    registration_timeout = 0
-                    if fence is not None or self._supervisor_ownership_supported:
+                    if fence is not None:
                         try:
                             control_status = await _bounded_control_report(
                                 self,
@@ -3145,13 +3108,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         if isinstance(control_status, dict) and control_status.get(
                             "configured"
                         ):
-                            registration_timeout = control_status.get(
-                                "worker_registration_timeout", 0
-                            )
-                            if fence is not None:
-                                bound_ref = SessionBoundSupervisorRef(
-                                    supervisor_ref, fence
-                                )
+                            from .control_session import SessionBoundSupervisorRef
+
+                            bound_ref = SessionBoundSupervisorRef(supervisor_ref, fence)
                     if supervisor_address != self._supervisor_address:
                         raise RuntimeError(
                             "Supervisor address changed during initialization"
@@ -3160,7 +3119,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     with self._supervisor_ref_lock:
                         if self._supervisor_ref is None:
                             self._supervisor_ref = bound_ref
-                            self._supervisor_registration_timeout = registration_timeout
                             self._supervisor_ref_address = supervisor_address
                             self._supervisor_ref_generation += 1
                         elif not add_worker or self._registered:
@@ -3176,11 +3134,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 assert supervisor_address is not None
                 if not add_worker:
                     return supervisor_ref, generation
-
-                # Reserve the opted-in hook budget once, leaving the normal
-                # initialization allowance for lookup and inventory replay.
-                if registration_timeout:
-                    deadline.shift(registration_timeout)
 
                 # All registration work runs on the actor loop under one asyncio
                 # lock. If the replica set changes while an RPC is in flight,
@@ -9424,13 +9377,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @log_sync(logger=logger)
     def get_model(self, model_uid: str) -> xo.ActorRefType["ModelActor"]:
-        # A controlled route can be published while a peer is still being
-        # probed. Skip this registration throughout teardown and relaunch,
-        # including the interval when no ModelStatus exists.
-        if getattr(
-            self, "_control_fence", None
-        ) is not None and self._is_model_recovering(model_uid):
-            raise ModelNotReadyError(f"Model {model_uid} is recovering")
         model_status = self._model_uid_to_model_status.get(model_uid)
         if model_status:
             if model_status.model_state in ("registering", "loading"):
