@@ -2,7 +2,7 @@
 """Tests for device_utils NVML memory fallback logic.
 
 Covers the GB10 / DGX Spark scenario where both NVML v1 and v2
-memory-info calls fail and the code falls back to torch.cuda.mem_get_info.
+memory-info calls fail and unified memory must not be counted as VRAM.
 """
 
 from unittest import mock
@@ -101,8 +101,23 @@ def test_v1_not_supported_v2_works(monkeypatch):
     assert info["used"] == 2 * 1024**3
 
 
-def test_gb10_both_nvml_calls_fail_torch_fallback(monkeypatch):
-    """GB10: both v1 and v2 NVML memory calls fail; torch fallback fills in."""
+@pytest.mark.parametrize("lost_on_v2", [False, True])
+def test_gpu_loss_propagates(monkeypatch, lost_on_v2):
+    lost = FakeNVMLError("GPU is lost")
+    fake = _make_fake_pynvml(
+        v1_raises=FakeNVMLError_NotSupported() if lost_on_v2 else lost,
+        v2_raises=lost,
+    )
+    _patch_pynvml(monkeypatch, fake)
+    monkeypatch.setattr(
+        device_utils, "nvml_device_handle", lambda idx: mock.sentinel.handle
+    )
+    with pytest.raises(FakeNVMLError) as raised:
+        device_utils._get_info_by_pynvml(0)
+    assert raised.value is lost
+
+
+def test_gb10_does_not_count_shared_memory_as_vram(monkeypatch):
     fake = _make_fake_pynvml(
         v1_raises=FakeNVMLError_NotSupported(),
         v2_raises=FakeNVMLError_FunctionNotFound(),
@@ -111,44 +126,14 @@ def test_gb10_both_nvml_calls_fail_torch_fallback(monkeypatch):
     monkeypatch.setattr(
         device_utils, "nvml_device_handle", lambda idx: mock.sentinel.handle
     )
-
-    # Simulate torch.cuda.mem_get_info returning real values for GB10 unified memory
-    free_bytes = 14 * 1024**3  # ~14 GiB free
-    total_bytes = 121 * 1024**3  # ~121 GiB total (GB10 unified memory)
     fake_torch = mock.MagicMock()
     fake_torch.cuda.is_available.return_value = True
-    fake_torch.cuda.mem_get_info.return_value = (free_bytes, total_bytes)
     monkeypatch.setattr(device_utils, "torch", fake_torch)
-
     info = device_utils._get_info_by_pynvml(0)
-    assert info["name"] == "NVIDIA GB10"
-    assert info["total"] == total_bytes
-    assert info["free"] == free_bytes
-    assert info["used"] == total_bytes - free_bytes
-    assert info["total_memory_mib"] == pytest.approx(total_bytes / 1024**2)
-    assert info["util"] == 42  # utilization still comes from NVML
-
-
-def test_gb10_both_fail_no_torch(monkeypatch):
-    """GB10: both NVML calls fail and torch is unavailable -> zeros, no crash."""
-    fake = _make_fake_pynvml(
-        v1_raises=FakeNVMLError_NotSupported(),
-        v2_raises=FakeNVMLError_FunctionNotFound(),
-    )
-    _patch_pynvml(monkeypatch, fake)
-    monkeypatch.setattr(
-        device_utils, "nvml_device_handle", lambda idx: mock.sentinel.handle
-    )
-
-    fake_torch = mock.MagicMock()
-    fake_torch.cuda.is_available.return_value = False
-    monkeypatch.setattr(device_utils, "torch", fake_torch)
-
-    info = device_utils._get_info_by_pynvml(0)
-    assert info["name"] == "NVIDIA GB10"
-    assert info["total"] == 0
-    assert info["used"] == 0
-    assert info["free"] == 0
+    fake_torch.cuda.mem_get_info.assert_not_called()
+    assert info["total"] == info["free"] == info["used"] == 0
+    assert "total_memory_mib" not in info
+    assert info["util"] == 42
 
 
 def test_v1_function_not_found_falls_to_v2(monkeypatch):
@@ -162,20 +147,3 @@ def test_v1_function_not_found_falls_to_v2(monkeypatch):
     )
     info = device_utils._get_info_by_pynvml(0)
     assert info["total"] == 8 * 1024**3
-
-
-def test_torch_mem_get_info_returns_none_when_unavailable(monkeypatch):
-    """_torch_mem_get_info returns None when torch.cuda is not available."""
-    fake_torch = mock.MagicMock()
-    fake_torch.cuda.is_available.return_value = False
-    monkeypatch.setattr(device_utils, "torch", fake_torch)
-    assert device_utils._torch_mem_get_info(0) is None
-
-
-def test_torch_mem_get_info_returns_values(monkeypatch):
-    """_torch_mem_get_info returns (free, total) when torch.cuda works."""
-    fake_torch = mock.MagicMock()
-    fake_torch.cuda.is_available.return_value = True
-    fake_torch.cuda.mem_get_info.return_value = (1024, 4096)
-    monkeypatch.setattr(device_utils, "torch", fake_torch)
-    assert device_utils._torch_mem_get_info(0) == (1024, 4096)
