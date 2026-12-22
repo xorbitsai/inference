@@ -2111,7 +2111,7 @@ async def test_pd_history_rolls_back_actors_when_prefill_launch_fails(launch_run
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recover_services", [False, True])
+@pytest.mark.parametrize("recover_services", [False, "unfenced", True])
 async def test_xavier_handoff_requires_service_recovery_for_failover(
     launch_runtime, monkeypatch, recover_services
 ):
@@ -2120,7 +2120,7 @@ async def test_xavier_handoff_requires_service_recovery_for_failover(
     from ..supervisor_control import SupervisorControl
     from .test_control_session import session
 
-    supervisor, workers, actors, _ = launch_runtime
+    supervisor, workers, actors, destroy = launch_runtime
     authority = SimpleNamespace(
         session=session(),
         validate=AsyncMock(),
@@ -2128,6 +2128,8 @@ async def test_xavier_handoff_requires_service_recovery_for_failover(
     )
     if recover_services:
         authority.supports_model_service_recovery = True
+    if recover_services is True:
+        authority.destroy_model_service = AsyncMock()
     supervisor._start_replica_autoscaler = MagicMock()
     control = supervisor._controller_control = SupervisorControl(supervisor, authority)
     control.fence.ready = control.has_served = True
@@ -2150,13 +2152,16 @@ async def test_xavier_handoff_requires_service_recovery_for_failover(
         ),
         autoscaling={},
     )
-    if recover_services:
+    if recover_services is True:
         await supervisor.launch_builtin_model(**kwargs)
         cache = actors["XavierHistoryCacheActor"]
         assert cache.address == workers[0].address
         cache.enable_scale_in.assert_awaited_once()
         for worker in workers:
             worker.launch_builtin_model.assert_awaited_once()
+        await supervisor._cleanup_distributed_actors(kwargs["model_uid"])
+        authority.destroy_model_service.assert_awaited_once_with(cache)
+        destroy.assert_not_awaited()
         return
     with pytest.raises(ValueError, match="model service recovery"):
         await supervisor.launch_builtin_model(**kwargs)
@@ -2164,6 +2169,11 @@ async def test_xavier_handoff_requires_service_recovery_for_failover(
     assert not supervisor._xavier_cache_mapping
     for worker in workers:
         worker.launch_builtin_model.assert_not_awaited()
+    if recover_services == "unfenced":
+        # A cache recovered from inventory must never use raw actor teardown.
+        supervisor._xavier_cache_mapping[kwargs["model_uid"]] = object()
+        await supervisor._cleanup_distributed_actors(kwargs["model_uid"])
+        destroy.assert_not_awaited()
 
 
 @pytest.mark.asyncio

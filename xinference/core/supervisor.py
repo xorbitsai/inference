@@ -303,6 +303,7 @@ class ReplicaInfo:
     )
     prefill_routing: bool = False
     pending_xavier_ready: bool = False
+    pending_service_notification: bool = False
 
 
 @dataclass(eq=False)
@@ -912,7 +913,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         await control.check()
                     try:
                         await xo.wait_for(
-                            SupervisorActor._destroy_model_service_actor(self, ref),
+                            SupervisorActor._destroy_model_service_actor(
+                                self, ref, xavier_cache=name == "_xavier_cache_mapping"
+                            ),
                             timeout=5,
                         )
                     except xo.ActorNotExist:
@@ -1062,8 +1065,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if build_replica_model_uid(model_uid, replica_idx)
                 in self._replica_model_uid_to_worker
             ]
-            if replica_info.active_replica_ids or SupervisorActor._has_xavier_drain(
-                self, model_uid
+            if (
+                replica_info.active_replica_ids
+                or SupervisorActor._has_xavier_drain(self, model_uid)
+                # A full report removes then re-adds even healthy routes.
+                or (preserve is not None and replica_info.pending_service_notification)
             ):
                 self._refresh_replica_scheduler(replica_info)
                 continue
@@ -5014,14 +5020,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
         if autoscaling_lmcache:
             control = self._controller_control
-            if (
-                control is not None
-                and getattr(control.authority, "supports_model_service_recovery", False)
+            if control is not None and (
+                getattr(control.authority, "supports_model_service_recovery", False)
                 is not True
+                or not callable(
+                    getattr(control.authority, "destroy_model_service", None)
+                )
             ):
                 raise ValueError(
                     "Xavier LMCache scale-in with controller failover requires "
-                    "model service recovery"
+                    "model service recovery and session-fenced destroy_model_service"
                 )
             if cache_backend_config.get("l2_backend", "filesystem") != "filesystem":
                 raise ValueError("Autoscaled LMCache requires filesystem L2 storage")
@@ -7884,8 +7892,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         try:
             await target_worker_ref.launch_builtin_model(**modified_args)
             await target_worker_ref.wait_for_load(new_replica_uid)
-            if xavier_config:
-                await SupervisorActor._notify_model_services_changed(self, model_uid)
         except Exception:
             # Best-effort cleanup: terminate the partially-launched replica on the
             # worker so it doesn't leak GPU memory.
@@ -7945,6 +7951,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._refresh_replica_scheduler(replica_info)
         # The id can be one a dead worker took down; it is serving again.
         self._unexpected_down_replicas.pop((model_uid, new_replica_id), None)
+        if xavier_config and getattr(self, "_controller_control", None) is not None:
+            replica_info.pending_service_notification = True
 
         # ---- 11. Update status guard ---------------------------------------------
         # Note: update_replica_status does NOT bump instance_info.replica, so we
@@ -7967,6 +7975,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # ---- 12. Invalidate caches -----------------------------------------------
         self._invalidate_list_models_debounce_cache()
+
+        if replica_info.pending_service_notification:
+            # A loaded replica belongs to this deployment even if recording
+            # the service graph fails. Retry only the notification on a tick.
+            await SupervisorActor._notify_model_services_changed(self, model_uid)
+            replica_info.pending_service_notification = False
 
         logger.info(
             "Added replica %d (%s) to model %s on worker %s",
@@ -8887,6 +8901,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     ),
                     3,
                 )
+                if self._controller_control is not None:
+                    await self._controller_control.check()
                 # A sibling can rebuild this model under a different Worker
                 # lock. Death callbacks also run while the route is withheld.
                 if (
@@ -9220,13 +9236,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             actor_class, *args, **kwargs, address=address, uid=uid
         )
 
-    async def _destroy_model_service_actor(self, ref):
+    async def _destroy_model_service_actor(self, ref, *, xavier_cache: bool = False):
         control = getattr(self, "_controller_control", None)
         if control is not None and callable(
             getattr(control.authority, "destroy_model_service", None)
         ):
             return await control.invoke(
                 "destroy_model_service", ref, timeout=None, preserve_errors=True
+            )
+        if (
+            xavier_cache
+            and control is not None
+            and getattr(control.authority, "supports_model_service_recovery", False)
+            is True
+        ):
+            raise RuntimeError(
+                "Refusing unfenced destruction of a recoverable Xavier cache"
             )
         return await xo.destroy_actor(ref)
 
@@ -9307,7 +9332,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
         if cache_ref is not None:
             try:
-                await SupervisorActor._destroy_model_service_actor(self, cache_ref)
+                await SupervisorActor._destroy_model_service_actor(
+                    self, cache_ref, xavier_cache=True
+                )
             except Exception:
                 logger.warning(
                     "Destroy Xavier cache failed for %s", model_uid, exc_info=True
@@ -9468,6 +9495,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # Retirement still owns the empty topology while a replayed sibling's
         # READY write is pending, even after the policy released its ticket.
         controller = getattr(self, "_replica_autoscalers", {}).get(model_uid)
+        if controller is None:
+            return False
         info = self._model_uid_to_replica_info.get(model_uid)
         return bool(
             getattr(controller, "draining", None)
@@ -9602,6 +9631,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     model_uid, {"replica": 0, "status": LaunchStatus.TERMINATED.name}
                 )
             )
+            await self._controller_control.check()
 
         def still_owned():
             return (
@@ -9621,6 +9651,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     {"replica": len(members), "status": LaunchStatus.READY.name},
                 )
             )
+            await self._controller_control.check()
             # A second inventory can omit the sibling while READY is in
             # flight. Leave the next tick to publish the current membership.
             if still_owned() and tuple(info.active_replica_ids) == members:
@@ -9680,16 +9711,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         else None
                     )
                     await state.reconcile(self, model_uid)
+                    if (
+                        control is None
+                        or cache is None
+                        or self._xavier_cache_mapping.get(model_uid) is not cache
+                        or self._replica_autoscalers.get(model_uid) is not state
+                        or (info := self._model_uid_to_replica_info.get(model_uid))
+                        is None
+                    ):
+                        return
                     # A terminal donor can disappear without a rollback RPC.
                     # Finish a deferred last-replica eviction only for the
                     # same deployment, after the controller drops its drain.
                     if (
-                        cache is not None
-                        and self._xavier_cache_mapping.get(model_uid) is cache
-                        and self._replica_autoscalers.get(model_uid) is state
-                        and (info := self._model_uid_to_replica_info.get(model_uid))
-                        is not None
-                        and (not info.active_replica_ids or info.pending_xavier_ready)
+                        (not info.active_replica_ids or info.pending_xavier_ready)
                         and not state.draining
                         and model_uid not in self._unpublished_model_status
                     ):
@@ -9703,6 +9738,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                                 model_uid,
                                 exc_info=True,
                             )
+                    elif info.pending_service_notification and info.active_replica_ids:
+                        await control.check()
+                        await self._notify_model_services_changed(model_uid)
+                        info.pending_service_notification = False
             finally:
                 self._upgrade_state.maintenance.end()
 
@@ -11458,6 +11497,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 return key and (key[0] in retired_models or key[0] in superseded)
 
             normalized = [row for row in normalized if not retired(row)]
+        # An omission can be admitted during the corrective READY write
+        # but only reach this point after it returned. Re-arm retirement
+        # before dropping the last route of a controlled Xavier deployment.
+        if getattr(self, "_controller_control", None) is not None:
+            omitted = set(affected_replica_uids)
+            for model_uid in base_uids_affected - superseded:
+                info = self._model_uid_to_replica_info.get(model_uid)
+                if (
+                    info is not None
+                    and info.active_replica_ids
+                    and model_uid in self._xavier_cache_mapping
+                    and model_uid in self._replica_autoscalers
+                    and all(
+                        build_replica_model_uid(model_uid, i) in omitted
+                        for i in info.active_replica_ids
+                    )
+                ):
+                    info.pending_xavier_ready = True
         self._rebuild_worker_replica_state(worker_ref, normalized, preserve=superseded)
         # The reported model actors may have replaced the ones a pending lookup
         # reached, so every replayed replica starts a new instance.
