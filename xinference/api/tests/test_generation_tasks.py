@@ -194,6 +194,34 @@ async def test_failure_reason_omits_private_details():
     assert routes._failure_reason(oom) == "GPU out of memory"
 
 
+async def test_stop_survives_interrupted_handler(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, _, _):
+        abort_started = asyncio.Event()
+        confirm = asyncio.Event()
+
+        async def abort(*args):
+            abort_started.set()
+            await confirm.wait()
+            return JSONResponse({"msg": "DONE"})
+
+        api.abort_request.side_effect = abort
+        task = (await client.post(BASE, json=_payload())).json()
+        url = f"{BASE}/{task['task_id']}"
+        await asyncio.wait_for(started.wait(), timeout=5)
+        request = asyncio.create_task(client.post(f"{url}/cancel"))
+        try:
+            await asyncio.wait_for(abort_started.wait(), timeout=5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            retry = await client.post(f"{url}/cancel")
+            assert retry.json()["status"] == "cancelling"
+        finally:
+            confirm.set()
+        await _wait_for_status(client, url, "cancelled")
+        api.abort_request.assert_awaited_once()
+
+
 async def test_abort_and_failure_release_slot(tmp_path, monkeypatch):
     async with _client(tmp_path, monkeypatch) as (client, api, started, release, calls):
         task = (await client.post(BASE, json=_payload())).json()

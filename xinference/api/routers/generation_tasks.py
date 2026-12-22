@@ -122,7 +122,7 @@ class GenerationTasks:
         self.closing = False
         self.running: Dict[str, asyncio.Task] = {}
         self.cleaner: Optional[asyncio.Task] = None
-        self.admissions: set[asyncio.Task] = set()
+        self.control_tasks: set[asyncio.Task] = set()
 
     @property
     def ttl(self):
@@ -147,10 +147,18 @@ class GenerationTasks:
             except Exception:
                 logger.exception("Could not clean up expired generation tasks")
 
+    async def run_control(self, operation):
+        # Once a submit or stop starts changing state, finish it even if the
+        # HTTP handler is cancelled while waiting for the database or supervisor.
+        task = asyncio.create_task(operation)
+        self.control_tasks.add(task)
+        task.add_done_callback(self.control_tasks.discard)
+        return await asyncio.shield(task)
+
     async def close(self):
         self.closing = True
-        if self.admissions:
-            await asyncio.gather(*list(self.admissions), return_exceptions=True)
+        if self.control_tasks:
+            await asyncio.gather(*list(self.control_tasks), return_exceptions=True)
         pending = list(self.running.values())
         if self.cleaner is not None:
             pending.append(self.cleaner)
@@ -390,11 +398,7 @@ def register_routes(api) -> None:
             params["model"],
             "image" if body.type == "text_to_image" else "video",
         )
-        # Admission must finish even if the client disappears between the INSERT and the reply.
-        admission = asyncio.create_task(jobs.submit(request, identity, body, params))
-        jobs.admissions.add(admission)
-        admission.add_done_callback(jobs.admissions.discard)
-        item = await asyncio.shield(admission)
+        item = await jobs.run_control(jobs.submit(request, identity, body, params))
         request.state.generation_task_id = item["task_id"]
         return JSONResponse(
             item, status_code=202, headers={"Cache-Control": "no-store"}
@@ -422,6 +426,9 @@ def register_routes(api) -> None:
     async def cancel_generation_task(
         request: Request, task_id: str, identity: str = Depends(owner)
     ) -> Response:
+        return await jobs.run_control(stop(request, task_id, identity))
+
+    async def stop(request: Request, task_id: str, identity: str) -> Response:
         item = await asyncio.to_thread(jobs.store.get, identity, task_id)
         if item["status"] == "running" and await asyncio.to_thread(
             jobs.store.cancelling, identity, task_id
