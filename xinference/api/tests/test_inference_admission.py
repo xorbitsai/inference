@@ -189,3 +189,30 @@ async def test_native_inference_admission_errors(
         assert response.headers.get("retry-after") == "9"
     if method == "create_message":
         assert payload.get("request_id") is not None
+
+
+@pytest.mark.asyncio
+async def test_disconnect_short_circuits_completion_before_model_lookup(monkeypatch):
+    require_model = AsyncMock(return_value=object())
+    monkeypatch.setattr("xinference.api.restful_api.require_model", require_model)
+    api = _new_api()
+    request = _Request({"model": "m", "prompt": "hello"})
+    request.scope = {
+        "type": "http",
+        "path": "/v1/completions",
+        "route": MagicMock(path="/v1/completions"),
+        "headers": [],
+    }
+
+    async def receive_disconnect():
+        return {"type": "http.disconnect"}
+
+    request.receive = receive_disconnect
+    request.state.inference_admission = AsyncMock(
+        side_effect=asyncio.TimeoutError("must be cancelled")
+    )
+
+    response = await api.create_completion(request)
+
+    assert response.status_code == 499
+    require_model.assert_not_awaited()
