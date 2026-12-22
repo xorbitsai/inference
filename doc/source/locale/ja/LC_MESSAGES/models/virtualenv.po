@@ -361,11 +361,11 @@ msgstr "コア機能"
 #: ../../source/models/virtualenv.rst:266
 msgid ""
 "**Multiple Python Version Support**: Each model can have virtual "
-"environments with different Python versions (e.g., Python 3.10.18, 3.11.5), "
+"environments with different Python versions (e.g., Python 3.11.5, 3.12.3), "
 "enabling compatibility with various model requirements."
 msgstr ""
 "**複数 Python バージョン対応**: 各モデルは異なる Python バージョンの仮想環境（例：Python "
-"3.10.18、3.11.5）を保持でき、多様なモデル要件との互換性を実現します。"
+"3.11.5、3.12.3）を保持でき、多様なモデル要件との互換性を実現します。"
 
 #: ../../source/models/virtualenv.rst:271
 msgid ""

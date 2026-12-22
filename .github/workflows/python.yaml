@@ -48,7 +48,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ "ubuntu-latest" ]
-        python-version: [ "3.10" ]
+        python-version: [ "3.11" ]
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -58,7 +58,7 @@ jobs:
       - name: Set up Python environment
         uses: actions/setup-python@v4
         with:
-          python-version: "3.10"
+          python-version: ${{ matrix.python-version }}
       - name: Install documentation check dependencies
         if: ${{ needs.changes.outputs.docs_only == 'true' }}
         run: |
@@ -172,12 +172,8 @@ jobs:
         run: |
           # Use the backend's supported FastAPI range for the static export smoke test.
           fastapi_requirement="$(python - <<'PY'
+          import tomllib
           from packaging.requirements import Requirement
-
-          try:
-              import tomllib
-          except ModuleNotFoundError:
-              import tomli as tomllib
 
           with open("pyproject.toml", "rb") as project:
               dependencies = tomllib.load(project)["project"]["dependencies"]
@@ -239,7 +235,7 @@ jobs:
             # identifies the exact merge commit that actually passed lint.
             gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=all&per_page=100" \
               --jq '.check_runs[]
-                    | select(.app.slug == "github-actions" and .name == "lint (ubuntu-latest, 3.10)")
+                    | select(.app.slug == "github-actions" and .name == "lint (ubuntu-latest, 3.11)")
                     | select(.status == "completed" and .conclusion == "success")
                     | . as $check
                     | (.details_url // "" | capture("/runs/(?<id>[0-9]+)/job/[0-9]+")?) as $run
@@ -569,12 +565,6 @@ jobs:
         run: |
           python -m pip install torch torchvision torchaudio
 
-      - name: Install NumPy 1.x where required
-        if: ${{ startsWith(matrix.os, 'windows') && matrix.python-version == '3.10' }}
-        run: |
-          python -m pip install "numpy<2"
-
-
       - name: Install dependencies
         env:
           MODULE: ${{ matrix.module }}
@@ -829,7 +819,7 @@ jobs:
           # Collect coverage once; cross-platform and Metal jobs exercise
           # platform behavior without paying the tracing overhead again.
           coverage=()
-          if [ "$TEST_PLATFORM" == "ubuntu-latest" ] && [ "${{ matrix.python-version }}" == "3.10" ]; then
+          if [ "$TEST_PLATFORM" == "ubuntu-latest" ] && [ "${{ matrix.python-version }}" == "3.11" ]; then
             coverage=(--cov-config=pyproject.toml --cov-report=xml --cov=xinference)
           fi
           # Linux keeps the complete regression suite. Windows/macOS exercise
@@ -1011,7 +1001,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ "ubuntu-latest" ]
-        python-version: [ "3.10", "3.11", "3.12", "3.13" ]
+        python-version: [ "3.11", "3.12", "3.13" ]
         module: [ "xinference" ]
     steps: *python-test-steps
 
@@ -1033,7 +1023,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ "macos-latest", "windows-latest" ]
-        python-version: [ "3.10" ]
+        python-version: [ "3.11" ]
         module: [ "xinference" ]
     steps: *python-test-steps
 
@@ -1050,7 +1040,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ "macos-latest" ]
-        python-version: [ "3.10" ]
+        python-version: [ "3.11" ]
         module: [ "metal" ]
     steps: *python-test-steps
 

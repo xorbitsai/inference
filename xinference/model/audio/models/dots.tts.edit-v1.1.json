@@ -3,7 +3,7 @@
     "version": 2,
     "model_name": "dots.tts.edit-v1.1",
     "model_family": "dots_tts_edit",
-    "model_description": "dots.tts.edit V1.1 supports English and Mandarin 48 kHz speech synthesis, zero-shot voice cloning, streaming TTS and instruction-controlled speech editing. Use prompt_speech with optional prompt_text for cloning; use task='edit', prompt_speech and tagged input for editing. Editing is non-streaming. PyTorch supports CUDA with optional torch.compile acceleration and float32 CPU inference. Requires Python 3.10-3.12; named voices and speed control are unavailable.",
+    "model_description": "dots.tts.edit V1.1 supports English and Mandarin 48 kHz speech synthesis, zero-shot voice cloning, streaming TTS and instruction-controlled speech editing. Use prompt_speech with optional prompt_text for cloning; use task='edit', prompt_speech and tagged input for editing. Editing is non-streaming. PyTorch supports CUDA with optional torch.compile acceleration and float32 CPU inference. Requires Python 3.11 or 3.12; named voices and speed control are unavailable.",
     "model_ability": [
       "text2audio",
       "text2audio_zero_shot",

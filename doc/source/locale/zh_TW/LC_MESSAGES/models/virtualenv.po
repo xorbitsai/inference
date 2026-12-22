@@ -350,11 +350,11 @@ msgstr "核心功能"
 #: ../../source/models/virtualenv.rst:266
 msgid ""
 "**Multiple Python Version Support**: Each model can have virtual "
-"environments with different Python versions (e.g., Python 3.10.18, 3.11.5), "
+"environments with different Python versions (e.g., Python 3.11.5, 3.12.3), "
 "enabling compatibility with various model requirements."
 msgstr ""
 "**多 Python 版本支援**: 每個模型可以擁有不同 Python 版本的虛擬環境（例如 Python "
-"3.10.18、3.11.5），實現與各種模型要求的相容性。"
+"3.11.5、3.12.3），實現與各種模型要求的相容性。"
 
 #: ../../source/models/virtualenv.rst:271
 msgid ""

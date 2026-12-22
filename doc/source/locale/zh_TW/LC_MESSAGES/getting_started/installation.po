@@ -889,3 +889,7 @@ msgstr "在 Linux（x86-64 或 ARM64）和搭載 Apple 晶片的 Mac 上，Xinfe
 #: ../../source/getting_started/installation.rst:232
 msgid "If model virtual environments are disabled or the worker is offline, install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ in advance. Run these checks as the worker's service account."
 msgstr "若已停用模型虛擬環境，或 Worker 無法連上網路，請事先安裝 `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_，並以執行 Worker 的帳號執行下列指令來檢查安裝結果。"
+
+#: ../../source/getting_started/installation.rst:7
+msgid "Xinference requires Python 3.11 or later."
+msgstr "Xinference 需要 Python 3.11 或更新版本。"

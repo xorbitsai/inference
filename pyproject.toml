@@ -18,12 +18,11 @@ maintainers = [
 ]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -124,7 +123,6 @@ dev = [
     "sphinx-tabs",
     "sphinx-design",
     "pypdfium2",  # For PDF OCR tests
-    "tomli; python_version < '3.11'",
 ]
 otel = [
     "opentelemetry-api>=1.20.0",

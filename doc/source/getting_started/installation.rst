@@ -4,6 +4,8 @@
 Installation
 ============
 
+Xinference requires Python 3.11 or later.
+
 Choose the :ref:`one-command installer <one_line_install>`, :ref:`pip <pip_installation>`, or :ref:`Docker Compose <installation_docker_compose>`.
 
 .. _one_line_install:

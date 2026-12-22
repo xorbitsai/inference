@@ -1373,8 +1373,8 @@ where values above ``1.0`` slow speech down. Pronunciation can be controlled
 with ``<word|reading>`` notation, for example
 ``他在银<行|XING2>里<行|HANG2>走了半天。``.
 
-Upstream officially supports Python 3.10 and 3.11. A GPU is strongly
-recommended; enable ``use_bf16`` at launch to reduce GPU memory use. Text-based
+Use Python 3.11 for IndexTTS-2.5. A GPU is strongly recommended.
+Enable ``use_bf16`` at launch to reduce GPU memory use. Text-based
 emotion guidance additionally requires ``use_qwen_emo=True``.
 
 dots.tts.edit V1.1
@@ -1383,7 +1383,7 @@ dots.tts.edit V1.1
 ``dots.tts.edit-v1.1`` uses the upstream ``dots-studio/dots.tts.edit``
 checkpoint from Hugging Face (``main``) or ModelScope (``master``). It supports
 English and Mandarin speech at 48 kHz through the PyTorch engine. Python
-3.10--3.12 is required. The inference runtime is bundled in
+3.11--3.12 is required. The inference runtime is bundled in
 ``xinference/thirdparty/dots_tts`` with its upstream license and source revision.
 The model virtual environment installs its third-party dependencies; no
 upstream Python package or GitHub source archive is needed at launch.

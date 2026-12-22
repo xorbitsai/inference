@@ -1033,3 +1033,7 @@ msgstr "En Linux (x86-64 o ARM64) y Apple Silicon, Xinference reutiliza el ejecu
 #: ../../source/getting_started/installation.rst:232
 msgid "If model virtual environments are disabled or the worker is offline, install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ in advance. Run these checks as the worker's service account."
 msgstr "Si los entornos virtuales de modelos están desactivados o el worker no tiene conexión, instale `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ de antemano. Ejecute estas comprobaciones con la cuenta de servicio del worker."
+
+#: ../../source/getting_started/installation.rst:7
+msgid "Xinference requires Python 3.11 or later."
+msgstr "Xinference requiere Python 3.11 o posterior."

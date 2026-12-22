@@ -305,7 +305,7 @@ Key Features
 
 **Multiple Python Version Support**:
 Each model can have virtual environments
-with different Python versions (e.g., Python 3.10.18, 3.11.5),
+with different Python versions (e.g., Python 3.11.5, 3.12.3),
 enabling compatibility with various model requirements.
 
 **Isolated Dependencies**:
