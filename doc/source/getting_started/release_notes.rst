@@ -69,6 +69,8 @@ For detailed updates, please visit the corresponding links below.
 +-----------------+--------------------------------------------------------------------------------+
 | Version         | Release Notes                                                                  |
 +=================+================================================================================+
+| v5.1.0          | `View release notes <https://xinference.co/release_notes/v5.1.0.html>`_        |
++-----------------+--------------------------------------------------------------------------------+
 | v5.0.0          | `View release notes <https://xinference.co/release_notes/v5.0.0.html>`_        |
 +-----------------+--------------------------------------------------------------------------------+
 | v4.3.0          | `View release notes <https://xinference.co/release_notes/v4.3.0.html>`_        |
