@@ -1410,11 +1410,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 "previous_tool_texts", [""]
             )
             tool_call_state = req.extra_kwargs.setdefault("tool_call_state", {})
-            if (
-                self._is_deepseek_v32_exp
-                and self.reasoning_parser
-                and self.reasoning_parser.is_enable_thinking()
-            ):
+            if self.reasoning_parser and self.reasoning_parser.is_enable_thinking():
                 tool_reasoning_parser = self.reasoning_parser
                 inline_reasoning = not tool_reasoning_parser.check_content_parser()
         for i, c in enumerate(req.completion):

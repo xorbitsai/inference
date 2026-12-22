@@ -106,3 +106,39 @@ def test_streamed_tool_calls_are_parsed():
         {"name": "get_weather", "arguments": '{"city": "Paris"}'}
     ]
     assert finish_reason == "tool_calls"
+
+
+def test_inline_thinking_does_not_dispatch_example_call():
+    from ...reasoning_parser import ReasoningParser
+
+    for real_call in (False, True):
+        model = _model()
+        model.reasoning_parser = ReasoningParser(False, "<think>", "</think>")
+        req = _request(True)
+        pieces = ["<think>maybe use ", *PIECES, "</think>No call needed."]
+        if real_call:
+            pieces.extend(PIECES)
+        chunks = []
+        for i, piece in enumerate([*pieces, ""]):
+            req.stopped = not piece
+            req.completion = ["<bos_stream>"] if i == 0 else []
+            req.completion.append(
+                generate_completion_chunk(
+                    piece, None if piece else "stop", "id", "test-0", 3, i + 1, i + 4
+                )
+            )
+            if not piece:
+                req.completion.append("<eos_stream>")
+            model.handle_chat_result_streaming(req)
+            chunks.extend(req.completion)
+        choices = [c for chunk in chunks for c in chunk["choices"]]
+        content = "".join(c["delta"].get("content") or "" for c in choices)
+        assert "<think>maybe use " + "".join(PIECES) + "</think>" in content
+        names = [
+            call["function"]["name"]
+            for c in choices
+            for call in c["delta"].get("tool_calls", [])
+            if call.get("function", {}).get("name")
+        ]
+        assert names == (["get_weather"] if real_call else [])
+        assert choices[-1]["finish_reason"] == ("tool_calls" if real_call else "stop")
