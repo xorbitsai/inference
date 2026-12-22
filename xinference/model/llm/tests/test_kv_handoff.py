@@ -371,6 +371,74 @@ def test_lower_budget_ignores_persisted_startup_plan(
     assert worker.cache_config.kv_cache_memory_bytes is None
 
 
+def test_flashinfer_waits_only_for_pending_plan_copies(handoff_engine, monkeypatch):
+    import weakref
+    from unittest.mock import Mock
+
+    from vllm.v1.attention.backends.flashinfer import FlashInferMetadataBuilder
+
+    order = []
+    event = Mock()
+    event.query.side_effect = [True, False, True]
+    event.synchronize.side_effect = lambda: order.append("wait")
+    event.record.side_effect = lambda: order.append("record")
+    monkeypatch.setattr(handoff_engine.torch.cuda, "Event", lambda: event)
+
+    def build(self, n, *, value):
+        order.append("plan")
+        return n + value
+
+    monkeypatch.setattr(FlashInferMetadataBuilder, "build", build)
+    builder = object.__new__(FlashInferMetadataBuilder)
+    other = SimpleNamespace(build=build)
+    group = SimpleNamespace(metadata_builders=[builder, other])
+    handoff_engine._fence_flashinfer_plans(SimpleNamespace(attn_groups=[[group]]))
+    assert other.build is build
+    assert [builder.build(n, value=1) for n in range(3)] == [1, 2, 3]
+    assert order == ["plan", "record", "wait", "plan", "record", "plan", "record"]
+    ref = weakref.ref(builder)
+    del group, builder
+    assert ref() is None
+
+
+def test_dense_mla_and_aligned_gdn_only(handoff_engine):
+    from dataclasses import replace
+
+    import torch
+
+    supports = handoff_engine._supports_handoff
+    mla = handoff_engine.MLAAttentionSpec(
+        block_size=64, num_kv_heads=1, head_size=576, dtype=torch.bfloat16
+    )
+    assert supports(mla)
+    for kwargs in (
+        dict(topk_buffer_width=128),
+        dict(tokens_per_state=4),
+        dict(model_version="deepseek_v4"),
+        dict(non_causal=True),
+        dict(non_causal_multi_token_decode=True),
+        dict(is_index_group_leader=True),
+    ):
+        assert not supports(replace(mla, **kwargs))
+    backend = handoff_engine.MambaAttentionBackendEnum
+    gdn = handoff_engine.MambaSpec(
+        block_size=512,
+        shapes=((64, 3), (4, 16, 16)),
+        dtypes=(torch.bfloat16, torch.float32),
+        mamba_type=backend.GDN_ATTN,
+        mamba_cache_mode="align",
+    )
+    assert supports(gdn)
+    for kwargs in (
+        dict(mamba_cache_mode="none"),
+        dict(mamba_cache_mode="all"),
+        dict(mamba_type=backend.MAMBA2),
+        dict(num_speculative_blocks=1),
+        dict(tp_replicated=True),
+    ):
+        assert not supports(replace(gdn, **kwargs))
+
+
 def test_unsupported_attention_never_joins_a_live_pool(
     handoff_engine, monkeypatch, tmp_path
 ):
@@ -400,7 +468,10 @@ def test_aliased_layout_verifies_group_ownership(handoff_engine, tmp_path, monke
     worker._path = tmp_path
     worker._used = 64
     worker._raw = torch.arange(worker._used, dtype=torch.uint8)
-    groups = [SimpleNamespace(layer_names=[name]) for name in ("full", "sliding")]
+    groups = [
+        SimpleNamespace(layer_names=[name], kv_cache_spec=object())
+        for name in ("full", "sliding")
+    ]
     worker.model_runner = SimpleNamespace(
         kv_cache_config=SimpleNamespace(kv_cache_groups=groups),
         kernel_block_sizes=[16, 16],
@@ -426,6 +497,20 @@ def test_aliased_layout_verifies_group_ownership(handoff_engine, tmp_path, monke
     assert layout() == original
     worker.model_runner.kernel_block_sizes[1] = 8
     assert layout() != original
+    # Packed GDN state can change shape without moving its raw byte view.
+    from dataclasses import replace
+
+    state = handoff_engine.MambaSpec(
+        block_size=512,
+        shapes=((4, 4),),
+        dtypes=(torch.float32,),
+        mamba_type=handoff_engine.MambaAttentionBackendEnum.GDN_ATTN,
+        mamba_cache_mode="align",
+    )
+    groups[1].kv_cache_spec = state
+    fingerprint = layout()
+    groups[1].kv_cache_spec = replace(state, shapes=((2, 8),))
+    assert layout() != fingerprint
 
 
 def test_explicit_budget_preserves_uneven_pp_plan(handoff_engine, tmp_path):
@@ -545,6 +630,7 @@ def test_flashinfer_warmup_preserves_all_pages(
     worker.model_runner = SimpleNamespace(
         block_tables=tables,
         kv_block_zeroer=None,
+        attn_groups=[],
         req_states=SimpleNamespace(req_id_to_index={}),
         kv_cache_config=SimpleNamespace(
             kv_cache_groups=[
@@ -1232,6 +1318,28 @@ def test_hybrid_rejects_partial_or_unknown_group(group, tokens):
     key = KEY[:32] + group.to_bytes(4, "big")
     with pytest.raises(ValueError, match="Invalid prefix"):
         decode_entries(Pool(), [[1, key.hex(), tokens]], (16, 32))
+
+
+def test_gdn_handoff_excludes_partial_recurrent_state(handoff_engine, tmp_path):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path, groups=[[16, None], [512, None]])
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    full, checkpoint, tail = old.get_new_blocks(3)
+    group = (1).to_bytes(4, "big")
+    old._insert_block_hash(KEY, full, num_tokens=512)
+    old._insert_block_hash(KEY[:32] + group, checkpoint, num_tokens=512)
+    old._insert_block_hash(b"t" * 32 + group, tail, num_tokens=528)
+    old.free_blocks([full, checkpoint, tail])
+    assert target.accept(source.lend(target.path.name)) == 2
+    assert new.get_cached_block(KEY[:32], [0, 1]) == [
+        new.blocks[full.block_id],
+        new.blocks[checkpoint.block_id],
+    ]
+    assert new.get_cached_block(b"t" * 32, [1]) is None
+    target.reclaim()
+    assert new.get_cached_block(b"t" * 32, [1]) is None
 
 
 def test_hybrid_active_prefix_skips_null_and_unconfirmed_blocks(handoff_engine):

@@ -1005,6 +1005,40 @@ def test_unsupported_kv_layout_preserves_native_defaults(
     assert "distributed_executor_backend" not in config
 
 
+@pytest.mark.parametrize("arch", ["DeepseekV2ForCausalLM", "DeepseekV3ForCausalLM"])
+def test_dense_mla_excludes_sparse_indexers(monkeypatch, tmp_path, arch):
+    metadata = dict(architectures=[arch], kv_lora_rank=512)
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    model = _vllm_cache_model(monkeypatch, tmp_path, {})
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    model._model_config["hf_overrides"] = {"index_topk": 2048}
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
+def test_text_only_qwen35_gdn_handoff(monkeypatch, tmp_path):
+    from ..vllm.core import VLLMMultiModel
+
+    metadata = dict(
+        architectures=["Qwen3_5ForConditionalGeneration"],
+        text_config=dict(layer_types=["linear_attention", "full_attention"]),
+    )
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    base = _vllm_cache_model(
+        monkeypatch, tmp_path, {}, model_name="qwen3.5", size="0_8"
+    )
+    model = VLLMMultiModel("test-rep0", base.model_family, str(tmp_path), {})
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+    model._model_config["language_model_only"] = True
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    model._model_config["mamba_cache_mode"] = "none"
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
 @pytest.mark.parametrize("legacy", [None, True, False])
 def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, legacy):
     config = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2}

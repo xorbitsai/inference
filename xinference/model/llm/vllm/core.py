@@ -1791,16 +1791,35 @@ class VLLMModel(WeightCachedModel, LLM):
             or self.model_family.architectures
             or ()
         )
-        if text.get("kv_lora_rank") or {
-            "DeepseekV2ForCausalLM",
-            "DeepseekV3ForCausalLM",
-            "DeepseekV32ForCausalLM",
-            "DeepseekV4ForCausalLM",
-            "DeepseekV41ForCausalLM",
-            "GlmMoeDsaForCausalLM",
-        }.intersection(architectures):
+        if (
+            text.get("index_topk")
+            or text.get("index_head_dim")
+            or {
+                "DeepseekV32ForCausalLM",
+                "DeepseekV4ForCausalLM",
+                "DeepseekV41ForCausalLM",
+                "GlmMoeDsaForCausalLM",
+            }.intersection(architectures)
+        ):
             return True
         layers = text.get("layer_types")
+        if {"DeepseekV2ForCausalLM", "DeepseekV3ForCausalLM"}.intersection(
+            architectures
+        ):
+            return not text.get("kv_lora_rank") or bool(
+                layers or text.get("sliding_window")
+            )
+        if text.get("kv_lora_rank"):
+            return True
+        if layers and set(layers) == {"full_attention", "linear_attention"}:
+            return (
+                not {
+                    "Qwen3_5ForConditionalGeneration",
+                    "Qwen3NextForCausalLM",
+                }.intersection(architectures)
+                or bool(config.get("disable_hybrid_kv_cache_manager"))
+                or config.get("mamba_cache_mode") not in (None, "align")
+            )
         if layers and all(layer == "full_attention" for layer in layers):
             return False
         if layers or "Gemma3ForCausalLM" in architectures:
@@ -1825,7 +1844,13 @@ class VLLMModel(WeightCachedModel, LLM):
             return
         self._kv_handoff = False
         option = getattr(self, "_weight_cache_option", self._enable_weight_cache)
-        if option is not False and not isinstance(self, VLLMMultiModel):
+        if option is not False and (
+            not isinstance(self, VLLMMultiModel)
+            or (
+                self._model_config.get("language_model_only") is True
+                and self.model_family.model_name == "qwen3.5"
+            )
+        ):
             import torch
 
             from .kv_handoff import configure

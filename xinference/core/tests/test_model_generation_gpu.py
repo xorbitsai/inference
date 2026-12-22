@@ -14,9 +14,13 @@ fixed two-GPU tensor parallelism, or XINFERENCE_TEST_GENERATION_CUDA_GRAPH=1
 for SGLang CUDA Graph capture. Leave enough free memory for two serving engines.
 To test KV handoff, set XINFERENCE_TEST_KV_HANDOFF=1 and select
 test_gpu_kv_handoff. For mixed full and sliding attention, point the same
-model path at Gemma-3-1B-IT. The upgrade requires enough idle KV blocks
+model path at Gemma-3-1B-IT. For dense MLA use DeepSeek-V2-Lite-Chat, and
+for aligned Gated DeltaNet use Qwen3.5-0.8B in language-only mode.
+The upgrade requires enough idle KV blocks
 for two full contexts. XINFERENCE_TEST_GENERATION_PP defaults to 1. Expose
-one GPU per TP x PP rank. To test larger caches, set XINFERENCE_TEST_KV_MIB
+TP x PP distinct CUDA devices to the native launcher, or run
+benchmark/kv_reload_tp_pp.py to simulate TP2 x PP2 on two devices.
+To test larger caches, set XINFERENCE_TEST_KV_MIB
 and XINFERENCE_TEST_KV_UTILIZATION. Set XINFERENCE_TEST_KV_ATTENTION_BACKEND
 to FLASHINFER to exercise mixed-batch warmup. The test forces a bad handoff
 to check recovery.
@@ -179,14 +183,30 @@ async def test_gpu_kv_handoff(tmp_path, deployment):
     await _exercise_generation("vllm", deployment, tmp_path, handoff=True)
 
 
-async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
+async def _exercise_generation(
+    engine, deployment, tmp_path, handoff=False, *, handoff_options=None
+):
     pytest.importorskip(engine)
     pp = int(os.getenv("XINFERENCE_TEST_GENERATION_PP", "1")) if handoff else 1
     root = tmp_path
     model_path = os.environ["XINFERENCE_TEST_GENERATION_MODEL_PATH"]
-    hybrid = handoff and "Gemma3ForCausalLM" in json.loads(
-        (Path(model_path) / "config.json").read_text()
-    ).get("architectures", [])
+    architectures = (
+        json.loads((Path(model_path) / "config.json").read_text()).get(
+            "architectures", []
+        )
+        if handoff
+        else []
+    )
+    hybrid = "Gemma3ForCausalLM" in architectures
+    linear = "Qwen3_5ForConditionalGeneration" in architectures
+    mla = "DeepseekV2ForCausalLM" in architectures
+    name, size = "qwen3", "0_6"
+    if hybrid:
+        name, size = "gemma-3-1b-it", 1
+    elif linear:
+        name, size = "qwen3.5", "0_8"
+    elif mla:
+        name, size = "deepseek-v2-chat", 16
     (root / "bootstrap.py").write_text(BOOTSTRAP)
     target_python = os.getenv(f"XINFERENCE_TEST_GENERATION_{engine.upper()}_PYTHON")
     graph = (
@@ -230,6 +250,8 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
     processes, logs, owned = [], [], {}
     report = {
         "hybrid": hybrid,
+        "linear": linear,
+        "mla": mla,
         "engine": engine,
         "deployment": deployment,
         "cuda_graph": graph,
@@ -294,7 +316,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
             result = await fn()
             if result:
                 return result
-            remember()
+            await asyncio.to_thread(remember)
             for proc in processes:
                 if proc.poll() is not None:
                     raise RuntimeError(
@@ -408,12 +430,15 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     max_model_len=4096,
                     max_num_batched_tokens=1024,
                 )
+                if linear:
+                    options["language_model_only"] = True
+                options.update(handoff_options or {})
             launch = await http.post(
                 endpoint + "/v1/models",
                 json=dict(
                     model_uid=uid,
-                    model_name="gemma-3-1b-it" if hybrid else "qwen3",
-                    model_size_in_billions=1 if hybrid else "0_6",
+                    model_name=name,
+                    model_size_in_billions=size,
                     model_format="pytorch",
                     quantization="none",
                     model_engine="vLLM" if engine == "vllm" else "SGLang",
@@ -421,7 +446,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     n_gpu=tp * pp,
                     enable_virtual_env=False,
                     **({} if handoff else {"enable_weight_cache": True}),
-                    dtype="bfloat16" if hybrid else "float16",
+                    dtype="bfloat16" if hybrid or linear or mla else "float16",
                     enable_thinking=False,
                     **options,
                 ),
@@ -491,7 +516,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     target_python,
                     start_stream,
                 )
-                await tasks[0]
+                await asyncio.gather(*tasks)
                 report["stream_chunks"] = len(chunks)
                 (await http.delete(endpoint + f"/v1/models/{uid}")).raise_for_status()
                 report["passed"] = True
@@ -804,7 +829,9 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
 
 def _handoff_prompt(report):
     # Exercise null entries beyond Gemma's 512-token sliding window.
-    return "The capital of France is Paris. " * (100 if report["hybrid"] else 40)
+    return "The capital of France is Paris. " * (
+        100 if report["hybrid"] or report["linear"] else 40
+    )
 
 
 async def _verify_handoff(
@@ -821,9 +848,14 @@ async def _verify_handoff(
         return {int(p.stem): p.read_bytes() for p in root.glob("*.ipc")}
 
     handles = read_handles()
+    plan = root / before["kv_source"] / "ready.json"
+    geometry = report["geometry"] = json.loads(plan.read_text())["geometry"]
+    if report["linear"]:
+        assert set(geometry["group_types"]) == {"FullAttentionSpec", "MambaSpec"}
+    if report["mla"]:
+        assert geometry["group_types"] == ["MLAAttentionSpec"]
     if report["hybrid"]:
-        plan = root / before["kv_source"] / "ready.json"
-        groups = json.loads(plan.read_text())["geometry"]["groups"]
+        groups = geometry["groups"]
         assert {window for _, window in groups} == {None, 512}
         report["groups"] = groups
     assert len(handles) == ranks
