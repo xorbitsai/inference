@@ -830,6 +830,7 @@ const en = {
     virtualEnvFindLinks: 'Local Wheel Directories',
     envVariable: 'Environment Variables',
     envVariableConfig: 'Environment Variable Config',
+    modelEnvironmentDefaults: 'Model environment defaults',
     additionalQuantizationParametersForInferenceEngine:
       'Additional quantization parameters passed to the inference engine',
     additionalParametersForInferenceEngine: 'Additional parameters passed to the inference engine',

@@ -815,6 +815,7 @@ const ko = {
     virtualEnvFindLinks: '로컬 Wheel 디렉터리',
     envVariable: '환경 변수',
     envVariableConfig: '환경 변수 설정',
+    modelEnvironmentDefaults: '모델 기본 환경 변수',
     additionalQuantizationParametersForInferenceEngine: '추론 엔진에 전달되는 추가 양자화 매개변수',
     additionalParametersForInferenceEngine: '추론 엔진에 전달되는 추가 매개변수',
     enterIntegerGreaterThanZero: '0보다 큰 정수를 입력하세요.',
