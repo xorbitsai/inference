@@ -171,6 +171,7 @@ class SpeechRequest(BaseModel):
     response_format: Optional[str] = "mp3"
     speed: float = 1.0
     stream: Optional[bool] = False
+    seed: Any = None  # Preserve JSON types for ModelActor.speech validation.
     kwargs: Optional[str] = None
 
     @validator("speed", pre=True)
