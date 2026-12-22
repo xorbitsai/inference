@@ -424,50 +424,6 @@ async def test_delete_paused_download_removes_artifacts_before_task():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("requested_hub", [None, "auto"])
-async def test_cache_mlx_uses_legacy_worker_hub_resolution(requested_hub):
-    calls = []
-
-    async def resolve_download_hub(download_hub, model_path):
-        calls.append((download_hub, model_path))
-        return "modelscope"
-
-    worker = SimpleNamespace(
-        address="worker-0:9978",
-        resolve_download_hub=resolve_download_hub,
-        resolve_model_download_repositories=AsyncMock(return_value=[]),
-        cache_builtin_model=AsyncMock(return_value={"status": "completed"}),
-    )
-    supervisor = SupervisorActor.__new__(SupervisorActor)
-    supervisor.is_local_deployment = MagicMock(return_value=True)
-    supervisor._choose_worker = AsyncMock(return_value=worker)
-    supervisor._cache_uid_to_worker = {}
-    supervisor._cache_pause_requested = set()
-    supervisor._cache_cancel_requested = set()
-    supervisor._workers_launching = {}
-    supervisor._monitor_cache_download = AsyncMock()
-    supervisor._download_task_store = MagicMock()
-    supervisor._download_task_store.get.return_value = None
-
-    await supervisor.cache_builtin_model(
-        cache_uid="cache-qwen",
-        model_name="qwen4-35b-a3b",
-        model_size_in_billions=35,
-        model_format="mlx",
-        quantization="oQ4e",
-        model_engine="MLX",
-        download_hub=requested_hub,
-    )
-
-    assert calls == [(requested_hub, None)]
-    assert (
-        worker.resolve_model_download_repositories.await_args.args[0]["download_hub"]
-        == "modelscope"
-    )
-    assert worker.cache_builtin_model.await_args.kwargs["download_hub"] == "modelscope"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure_stage", ["resolve", "upsert"])
 async def test_cache_preflight_failure_does_not_leak_running_uid(failure_stage):
     worker = SimpleNamespace(

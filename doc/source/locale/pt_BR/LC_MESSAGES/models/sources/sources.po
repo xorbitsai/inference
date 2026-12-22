@@ -83,15 +83,3 @@ msgstr ""
 "Por favor, verifique na página de detalhes do modelo se ele suporta download"
 " do ModelScope. Se um modelo suportar download do ModelScope, o item \"Model"
 " Hubs\" nas informações do modelo incluirá \"ModelScope\"."
-
-#: models/sources/sources.rst:12
-msgid "Automatic selection checks Hugging Face offline mode first. When ``HF_HUB_OFFLINE=1`` or ``TRANSFORMERS_OFFLINE=1`` is set, the Worker uses the local Hugging Face cache. Otherwise, if the selected MLX LLM checkpoint is registered on exactly one hub, the Worker uses that hub."
-msgstr "A seleção automática verifica primeiro o modo offline do Hugging Face. Quando ``HF_HUB_OFFLINE=1`` ou ``TRANSFORMERS_OFFLINE=1`` está definido, o Worker usa o cache local do Hugging Face. Caso contrário, se o checkpoint de LLM para MLX selecionado estiver registrado em apenas um hub, o Worker usa esse hub."
-
-#: models/sources/sources.rst:17
-msgid "For the remaining automatic selections, Xinference probes whether the Hugging Face endpoint is reachable (mirrors set via ``HF_ENDPOINT`` are honored). If requests would use a proxy, Xinference selects ModelScope without probing to avoid routing large downloads through the proxy. The default HTTPS endpoint uses ``HTTPS_PROXY`` or ``ALL_PROXY``. For an HTTP ``HF_ENDPOINT``, ``HTTP_PROXY`` applies. ``NO_PROXY`` exclusions are probed directly. An HTTP error response counts as unreachable. The result is cached per process. Set ``XINFERENCE_HUB_DETECT_TIMEOUT`` to change the probe timeout from its default of 3 seconds."
-msgstr "Nos demais casos, o Xinference verifica se o endpoint do Hugging Face está acessível, incluindo os espelhos configurados via ``HF_ENDPOINT``. Se as solicitações usariam um proxy, o Xinference seleciona o ModelScope sem verificação para evitar que downloads grandes passem pelo proxy. O endpoint HTTPS padrão usa ``HTTPS_PROXY`` ou ``ALL_PROXY``. Para um ``HF_ENDPOINT`` HTTP, aplica-se ``HTTP_PROXY``. Os endpoints excluídos via ``NO_PROXY`` são verificados diretamente. Uma resposta de erro HTTP indica que o endpoint não está acessível. O resultado é armazenado em cache por processo. Use ``XINFERENCE_HUB_DETECT_TIMEOUT`` para alterar o tempo limite padrão de 3 segundos."
-
-#: models/sources/sources.rst:46
-msgid "During connectivity detection, Xinference falls back to `ModelScope <https://modelscope.cn/models>`_ if the Hugging Face endpoint would use a proxy or is unreachable."
-msgstr "Durante a verificação de conectividade, o Xinference usa o `ModelScope <https://modelscope.cn/models>`_ se o endpoint do Hugging Face usaria um proxy ou estiver inacessível."

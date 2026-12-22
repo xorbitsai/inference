@@ -76,15 +76,3 @@ msgid ""
 msgstr ""
 "모델 상세 페이지에서 ModelScope에서 다운로드가 지원되는지 확인하십시오. 모델이 ModelScope에서 다운로드를 지원하는 경우,"
 " 모델 정보의 Model Hubs 항목에 ModelScope가 포함됩니다."
-
-#: models/sources/sources.rst:12
-msgid "Automatic selection checks Hugging Face offline mode first. When ``HF_HUB_OFFLINE=1`` or ``TRANSFORMERS_OFFLINE=1`` is set, the Worker uses the local Hugging Face cache. Otherwise, if the selected MLX LLM checkpoint is registered on exactly one hub, the Worker uses that hub."
-msgstr "자동 선택에서는 Hugging Face 오프라인 모드를 먼저 확인합니다. ``HF_HUB_OFFLINE=1`` 또는 ``TRANSFORMERS_OFFLINE=1``\\ 이 설정되어 있으면 Worker는 로컬 Hugging Face 캐시를 사용합니다. 그 외에 선택한 MLX LLM 체크포인트가 단일 허브에만 등록되어 있으면 Worker는 해당 허브를 사용합니다."
-
-#: models/sources/sources.rst:17
-msgid "For the remaining automatic selections, Xinference probes whether the Hugging Face endpoint is reachable (mirrors set via ``HF_ENDPOINT`` are honored). If requests would use a proxy, Xinference selects ModelScope without probing to avoid routing large downloads through the proxy. The default HTTPS endpoint uses ``HTTPS_PROXY`` or ``ALL_PROXY``. For an HTTP ``HF_ENDPOINT``, ``HTTP_PROXY`` applies. ``NO_PROXY`` exclusions are probed directly. An HTTP error response counts as unreachable. The result is cached per process. Set ``XINFERENCE_HUB_DETECT_TIMEOUT`` to change the probe timeout from its default of 3 seconds."
-msgstr "나머지 경우에는 Xinference가 Hugging Face 엔드포인트에 연결할 수 있는지 확인합니다. ``HF_ENDPOINT``\\ 로 설정한 미러도 적용됩니다. 요청이 프록시를 경유하면 대용량 다운로드를 프록시로 보내지 않도록 연결을 확인하지 않고 ModelScope를 선택합니다. 기본 HTTPS 엔드포인트에는 ``HTTPS_PROXY`` 또는 ``ALL_PROXY``\\ 가 적용됩니다. HTTP ``HF_ENDPOINT``\\ 에는 ``HTTP_PROXY``\\ 가 적용됩니다. ``NO_PROXY``\\ 에서 제외한 엔드포인트는 직접 확인합니다. HTTP 오류 응답은 연결할 수 없는 것으로 처리합니다. 결과는 프로세스별로 캐시됩니다. ``XINFERENCE_HUB_DETECT_TIMEOUT``\\ 으로 기본 제한 시간인 3초를 변경할 수 있습니다."
-
-#: models/sources/sources.rst:46
-msgid "During connectivity detection, Xinference falls back to `ModelScope <https://modelscope.cn/models>`_ if the Hugging Face endpoint would use a proxy or is unreachable."
-msgstr "연결을 확인할 때 Hugging Face 엔드포인트가 프록시를 경유하거나 연결할 수 없으면 Xinference는 `ModelScope <https://modelscope.cn/models>`_\\ 를 사용합니다."

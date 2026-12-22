@@ -481,9 +481,11 @@ export default function LaunchDialog({
     ];
   }, [modelEngineMap, modelEngineValue, modelFormatValue, modelType, quantizationOptions]);
 
-  const matchingSpecs = useMemo(
+  // The spec currently selected in the form, used to tell whether this
+  // format/size/quantization ships a drafter for speculative decoding.
+  const selectedSpec = useMemo(
     () =>
-      (model?.modelSpecs || []).filter(
+      model?.modelSpecs?.find(
         (spec) =>
           spec.model_format === modelFormatValue &&
           toOptionValue(spec.model_size_in_billions) === modelSizeInBillionsKey &&
@@ -492,8 +494,6 @@ export default function LaunchDialog({
       ),
     [model?.modelSpecs, modelFormatValue, modelSizeInBillionsKey, quantizationValue]
   );
-  const selectedSpec =
-    matchingSpecs.find((spec) => spec.model_hub === downloadHubValue) ?? matchingSpecs[0];
   const modelEnvironment =
     modelEngineValue.toLowerCase() === 'mlx' && !launchFormValues.model_path
       ? Object.entries(selectedSpec?.environment_variables || {})
@@ -588,24 +588,10 @@ export default function LaunchDialog({
     );
   }, [modelType, model?.modelSpecs, modelEngineValue, modelFormatValue, quantizationValue]);
 
-  const isMlxLlm = modelType === ModelType.LLM && modelFormatValue === 'mlx';
   const downloadHubOptions = useMemo(() => {
     if (decisionHubs.length > 0) {
       const hubs = decisionHubs.length === 1 ? decisionHubs : ['auto', ...decisionHubs];
       return hubs.map((hub) => ({ label: hub, value: hub }));
-    }
-    if (isMlxLlm && matchingSpecs.length > 0) {
-      const hubs = Array.from(
-        new Set(matchingSpecs.map((spec) => toOptionValue(spec.model_hub)).filter(Boolean))
-      );
-      if (hubs.length > 0) {
-        const options = hubs.length > 1 ? ['auto', ...hubs] : hubs;
-        if (hubs.length === 1) options.push('auto');
-        return [...options, 'none'].map((hub) => ({
-          label: hub,
-          value: hub,
-        }));
-      }
     }
     const allSpecHubs = Array.from(
       new Set(
@@ -634,23 +620,15 @@ export default function LaunchDialog({
       label: item,
       value: item,
     }));
-  }, [
-    decisionHubs,
-    isMlxLlm,
-    matchingSpecs,
-    model?.download_hubs,
-    model?.modelSpecs,
-    modelEngineValue,
-  ]);
+  }, [decisionHubs, model?.download_hubs, model?.modelSpecs, modelEngineValue]);
   useEffect(() => {
-    if (isMlxLlm && !downloadHubValue) return;
     if (
-      (decisionHubs.length || (isMlxLlm && matchingSpecs.length > 0)) &&
+      decisionHubs.length &&
       !downloadHubOptions.some((option) => option.value === downloadHubValue)
     ) {
       form.setFieldValue('download_hub', downloadHubOptions[0].value);
     }
-  }, [decisionHubs, downloadHubOptions, downloadHubValue, form, isMlxLlm, matchingSpecs]);
+  }, [decisionHubs, downloadHubOptions, downloadHubValue, form]);
 
   const downloadHubOptionsRef = useRef(downloadHubOptions);
   const downloadHubTouchedRef = useRef(false);

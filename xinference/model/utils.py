@@ -893,42 +893,25 @@ def auto_detect_download_hub() -> str:
     return _auto_detected_hub
 
 
-MLXModelSelection = Tuple[str, Optional[Union[int, str]], Optional[str]]
-
-
 def resolve_download_hub(
-    download_hub: Optional[str],
-    model_path: Optional[str] = None,
-    *,
-    mlx_model: Optional[MLXModelSelection] = None,
+    download_hub: Optional[str], model_path: Optional[str] = None
 ) -> Optional[str]:
     """
     Resolve the "auto" download hub to a concrete hub before matching specs.
 
-    An omitted hub respects a concrete ``XINFERENCE_MODEL_SRC``. Automatic
-    selection honors offline mode before choosing a sole MLX source or
-    checking connectivity. An omitted hub with a local path stays unset.
+    Explicit "auto" always triggers connectivity detection. When no hub is
+    specified at all, a concrete source pinned via ``XINFERENCE_MODEL_SRC`` is
+    returned directly; otherwise detection runs unless a local ``model_path``
+    was provided (in which case no download is needed).
     """
-    if download_hub is None and model_path is None:
-        download_hub = os.environ.get(XINFERENCE_ENV_MODEL_SRC) or "auto"
-        if download_hub not in (
-            "auto",
-            "huggingface",
-            "modelscope",
-            "openmind_hub",
-            "csghub",
-        ):
-            return None
     if download_hub == "auto":
-        if mlx_model is not None and not model_path:
-            if _hf_offline_mode_enabled():
-                return "huggingface"
-            from .llm.llm_family import get_mlx_download_hub
-
-            hub = get_mlx_download_hub(*mlx_model)
-            if hub is not None:
-                return hub
         return auto_detect_download_hub()
+    if download_hub is None and model_path is None:
+        model_src = os.environ.get(XINFERENCE_ENV_MODEL_SRC)
+        if not model_src or model_src == "auto":
+            return auto_detect_download_hub()
+        if model_src in ("huggingface", "modelscope", "openmind_hub", "csghub"):
+            return model_src
     return download_hub
 
 

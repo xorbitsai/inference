@@ -9,20 +9,20 @@ Xinference supports downloading various models from different sources.
 Automatic Detection
 ^^^^^^^^^^^^^^^^^^^
 
-Automatic selection checks Hugging Face offline mode first. When
-``HF_HUB_OFFLINE=1`` or ``TRANSFORMERS_OFFLINE=1`` is set, the Worker uses the
-local Hugging Face cache. Otherwise, if the selected MLX LLM checkpoint is
-registered on exactly one hub, the Worker uses that hub.
-
-For the remaining automatic selections, Xinference probes whether the Hugging
-Face endpoint is reachable (mirrors set via ``HF_ENDPOINT`` are honored).
-If requests would use a proxy, Xinference selects ModelScope without probing
-to avoid routing large downloads through the proxy. The default HTTPS endpoint
-uses ``HTTPS_PROXY`` or ``ALL_PROXY``. For an HTTP ``HF_ENDPOINT``,
-``HTTP_PROXY`` applies. ``NO_PROXY`` exclusions are probed directly. An HTTP
-error response counts as unreachable. The result is cached per process.
-Set ``XINFERENCE_HUB_DETECT_TIMEOUT`` to change the probe timeout from its
-default of 3 seconds.
+By default, Xinference automatically decides between Hugging Face and ModelScope when
+launching a model: it probes whether the Hugging Face endpoint is reachable (mirrors set
+via ``HF_ENDPOINT`` are honored). If requests to that endpoint would use a proxy
+configured for its URL scheme, automatic detection selects ModelScope without probing so
+that large model downloads do not consume proxy traffic. For the default HTTPS endpoint,
+this means ``HTTPS_PROXY`` or ``ALL_PROXY``; ``HTTP_PROXY`` applies to an HTTP
+``HF_ENDPOINT``. ``NO_PROXY`` is honored, so an endpoint excluded from the proxy is still
+probed directly and selects Hugging Face when reachable. An HTTP error response counts as
+unreachable, since downloads would fail anyway. When Hugging Face offline mode is enabled
+(``HF_HUB_OFFLINE=1`` or ``TRANSFORMERS_OFFLINE=1``), no probe runs and Hugging Face is
+selected directly, so air-gapped deployments keep reading from their pre-populated local
+Hugging Face cache. The detection result is cached, so the probe runs at most once per
+process, and its timeout can be tuned via the ``XINFERENCE_HUB_DETECT_TIMEOUT``
+environment variable (default: 3 seconds).
 
 You can also request the detection explicitly by passing ``--download_hub auto`` when
 launching a model, or setting ``XINFERENCE_MODEL_SRC=auto``.
@@ -43,9 +43,9 @@ Xinference downloads the required models from the official `Hugging Face model r
 ModelScope
 ^^^^^^^^^^^^^^
 
-During connectivity detection, Xinference falls back to
-`ModelScope <https://modelscope.cn/models>`_ if the Hugging Face endpoint would
-use a proxy or is unreachable.
+When the Hugging Face endpoint would use an environment-configured proxy or is not
+directly reachable, Xinference automatically falls back to downloading models from
+`ModelScope <https://modelscope.cn/models>`_.
 
 You can also force this by manually setting an environment variable ``XINFERENCE_MODEL_SRC=modelscope``.
 

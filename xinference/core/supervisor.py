@@ -84,7 +84,6 @@ from ..core.status_guard import InstanceInfo, LaunchStatus
 from ..extensions import resolve_replica_policy_provider
 from ..model.llm.xavier.prefill import PrefillFlights
 from ..model.utils import (
-    MLXModelSelection,
     get_engine_params_by_name,
     get_engine_params_by_name_with_virtual_env,
 )
@@ -4151,8 +4150,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         worker_refs: List[xo.ActorRefType["WorkerActor"]],
         download_hub: Optional[str],
         model_path: Optional[str],
-        *,
-        mlx_model: Optional[MLXModelSelection] = None,
     ) -> Optional[str]:
         """Resolve one concrete hub from the selected workers' environments."""
         unique_workers = {worker_ref.address: worker_ref for worker_ref in worker_refs}
@@ -4160,37 +4157,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise RuntimeError("No workers selected for download hub resolution")
 
         addresses = sorted(unique_workers)
-        workers = [unique_workers[address] for address in addresses]
-        resolved_hubs: Optional[List[Optional[str]]] = None
-        if mlx_model is not None and not model_path and download_hub in (None, "auto"):
-
-            async def resolve_mlx(
-                worker_ref: xo.ActorRefType["WorkerActor"],
-                selection: MLXModelSelection,
-            ) -> Tuple[bool, Optional[str]]:
-                try:
-                    return True, await worker_ref.resolve_mlx_download_hub(
-                        download_hub, selection
-                    )
-                except AttributeError as exc:
-                    if "has no attribute 'resolve_mlx_download_hub'" not in str(exc):
-                        raise
-                    return False, None
-
-            mlx_hubs = await asyncio.gather(
-                *(resolve_mlx(worker, mlx_model) for worker in workers)
-            )
-            if all(supported for supported, _ in mlx_hubs):
-                resolved_hubs = [hub for _, hub in mlx_hubs]
-        if resolved_hubs is None:
-            # Keep one policy across the placement when a Supervisor upgrade
-            # retains a Worker without checkpoint-aware hub resolution.
-            resolved_hubs = await asyncio.gather(
-                *(
-                    worker.resolve_download_hub(download_hub, model_path)
-                    for worker in workers
-                )
-            )
+        resolved_hubs = await asyncio.gather(
+            *[
+                unique_workers[address].resolve_download_hub(download_hub, model_path)
+                for address in addresses
+            ]
+        )
         worker_hubs = dict(zip(addresses, resolved_hubs))
         if len(set(resolved_hubs)) != 1:
             details = ", ".join(
@@ -4315,14 +4287,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         download_hub = typing.cast(
             Optional[Literal["huggingface", "modelscope", "openmind_hub", "csghub"]],
             await self._resolve_download_hub_from_workers(
-                [worker_ref],
-                download_hub,
-                model_path,
-                mlx_model=(
-                    (model_name, model_size_in_billions, quantization)
-                    if model_type == "LLM" and (model_engine or "").lower() == "mlx"
-                    else None
-                ),
+                [worker_ref], download_hub, model_path
             ),
         )
 
@@ -5682,12 +5647,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         [placement[2] for placement in placements],
                         download_hub,
                         model_path,
-                        mlx_model=(
-                            (model_name, model_size_in_billions, quantization)
-                            if model_type == "LLM"
-                            and (model_engine or "").lower() == "mlx"
-                            else None
-                        ),
                     ),
                 )
 
@@ -6010,12 +5969,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         ],
                         download_hub,
                         model_path,
-                        mlx_model=(
-                            (model_name, model_size_in_billions, quantization)
-                            if (model_type or "LLM") == "LLM"
-                            and (model_engine or "").lower() == "mlx"
-                            else None
-                        ),
                     ),
                 )
                 model_type = model_type or "LLM"

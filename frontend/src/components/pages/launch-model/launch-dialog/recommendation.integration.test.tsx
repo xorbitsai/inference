@@ -300,7 +300,7 @@ it('applies atomically in the actual dialog, retaining linked selections and unr
   assert.deepEqual(form.getFieldValue('envs'), [{ key: 'TEST', value: 'yes' }]);
 });
 
-it('selects the MLX checkpoint source and shows its environment defaults', async () => {
+it('shows MLX environment defaults and preserves the selected download hub', async () => {
   const variable = 'XINFERENCE_TRUST_REMOTE_CODE';
   const spec = {
     model_format: 'mlx',
@@ -315,7 +315,11 @@ it('selects the MLX checkpoint source and shows its environment defaults', async
     url.startsWith('/v1/engines/')
       ? Promise.resolve({ MLX: [{ ...spec, quantizations: ['oQ4e'] }] })
       : get(url, config)) as typeof request.get;
-  await render({ ...model, model_name: 'qwen4-35b-a3b', modelSpecs: [spec] });
+  await render({
+    ...model,
+    model_name: 'qwen4-35b-a3b',
+    modelSpecs: [spec, { ...spec, model_hub: 'huggingface' }],
+  });
   await act(async () => {
     form.setFieldsValue({
       model_engine: 'MLX',
@@ -326,7 +330,7 @@ it('selects the MLX checkpoint source and shows its environment defaults', async
     });
   });
   assert.match(document.body.textContent || '', new RegExp(variable + '=1'));
-  assert.equal(transformFormToFetch(form.getFieldsValue()).download_hub, 'modelscope');
+  assert.equal(transformFormToFetch(form.getFieldsValue()).download_hub, 'huggingface');
   assert.equal(transformFormToFetch(form.getFieldsValue()).envs, undefined);
 
   await act(async () => {

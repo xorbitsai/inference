@@ -16,7 +16,6 @@ export interface ModelSpec {
   cache_status?: boolean | boolean[];
   model_format: string;
   model_uri: string;
-  model_hub?: string;
   environment_variables?: Record<string, string>;
   quantization?: string;
   quantizations?: string[];
