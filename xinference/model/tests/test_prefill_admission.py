@@ -1312,9 +1312,10 @@ def prefill_model(monkeypatch):
     from ..llm.vllm import core
 
     class SamplingParams:
-        def __init__(self, *, max_tokens, n):
+        def __init__(self, *, max_tokens, n, prompt_logprobs=None):
             self.max_tokens = max_tokens
             self.n = n
+            self.prompt_logprobs = prompt_logprobs
 
     monkeypatch.setitem(
         sys.modules,
@@ -1504,10 +1505,10 @@ async def test_ordinary_xavier_warm_prefix_bypasses_busy_prefill(
         ),
     )
 
-    async def run(name, length, salt):
+    async def run(name, length, salt, **options):
         result = await model.async_generate(
             {"prompt_token_ids": [1] * length},
-            {"stream": stream, "max_tokens": 8, "n": 1, "cache_salt": salt},
+            {"stream": stream, "max_tokens": 8, "n": 1, "cache_salt": salt, **options},
             request_id=name,
         )
         if stream:
@@ -1525,6 +1526,21 @@ async def test_ordinary_xavier_warm_prefix_bypasses_busy_prefill(
     async with _occupy_long_slot(gate):
         await asyncio.wait_for(run("repeat", 40000, "tenant"), 2)
         assert gate.active == 1 and not gate.waiting
+
+        # The same warm prefix must pay for every token when scoring the prompt.
+        scored = asyncio.create_task(run("scored", 40000, "tenant", prompt_logprobs=1))
+
+        async def enqueued():
+            while "scored" not in gate.waiting:
+                if scored.done():
+                    await scored
+                    pytest.fail("Prompt scoring bypassed the long prefill queue")
+                await asyncio.sleep(0.001)
+
+        await asyncio.wait_for(enqueued(), 2)
+        assert gate.waiting["scored"].cost == 40000
+        assert gate.pending == 80000
+    await asyncio.wait_for(scored, 2)
     assert not gate.pending
     gate.policy = replace(gate.policy, prefix_ttl_seconds=0)
     await run("no-ttl", 40000, "tenant")
@@ -1532,6 +1548,39 @@ async def test_ordinary_xavier_warm_prefix_bypasses_busy_prefill(
     model._engine.vllm_config.cache_config.enable_prefix_caching = False
     await run("disabled", 40000, "tenant")
     tracker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt_logprobs", [0, None])
+async def test_cache_read_opt_out_skips_hybrid_probe(
+    monkeypatch, prefill_model, prompt_logprobs
+):
+    from vllm.sampling_params import SamplingParams
+
+    # Exercise the legacy prompt_logprobs guard and the native flag independently.
+    if prompt_logprobs is None:
+        monkeypatch.setattr(
+            SamplingParams, "skip_reading_prefix_cache", True, raising=False
+        )
+    model = prefill_model
+    model._prefill = PrefillAdmission(PrefillPolicy(max_long=1, timeout_ms=50))
+    model._xavier_config = {"block_tracker_uid": "b", "rank": 1}
+    model._resident_prefill_tokens = AsyncMock(return_value=38912)
+    model._engine = SimpleNamespace(
+        generate=Mock(side_effect=AssertionError("Uncached prompt bypassed the queue")),
+        vllm_config=SimpleNamespace(
+            kv_transfer_config=SimpleNamespace(kv_connector="XavierHybridGPUConnector")
+        ),
+    )
+    async with _occupy_long_slot(model._prefill):
+        with pytest.raises(RequestQueueFullError, match="Long prefill queue timed out"):
+            await model.async_generate(
+                {"prompt_token_ids": [1] * 40000},
+                {"max_tokens": 8, "n": 1, "prompt_logprobs": prompt_logprobs},
+                request_id="uncached",
+            )
+    model._resident_prefill_tokens.assert_not_awaited()
+    model._engine.generate.assert_not_called()
 
 
 @pytest.mark.asyncio

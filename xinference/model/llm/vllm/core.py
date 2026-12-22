@@ -4045,6 +4045,8 @@ class VLLMModel(WeightCachedModel, LLM):
                 and count >= admission.policy.long_tokens
                 and not lora_request
                 and not prompt_dict.get("multi_modal_data")
+                and getattr(sampling_params, "prompt_logprobs", None) is None
+                and not getattr(sampling_params, "skip_reading_prefix_cache", False)
                 and (self._model_config or {}).get("enable_prefix_caching") is not False
             ):
                 if (
