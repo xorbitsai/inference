@@ -1047,3 +1047,7 @@ msgstr "Pour générer des images ou des vidéos à partir de texte dans l’int
 #: ../../user_guide/launch.rst:854
 msgid "During a planned API relaunch, the new process accepts requests while the old one waits for generations that cannot be stopped. It discards their output and marks those tasks interrupted. If the API exits unexpectedly, unfinished tasks cannot resume. Saved results remain available until expiry. After an API-only upgrade, upgrade workers and relaunch older model instances before submitting generation tasks."
 msgstr "Lors d’un redémarrage planifié de l’API, le nouveau processus accepte les requêtes. L’ancien attend la fin des générations impossibles à arrêter, ignore leurs résultats et marque ces tâches comme interrompues. Après un arrêt inattendu, les tâches inachevées ne reprennent pas. Les résultats enregistrés restent disponibles jusqu’à expiration. Si seule l’API a été mise à jour, mettez à jour les workers et relancez les anciennes instances avant de soumettre des tâches."
+
+#: ../../user_guide/launch.rst:861
+msgid "For recoverable image and video tasks in the Web UI, launch SGLang with ``scheduler_rpc_timeout=None``. This requirement does not affect direct calls to the image and video APIs."
+msgstr "Pour pouvoir retrouver les tâches de génération d’images et de vidéos dans l’interface web, lancez SGLang avec ``scheduler_rpc_timeout=None``. Cette exigence ne concerne pas les appels directs aux API d’images et de vidéos."

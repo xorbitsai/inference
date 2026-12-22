@@ -183,13 +183,14 @@ export function useModelGeneration(
       reuse === applied.current
     )
       return;
+    // A different tab can start a task while the drawer is fetching details.
+    if (active || submitting) return;
     applied.current = reuse;
-    if (active) return;
     edited.current = true;
     reset();
     form.resetFields();
     form.setFieldsValue(restoreGenerationValues(type, reuse.parameters));
-  }, [active, form, reset, reuse, tasks, type, uid]);
+  }, [active, submitting, form, reset, reuse, tasks, type, uid]);
   const submit = async (build: () => unknown) => {
     if (!type || !ctx || busy) return;
     setSubmitting(true);

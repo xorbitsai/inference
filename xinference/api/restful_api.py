@@ -235,7 +235,9 @@ async def _invoke_media(request, model, operation, /, **params):
     try:
         # A dedicated RPC prevents an API-only upgrade from dispatching to a
         # retained actor that can release its lock before native work drains.
-        return await model.generate_media(operation, params)
+        return await model.generate_media(
+            operation, params, expected_model_name=state.generation_model_name
+        )
     except AttributeError as exc:
         if "generate_media" not in str(exc):
             raise

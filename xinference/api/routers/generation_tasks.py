@@ -23,7 +23,7 @@ from starlette import responses
 from starlette.datastructures import Headers
 
 from ...constants import XINFERENCE_HOME
-from ...core.exceptions import RequestIdConflictError
+from ...core.exceptions import ModelNotReadyError, RequestIdConflictError
 from .. import model_request_logging as request_log
 from ..generation_store import ACTIVE, GenerationStore
 from ..schemas.requests import TextToImageRequest, TextToVideoRequest
@@ -323,6 +323,7 @@ class GenerationTasks:
 
                 # Model lookup can take longer than the worker's abort block.
                 model_request.state.before_generation = check_dispatch
+                model_request.state.generation_model_name = item["model_name"]
                 await check_dispatch()
                 # require_model reads this context even when HTTP logging is off.
                 token = request_log._set_current_model_request_id(item["request_id"])
@@ -340,7 +341,7 @@ class GenerationTasks:
                     if exc.status_code == 409 and (
                         (
                             isinstance(exc.__cause__, RequestIdConflictError)
-                            and exc.__cause__.aborted
+                            and getattr(exc.__cause__, "aborted", False)
                         )
                         or exc.detail
                         == f"The request has been cancelled: {item['request_id']}"
@@ -534,6 +535,32 @@ def register_routes(api) -> None:
             params["model"],
             "image" if body.type == "text_to_image" else "video",
         )
+        # A lost admission response can be retried after the model has gone.
+        # create() repeats the check under the write transaction for races.
+        previous = await asyncio.to_thread(
+            jobs.store.replay,
+            identity,
+            body.client_request_id,
+            body.type,
+            body.model_name,
+            params,
+        )
+        if previous is not None:
+            return JSONResponse(
+                previous, status_code=202, headers={"Cache-Control": "no-store"}
+            )
+        # A stale tab can still reference a UID that has since been reused.
+        supervisor = await api._get_supervisor_ref()
+        try:
+            description = await supervisor.describe_model(params["model"])
+        except ModelNotReadyError as exc:
+            raise HTTPException(503, "Model is loading, please retry later") from exc
+        except ValueError as exc:
+            raise HTTPException(404, "Model not found") from exc
+        if description.get("model_name") != body.model_name:
+            raise HTTPException(
+                409, "Model changed. Refresh the page before generating again."
+            )
         # Admission must finish even if the client disappears between the INSERT and the reply.
         admission = asyncio.create_task(jobs.submit(request, identity, body, params))
         jobs.admissions.add(admission)

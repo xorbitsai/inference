@@ -926,3 +926,7 @@ msgstr "웹 UI에서 텍스트로 이미지나 동영상을 생성할 때 페이
 #: ../../user_guide/launch.rst:854
 msgid "During a planned API relaunch, the new process accepts requests while the old one waits for generations that cannot be stopped. It discards their output and marks those tasks interrupted. If the API exits unexpectedly, unfinished tasks cannot resume. Saved results remain available until expiry. After an API-only upgrade, upgrade workers and relaunch older model instances before submitting generation tasks."
 msgstr "API를 계획에 따라 재시작하면 새 프로세스가 요청을 받고 기존 프로세스는 중지할 수 없는 생성 작업이 끝날 때까지 기다립니다. 해당 출력은 폐기되고 작업은 중단으로 표시됩니다. API가 예기치 않게 종료되면 미완료 작업을 재개할 수 없습니다. 저장된 결과는 만료될 때까지 유지됩니다. API만 업그레이드한 경우 생성 작업을 제출하기 전에 워커를 업그레이드하고 이전 모델 인스턴스를 다시 시작하세요."
+
+#: ../../user_guide/launch.rst:861
+msgid "For recoverable image and video tasks in the Web UI, launch SGLang with ``scheduler_rpc_timeout=None``. This requirement does not affect direct calls to the image and video APIs."
+msgstr "웹 UI에서 이미지 및 동영상 생성 작업을 복원하려면 ``scheduler_rpc_timeout=None`` 으로 SGLang을 시작하세요. 이미지 및 동영상 API를 직접 호출할 때는 이 설정이 필요하지 않습니다."

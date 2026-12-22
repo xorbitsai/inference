@@ -1973,6 +1973,43 @@ test('a deleted first-page row stays removed while displaced history remains ava
   assert.equal(detail.mock.callCount(), 0);
 });
 
+test('pending reuse waits for an intervening task without changing its form', async (t) => {
+  const { root } = mountTestDom(t);
+  const { GenerationContext } = require('@/components/layout/generation-context');
+  const { useModelGeneration } = require('./use-model-generation.ts');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const form = require('@/hooks/use-form').createForm();
+  const row = {
+    type: 'text_to_image',
+    model_name: 'demo',
+    model_uid: 'uid',
+    task_id: 'running',
+    status: 'running',
+    parameters: { prompt: 'active' },
+  };
+  const reuse = { ...row, task_id: 'original', parameters: { prompt: 'reused' } };
+  t.mock.method(generationApi, 'detail', async () => row);
+  function View() {
+    useModelGeneration(form, 'uid', 'demo', row.type, reuse);
+    return null;
+  }
+  const refresh = t.mock.fn();
+  const render = (tasks) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          GenerationContext.Provider,
+          { value: { tasks, refresh } },
+          React.createElement(View)
+        )
+      )
+    );
+  await render([row]);
+  assert.equal(form.getFieldValue('prompt'), 'active');
+  await render([{ ...row, status: 'succeeded' }]);
+  assert.equal(form.getFieldValue('prompt'), 'reused');
+});
+
 for (const unavailable of [false, true]) {
   test(
     'first successful visit refresh restores an untouched form, unavailable=' + unavailable,
@@ -2126,19 +2163,47 @@ test('anonymous submission survives unavailable IndexedDB and storage recovery',
   localStorage.setItem('token', require('@/constants').NO_AUTH);
   const storage = globalThis.indexedDB;
   globalThis.indexedDB = undefined;
+  let tail = Promise.resolve();
+  const lock = t.mock.fn((_key, callback) => (tail = tail.then(callback)));
+  Object.defineProperty(navigator, 'locks', { value: { request: lock }, configurable: true });
   const post = t.mock.method(
     request,
     'post',
     (_url, _input, opts) => opts.headers['X-Generation-Session']
   );
   t.mock.method(request, 'get', (_url, opts) => opts.headers['X-Generation-Session']);
-  const owner = await generationApi.create({ type: 'text_to_image' });
+  const [owner, sibling] = await Promise.all([
+    generationApi.create({ type: 'text_to_image' }),
+    generationApi.list(),
+  ]);
   assert.ok(owner);
+  assert.equal(owner, sibling);
+  assert.equal(lock.mock.callCount(), 2);
+  delete navigator.locks;
   assert.equal(post.mock.callCount(), 1);
   assert.equal(owner, localStorage.getItem('xinference.generation-session'));
   assert.equal(await generationApi.list(), owner);
   globalThis.indexedDB = storage;
   assert.equal(await generationApi.detail('item'), owner);
+});
+
+test('anonymous tabs cannot split an uncoordinated first allocation', async (t) => {
+  mountTestDom(t);
+  const { generationApi, GenerationStorageError } = require('@/lib/generation-tasks');
+  const post = t.mock.method(
+    require('@/lib/request').default,
+    'post',
+    (_url, _input, opts) => opts.headers['X-Generation-Session']
+  );
+  localStorage.setItem('token', require('@/constants').NO_AUTH);
+  globalThis.indexedDB = undefined;
+  await Promise.all(
+    [1, 2].map(() => assert.rejects(generationApi.create({}), GenerationStorageError))
+  );
+  assert.equal(post.mock.callCount(), 0);
+  assert.equal(localStorage.getItem('xinference.generation-session'), null);
+  localStorage.setItem('xinference.generation-session', 'existing');
+  assert.equal(await generationApi.create({}), 'existing');
 });
 
 test('background history and progress polls yield to another tab until its lease expires', (t) => {
@@ -2187,6 +2252,43 @@ test('video reuse clears optional defaults and retains explicit zero overrides',
   };
   assert.deepEqual(next(explicit), explicit);
 });
+
+for (const staleFailure of [true, false]) {
+  test('a rebased drawer fences in-flight pagination, failure=' + staleFailure, async (t) => {
+    const { row, render } = mountGenerationDrawer(t);
+    const { generationApi } = require('@/lib/generation-tasks');
+    const pending = [];
+    const list = t.mock.method(
+      generationApi,
+      'list',
+      () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
+    );
+    const button = () => document.querySelector('button:not([aria-expanded])');
+    await render('', { ...row, finished_at: 1 });
+    await act(async () => button().click());
+    const latest = { ...row, task_id: 'latest', finished_at: 200 };
+    await render('', latest, latest, 'new-page');
+    assert.equal(button().disabled, false);
+    await act(async () => button().click());
+    assert.deepEqual(
+      list.mock.calls.map((call) => call.arguments[0]),
+      ['older', 'new-page']
+    );
+    await act(async () => {
+      if (staleFailure) pending[0].reject(new Error('offline'));
+      else pending[0].resolve({ items: [{ ...row, task_id: 'stale' }] });
+    });
+    assert.equal(button().disabled, true);
+    await act(async () =>
+      pending[1].resolve({
+        items: [{ ...row, task_id: 'gap', finished_at: 150 }],
+        next_cursor: 'next',
+      })
+    );
+    assert.equal(button().disabled, false);
+    assert.equal(document.querySelectorAll('section').length, 2);
+  });
+}
 
 test('a suspended drawer resumes from the live page when it has lost all overlap', async (t) => {
   const { row, render } = mountGenerationDrawer(t);

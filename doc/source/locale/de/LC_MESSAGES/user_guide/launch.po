@@ -1045,3 +1045,7 @@ msgstr "Beim Erzeugen von Bildern und Videos aus Text in der Weboberfläche zeig
 #: ../../user_guide/launch.rst:854
 msgid "During a planned API relaunch, the new process accepts requests while the old one waits for generations that cannot be stopped. It discards their output and marks those tasks interrupted. If the API exits unexpectedly, unfinished tasks cannot resume. Saved results remain available until expiry. After an API-only upgrade, upgrade workers and relaunch older model instances before submitting generation tasks."
 msgstr "Bei einem geplanten API-Neustart nimmt der neue Prozess Anfragen an. Der alte wartet auf nicht stoppbare Generierungen, verwirft deren Ausgaben und markiert die Aufgaben als unterbrochen. Nach einem API-Ausfall können offene Aufgaben nicht fortgesetzt werden. Gespeicherte Ergebnisse bleiben bis zum Ablauf erhalten. Wurde nur die API aktualisiert, aktualisieren Sie die Worker und starten Sie alte Modellinstanzen vor der nächsten Generierung neu."
+
+#: ../../user_guide/launch.rst:861
+msgid "For recoverable image and video tasks in the Web UI, launch SGLang with ``scheduler_rpc_timeout=None``. This requirement does not affect direct calls to the image and video APIs."
+msgstr "Für wiederaufnehmbare Bild- und Videoaufgaben in der Weboberfläche muss SGLang mit ``scheduler_rpc_timeout=None`` gestartet werden. Direkte Aufrufe der Bild- und Video-API sind davon nicht betroffen."

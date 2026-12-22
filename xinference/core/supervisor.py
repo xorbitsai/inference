@@ -10539,6 +10539,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_info = self._model_uid_to_replica_info.get(model_uid, None)
         if not replica_info:
             return res
+        # During scale-down a stopping worker may reject lookup while its
+        # sibling still owns the request. A partial miss is not a NO_OP.
+        failure = None
         # Query all replicas
         for rep_mid in self._iter_active_replica_model_uids(model_uid):
             worker_ref = self._replica_model_uid_to_worker.get(rep_mid, None)
@@ -10550,26 +10553,33 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             assert not isinstance(
                 worker_ref, (list, tuple)
             ), "worker_ref must be a single worker"
-            model_ref = await actor_call(
-                worker_ref,
-                "get_model_for_abort",
-                model_uid=rep_mid,
-                _rpc_operation_request_id=request_id,
-            )
-            result_info = await actor_call(
-                model_ref,
-                "abort_request",
-                request_id,
-                block_duration,
-                _rpc_operation_request_id=request_id,
-            )
+            try:
+                model_ref = await actor_call(
+                    worker_ref,
+                    "get_model_for_abort",
+                    model_uid=rep_mid,
+                    _rpc_operation_request_id=request_id,
+                )
+                result_info = await actor_call(
+                    model_ref,
+                    "abort_request",
+                    request_id,
+                    block_duration,
+                    _rpc_operation_request_id=request_id,
+                )
+            except Exception as exc:
+                failure = exc
+                logger.debug("Could not signal replica %s", rep_mid, exc_info=True)
+                continue
             res["msg"] = result_info
             if result_info == AbortRequestMessage.DONE.name:
-                break
+                return res
             elif result_info == AbortRequestMessage.NOT_FOUND.name:
                 logger.debug(f"Request id: {request_id} not found for model {rep_mid}")
             else:
                 logger.debug(f"No-op for model {rep_mid}")
+        if failure is not None:
+            raise failure
         return res
 
     async def __pre_destroy__(self) -> None:

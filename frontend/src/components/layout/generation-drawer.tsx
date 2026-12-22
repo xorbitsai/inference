@@ -229,6 +229,7 @@ export function GenerationDrawer({
     next_cursor?: string;
     firstCursor: string;
   }>();
+  const pageRequest = useRef(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pageError, setPageError] = useState(false);
   const cursor = firstCursor && history ? history.next_cursor : firstCursor;
@@ -272,7 +273,9 @@ export function GenerationDrawer({
       firstCursor !== history.firstCursor &&
       (!firstCursor || !context.tasks?.some((task) => known.has(task.task_id)))
     ) {
+      pageRequest.current++;
       setHistory(undefined);
+      setLoadingMore(false);
       setPageError(false);
       return;
     }
@@ -304,10 +307,12 @@ export function GenerationDrawer({
           next_cursor: cursor,
         }
     );
+    const request = ++pageRequest.current;
     setLoadingMore(true);
     setPageError(false);
     try {
       const page = await generationApi.list(cursor);
+      if (request !== pageRequest.current) return;
       const items = [...rows.values(), ...page.items].filter(
         (task) => !isActive(task) && !removed.current.has(task.task_id)
       );
@@ -318,9 +323,9 @@ export function GenerationDrawer({
         return { ...old, items: [...merged.values()], next_cursor: page.next_cursor };
       });
     } catch {
-      setPageError(true);
+      if (request === pageRequest.current) setPageError(true);
     } finally {
-      setLoadingMore(false);
+      if (request === pageRequest.current) setLoadingMore(false);
     }
   };
   const deleteTask = async (key: string) => {

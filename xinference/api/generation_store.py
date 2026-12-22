@@ -60,24 +60,39 @@ class GenerationStore:
         finally:
             db.close()
 
+    @staticmethod
+    def _submission(db, owner, client_id, kind, name, payload):
+        digest = hashlib.sha256((kind + payload).encode()).hexdigest()
+        row = db.execute(
+            "SELECT * FROM tasks WHERE owner=? AND client_id=?",
+            (owner, client_id),
+        ).fetchone()
+        if row and (row["digest"] != digest or row["model_name"] != name):
+            raise HTTPException(409, "Submission ID already used with other parameters")
+        if row and row["expires_at"] is not None and row["expires_at"] <= time.time():
+            raise HTTPException(404, "Task not found")
+        return digest, row
+
+    def replay(self, owner, client_id, kind, name, params):
+        payload = json.dumps(
+            params, sort_keys=True, ensure_ascii=False, allow_nan=False
+        )
+        with self.connect() as db:
+            _, row = self._submission(db, owner, client_id, kind, name, payload)
+            return self._item(row) if row else None
+
     def create(self, owner: str, client_id: str, kind: str, name: str, params: dict):
         payload = json.dumps(
             params, sort_keys=True, ensure_ascii=False, allow_nan=False
         )
-        digest = hashlib.sha256((kind + payload).encode()).hexdigest()
         task_id = uuid.uuid4().hex
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            existing = db.execute(
-                "SELECT task_id,digest FROM tasks WHERE owner=? AND client_id=?",
-                (owner, client_id),
-            ).fetchone()
+            digest, existing = self._submission(
+                db, owner, client_id, kind, name, payload
+            )
             if existing:
-                if existing["digest"] != digest:
-                    raise HTTPException(
-                        409, "Submission ID already used with other parameters"
-                    )
-                return self.get(owner, existing["task_id"]), False
+                return self._item(existing), False
             try:
                 db.execute(
                     """INSERT INTO tasks(task_id,owner,client_id,digest,model_uid,model_name,type,

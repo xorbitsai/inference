@@ -67,7 +67,8 @@ async def _client(tmp_path, monkeypatch, authenticated=False):
         return await generate(request, MP4)
 
     supervisor = SimpleNamespace(
-        get_progress_snapshot=AsyncMock(return_value={"progress": 0.25})
+        describe_model=AsyncMock(return_value={"model_name": "model"}),
+        get_progress_snapshot=AsyncMock(return_value={"progress": 0.25}),
     )
     app = FastAPI()
     api = SimpleNamespace(
@@ -165,7 +166,7 @@ async def test_recover_result_and_delete(
 
 
 async def test_duplicate_and_competing_submissions(tmp_path, monkeypatch):
-    async with _client(tmp_path, monkeypatch) as (client, _, started, release, calls):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, calls):
         payload = _payload()
         first, second = await asyncio.gather(
             client.post(BASE, json=payload), client.post(BASE, json=payload)
@@ -179,8 +180,14 @@ async def test_duplicate_and_competing_submissions(tmp_path, monkeypatch):
         assert len((await client.get(BASE)).json()["items"]) == 1
         release.set()
         await _wait_for_status(client, f"{BASE}/{first.json()['task_id']}", "succeeded")
+        api._get_supervisor_ref.return_value.describe_model.side_effect = ValueError(
+            "gone"
+        )
         retry = await client.post(BASE, json=payload)
         assert retry.json()["task_id"] == first.json()["task_id"]
+        assert (
+            await client.post(BASE, json=dict(payload, model_name="other"))
+        ).status_code == 409
         assert len(calls) == 1
 
 
@@ -296,7 +303,8 @@ async def test_original_handler_and_public_route(tmp_path, monkeypatch, kind, pa
         method = AsyncMock(return_value=output)
         model = SimpleNamespace(text_to_image=method, text_to_video=method)
 
-        async def generate_media(operation, params):
+        async def generate_media(operation, params, *, expected_model_name):
+            assert expected_model_name == "model"
             assert operation == kind
             return await method(**params)
 
@@ -756,7 +764,7 @@ async def test_image_stop_retains_slot_until_thread_returns(
         if shutdown:
             await closing
         await _wait_for_status(client, url, "interrupted" if shutdown else "succeeded")
-        assert not actor._fixed_media_requests
+        assert not actor._dispatched_media_requests
         assert not actor._lock.locked()
 
 
@@ -834,11 +842,17 @@ async def test_abort_before_registration(tmp_path, monkeypatch, kind):
                 cls, error = OldReceiver(io.BytesIO(payload)).load()
                 assert cls is type(error) is OldConflict
                 assert error.args == exc.args
-                assert cloudpickle.loads(payload)[1].aborted
-                assert not RequestIdConflictError().aborted
+                from xoscar.backends.message import ErrorMessage
+
+                cls, received = cloudpickle.loads(payload)
+                wrapped = ErrorMessage(
+                    address="worker", pid=1, error_type=cls, error=received
+                ).as_instanceof_cause()
+                assert wrapped.aborted
+                assert not getattr(RequestIdConflictError(), "aborted", False)
                 raise routes.request_log.InferenceRequestRejected(
-                    409, exc.client_message, reason="request_id_conflict"
-                ) from exc
+                    409, wrapped.client_message, reason="request_id_conflict"
+                ) from wrapped
             finally:
                 actor._running_tasks[key].cancel()
             raise AssertionError("admission should reject a stopped request")
@@ -1083,3 +1097,35 @@ async def test_shutdown_stops_detached_lock_waiter(tmp_path, monkeypatch):
         assert (await client.get(BASE + "/" + job["task_id"])).json()[
             "status"
         ] == "interrupted"
+
+
+@pytest.mark.parametrize("kind", ["text_to_image", "text_to_video"])
+async def test_replaced_model_rejects_stale_submission(tmp_path, monkeypatch, kind):
+    async with _client(tmp_path, monkeypatch) as (client, api, _, _, calls):
+        api._get_supervisor_ref.return_value.describe_model.return_value = {
+            "model_name": "replacement"
+        }
+        response = await client.post(BASE, json=_payload(kind))
+        assert response.status_code == 409
+        assert not calls
+        assert (await client.get(BASE)).json()["items"] == []
+
+
+async def test_abort_continues_past_stopping_sibling(monkeypatch):
+    from xinference.core.supervisor import SupervisorActor
+
+    supervisor = SimpleNamespace(
+        _pd_model_mapping={},
+        _model_uid_to_replica_info={"uid": True},
+        _iter_active_replica_model_uids=lambda uid: ["first", "second"],
+        _replica_model_uid_to_worker={"first": "stopping", "second": "live"},
+    )
+    call = AsyncMock(side_effect=[ValueError("stopping"), "actor", "DONE"])
+    monkeypatch.setattr("xinference.core.supervisor.actor_call", call)
+    assert await SupervisorActor.abort_request(supervisor, "uid", "job", 0) == {
+        "msg": "DONE"
+    }
+    assert call.await_args.args == ("actor", "abort_request", "job", 0)
+    call.side_effect = [ValueError("stopping"), "actor", "NO_OP"]
+    with pytest.raises(ValueError, match="stopping"):
+        await SupervisorActor.abort_request(supervisor, "uid", "job", 0)

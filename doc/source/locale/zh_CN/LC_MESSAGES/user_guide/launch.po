@@ -949,3 +949,7 @@ msgstr "在网页中使用文生图或文生视频时，刷新页面会恢复进
 #: ../../user_guide/launch.rst:854
 msgid "During a planned API relaunch, the new process accepts requests while the old one waits for generations that cannot be stopped. It discards their output and marks those tasks interrupted. If the API exits unexpectedly, unfinished tasks cannot resume. Saved results remain available until expiry. After an API-only upgrade, upgrade workers and relaunch older model instances before submitting generation tasks."
 msgstr "计划重启 API 时，新进程接收新请求，旧进程等待无法停止的生成结束。旧进程丢弃这些任务的输出并将其标为已中断。API 意外退出时，未完成的任务无法恢复。已保存的结果保留至到期。仅升级 API 后，请升级工作进程并重新启动旧版模型实例，再提交生成任务。"
+
+#: ../../user_guide/launch.rst:861
+msgid "For recoverable image and video tasks in the Web UI, launch SGLang with ``scheduler_rpc_timeout=None``. This requirement does not affect direct calls to the image and video APIs."
+msgstr "如需在 Web 界面中恢复图片和视频生成任务，请在启动 SGLang 时设置 ``scheduler_rpc_timeout=None``。直接调用图片和视频 API 不受此限制。"

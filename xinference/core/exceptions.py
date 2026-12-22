@@ -50,7 +50,8 @@ class RequestIdConflictError(Exception):
     """A request ID is already active or blocked by a previous abort."""
 
     # Keep the original exception type on the wire during rolling upgrades.
-    aborted = False
+    # Xoscar proxies only missing attributes to the original exception.
+    aborted: bool
 
     @property
     def client_message(self) -> str:

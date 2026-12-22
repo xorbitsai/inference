@@ -593,3 +593,52 @@ async def test_sglang_replica_admission_rejects_finite_rpc_timeout(
     adapter.validate_detached_generation()
     actor = await new_replica(model_type, model=adapter)
     assert await actor.get_replica_load() == ReplicaLoad(0, 0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", [False, True])
+async def test_detached_video_preserves_dispatched_result(monkeypatch, redirect):
+    from ..exceptions import InvalidModelRequestError
+
+    async def local_actor_call(target, method, *args, **kwargs):
+        kwargs.pop("_rpc_parent_metadata")
+        return await getattr(target, method)(*args, **kwargs)
+
+    monkeypatch.setattr("xinference.core.model.actor_call", local_actor_call)
+    source = await new_replica("video")
+    target = await new_replica("video") if redirect else source
+    params = {"prompt": "sunset", "request_id": "job"}
+    with pytest.raises(InvalidModelRequestError, match="Model changed"):
+        await source.generate_media(
+            "text_to_video", params, expected_model_name="stale"
+        )
+    assert not source._model.calls
+    tasks = []
+    try:
+        if redirect:
+            tasks.append(
+                asyncio.create_task(source.text_to_video("busy", request_id="busy"))
+            )
+            await asyncio.wait_for(source._model.started.wait(), 2)
+        job = asyncio.create_task(
+            source.generate_media(
+                "text_to_video", params, expected_model_name="pipeline"
+            )
+        )
+        tasks.append(job)
+        if redirect:
+            await wait_for_queue(source)
+            # Match the scheduler's 10 ms minimum age for redistribution.
+            await asyncio.sleep(0.02)
+            assert source.redistribute_replica_requests(target, 1) == 1
+        await asyncio.wait_for(target._model.started.wait(), 2)
+        assert await target.abort_request("job", 0) == "NO_OP"
+        assert not job.done()
+        assert await target.get_replica_load() == ReplicaLoad(0, 0, 0, engine_running=1)
+        target._model.finish.set()
+        assert json.loads(await job) == {"prompt": "sunset"}
+        assert await target.get_replica_load() == ReplicaLoad(0, 0, 1)
+    finally:
+        source._model.finish.set()
+        target._model.finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)

@@ -2162,11 +2162,11 @@ def test_fixed_actor_signals_batch_and_waits_for_drain():
                 await asyncio.wait_for(calls[1], 3)
             assert await actor.abort_request("active") == "DONE"
             assert running.cancel_event.is_set()
-            assert not calls[0].done() and "active" in actor._fixed_media_requests
+            assert not calls[0].done() and "active" in actor._dispatched_media_requests
         finally:
             backend.release.set()
             await asyncio.gather(*calls, return_exceptions=True)
             scheduler.shutdown()
-        assert not actor._fixed_media_requests
+        assert not actor._dispatched_media_requests
 
     asyncio.run(main())

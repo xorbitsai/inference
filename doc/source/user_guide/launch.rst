@@ -857,3 +857,7 @@ marks those tasks interrupted. If the API exits unexpectedly, unfinished tasks
 cannot resume. Saved results remain available until expiry. After an API-only
 upgrade, upgrade workers and relaunch older model instances before submitting
 generation tasks.
+
+For recoverable image and video tasks in the Web UI, launch SGLang with
+``scheduler_rpc_timeout=None``. This requirement does not affect direct calls
+to the image and video APIs.

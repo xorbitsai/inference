@@ -83,31 +83,25 @@ function indexedOwner(): Promise<string> {
   });
 }
 
-// No-auth startup also works without IndexedDB. Preserve the same profile
-// across a storage outage, including the first submission during the outage.
-function localOwner() {
-  const existing = localStorage.getItem(browserId);
-  if (existing) return existing;
-  localStorage.setItem(browserId, generationId());
-  const saved = localStorage.getItem(browserId);
-  if (!saved) throw new Error('Browser storage is unavailable');
-  return saved;
-}
-
 export class GenerationStorageError extends Error {}
 
-async function anonymousOwner() {
+async function resolveOwner(locked: boolean) {
   let owner: string;
   try {
     owner = await indexedOwner();
   } catch {
-    try {
-      return navigator.locks ? await navigator.locks.request(browserId, localOwner) : localOwner();
-    } catch {
+    // localStorage has no atomic create-if-absent. Without Web Locks it is
+    // safe to reuse an existing profile, but two tabs must not mint new IDs.
+    const existing = localStorage.getItem(browserId);
+    if (existing) return existing;
+    if (!locked)
       throw new GenerationStorageError(
-        'Enable browser storage to submit anonymous generation tasks.'
+        'Enable IndexedDB or use HTTPS to start anonymous generation in this browser.'
       );
-    }
+    owner = generationId();
+    localStorage.setItem(browserId, owner);
+    if (localStorage.getItem(browserId) !== owner) throw new Error('Storage unavailable');
+    return owner;
   }
   try {
     localStorage.setItem(browserId, owner);
@@ -115,6 +109,20 @@ async function anonymousOwner() {
     // The committed IndexedDB record alone suffices.
   }
   return owner;
+}
+
+async function anonymousOwner() {
+  try {
+    // Coordinate fallback allocation with tabs whose IndexedDB still works.
+    return navigator.locks
+      ? await navigator.locks.request(browserId, () => resolveOwner(true))
+      : await resolveOwner(false);
+  } catch (error) {
+    if (error instanceof GenerationStorageError) throw error;
+    throw new GenerationStorageError(
+      'Enable browser storage to submit anonymous generation tasks.'
+    );
+  }
 }
 
 async function options() {

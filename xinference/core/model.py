@@ -505,6 +505,19 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
             else "_replica_queue_budget"
         )
         kwargs[budget_key] = deadline - asyncio.get_running_loop().time()
+        if (
+            operation in ("text_to_image", "text_to_video")
+            and _detached_media_id.get() is not None
+        ):
+            # A redistributed job must enter through the same admission checks.
+            return await actor_call(
+                target,
+                "generate_media",
+                operation,
+                kwargs,
+                expected_model_name=self._model_description["model_name"],
+                _rpc_parent_metadata=get_current_rpc_metadata(),
+            )
         return await actor_call(
             target,
             operation,
@@ -2060,7 +2073,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         async def _invoke():
             # Waiting for the lock is still cancellable. Once dispatched, even
             # async adapters may own native threads until the call returns.
-            if media_id is None or autoscaled or _detached_media_id.get() != media_id:
+            if media_id is None or _detached_media_id.get() != media_id:
                 return await _run()
             owner = self._running_tasks.get(media_id)
 
@@ -2069,7 +2082,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 # Do not shield an invocation that lost its registration.
                 if owner is not None and self._running_tasks.get(media_id) is not owner:
                     raise asyncio.CancelledError()
-                active = self.__dict__.setdefault("_fixed_media_requests", set())
+                active = self.__dict__.setdefault("_dispatched_media_requests", set())
                 active.add(media_id)
                 try:
                     return await _run()
@@ -2586,7 +2599,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     await self._complete_kv_stream(request.lease)
             return AbortRequestMessage.DONE.name
 
-        if request_id in self.__dict__.get("_fixed_media_requests", ()):
+        if request_id in self.__dict__.get("_dispatched_media_requests", ()):
             # The adapter can signal a batch without abandoning its waiter.
             abort = getattr(self._model, "abort_request", None)
             if (
@@ -2941,10 +2954,19 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
 
     @rpc_context
-    async def generate_media(self, operation: str, params: dict):
+    async def generate_media(
+        self, operation: str, params: dict, *, expected_model_name: Optional[str] = None
+    ):
         """Detached RPC. Older workers lack the cancellation/drain contract."""
         if operation not in ("text_to_image", "text_to_video"):
             raise ValueError("Invalid generation operation")
+        if (
+            expected_model_name is not None
+            and self._model_description.get("model_name") != expected_model_name
+        ):
+            raise InvalidModelRequestError(
+                "Model changed. Refresh the page before generating again."
+            )
         validate = getattr(self._model, "validate_detached_generation", None)
         if validate is not None:
             try:
