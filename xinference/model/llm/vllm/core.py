@@ -959,19 +959,22 @@ class VLLMModel(WeightCachedModel, LLM):
             )
         config["thinking_token_budget"] = budget
 
-    async def get_chat_routing_tokens(
-        self, messages: List[Dict], config: Dict
-    ) -> Optional[List[int]]:
-        # Only the hybrid GPU connector publishes the exact prefix fingerprints
-        # used by routing today. Avoid rendering or fetching multimodal inputs.
+    def _publishes_xavier_routing_prefixes(self) -> bool:
+        # Ordinary Xavier snapshots use a different directory. A block tracker
+        # alone does not mean that it receives token-prefix fingerprints.
         engine = getattr(self, "_engine", None)
         transfer = getattr(
             getattr(engine, "vllm_config", None), "kv_transfer_config", None
         )
-        if getattr(transfer, "kv_connector", None) not in (
+        return getattr(transfer, "kv_connector", None) in (
             "XavierHybridGPUConnector",
             "XavierHybridTieredConnector",
-        ):
+        )
+
+    async def get_chat_routing_tokens(
+        self, messages: List[Dict], config: Dict
+    ) -> Optional[List[int]]:
+        if not self._publishes_xavier_routing_prefixes():
             return None
         if (
             self._deepseek_v41_forces_tools(config)
@@ -4044,8 +4047,10 @@ class VLLMModel(WeightCachedModel, LLM):
                 and not prompt_dict.get("multi_modal_data")
                 and (self._model_config or {}).get("enable_prefix_caching") is not False
             ):
-                if (getattr(self, "_xavier_config", None) or {}).get(
-                    "block_tracker_uid"
+                if (
+                    xavier_config
+                    and xavier_config.get("block_tracker_uid")
+                    and self._publishes_xavier_routing_prefixes()
                 ):
                     resident_probe = partial(
                         self._resident_prefill_tokens, ids, cache_salt
