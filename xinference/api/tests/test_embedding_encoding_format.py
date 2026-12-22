@@ -28,26 +28,31 @@ from xinference.model.llm.context_length import ContextLengthExceeded
 
 
 async def _create_embedding(
-    embeddings: list, encoding_format: Optional[str]
+    embeddings: list, encoding_format: Optional[str], weights=None, **options
 ) -> tuple[Dict[str, Any], MagicMock]:
     api = MagicMock()
     api._report_error_event = AsyncMock()
     model = MagicMock(uid="replica-uid")
+    data = [
+        {"index": i, "object": "embedding", "embedding": embedding}
+        for i, embedding in enumerate(embeddings)
+    ]
+    if weights is not None:
+        for item, row_weights in zip(data, weights):
+            item["weights"] = row_weights
     model.create_embedding = AsyncMock(
         return_value=json.dumps(
             {
                 "object": "list",
                 "model": "embed-model",
                 "model_replica": "replica-uid",
-                "data": [
-                    {"index": i, "object": "embedding", "embedding": embedding}
-                    for i, embedding in enumerate(embeddings)
-                ],
+                "data": data,
                 "usage": {"prompt_tokens": 2, "total_tokens": 2},
             }
         ).encode()
     )
     payload: Dict[str, Any] = {"model": "embed-model", "input": ["a", "b"]}
+    payload.update(options)
     if encoding_format is not None:
         payload["encoding_format"] = encoding_format
     request = MagicMock()
@@ -82,6 +87,32 @@ async def test_create_embedding_float_keeps_lists(encoding_format):
     body, _ = await _create_embedding(vectors, encoding_format)
 
     assert [item["embedding"] for item in body["data"]] == vectors
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding_format", [None, "float", "base64"])
+async def test_create_embedding_preserves_token_rows_and_weights(encoding_format):
+    matrices = [[[0.5, -1.0]], [[0.0, 1.0], [1.0, 0.0]]]
+    weights = [[1.0], [0.25, 0.75]]
+    inputs = ["text", {"image": "photo.jpg", "text": "caption"}]
+    options = dict(
+        input_type="query", mode="compressed", target_modality="image", dimensions=2
+    )
+    body, model = await _create_embedding(
+        matrices, encoding_format, weights=weights, input=inputs, **options
+    )
+    model.create_embedding.assert_awaited_once_with(
+        inputs, model_uid="embed-model", **options
+    )
+    assert [item["index"] for item in body["data"]] == [0, 1]
+    assert [item["weights"] for item in body["data"]] == weights
+    for item, rows in zip(body["data"], matrices):
+        encoded = item["embedding"]
+        if encoding_format == "base64":
+            encoded = [
+                list(struct.unpack("<2f", base64.b64decode(row))) for row in encoded
+            ]
+        assert encoded == rows
 
 
 @pytest.mark.asyncio

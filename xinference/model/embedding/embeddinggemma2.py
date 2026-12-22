@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import torch
 from packaging.version import Version
 
+from ...core.exceptions import InvalidModelRequestError
 from ...device_utils import get_available_device
 from ...types import Embedding, EmbeddingData, EmbeddingUsage
 from ..batch import BatchMixin
@@ -36,7 +37,7 @@ def validate_dimensions(dimensions: Optional[int]) -> None:
         or isinstance(dimensions, bool)
         or dimensions not in MATRYOSHKA_DIMENSIONS
     ):
-        raise ValueError(
+        raise InvalidModelRequestError(
             f"EmbeddingGemma 2 dimensions must be one of {MATRYOSHKA_DIMENSIONS}, "
             f"got {dimensions}."
         )
@@ -263,58 +264,4 @@ class TransformersEmbeddingGemma2Model(EmbeddingModel, BatchMixin):
             data=data,
             usage=EmbeddingUsage(prompt_tokens=tokens, total_tokens=tokens),
         )
-        if len(token_counts) == len(data):
-            return self._with_token_counts(result, token_counts)
-        # Native SentenceTransformer.encode restores embedding order internally,
-        # but its token hook supplies no corresponding input-row mapping.
-        return result
-
-
-class SentenceTransformerEmbeddingGemma2Model(TransformersEmbeddingGemma2Model):
-    replica_autoscaling = "batch"
-
-    engine = "sentence_transformers"
-
-    def load(self) -> None:
-        dependencies = self.check_lib()
-        if dependencies != True:
-            raise ImportError(dependencies[1])  # type: ignore[index]
-        from sentence_transformers import SentenceTransformer
-
-        self._device = self._device or get_available_device()
-        dtype = resolve_dtype(self._kwargs.get("torch_dtype"), self._device)
-        self._model = SentenceTransformer(
-            self._model_path,
-            device=self._device,
-            model_kwargs={"dtype": dtype},
-            config_kwargs=self._kwargs.get("config_kwargs"),
-        )
-        self._model.max_seq_length = self.model_family.max_tokens
-        self._tokenizer = self._model.tokenizer
-        self._prompts = self._model.prompts
-
-    def _encode(self, messages: List[List[Dict[str, Any]]], **kwargs: Any):
-        assert self._model is not None
-        tokens = 0
-
-        def count_tokens(module: Any, args: Tuple[Any, ...]) -> None:
-            nonlocal tokens
-            tokens += int(args[0]["attention_mask"].sum().item())
-
-        # Native encode owns modality routing and preserves batch order. Asking
-        # it for all features fails on mixed batches because media tensors have
-        # a different leading dimension; count the expanded token mask instead.
-        hook = self._model.register_forward_pre_hook(count_tokens)
-        try:
-            with torch.inference_mode():
-                outputs = self._model.encode(
-                    messages,
-                    prompt="",
-                    convert_to_tensor=True,
-                    convert_to_numpy=False,
-                    batch_size=kwargs.get("batch_size", 1),
-                    processing_kwargs=kwargs.get("processing_kwargs"),
-                )
-        finally:
-            hook.remove()
-        return list(outputs), tokens
+        return self._with_token_counts(result, token_counts)

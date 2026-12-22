@@ -149,24 +149,26 @@ class MingImageModel(SDAPIDiffusionModelMixin):
             raise RuntimeError("Ming-Image model is not loaded")
         if isinstance(prompt, list):
             if len(prompt) != 1:
-                raise ValueError("Ming-Image accepts exactly one prompt")
+                raise InvalidModelRequestError("Ming-Image accepts exactly one prompt")
             prompt = prompt[0]
         if not isinstance(prompt, str):
-            raise ValueError("Ming-Image requires a string prompt")
+            raise InvalidModelRequestError("Ming-Image requires a string prompt")
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
-            raise ValueError("n must be a positive integer")
+            raise InvalidModelRequestError("n must be a positive integer")
         negative_prompt = kwargs.get("negative_prompt")
         if negative_prompt and (
             not isinstance(negative_prompt, str) or negative_prompt.strip()
         ):
-            raise ValueError("Ming-Image does not support negative_prompt")
+            raise InvalidModelRequestError(
+                "Ming-Image does not support negative_prompt"
+            )
 
         config = (self._model_spec.default_generate_config or {}).copy()
         config.update(
             {key: value for key, value in kwargs.items() if value is not None}
         )
         if task != "layer-decompose" and config.get("num_layers") is not None:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "num_layers is only supported for Ming-Image layer decomposition"
             )
         resolution = config.get("resolution")
@@ -184,9 +186,15 @@ class MingImageModel(SDAPIDiffusionModelMixin):
         elif size:
             dimensions = [int(value) for value in re.split(r"\D+", size) if value]
             if len(dimensions) != 2 or min(dimensions) <= 0:
-                raise ValueError(f"Invalid image size: {size!r}")
+                raise InvalidModelRequestError(f"Invalid image size: {size!r}")
             resolution = max(dimensions)
         if width is None:
+            if resolution is not None and (
+                isinstance(resolution, bool)
+                or not isinstance(resolution, int)
+                or resolution <= 0
+            ):
+                raise InvalidModelRequestError("resolution must be a positive integer")
             resolution = self._infer.resolve_task_resolution(task, resolution)
         steps = config.get("num_inference_steps", config.get("steps"))
         cfg = config.get("guidance_scale", config.get("cfg"))
@@ -196,8 +204,12 @@ class MingImageModel(SDAPIDiffusionModelMixin):
             if task == "layer-decompose"
             else 1
         )
-        if isinstance(num_layers, bool) or not isinstance(num_layers, int):
-            raise ValueError("num_layers must be an integer")
+        if (
+            isinstance(num_layers, bool)
+            or not isinstance(num_layers, int)
+            or num_layers < 1
+        ):
+            raise InvalidModelRequestError("num_layers must be a positive integer")
         self._profile.validate_task(
             task, has_reference_image=image is not None, num_layers=num_layers
         )
@@ -280,13 +292,17 @@ class MingImageModel(SDAPIDiffusionModelMixin):
         if "image2image" not in self.model_ability:
             raise RuntimeError(f"{self._model_uid} does not support image2image")
         if kwargs.get("reference_images"):
-            raise ValueError("Ming-Image accepts exactly one reference image")
+            raise InvalidModelRequestError(
+                "Ming-Image accepts exactly one reference image"
+            )
         if isinstance(image, list):
             if len(image) != 1:
-                raise ValueError("Ming-Image accepts exactly one reference image")
+                raise InvalidModelRequestError(
+                    "Ming-Image accepts exactly one reference image"
+                )
             image = image[0]
         if not isinstance(image, PILImage.Image):
-            raise ValueError("Ming-Image requires a PIL reference image")
+            raise InvalidModelRequestError("Ming-Image requires a PIL reference image")
         task = (
             "layer-decompose"
             if self._model_spec.model_name.endswith("-Layer")
@@ -295,5 +311,5 @@ class MingImageModel(SDAPIDiffusionModelMixin):
         if prompt is None and task == "layer-decompose":
             prompt = f"Decompose this image into {kwargs.get('num_layers', 5)} layers."
         if prompt is None:
-            raise ValueError("Ming-Image image editing requires a prompt")
+            raise InvalidModelRequestError("Ming-Image image editing requires a prompt")
         return self._generate(task, prompt, image, n, size, response_format, kwargs)

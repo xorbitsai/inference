@@ -61,7 +61,7 @@ test('image and video requests apply the selected Lightning mode and its step de
   }
 });
 
-test('Try API generates Python and Java payloads with the expected JSON field types', (t) => {
+test('Try API selects the model transport and generates typed Python and Java payloads', (t) => {
   const Module = require('node:module');
   const drawerPath = require.resolve('../components/try-api-drawer.tsx');
   const originalRequire = Module.prototype.require;
@@ -155,6 +155,31 @@ test('Try API generates Python and Java payloads with the expected JSON field ty
       assert.deepEqual(JSON.parse(kwargs[1]), expected, `${ability}: ${modelName}`);
     }
   }
+
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const streamingAbility = getTryApiAbility(['audio2text', 'audio2text_streaming_only']);
+  assert.equal(streamingAbility, 'audio2text_streaming_only');
+  const renderAudio = (ability) =>
+    renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(TryApiDrawer, {
+          open: true,
+          ability,
+          modelUid: 'custom#asr',
+          onOpenChange: empty,
+        })
+      )
+    );
+  code = undefined;
+  const streaming = renderAudio(streamingAbility);
+  assert.match(streaming, /\/v1\/models\/custom%23asr\/realtime/);
+  assert.match(streaming, /session.start/);
+  assert.match(streaming, /pcm_s16le/);
+  assert.equal(code, undefined);
+  renderAudio(getTryApiAbility(['audio2text']));
+  assert.match(code, /\/v1\/audio\/transcriptions/);
 
   assert.equal(getTryApiAbility(['vision', 'decision']), 'decision');
   assert.equal(getTryApiAbility(['decision', 'chat']), 'chat');
@@ -945,6 +970,104 @@ test('ZONOS3-Mini JSON and upload requests omit engine-incompatible values', (t)
   });
   assert.equal(fallback.stream, false);
   assert.equal(fallback.response_format, 'mp3');
+});
+
+test('ACE-Music forwards instrumental and song settings through the speech API', (t) => {
+  const previousCssLoader = require.extensions['.css'];
+  require.extensions['.css'] = () => {};
+  t.after(() => {
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+  });
+  const { CAPABILITY_CONFIGS } = require('../capability-config.tsx');
+  const config = CAPABILITY_CONFIGS.text2music;
+  assert.equal(config.responseType, 'audio-stream');
+  const model = { model_name: 'ACE-Music-V1-Flash', model_ability: ['text2music'] };
+  const extra = { abc: true, bpm: 120, sampling: { music: { top_k: 70 } } };
+  const values = {
+    ...config.initialValues,
+    duration: '',
+    response_format: 'pcm',
+    stream: true,
+    seed: 0,
+    instruct: '电子音乐',
+    model_kwargs: JSON.stringify(extra),
+  };
+  const request = config.transformValues({ modelUid: 'song', model, values });
+  assert.equal(request.input, '');
+  assert.equal(request.stream, true);
+  assert.equal(request.response_format, 'pcm');
+  assert.deepEqual(JSON.parse(request.kwargs), { ...extra, instruct: values.instruct, seed: 0 });
+  const lyrics = '[Verse]\nGood morning';
+  const song = config.transformValues({
+    modelUid: 'song',
+    model,
+    values: { ...values, input: lyrics, stream: false, duration: 30 },
+  });
+  assert.equal(song.input, lyrics);
+  assert.equal(song.stream, false);
+  assert.equal(JSON.parse(song.kwargs).duration, 30);
+});
+
+test('ACE-Music deinterleaves split stereo PCM frames live and saves 48 kHz WAV', async (t) => {
+  const { dom } = mountTestDom(t);
+  const { AudioStreamSession, pcmAudioToWav } = require('../audio-stream.ts');
+  const { getSpeechOptions } = require('../speech-options.ts');
+  const model = { model_name: 'ACE-Music-V1-Flash', model_ability: ['text2music'] };
+  const { responseFormat, pcmSampleRate, pcmChannels } = getSpeechOptions(model, 'pcm');
+  const buffers = [];
+  enablePcmPlayback(
+    dom.window,
+    class {
+      currentTime = 0;
+      async resume() {}
+      async close() {}
+      createMediaStreamDestination() {
+        return { stream: { getTracks: () => [] } };
+      }
+      createBuffer(channels, frames, rate) {
+        const data = Array.from({ length: channels }, () => new Float32Array(frames));
+        buffers.push({ data, rate });
+        return { duration: frames / rate, getChannelData: (channel) => data[channel] };
+      }
+      createBufferSource() {
+        return { connect() {}, disconnect() {}, start() {} };
+      }
+    }
+  );
+  const session = new AudioStreamSession(responseFormat, pcmSampleRate, pcmChannels);
+  t.after(() => session.dispose());
+  const samples = Uint8Array.of(0, 128, 0, 64, 0, 32, 255, 127);
+  let controller;
+  const wavPromise = session.consume(
+    new ReadableStream({
+      start: (c) => {
+        controller = c;
+      },
+    })
+  );
+  controller.enqueue(samples.slice(0, 2));
+  controller.enqueue(samples.slice(2, 7));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    buffers[0].data.map((channel) => [...channel]),
+    [[-1], [0.5]]
+  );
+  assert.equal(buffers[0].rate, 48000);
+  controller.enqueue(samples.slice(7));
+  controller.close();
+  const wav = await wavPromise;
+  assert.deepEqual(
+    buffers[1].data.map((channel) => [...channel]),
+    [[0.25], [32767 / 32768]]
+  );
+  const file = Buffer.from(await wav.arrayBuffer());
+  assert.equal(file.readUInt16LE(22), 2);
+  assert.equal(file.readUInt32LE(24), 48000);
+  assert.equal(file.readUInt32LE(28), 192000);
+  assert.equal(file.readUInt16LE(32), 4);
+  assert.deepEqual(file.subarray(44), Buffer.from(samples));
+  assert.throws(() => pcmAudioToWav(new Blob([samples.slice(0, 2)]), 48000, 2), /Incomplete PCM/);
 });
 
 test('ZONOS3-Mini PCM chunks play live and produce a 44.1 kHz mono 16-bit WAV', async (t) => {

@@ -3,7 +3,7 @@
 
 import copy
 import json
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from ..._compat import BaseModel, Field, StrictInt, validator
 
@@ -144,3 +144,16 @@ def has_reasoning_controls(config: Dict[str, Any]) -> bool:
     return isinstance(context, dict) and bool(
         {"reasoning_effort", "thinking_budget"} & context.keys()
     )
+
+
+def active_guided_constraints(config: Mapping[str, Any]) -> List[str]:
+    return (["guided_json"] if config.get("guided_json") is not None else []) + [
+        key
+        for key in (
+            "guided_choice",
+            "guided_regex",
+            "guided_grammar",
+            "guided_json_object",
+        )
+        if config.get(key)
+    ]

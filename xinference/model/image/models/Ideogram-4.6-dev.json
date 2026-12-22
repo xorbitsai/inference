@@ -1,0 +1,84 @@
+[
+  {
+    "version": 2,
+    "model_name": "Ideogram-4.6-dev",
+    "model_family": "ideogram46",
+    "model_description": "Ideogram 4.6 dev is a 9.3B image generation and editing model that accepts a prompt with optional ordered reference images.",
+    "model_ability": [
+      "text2image",
+      "image2image"
+    ],
+    "cache_config": {
+      "ignore_patterns": ["assets/*", "magic_prompt_lora/*"]
+    },
+    "model_specs": [
+      {
+        "model_format": "diffusers",
+        "model_src": {
+          "huggingface": {
+            "model_id": "ideogram-ai/Ideogram-4.6-dev",
+            "model_revision": "main",
+            "cache_name": "Ideogram-4.6-dev-huggingface",
+            "quantizations": ["BF16"]
+          },
+          "modelscope": {
+            "model_id": "ideogram-ai/Ideogram-4.6-dev",
+            "model_revision": "master",
+            "cache_name": "Ideogram-4.6-dev-modelscope",
+            "quantizations": ["BF16"]
+          }
+        }
+      },
+      {
+        "model_format": "diffusers",
+        "model_src": {
+          "huggingface": {
+            "model_id": "ideogram-ai/Ideogram-4.6-dev-fp8",
+            "model_revision": "main",
+            "cache_name": "Ideogram-4.6-dev-huggingface",
+            "quantizations": ["FP8"]
+          },
+          "modelscope": {
+            "model_id": "ideogram-ai/Ideogram-4.6-dev-fp8",
+            "model_revision": "master",
+            "cache_name": "Ideogram-4.6-dev-modelscope",
+            "quantizations": ["FP8"]
+          }
+        }
+      },
+      {
+        "model_format": "diffusers",
+        "model_src": {
+          "huggingface": {
+            "model_id": "ideogram-ai/Ideogram-4.6-dev-nf4",
+            "model_revision": "main",
+            "cache_name": "Ideogram-4.6-dev-huggingface",
+            "quantizations": ["NF4"]
+          },
+          "modelscope": {
+            "model_id": "ideogram-ai/Ideogram-4.6-dev-nf4",
+            "model_revision": "master",
+            "cache_name": "Ideogram-4.6-dev-modelscope",
+            "quantizations": ["NF4"]
+          }
+        }
+      }
+    ],
+    "virtualenv": {
+      "packages": [
+        "diffusers==0.43.0 ; #engine# == \"diffusers\"",
+        "transformers>=5.18.0,<5.40",
+        "accelerate>=1.0.0",
+        "safetensors>=0.4.5",
+        "einops>=0.7.0",
+        "opencv-python-headless",
+        "bitsandbytes>=0.49.2 ; has_cuda",
+        "torch>=2.11",
+        "#system_torch#",
+        "#system_torchvision#",
+        "#system_numpy#"
+      ],
+      "index_strategy": "unsafe-best-match"
+    }
+  }
+]

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+import struct
 import threading
 import uuid
 from concurrent.futures import Future
@@ -50,14 +51,32 @@ class XavierRequest:
         return (tokens + 63) // 64
 
 
-def submit_xavier(engine, tokens, params, state, **priority_options):
-    from tensorrt_llm.inputs import get_cache_salt_id
+def submit_xavier(engine, tokens, params, state, client=None, **priority_options):
+    from importlib import import_module
+
+    inputs = import_module("tensorrt_llm.inputs")
 
     salt = uuid.uuid4().hex
-    salt_id = get_cache_salt_id(salt)
+    # 1.4 carries the salt string through its C++ request instead of exposing
+    # the legacy Python salt-ID helper. Never reproduce a runtime's hash here.
+    convert = getattr(inputs, "get_cache_salt_id", None)
+    salt_id = convert(salt) if convert is not None else salt
     with _lock:
         _requests[salt_id] = state
     try:
+        if (
+            client is not None
+            and getattr(getattr(client, "parallel", None), "size", 1) > 1
+        ):
+            client.rpc(
+                "bind_request",
+                client.config["rank"],
+                salt_id,
+                state.room,
+                list(tokens),
+                state.role,
+                state.heterogeneous,
+            )
         request = engine.generate_async(
             tokens, params, streaming=True, cache_salt=salt, **priority_options
         )
@@ -65,18 +84,60 @@ def submit_xavier(engine, tokens, params, state, **priority_options):
     except BaseException:
         with _lock:
             _requests.pop(salt_id, None)
+        if (
+            client is not None
+            and getattr(getattr(client, "parallel", None), "size", 1) > 1
+        ):
+            try:
+                client.rpc("unbind_request", client.config["rank"], salt_id)
+            except Exception:
+                logger.warning(
+                    "Could not release distributed Xavier request registration",
+                    exc_info=True,
+                )
         raise
     return request
 
 
-def request_state(request):
+def request_identity(request):
+    identity = getattr(request, "cache_salt_id", None)
+    return getattr(request, "cache_salt", None) if identity is None else identity
+
+
+def request_state(request, client=None):
     with _lock:
-        return _requests.get(getattr(request, "cache_salt_id", None))
+        salt_id = request_identity(request)
+        state = _requests.get(salt_id)
+    if (
+        state is None
+        and client is not None
+        and client.pd_gpu
+        and getattr(client, "parallel", None) is not None
+        and client.parallel.size > 1
+        and salt_id is not None
+    ):
+        entry = client.rpc("request_binding", client.config["rank"], salt_id)
+        if entry is not None:
+            raw = entry["tokens"]
+            state = XavierRequest(
+                entry["role"],
+                struct.unpack(f"<{len(raw) // 4}I", raw),
+                entry["room"],
+                heterogeneous=entry["heterogeneous"],
+            )
+            with _lock:
+                _requests[salt_id] = state
+    return state
 
 
 def forget_request(request):
     with _lock:
         _requests.pop(request._xinference_xavier_salt_id, None)
+
+
+def forget_salt(salt_id):
+    with _lock:
+        _requests.pop(salt_id, None)
 
 
 def configure_native(model_path, config, replica):
@@ -279,7 +340,12 @@ class TRTLLMPD:
     def submit(self, engine, tokens, params, state, **priority_options):
         if self.client is not None:
             request = submit_xavier(
-                engine, tokens, params, state["context"], **priority_options
+                engine,
+                tokens,
+                params,
+                state["context"],
+                self.client,
+                **priority_options,
             )
         else:
             from tensorrt_llm.disaggregated_params import DisaggregatedParams
@@ -300,6 +366,12 @@ class TRTLLMPD:
     def check_import(self, state):
         context = state.get("context")
         if context is not None and context.role == "decode":
+            if (
+                getattr(self.client, "parallel", None) is not None
+                and self.client.parallel.size > 1
+                and self.client.rpc("check", context.room)
+            ):
+                context.imported_tokens = max(len(context.tokens) - 1, 0)
             if context.imported_tokens != max(len(context.tokens) - 1, 0):
                 raise RuntimeError("TRT-LLM Xavier decode did not import the P/D KV")
 
@@ -335,12 +407,20 @@ class TRTLLMPD:
 
                 if not output.outputs or not output.outputs[0].token_ids:
                     raise RuntimeError("Incomplete TRT-LLM cross-engine prefill")
-                await asyncio.to_thread(
-                    service().rpc,
-                    "finalize",
-                    state["context"].room,
-                    output.outputs[0].token_ids[0],
-                )
+                if getattr(getattr(self.client, "parallel", None), "size", 1) > 1:
+                    await asyncio.to_thread(
+                        self.client.rpc,
+                        "finalize_source",
+                        state["context"].room,
+                        output.outputs[0].token_ids[0],
+                    )
+                else:
+                    await asyncio.to_thread(
+                        service().rpc,
+                        "finalize",
+                        state["context"].room,
+                        output.outputs[0].token_ids[0],
+                    )
                 return dict(do_remote_prefill=True, sglang_xavier=state["handoff"])
             source = await asyncio.to_thread(
                 self.client.rpc, "source", state["context"].room
@@ -384,7 +464,10 @@ class TRTLLMPD:
                 if self.role == "prefill":
                     from .gpu import service
 
-                    await asyncio.to_thread(service().rpc, "abort", room)
+                    if getattr(getattr(self.client, "parallel", None), "size", 1) > 1:
+                        await asyncio.to_thread(self.client.rpc, "abort_source", room)
+                    else:
+                        await asyncio.to_thread(service().rpc, "abort", room)
                 await asyncio.to_thread(
                     self.client.rpc,
                     "release",
@@ -411,7 +494,17 @@ class TRTLLMPD:
                             if self.role == "prefill":
                                 from .gpu import service
 
-                                service().rpc("abort", room)
+                                if (
+                                    getattr(
+                                        getattr(self.client, "parallel", None),
+                                        "size",
+                                        1,
+                                    )
+                                    > 1
+                                ):
+                                    self.client.rpc("abort_source", room)
+                                else:
+                                    service().rpc("abort", room)
                             self.client.rpc(
                                 "release",
                                 room,

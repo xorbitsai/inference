@@ -4,10 +4,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from xinference.api.restful_api import RESTfulAPI
 from xinference.api.routers import models
+from xinference.api.tests.deep_json import too_deeply_nested
 from xinference.core.model_recommendation import RecommendationModelNotFound
 
 
@@ -121,6 +122,58 @@ async def test_launch_api_forwards_unified_context_and_rejects_invalid_values():
             )
             assert response.status_code == 400
             assert "context_length" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/v1/models", "/v1/models/instance"])
+@pytest.mark.parametrize(
+    "content,detail",
+    [
+        (b"{", "Request body must be valid JSON"),
+        pytest.param(None, "Request body must be valid JSON", id="decoder-recursion"),
+        pytest.param(too_deeply_nested, "Request body must be valid JSON", id="nested"),
+        (b"[]", "Request body must be a JSON object"),
+        (b"null", "Request body must be a JSON object"),
+        (b'"test"', "Request body must be a JSON object"),
+    ],
+)
+async def test_launch_apis_reject_a_body_that_is_not_a_json_object(
+    monkeypatch, path, content, detail
+):
+    if content is None:
+        # Some Python 3.14 builds decode even 100,000 nested arrays.
+        # Exercise the error path independently of the decoder's depth limit.
+        monkeypatch.setattr(Request, "json", AsyncMock(side_effect=RecursionError))
+        content = b"{}"
+    elif content is too_deeply_nested:
+        content = too_deeply_nested()
+    supervisor = SimpleNamespace(
+        launch_builtin_model=AsyncMock(return_value="test-model"),
+        launch_model_by_version=AsyncMock(return_value="test-model"),
+    )
+    api = SimpleNamespace(
+        _get_supervisor_ref=AsyncMock(return_value=supervisor), _uid_to_model_name={}
+    )
+    app = FastAPI()
+    app.add_api_route(
+        "/v1/models", RESTfulAPI.launch_model.__get__(api), methods=["POST"]
+    )
+    app.add_api_route(
+        "/v1/models/instance",
+        RESTfulAPI.launch_model_by_version.__get__(api),
+        methods=["POST"],
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            path, content=content, headers={"content-type": "application/json"}
+        )
+    assert response.status_code == 400
+    assert response.json() == {"detail": detail}
+    supervisor.launch_builtin_model.assert_not_awaited()
+    supervisor.launch_model_by_version.assert_not_awaited()
 
 
 @pytest.mark.asyncio

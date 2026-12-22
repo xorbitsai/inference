@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import collections.abc
 import logging
+import os
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union, cast
 
@@ -23,6 +24,7 @@ from ...types import PeftModelConfig
 from ...utils import get_model_python_version
 from ..core import CacheableModelSpec, VirtualEnvSettings
 from ..utils import ModelInstanceInfoMixin
+from .utils import IDEOGRAM46_MODEL_NAME, OCRIA_MODEL_NAMES
 
 if TYPE_CHECKING:
     from .docanalyze.mineru25 import Mineru2_5Model
@@ -38,18 +40,22 @@ BUILTIN_IMAGE_MODELS: Dict[str, List["ImageModelFamilyV2"]] = {}
 def get_image_model_descriptions():
     import copy
 
-    from .utils import OCRIA_MODEL_NAMES
+    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME
 
     descriptions = copy.deepcopy(IMAGE_MODEL_DESCRIPTIONS)
     # Workers can register again without reloading the catalog. Re-read the
-    # cache state of every OCRia checkpoint at registration time.
-    for name in OCRIA_MODEL_NAMES:
+    # cache state of each source-specific checkpoint at registration time.
+    for name in (*OCRIA_MODEL_NAMES, IDEOGRAM46_MODEL_NAME):
         if name in BUILTIN_IMAGE_MODELS:
             descriptions[name] = [
                 version
                 for spec in BUILTIN_IMAGE_MODELS[name]
                 for version in spec.to_version_info()
             ]
+    if MINIMAX_H3_IMAGE_NAME in BUILTIN_IMAGE_MODELS:
+        descriptions[MINIMAX_H3_IMAGE_NAME] = get_minimax_image_versions(
+            BUILTIN_IMAGE_MODELS[MINIMAX_H3_IMAGE_NAME]
+        )
     return descriptions
 
 
@@ -99,11 +105,19 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
         }
         if self.lightning_model_loaded:
             description["lightning_inference_steps"] = self.lightning_inference_steps
+        if self.model_name == IDEOGRAM46_MODEL_NAME:
+            description.update(
+                model_format=getattr(self, "model_format", None),
+                quantization=getattr(self, "quantization", None),
+                model_id=self.model_id,
+                model_hub=self.model_hub,
+            )
         return description
 
     def to_version_info(self):
         from .cache_manager import ImageCacheManager
-        from .utils import OCRIA_MODEL_NAMES, get_model_version
+        from .minimax_h3 import parse_native_cache_version
+        from .utils import get_model_version
 
         cache_manager = ImageCacheManager(self)
 
@@ -114,7 +128,14 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
                 "cache_status": cache_manager.get_cache_status(),
             }
             quantization = getattr(self, "quantization", None)
-            if self.model_name in OCRIA_MODEL_NAMES:
+            native_version = parse_native_cache_version(version_info["model_version"])
+            if native_version and native_version[1]:
+                version_info.update(
+                    model_hub=self.model_hub,
+                    model_revision=self.model_revision,
+                    model_format="diffusers",
+                )
+            elif self.model_name in (*OCRIA_MODEL_NAMES, IDEOGRAM46_MODEL_NAME):
                 version_info.update(
                     model_hub=self.model_hub,
                     model_format=getattr(self, "model_format", None),
@@ -126,8 +147,6 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
                     model_format=getattr(self, "model_format", None),
                     quantization=quantization,
                 )
-            else:
-                version_info["controlnet"] = "zoe-depth"
             return [version_info]
         else:
             res = []
@@ -146,14 +165,22 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
 def _image_cache_variants(
     image_model: ImageModelFamilyV2,
 ) -> List[Tuple[Optional[str], ImageModelFamilyV2]]:
-    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME, prepare_vllm_model_spec
+    from .minimax_h3 import (
+        MINIMAX_H3_IMAGE_NAME,
+        MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+        prepare_native_model_spec,
+    )
 
-    if image_model.model_name == MINIMAX_H3_IMAGE_NAME:
-        return [
-            ("diffusers", image_model),
-            ("vLLM", prepare_vllm_model_spec(image_model)),
-        ]
-    return [(None, image_model)]
+    if image_model.model_name != MINIMAX_H3_IMAGE_NAME:
+        return [(None, image_model)]
+    variants: List[Tuple[Optional[str], ImageModelFamilyV2]] = [
+        ("diffusers", image_model)
+    ]
+    variants.extend(
+        (engine, prepare_native_model_spec(image_model, cache_name))
+        for cache_name, engine in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES.items()
+    )
+    return variants
 
 
 def get_image_registration_specs(
@@ -173,6 +200,9 @@ def get_image_registration_specs(
         }
         if engine:
             spec["model_engine"] = engine
+        if engine in ("vLLM", "SGLang"):
+            spec["cache_name"] = variant.cache_name
+            spec["model_revision"] = variant.model_revision
         specs.append(spec)
     return specs
 
@@ -185,6 +215,27 @@ def generate_image_description(
     for _, variant in _image_cache_variants(image_model):
         res[image_model.model_name].extend(variant.to_version_info())
     return res
+
+
+def get_minimax_image_versions(families: List[ImageModelFamilyV2]) -> List[Dict]:
+    from .minimax_h3 import (
+        MINIMAX_H3_IMAGE_NAME,
+        MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+        prepare_native_model_spec,
+    )
+
+    versions: Dict[str, Dict] = {}
+    for family in families:
+        for version in generate_image_description(family)[MINIMAX_H3_IMAGE_NAME]:
+            versions.setdefault(version["model_version"], version)
+
+    # Keep old link trees discoverable without assigning them to either hub.
+    for cache_name in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES:
+        legacy_spec = prepare_native_model_spec(families[0], cache_name, legacy=True)
+        for version in legacy_spec.to_version_info():
+            if version["cache_status"]:
+                versions[version["model_version"]] = version
+    return list(versions.values())
 
 
 def _is_ocr_gguf(
@@ -441,6 +492,7 @@ def create_image_model_instance(
     skip_preflight = kwargs.pop("_xinference_skip_runtime_preflight", False)
     python_executable = kwargs.pop("_xinference_model_python_executable", None)
     model_spec = match_diffusion(model_name, download_hub, quantization=quantization)
+    use_legacy_cache = kwargs.pop("_xinference_minimax_legacy_cache", False)
     if model_spec.model_ability and "ocr" in model_spec.model_ability:
         ocr_gguf = _is_ocr_gguf(model_format, gguf_quantization, gguf_model_path)
         ocr_engine = model_engine or (
@@ -479,15 +531,28 @@ def create_image_model_instance(
         check_engine_by_model_name_and_engine,
         check_engine_by_model_name_and_engine_with_virtual_env,
     )
+    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME
 
     model_engine = resolve_image_model_engine(model_name, model_engine) or "diffusers"
+    minimax_sglang = (
+        model_spec.model_name == MINIMAX_H3_IMAGE_NAME
+        and model_engine.lower() == "sglang"
+    )
+    if minimax_sglang:
+        model_engine = "SGLang"
+        if not skip_preflight:
+            from .engine import SGLangImageModel
+
+            SGLangImageModel.validate_minimax_h3_launch(python_executable)
 
     if enable_virtual_env is None:
         from ...constants import XINFERENCE_ENABLE_VIRTUAL_ENV
 
         enable_virtual_env = XINFERENCE_ENABLE_VIRTUAL_ENV
 
-    if enable_virtual_env:
+    # A MiniMax SGLang cache-only call can resolve the catalog engine on a
+    # worker without a runnable SGLang environment or an accelerator.
+    if enable_virtual_env or (minimax_sglang and skip_preflight):
         model_cls = check_engine_by_model_name_and_engine_with_virtual_env(
             model_engine,
             model_spec.model_name,
@@ -502,24 +567,61 @@ def create_image_model_instance(
             model_format,
             quantization,
         )
-    model_default_config = (model_spec.default_model_config or {}).copy()
-    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME, prepare_vllm_model_spec
+    from .minimax_h3 import (
+        MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+        legacy_native_cache_matches,
+        prepare_native_model_spec,
+    )
 
-    if (
-        model_spec.model_name == MINIMAX_H3_IMAGE_NAME
-        and model_engine.lower() == "vllm"
-    ):
-        model_spec = prepare_vllm_model_spec(model_spec)
-        if kwargs.get("diffusion_offload_config") is not None:
-            # Omni rejects conflicting offload strategies. Drop only the
-            # catalog default and let Omni validate explicit launch options.
-            model_default_config.pop("cpu_offload", None)
+    explicit_offload = False
+    if model_spec.model_name == MINIMAX_H3_IMAGE_NAME:
+        for cache_name, engine in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES.items():
+            if engine.lower() == model_engine.lower():
+                if use_legacy_cache and not skip_preflight and model_path is None:
+                    legacy_spec = prepare_native_model_spec(
+                        model_spec, cache_name, legacy=True
+                    )
+                    cache_dir = ImageCacheManager(legacy_spec).get_cache_dir()
+                    legacy_family = next(
+                        (
+                            family
+                            for family in BUILTIN_IMAGE_MODELS.get(model_name, [])
+                            if legacy_native_cache_matches(family, cache_dir)
+                        ),
+                        None,
+                    )
+                    if legacy_family is not None:
+                        model_spec = prepare_native_model_spec(
+                            legacy_family, cache_name, legacy=True
+                        )
+                        break
+                model_spec = prepare_native_model_spec(model_spec, cache_name)
+                break
+        explicit_offload = (
+            model_engine.lower() == "vllm"
+            and kwargs.get("diffusion_offload_config") is not None
+        )
+    model_default_config = (model_spec.default_model_config or {}).copy()
+    if explicit_offload:
+        # Omni rejects conflicting offload strategies. Drop only the catalog
+        # default and let Omni validate explicit launch options.
+        model_default_config.pop("cpu_offload", None)
     model_default_config.update(kwargs)
     kwargs = model_default_config
 
+    preflight_batching = getattr(model_cls, "preflight_batching", None)
+    if callable(preflight_batching) and not skip_preflight:
+        preflight_batching(kwargs)
+
     preflight = getattr(model_cls, "preflight", None)
     if callable(preflight) and not skip_preflight:
-        preflight(**kwargs)
+        preflight(
+            **{
+                **kwargs,
+                "quantization": getattr(model_spec, "quantization", None),
+                "python_executable": python_executable,
+            }
+        )
     cache_manager = ImageCacheManager(model_spec)
     if not lightning_model_path and lightning_version:
         cache_manager.check_lightning(lightning_version)
@@ -527,12 +629,21 @@ def create_image_model_instance(
         cache_manager.check_gguf(gguf_quantization)
 
     controlnet = kwargs.get("controlnet")
-    # Handle controlnet
+    local_controlnets = None
+    if isinstance(controlnet, collections.abc.Mapping):
+        local_controlnets = controlnet
+        controlnet = list(local_controlnets)
+        if not controlnet:
+            kwargs.pop("controlnet")
+            controlnet = None
     if controlnet is not None:
         if isinstance(controlnet, str):
             controlnet = [controlnet]
         elif not isinstance(controlnet, collections.abc.Sequence):
-            raise ValueError("controlnet should be a str or a list of str.")
+            raise ValueError(
+                "controlnet should be a str, a list of str, or a mapping of names "
+                "to local paths."
+            )
         elif len(set(controlnet)) != len(controlnet):
             raise ValueError("controlnet should be a list of unique str.")
         elif not model_spec.controlnet:
@@ -543,8 +654,20 @@ def create_image_model_instance(
         for name in controlnet:
             for cn_model_spec in model_spec.controlnet:
                 if cn_model_spec.model_name == name:
-                    cn_cache_manager = ImageCacheManager(cn_model_spec)
-                    controlnet_model_path = cn_cache_manager.cache()
+                    if local_controlnets is None:
+                        cn_cache_manager = ImageCacheManager(cn_model_spec)
+                        controlnet_model_path = (
+                            cn_cache_manager.cache_for_controlnet_launch()
+                        )
+                    else:
+                        controlnet_model_path = local_controlnets[name]
+                        if not isinstance(
+                            controlnet_model_path, str
+                        ) or not os.path.isdir(controlnet_model_path):
+                            raise ValueError(
+                                f"Local ControlNet path for {name!r} must be an "
+                                f"existing directory: {controlnet_model_path!r}."
+                            )
                     controlnet_model_paths.append(controlnet_model_path)
                     break
             else:

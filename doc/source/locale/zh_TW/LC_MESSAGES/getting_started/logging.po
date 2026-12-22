@@ -171,3 +171,35 @@ msgstr "開啟 **監控管理 > 日誌中心 > 執行日誌**，無需 Elasticse
 #: ../../source/getting_started/logging.rst
 msgid "The runtime view shows the latest part of the active file and keeps a bounded amount of text in the browser. Search filters only loaded text. Output written directly to stdout or stderr outside Xinference logging, and failures before the API starts, may require the terminal or ``docker logs``. Log access uses the ``logs:list`` permission when authentication is enabled."
 msgstr "執行日誌檢視顯示目前檔案的最新內容，並限制瀏覽器保留的文字量。搜尋僅篩選已載入的文字。繞過 Xinference 日誌系統直接寫入 stdout 或 stderr 的輸出，以及 API 啟動前的故障，可能需要透過終端或 ``docker logs`` 查看。啟用驗證後，存取日誌需要 ``logs:list`` 權限。"
+
+#: ../../source/getting_started/logging.rst
+msgid "Agent inference diagnostics"
+msgstr "Agent 推論診斷"
+
+#: ../../source/getting_started/logging.rst
+msgid "``agent_inference`` JSON records are logged at ``INFO`` by default. A chat can produce several lines without prompts or raw IDs. To disable them, set ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on the API server, supervisor and workers before startup."
+msgstr "預設以 ``INFO`` 等級記錄 ``agent_inference`` JSON 日誌。一次對話可能產生多筆記錄，不含提示詞或原始 ID。若要停用診斷，請在啟動前為 API 伺服器、Supervisor 和各 Worker 設定 ``XINFERENCE_AGENT_DIAGNOSTICS=0``。"
+
+#: ../../source/getting_started/logging.rst
+msgid "Only ``/v1/chat/completions`` supports correlation by public response ``id``. Compute the key below. If a ``reply`` record has this ``response_id``, use its ``inference_id`` instead. The public IDs of ``/v1/messages`` and ``/v1/responses`` have no such mapping."
+msgstr "僅 ``/v1/chat/completions`` 支援透過回應中的公開 ``id`` 關聯日誌。請依下方程式碼計算關聯鍵。如果某筆 ``reply`` 記錄的 ``response_id`` 與此鍵相同，請改用該筆記錄的 ``inference_id``。``/v1/messages`` 和 ``/v1/responses`` 的公開 ID 沒有此對應。"
+
+#: ../../source/getting_started/logging.rst
+msgid "``stage`` identifies each record. Under ``routing``, ``loads`` lists replica loads and is empty if all probes fail. ``resident_tokens`` estimates the prefix available per replica out of ``probe_tokens`` examined."
+msgstr "``stage`` 標示記錄類型。在 ``routing`` 中，``loads`` 列出各副本的負載，所有探測失敗時為空。``resident_tokens`` 表示在探測的 ``probe_tokens`` 個 token 中，各副本預計可重用的前綴長度。"
+
+#: ../../source/getting_started/logging.rst
+msgid "When routing uses timing samples, ``estimated_ttft_ms`` gives the estimated time to first token in milliseconds for each candidate replica. Setting ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on workers stops timing collection and disables routing by estimated time to first token."
+msgstr "根據耗時樣本進行路由時，``estimated_ttft_ms`` 表示各候選副本預計回傳第一個 token 所需的時間，單位為毫秒。在 Worker 上設定 ``XINFERENCE_AGENT_DIAGNOSTICS=0`` 會停止收集耗時樣本，並停用依據首個 token 預估耗時的路由。"
+
+#: ../../source/getting_started/logging.rst
+msgid "``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by ``name`` and ``replica``. A request that fails, is cancelled or disconnects before completion can lack an ``engine`` record."
+msgstr "``engine`` 和 ``pd_prefill`` 分別透過 ``name`` 和 ``replica`` 識別提供服務和單獨執行預填的工作程序。請求在完成前失敗、取消或斷線時，可能沒有 ``engine`` 記錄。"
+
+#: ../../source/getting_started/logging.rst
+msgid "``actor_wait_ms``, ``actor_first_delta_ms`` and ``actor_ms`` measure time from chat dispatch to adapter invocation, first streamed content and completion. Native ``queue_ms``, ``prefill_ms``, ``decode_ms`` and ``engine_ttft_ms`` measure queueing, prefill, decoding and time to first token."
+msgstr "``actor_wait_ms``、``actor_first_delta_ms`` 和 ``actor_ms`` 分別表示從分派聊天請求到呼叫介面、輸出首段串流內容和完成請求的耗時。引擎原生指標 ``queue_ms``、``prefill_ms``、``decode_ms`` 和 ``engine_ttft_ms`` 分別表示排隊、預填、解碼和首個 token 的耗時。"
+
+#: ../../source/getting_started/logging.rst
+msgid "``cached_tokens`` counts reused ``input_tokens``. ``output_tokens`` counts generated tokens. For split serving use ``pd_prefill`` for cache hits because ``pd_role=decode`` can include transferred tokens. Missing values are unknown. Zero is a measurement."
+msgstr "``cached_tokens`` 是 ``input_tokens`` 中重用的 token 數，``output_tokens`` 是產生的 token 數。分離部署時應使用 ``pd_prefill`` 統計快取命中，因為 ``pd_role=decode`` 可能包含傳輸過來的 token。缺值表示未知，零表示實測值。"

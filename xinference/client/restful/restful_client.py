@@ -44,6 +44,13 @@ if TYPE_CHECKING:
     )
 
 
+def _model_instance_path(model_uid: str, suffix: str = "") -> str:
+    uid = quote(model_uid, safe="")
+    if "/" in model_uid:
+        return f"/v1/model-instances{suffix}?model_uid={uid}"
+    return f"/v1/models/{uid}{suffix}"
+
+
 def _get_error_string(response: requests.Response) -> str:
     try:
         if response.content:
@@ -57,12 +64,17 @@ def _get_error_string(response: requests.Response) -> str:
     return "Unknown error"
 
 
-def _streaming_response(response: requests.Response) -> Iterator[Any]:
+def _streaming_response(
+    response: requests.Response, *, chunk_size: Optional[int] = None
+) -> Iterator[Any]:
     def iterate():
         try:
             # Enter the cleanup scope before returning an unconsumed stream.
             yield None
-            yield from streaming_response_iterator(response.iter_lines())
+            if chunk_size is None:
+                yield from streaming_response_iterator(response.iter_lines())
+            else:
+                yield from response.iter_content(chunk_size=chunk_size)
         finally:
             response.close()
 
@@ -123,7 +135,10 @@ class RESTfulEmbeddingModelHandle(RESTfulModelHandle):
         Returns
         -------
         Embedding
-           The resulted Embedding vector that can be easily consumed by machine learning models and algorithms.
+            Each input has one data item. Its embedding is a dense vector, a
+            sparse mapping, or a matrix with one row per token. Multi-vector
+            queries may also return a weight per row in ``weights``. With
+            ``encoding_format="base64"``, each dense row is a base64 string.
 
         Raises
         ------
@@ -1265,7 +1280,7 @@ class RESTfulAudioModelHandle(RESTfulModelHandle):
             )
 
         if stream:
-            return response.iter_content(chunk_size=1024)
+            return _streaming_response(response, chunk_size=1024)
 
         return response.content
 
@@ -1608,7 +1623,7 @@ class Client:
         a standalone ``reasoning_content`` update does not. Use
         ``get_model_reload_status`` to wait for ready/error after HTTP 202.
         """
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         payload = {"model_config": model_config, "drain_timeout": drain_timeout}
         if python_executable is not None:
             payload["python_executable"] = python_executable
@@ -1635,7 +1650,7 @@ class Client:
 
     def get_model_reload_status(self, model_uid: str) -> Dict[str, Any]:
         """Return the latest reload operation, including its stage and error."""
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -1645,7 +1660,7 @@ class Client:
 
     def get_model_reload_config(self, model_uid: str) -> Dict[str, Any]:
         """Return editable parameters, their types and current explicit values."""
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload/config"
+        url = self.base_url + _model_instance_path(model_uid, "/reload/config")
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -1669,7 +1684,7 @@ class Client:
 
         """
 
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
 
         response = self.session.delete(url, headers=self._headers)
         if response.status_code != 200:
@@ -1715,7 +1730,7 @@ class Client:
             A single-replica result, or ``{"replica": int, "replicas": list}``
             when more than one replica is requested.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas"
+        url = self.base_url + _model_instance_path(model_uid, "/replicas")
         payload: Dict[str, Any] = {}
         if replica_config is not None:
             payload["replica_config"] = replica_config
@@ -1735,7 +1750,7 @@ class Client:
     def terminate_model_replica(self, model_uid: str, replica_id: int) -> int:
         """Terminate a specific replica of a running model."""
 
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas/{replica_id}"
+        url = self.base_url + _model_instance_path(model_uid, f"/replicas/{replica_id}")
 
         response = self.session.delete(url, headers=self._headers)
         if response.status_code != 200:
@@ -1765,7 +1780,7 @@ class Client:
         RuntimeError
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/progress"
+        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/progress"
 
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
@@ -1788,7 +1803,7 @@ class Client:
         RuntimeError
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/cancel"
+        url = self.base_url + _model_instance_path(model_uid, "/cancel")
 
         response = self.session.post(url, headers=self._headers)
         if response.status_code != 200:
@@ -1840,7 +1855,7 @@ class Client:
 
         """
 
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -1942,7 +1957,7 @@ class Client:
 
         """
 
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -2231,7 +2246,9 @@ class Client:
         Dict
             Return empty dict.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/requests/{request_id}/abort"
+        url = self.base_url + _model_instance_path(
+            model_uid, f"/requests/{request_id}/abort"
+        )
         response = self.session.post(
             url, headers=self._headers, json={"block_duration": block_duration}
         )

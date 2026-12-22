@@ -53,9 +53,10 @@ class HarmonyStreamParser:
         # Current channel: either 'analysis', 'final', or None if not started yet
         self.current_channel: Optional[str] = None
         # Legacy compact streams reuse a parser across messages. Raw Harmony
-        # framing is unambiguous, so only the legacy final marker enables the
-        # bare ``analysis`` reset used by those streams.
+        # framing is unambiguous, so only compact channels enable bare
+        # ``analysis`` / ``assistantfinal`` transitions.
         self._final_channel_is_raw = False
+        self._analysis_channel_is_raw = False
         # Buffer for accumulating text when looking for 'assistantfinal' marker
         self.buffer = ""
         # Raw vLLM control tokens can be split across streaming chunks.
@@ -160,7 +161,11 @@ class HarmonyStreamParser:
         if self.current_channel == "analysis":
             self.buffer += text
             self._buffer_positions.extend(positions)
-            final_markers = (self._RAW_FINAL_MARKER, "assistantfinal")
+            final_markers = (
+                (self._RAW_FINAL_MARKER,)
+                if self._analysis_channel_is_raw
+                else (self._RAW_FINAL_MARKER, "assistantfinal")
+            )
             matches = [
                 (self.buffer.find(marker), marker)
                 for marker in final_markers
@@ -175,14 +180,17 @@ class HarmonyStreamParser:
                     segments.append({"channel": "analysis", "content": before})
                 self.current_channel = "final"
                 self._final_channel_is_raw = marker == self._RAW_FINAL_MARKER
+                self._analysis_channel_is_raw = False
                 self.buffer = ""
                 self._buffer_positions = []
                 if after:
                     segments.extend(self._feed_normalized(after, after_positions))
                 return segments
-            if self.structured_output:
+            if self.structured_output and not self._analysis_channel_is_raw:
                 return self._consume_structured_analysis()
-            if self.buffer.endswith(tuple("assistantfinal"[:i] for i in range(1, 14))):
+            if not self._analysis_channel_is_raw and self.buffer.endswith(
+                tuple("assistantfinal"[:i] for i in range(1, 14))
+            ):
                 return segments
             if self.buffer:
                 segments.append({"channel": "analysis", "content": self.buffer})
@@ -231,6 +239,7 @@ class HarmonyStreamParser:
 
         if text.startswith(self._RAW_ANALYSIS_MARKER):
             self.current_channel = "analysis"
+            self._analysis_channel_is_raw = True
             width = len(self._RAW_ANALYSIS_MARKER)
             return self._feed_normalized(text[width:], positions[width:])
         if text.startswith(self._RAW_FINAL_MARKER):
@@ -240,6 +249,7 @@ class HarmonyStreamParser:
             return self._feed_normalized(text[width:], positions[width:])
         if text.startswith("analysis"):
             self.current_channel = "analysis"
+            self._analysis_channel_is_raw = False
             rest = text[len("analysis") :]
             if rest:
                 return self._feed_normalized(rest, positions[len("analysis") :])

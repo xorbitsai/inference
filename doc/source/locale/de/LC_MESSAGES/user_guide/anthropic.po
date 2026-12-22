@@ -37,14 +37,16 @@ msgstr "Endpunkte und Authentifizierung"
 #: user_guide/anthropic.rst:13
 msgid ""
 "Send message requests to ``/v1/messages`` and token-count requests to "
-"``/v1/messages/count_tokens``. The standard routes require ``anthropic-"
-"version: 2023-06-01``. The ``/anthropic/v1/messages`` and "
-"``/anthropic/v1/messages/count_tokens`` aliases remain available."
+"``/v1/messages/count_tokens``. The standard routes require an ``anthropic-"
+"version`` header of ``2023-06-01`` or ``2026-10-21``. The "
+"``/anthropic/v1/messages`` and ``/anthropic/v1/messages/count_tokens`` "
+"aliases remain available."
 msgstr ""
 "Senden Sie Nachrichtenanfragen an ``/v1/messages`` und Anfragen zur "
 "Tokenzählung an ``/v1/messages/count_tokens``. Die Standardrouten erfordern "
-"``anthropic-version: 2023-06-01``. Die Aliase ``/anthropic/v1/messages`` und"
-" ``/anthropic/v1/messages/count_tokens`` bleiben verfügbar."
+"einen ``anthropic-version``-Header mit dem Wert ``2023-06-01`` oder "
+"``2026-10-21``. Die Aliase ``/anthropic/v1/messages`` und "
+"``/anthropic/v1/messages/count_tokens`` bleiben verfügbar."
 
 #: user_guide/anthropic.rst:18
 msgid ""
@@ -212,6 +214,9 @@ msgstr ""
 "Dekodierung. Ohne parallele Tool-Nutzung wird höchstens ein Tool pro Antwort"
 " zurückgegeben. Erzwungene Tool-Argumente werden bis zur Vollständigkeit "
 "gepuffert."
+
+msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
+msgstr "Ein erzwungener Werkzeugaufruf schränkt nur den Funktionsnamen ein und verlangt, dass die Argumente ein JSON-Objekt sind. Das Parameterschema erreicht das Modell wie bei ``tool_choice=\"auto\"`` über den Prompt, schränkt aber das Decoding nicht ein. Daher behalten die Argumente ihre deklarierten Namen in beliebiger Reihenfolge."
 
 #: user_guide/anthropic.rst:157
 msgid ""
@@ -546,3 +551,7 @@ msgstr ""
 "P/D-Bereitstellungen das konservative Limit von zwei Elementen pro "
 "unterstützter Modalität bei. Explizite Limits werden anhand des von den "
 "Decode-Replikaten gemeldeten Minimums pro Modalität zusammengeführt."
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "Bei erzwungenen Tool-Aufrufen mit ``strict: true`` prüft Xinference die vollständigen Argumente vor der Rückgabe anhand des Parameterschemas des Tools. Schlägt die Prüfung fehl, gibt die Anfrage einen Fehler zurück."

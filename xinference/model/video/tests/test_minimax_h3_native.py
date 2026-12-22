@@ -821,3 +821,16 @@ def test_h3_base_steps_and_maximum_temporal_bucket(cls):
     assert config["num_inference_steps"] == 1
     with pytest.raises(ValueError, match="between 4 and 15"):
         model._sampling_config(None, {"num_frames": 400})
+
+
+@pytest.mark.parametrize("cls", [SGLangMiniMaxH3Model, VLLMMiniMaxH3Model])
+def test_sampling_config_rejects_request_seed_and_keeps_default_seed_errors(cls):
+    model = make_model(cls, "4step_v0.1")
+    with pytest.raises(InvalidModelRequestError, match="Seed must be -1 or between"):
+        model._sampling_config(None, {"seed": 2**31})
+    with pytest.raises(InvalidModelRequestError, match="Seed must be an integer"):
+        model._sampling_config(None, {"seed": "42"})
+    model._model_spec.default_generate_config["seed"] = 2**31
+    with pytest.raises(ValueError, match="Seed must be -1 or between") as info:
+        model._sampling_config(None, {})
+    assert not isinstance(info.value, InvalidModelRequestError)

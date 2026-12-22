@@ -113,6 +113,83 @@ def test_create_embedding_batch_normalizes_index_per_request():
     assert [d["embedding"] for d in results[1]["data"]] == [[1.0], [2.0]]
 
 
+def test_multi_vector_batch_keeps_request_options_indices_and_weights(monkeypatch):
+    model = _make_stub_model()
+    create = model._create_embedding
+    groups = []
+
+    def encode(sentences, **kwargs):
+        groups.append((sentences, kwargs))
+        result = create(sentences, **kwargs)
+        counts = [len(text) for text in sentences]
+        for item, count in zip(result["data"], counts):
+            item["embedding"] = [[float(count)] * kwargs["dimensions"]] * count
+            if kwargs["input_type"] == "query" and kwargs["mode"] == "compressed":
+                item["weights"] = [1.0 / count] * count
+        return model._with_token_counts(result, counts)
+
+    monkeypatch.setattr(model, "_create_embedding", encode)
+    options = dict(
+        input_type="query", mode="compressed", dimensions=2, target_modality="image"
+    )
+    variants = [
+        dict(options, input_type="document"),
+        dict(options, mode="full"),
+        dict(options, dimensions=4),
+        dict(options, target_modality="video"),
+    ]
+    delay = _ExtensibleWrapper.delay
+    results = model.create_embedding.batch(
+        delay("a", **options),
+        *(delay("test", **variant) for variant in variants),
+        delay(["bb", "c"], **options),
+    )
+    assert groups == [(["a", "bb", "c"], options)] + [
+        (["test"], variant) for variant in variants
+    ]
+    assert results[0]["data"][0]["weights"] == [1.0]
+    assert "weights" not in results[1]["data"][0]
+    assert "weights" not in results[2]["data"][0]
+    assert results[3]["data"][0]["embedding"] == [[4.0] * 4] * 4
+    assert [item["index"] for item in results[-1]["data"]] == [0, 1]
+    assert [item["embedding"] for item in results[-1]["data"]] == [
+        [[2.0, 2.0], [2.0, 2.0]],
+        [[1.0, 1.0]],
+    ]
+    assert [item["weights"] for item in results[-1]["data"]] == [[0.5, 0.5], [1.0]]
+    assert results[-1]["usage"]["total_tokens"] == 3
+
+
+def test_batch_groups_by_option_name_and_type(monkeypatch):
+    model = _make_stub_model()
+    create = model._create_embedding
+    groups = []
+
+    def encode(sentences, **kwargs):
+        size = kwargs["batch_size"]
+        groups.append((sentences, type(size), size))
+        return create(sentences, **kwargs)
+
+    monkeypatch.setattr(model, "_create_embedding", encode)
+    delay = _ExtensibleWrapper.delay
+    results = model.create_embedding.batch(
+        delay("a", batch_size=1, normalize_embeddings=True),
+        delay("b", batch_size=True, normalize_embeddings=True),
+        delay("c", normalize_embeddings=True, batch_size=1),
+        delay("d", batch_size=1.0, normalize_embeddings=True),
+        delay("e", batch_size=True, normalize_embeddings=True),
+        delay("f", batch_size=1, return_sparse=True),
+    )
+    assert groups == [
+        (["a", "c"], int, 1),
+        (["b", "e"], bool, True),
+        (["d"], float, 1.0),
+        (["f"], int, 1),
+    ]
+    # The stub embeds each input's position within its group.
+    assert [r["data"][0]["embedding"][0] for r in results] == [0, 0, 1, 0, 1, 0]
+
+
 def test_create_embedding_batch_single_input_at_nonzero_offset():
     """A single-input call batched behind another request sits at offset > 0.
 
@@ -466,9 +543,9 @@ def test_mixed_unknown_and_known_input_counts_stay_unknown(counting_model):
 async def test_native_multimodal_item_count_usage_is_request_local(
     counting_model, monkeypatch, model_name
 ):
-    from ..sentence_transformers import core as st_core
+    from ..sentence_transformers.adapters import wemm as wemm_adapter
 
-    monkeypatch.setattr(st_core, "ensure_wemm_video_reader", lambda: None)
+    monkeypatch.setattr(wemm_adapter, "ensure_wemm_video_reader", lambda: None)
     model = _select_model("sentence_transformers", model_name)
 
     def encode(inputs, **kwargs):

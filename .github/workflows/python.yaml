@@ -439,7 +439,7 @@ jobs:
               [ -n "$file" ] || continue
               seen=true
               case "$file" in
-                README.md|README_*.md|README-*.md|doc/source/*.rst|doc/source/locale/*.po|doc/source/locale/*.pot) ;;
+                README.md|README_*.md|README-*.md|READMES/README_*.md|doc/source/*.rst|doc/source/locale/*.po|doc/source/locale/*.pot) ;;
                 doc/source/_static/*.png|doc/source/_static/*.jpg|doc/source/_static/*.jpeg|doc/source/_static/*.gif|doc/source/_static/*.svg|doc/source/_static/*.webp|doc/source/_static/*.ico|doc/source/_static/*.css) ;;
                 *) docs_only=false; break ;;
               esac
@@ -690,6 +690,7 @@ jobs:
             xinference/api/tests/test_model_favorites.py
             xinference/api/tests/test_launch_history.py
             xinference/api/tests/test_frontend_static.py
+            xinference/api/tests/test_media_count_validation.py
             xinference/api/tests/test_runtime_logs.py
             xinference/api/tests/test_realtime_api.py
             xinference/client/tests
@@ -714,8 +715,12 @@ jobs:
             xinference/core/tests/test_worker_address_resolution.py
             xinference/deploy/test
             xinference/model/llm/llama_cpp/tests/test_gguf.py
+            xinference/model/llm/strata/tests/test_strata.py
             xinference/model/llm/tests/test_cache_download_lock.py
             xinference/model/llm/tests/test_media.py
+            xinference/model/llm/transformers/tests/test_chunked_prefill.py
+            xinference/model/rerank/tests/test_instinct.py
+            xinference/model/tests/test_custom_registry.py
             xinference/model/tests/test_llmman.py
             xinference/model/tests/test_oci_utils.py
             xinference/model/tests/test_utils.py
@@ -724,14 +729,18 @@ jobs:
             xinference/tests/test_build_backend.py
             xinference/tests/test_logging_filters.py
             xinference/tests/test_persisted_secret.py
+            xinference/tests/test_pip_config.py
           # Linux engine/P-D regressions and portable MLX mock tests.
           LINUX_TEST_PATHS: >-
             xinference/client/tests/test_client.py::test_client_error_responses
             xinference/model/llm/tests/test_internvl_prompt.py
             xinference/model/llm/trt_llm/tests
+            benchmark/tests/test_benchmark_long.py
             benchmark/tests/test_benchmark_pd.py
             benchmark/tests/test_benchmark_sglang_pd.py
             benchmark/tests/test_analyze_pd_profile.py
+            xinference/model/audio/tests/test_ace_music.py
+            xinference/model/audio/tests/test_ace_music_cache.py
             xinference/model/audio/tests/test_audio_batching.py
             xinference/model/audio/tests/test_audio_utils.py
             xinference/model/audio/tests/test_native_async_audio.py
@@ -749,8 +758,10 @@ jobs:
             xinference/model/audio/tests/test_moss_transcribe_diarize_sglang.py
             xinference/model/audio/tests/test_moss_transcribe_diarize_upload.py
             xinference/model/audio/tests/test_moss_transcribe_diarize_vllm.py
+            xinference/model/audio/tests/test_mlx_audio.py
             xinference/model/audio/tests/test_qwen3_asr.py
             xinference/model/three_d/tests
+            xinference/model/image/tests/test_image_continuous_batching.py
             xinference/model/llm/tests/test_audio_url.py
             xinference/model/llm/transformers/tests/test_qwen2_audio.py
             xinference/model/llm/sglang/tests/test_xavier.py
@@ -760,10 +771,12 @@ jobs:
             xinference/model/llm/sglang/tests/test_gc_lifecycle.py
             xinference/model/llm/sglang/tests/test_runtime.py
             xinference/model/llm/sglang/tests/test_anthropic_controls.py
+            xinference/model/llm/sglang/tests/test_stream_usage.py
             xinference/model/llm/sglang/tests/test_reasoning_adapter.py
             xinference/model/llm/sglang/tests/test_xavier_pools.py
             xinference/model/llm/sglang/tests/test_deepseek_v41.py
             xinference/model/llm/vllm/tests/test_anthropic_controls.py
+            xinference/model/llm/vllm/tests/test_inference_diagnostics.py
             xinference/model/llm/vllm/tests/test_cache_salt.py
             xinference/model/llm/vllm/tests/test_reasoning_adapter.py
             xinference/model/llm/vllm/tests/test_core_chat_model.py::TestVLLMSanitizeGenerateConfig
@@ -781,6 +794,8 @@ jobs:
             xinference/model/llm/vllm/xavier/test/test_actor_loop.py
             xinference/model/llm/vllm/tests/test_pd.py
             xinference/model/llm/vllm/xavier/test/test_block_tracker_reuse.py
+            xinference/model/llm/vllm/xavier/test/test_block_tracker_compact.py
+            xinference/model/llm/vllm/xavier/test/test_async_lookup.py
             xinference/model/llm/vllm/xavier/test/test_remote_kvcache_manager.py
             xinference/model/llm/vllm/xavier/test/test_v1_engine.py
             xinference/model/llm/vllm/xavier/test/test_prefix_cache_hot_path.py
@@ -792,10 +807,12 @@ jobs:
             xinference/model/llm/vllm/xavier/test/test_gpu_transfer.py
             xinference/model/llm/vllm/xavier/test/test_shard_gpu_transfer.py
             xinference/model/llm/vllm/xavier/test/test_kv_schema.py
+            xinference/model/llm/vllm/xavier/test/test_lease_release.py
             xinference/model/llm/vllm/xavier/test/test_cross_engine.py
             xinference/model/llm/vllm/xavier/test/test_cache_salt.py
             xinference/model/llm/vllm/xavier/test/test_legacy_cache_salt.py
             xinference/model/llm/vllm/xavier/test/test_direct_handoff.py
+            xinference/model/llm/vllm/xavier/test/test_grouped_handoff.py
             xinference/model/llm/vllm/xavier/test/test_direct_history.py
             xinference/model/llm/vllm/xavier/test/test_tiered_snapshot.py
             xinference/model/llm/vllm/xavier/test/test_request_transfer.py
@@ -872,6 +889,7 @@ jobs:
               --ignore xinference/core/tests/test_continuous_batching.py \
               --ignore xinference/model/image/tests/test_stable_diffusion.py \
               --ignore xinference/model/image/tests/test_got_ocr2.py \
+              --ignore xinference/model/image/tests/test_image_continuous_batching.py \
               --ignore xinference/model/audio/tests \
               --ignore xinference/model/embedding/tests/test_integrated_embedding.py \
               --ignore xinference/model/llm/transformers/tests/test_tensorizer.py \
@@ -908,6 +926,53 @@ jobs:
           name: metal-test-results-${{ matrix.python-version }}
           path: test-results/
           if-no-files-found: ignore
+
+  chunked_prefill_transformers5_job:
+    name: chunked prefill (transformers 5.x, ubuntu-latest, 3.12)
+    runs-on: ubuntu-latest
+    needs: [lint, changes]
+    if: ${{ github.event_name != 'pull_request_review' && needs.changes.outputs.docs_only != 'true' }}
+    timeout-minutes: 30
+    defaults: *python-test-defaults
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+      - name: Set up Python environment
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.12"
+      - name: Install CPU PyTorch
+        run: |
+          python -m pip install -U pip "setuptools<82"
+          # torchvision must come from the CPU index as well: timm (pulled in by
+          # the dev extra) would otherwise install the PyPI CUDA build, which
+          # breaks the torch ABI (`torchvision::nms` missing) and with it the
+          # transformers lazy imports.
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - name: Install dependencies
+        env:
+          NO_WEB_UI: 1
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pip install "transformers>=5,<6"
+          python - <<'PY'
+          import torch, torchvision, transformers
+          from transformers import LlamaForCausalLM  # noqa: F401
+          major = int(transformers.__version__.split(".")[0])
+          assert major >= 5, transformers.__version__
+          print(
+              "torch", torch.__version__,
+              "| torchvision", torchvision.__version__,
+              "| transformers", transformers.__version__,
+          )
+          PY
+      - name: Test chunked prefills
+        env:
+          USE_HUB_KERNELS: NO
+        run: |
+          pytest -vv --timeout=600 \
+            xinference/model/llm/transformers/tests/test_chunked_prefill.py \
+            xinference/model/scheduler/tests
 
   platform_test_job:
     name: build_test_job (${{ matrix.os }}, ${{ matrix.python-version }}, xinference)

@@ -50,14 +50,51 @@ from ...utils import make_hashable
 from ..batch import BatchRequestError
 from ..core import VirtualEnvSettings
 from ..llm.context_length import ContextLengthExceeded
-from ..utils import ModelInstanceInfoMixin
-from .embed_family import match_embedding
+from ..utils import ModelInstanceInfoMixin, virtualenv_discovery_var
+from .embed_family import get_default_embedding_engine, match_embedding
 
 logger = logging.getLogger(__name__)
 
 
 # How many distinct undecodable token ids an error message lists.
 _MAX_SHOWN_INVALID_IDS = 10
+
+
+# Keep short queries together to avoid extra model-forward overhead.
+_SENTENCE_BATCH_MIN_SPLIT_CHARS = 256
+
+
+def _get_sentence_batch_ranges(
+    sentences: List[Any], batch_size: int, *, split_by_length: bool
+) -> List[Tuple[int, int]]:
+    """Split length-sorted text without padding short inputs to long outliers.
+
+    Character length is the same inexpensive estimate used for encode sorting.
+    Short inputs stay together even when their relative lengths differ widely.
+    Structured inputs and non-sentence outputs retain fixed-size batches.
+    """
+    if batch_size <= 0:
+        raise InvalidModelRequestError("batch_size must be greater than 0")
+    if not split_by_length or not all(isinstance(s, str) for s in sentences):
+        return [
+            (start, min(start + batch_size, len(sentences)))
+            for start in range(0, len(sentences), batch_size)
+        ]
+
+    batches = []
+    start = 0
+    while start < len(sentences):
+        longest = max(1, len(sentences[start]))
+        end = start + 1
+        while end < min(start + batch_size, len(sentences)):
+            if longest > _SENTENCE_BATCH_MIN_SPLIT_CHARS and longest > 2 * max(
+                1, len(sentences[end])
+            ):
+                break
+            end += 1
+        batches.append((start, end))
+        start = end
+    return batches
 
 
 def _is_token_array(item) -> bool:
@@ -100,13 +137,20 @@ def get_embedding_model_descriptions():
     return copy.deepcopy(EMBEDDING_MODEL_DESCRIPTIONS)
 
 
-class TransformersEmbeddingSpecV1(BaseModel):
-    model_format: Literal["pytorch"]
+class _TransformersEmbeddingSpec(BaseModel):
     model_hub: str = "huggingface"
     model_id: Optional[str]
     model_uri: Optional[str]
     model_revision: Optional[str]
     quantization: str
+
+
+class TransformersEmbeddingSpecV1(_TransformersEmbeddingSpec):
+    model_format: Literal["pytorch"]
+
+
+class FP8EmbeddingSpecV1(_TransformersEmbeddingSpec):
+    model_format: Literal["fp8"]
 
 
 class LlamaCppEmbeddingSpecV1(BaseModel):
@@ -120,10 +164,11 @@ class LlamaCppEmbeddingSpecV1(BaseModel):
     model_file_name_split_template: Optional[str]
     quantization_parts: Optional[Dict[str, List[str]]]
     multimodal_projector: Optional[str] = None
+    auxiliary_files: Optional[List[str]] = None
 
 
 EmbeddingSpecV1 = Annotated[
-    Union[TransformersEmbeddingSpecV1, LlamaCppEmbeddingSpecV1],
+    Union[TransformersEmbeddingSpecV1, FP8EmbeddingSpecV1, LlamaCppEmbeddingSpecV1],
     Field(discriminator="model_format"),
 ]
 
@@ -431,11 +476,12 @@ class EmbeddingModel(abc.ABC):
         sentences: Union[str, Dict[str, Any], List[Union[str, Dict[str, Any]]]],
         **kwargs,
     ):
+        return self._create_embedding_with_truncation(sentences, **kwargs)
+
+    def _create_embedding_with_truncation(self, sentences: Any, **kwargs) -> Embedding:
         truncate_prompt_tokens = kwargs.pop("truncate_prompt_tokens", None)
         if truncate_prompt_tokens is not None:
-            return self._create_embedding(
-                self._truncate_sentences(sentences, truncate_prompt_tokens), **kwargs
-            )
+            sentences = self._truncate_sentences(sentences, truncate_prompt_tokens)
         return self._create_embedding(sentences, **kwargs)
 
     @staticmethod
@@ -465,7 +511,13 @@ class EmbeddingModel(abc.ABC):
                 results_with_index.append((i, BatchRequestError(exc)))
                 continue
 
-            key = make_hashable(extra_kwargs)
+            # Options that compare equal can differ in type (1, True, 1.0) and
+            # engines such as Mistral accept only an exact int, so group by name,
+            # type and value. This also keeps 256 and 256.0 apart.
+            key = tuple(
+                (name, type(value), make_hashable(value))
+                for name, value in sorted(extra_kwargs.items())
+            )
             group = grouped[key]
             group["kwargs"] = extra_kwargs
 
@@ -483,22 +535,16 @@ class EmbeddingModel(abc.ABC):
             offsets = group["offsets"]
             indices = group["indices"]
 
-            # Honor ``truncate_prompt_tokens`` for embeddings (previously only
-            # implemented for vLLM LLMs). Pop it here so it never leaks into
-            # the engine's encode()/forward(), and bound the input length to
-            # avoid O(L^2) attention OOM on long documents.
-            truncate_prompt_tokens = kwargs.pop("truncate_prompt_tokens", None)
-            if truncate_prompt_tokens is not None:
-                sentences = self._truncate_sentences(sentences, truncate_prompt_tokens)
-
             try:
-                embedding_list = self._create_embedding(sentences, **kwargs)
+                embedding_list = self._create_embedding_with_truncation(
+                    sentences, **kwargs
+                )
             except (ContextLengthExceeded, InvalidModelRequestError) as exc:
                 if len(indices) == 1:
                     results_with_index.append((indices[0], BatchRequestError(exc)))
                 else:
-                    # The engine rejected a merged group. Retry each caller's
-                    # inputs together to identify which request was invalid.
+                    # Retry each caller with the original inputs and budget
+                    # to identify which request failed validation.
                     pending_groups.extend(
                         {
                             "sentences": sentences[offset : offset + count],
@@ -508,6 +554,13 @@ class EmbeddingModel(abc.ABC):
                         }
                         for (offset, count), index in zip(offsets, indices)
                     )
+                continue
+            except Exception as exc:
+                # Requests with other options are encoded in their own group;
+                # do not fail them with this group's error.
+                results_with_index.extend(
+                    (index, BatchRequestError(exc)) for index in indices
+                )
                 continue
             usage = embedding_list.get("usage", {})
             token_counts = (
@@ -618,17 +671,16 @@ class EmbeddingModel(abc.ABC):
         ``None`` = no truncation, ``>0`` = cap at N tokens, ``==0`` = explicit
         empty (``max_length=0``), ``<0`` = cap at the model's own ``max_tokens``.
 
-        Structure-preserving: token arrays (``List[int]`` / ``List[List[int]]``)
-        are sliced to N ids; multimodal dicts (``Dict[str, Any]`` /
+        Token arrays (``List[int]`` / ``List[List[int]]``) are sliced to N ids.
+        By default, multimodal dicts (``Dict[str, Any]`` /
         ``List[Dict[str, Any]]``) keep their keys and non-text values, and only
         the ``text`` field is truncated (``image`` / ``video`` / ``audio`` and
         other media fields are preserved verbatim). Plain ``str`` / ``List[str]`` are
         truncated token-based (sentence_transformers / flag / vllm) with a
         character-based fallback (llama_cpp, or tokenizer failure).
 
-        This method must never raise: a tokenizer/decode failure degrades to a
-        character-based cut so embedding serving is not interrupted. It runs
-        *before* ``_fix_langchain_openai_inputs`` decodes token arrays, so it
+        A tokenizer/decode failure degrades to a character-based cut.
+        This runs before ``_fix_langchain_openai_inputs`` decodes token arrays, so it
         must not stringify structured inputs (that would corrupt them -- e.g.
         ``[[1, 2, 3]]`` embedded as the literal text ``"[[1,"``).
         """
@@ -685,22 +737,31 @@ class EmbeddingModel(abc.ABC):
         # Numbers / None / other primitives: leave untouched.
         return value
 
-    def _truncate_text(self, s: str, n_tokens: int) -> str:
+    def _truncate_text(
+        self, s: str, n_tokens: int, *, add_special_tokens: bool = True
+    ) -> str:
         """Token-based truncation of a single string, with a character-based
         fallback (llama_cpp has no Python tokenizer, or the call may raise).
 
-        ``n_tokens == 0`` matches vLLM ``max_length=0``: both the tokenizer
-        path (empty ``input_ids``) and the char fallback (``s[:0]``) yield "".
+        A zero limit matches vLLM ``max_length=0``. Without special tokens,
+        return the empty string without invoking the tokenizer.
         """
+        if n_tokens == 0 and not add_special_tokens:
+            return ""
         tokenizer = getattr(self, "_tokenizer", None)
         if tokenizer is not None:
             try:
                 ids = tokenizer(
                     s,
-                    add_special_tokens=True,
+                    add_special_tokens=add_special_tokens,
                     truncation=True,
                     max_length=n_tokens,
                 ).input_ids
+                if len(ids) > n_tokens:
+                    # Hugging Face tokenizers ignore max_length=0 and leave the
+                    # text whole when the limit cannot hold the special tokens
+                    # (e.g. 1 for [CLS] ... [SEP]). Nothing of the text fits.
+                    return ""
                 return tokenizer.decode(ids, skip_special_tokens=True)
             except Exception:
                 logger.debug(
@@ -786,19 +847,27 @@ def create_embedding_model_instance(
     **kwargs,
 ) -> EmbeddingModel:
     from .cache_manager import EmbeddingCacheManager
+    from .wemm_omni import is_wemm_omni_model
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
+    cache_only = kwargs.pop("_xinference_cache_only", False)
+    recovery_python = kwargs.pop("_xinference_model_python_executable", None)
+    model_env = kwargs.pop("_xinference_model_env", None)
     model_family = match_embedding(model_name, model_format, quantization, download_hub)
 
+    spec = model_family.model_specs[0]
+    is_wemm_omni = is_wemm_omni_model(model_name)
+    if is_wemm_omni:
+        model_format = spec.model_format
+        quantization = spec.quantization
+
     if model_engine is None:
-        # unlike LLM and for compatibility,
-        # we use sentence_transformers as the default engine for all models,
-        # except GGUF specs which can only run on llama.cpp.
-        model_engine = (
-            "llama.cpp"
-            if model_family.model_specs[0].model_format == "ggufv2"
-            else "sentence_transformers"
-        )
+        model_engine = get_default_embedding_engine(model_name, spec.model_format)
+
+    if is_wemm_omni:
+        from .wemm_gguf.core import validate_wemm_gguf_launch_host
+
+        validate_wemm_gguf_launch_host(model_engine)
 
     from .embed_family import (
         check_engine_by_model_name_and_engine,
@@ -810,7 +879,12 @@ def create_embedding_model_instance(
 
         enable_virtual_env = XINFERENCE_ENABLE_VIRTUAL_ENV
 
-    if enable_virtual_env:
+    # The registry may lack engines whose dependencies are absent on the host.
+    # A recovery interpreter has its own packages, just like a managed venv.
+    separate_runtime = bool(
+        enable_virtual_env or (is_wemm_omni and recovery_python is not None)
+    )
+    if separate_runtime:
         embedding_cls = check_engine_by_model_name_and_engine_with_virtual_env(
             model_engine,
             model_name,
@@ -825,11 +899,43 @@ def create_embedding_model_instance(
             model_format,
             quantization,
         )
+    if is_wemm_omni:
+        token = virtualenv_discovery_var.set(separate_runtime)
+        try:
+            matched = embedding_cls.match_json(model_family, spec, spec.quantization)
+        finally:
+            virtualenv_discovery_var.reset(token)
+        if matched is not True:
+            message = (
+                f"Model {model_name} cannot be run on engine {model_engine} "
+                f"with format {spec.model_format}."
+            )
+            if isinstance(matched, tuple):
+                message += f" {matched[1]}"
+            raise ValueError(message)
+        if not cache_only:
+            engine_name = model_engine.lower()
+            if recovery_python is not None and engine_name == "sentence_transformers":
+                from .sentence_transformers.adapters.wemm_omni import (
+                    check_wemm_omni_recovery_versions,
+                )
+
+                check_wemm_omni_recovery_versions(recovery_python, model_env)
+            elif engine_name == "wemm_gguf" and not separate_runtime:
+                dependencies = embedding_cls.check_lib()
+                if dependencies is not True:
+                    raise ValueError(
+                        dependencies[1]
+                        if isinstance(dependencies, tuple)
+                        else f"Engine {model_engine} is unavailable on this worker."
+                    )
     # Cache only after the engine is accepted: an invalid engine must not
     # download the model before it is rejected.
     if model_path is None:
         cache_manager = EmbeddingCacheManager(model_family)
         model_path = cache_manager.cache()
+        if model_engine.lower() == "sentence_transformers":
+            cache_manager.cache_sentence_transformers_config()
     # Record the engine actually used (including the default fallback above) on
     # the family object so ``to_description`` can surface it to ``/v1/models``.
     # Copy first to avoid mutating a possibly shared family object.

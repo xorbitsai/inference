@@ -19,6 +19,7 @@ const hostedModels = new Map([
   ],
   ['deepdoc', { type: ModelType.Image, id: 'deepdoc', name: 'DeepDoc' }],
   ['minimax-h3', { type: ModelType.Video, id: 'minimax-h3', name: 'MiniMax-H3' }],
+  ['d3-flash', { type: ModelType.Decision, id: 'd3-flash', name: 'D3 Flash' }],
 ]);
 
 export function getCloudModelApi(modelType: string, modelName?: string) {

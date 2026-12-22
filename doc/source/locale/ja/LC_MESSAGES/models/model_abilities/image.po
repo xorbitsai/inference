@@ -552,9 +552,21 @@ msgstr "Qwen-Image-2.1"
 msgid "Qwen-Image-2.1-Turbo"
 msgstr "Qwen-Image-2.1-Turbo"
 
-#: ../../source/models/model_abilities/image.rst
-msgid "The SGLang and vLLM engines support text-to-image only. Use ``diffusers`` for image-to-image generation."
-msgstr "SGLang と vLLM のエンジンはテキストからの画像生成のみをサポートします。画像から画像を生成する場合は ``diffusers`` を使用してください。"
+#: ../../source/models/model_abilities/image.rst:115
+msgid "MiniMax-H3-Image"
+msgstr "MiniMax-H3-Image"
+
+#: ../../source/models/model_abilities/image.rst:124
+msgid "These engines support text-to-image generation. The ``SGLang`` engine also supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with the other models where supported."
+msgstr "これらのエンジンはテキストからの画像生成をサポートします。 ``SGLang`` エンジンは MiniMax-H3-Image による画像編集もサポートします。他の画像編集対応モデルでは ``diffusers`` を使用してください。"
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image generation and editing with up to 16 ordered reference images on ``SGLang``. This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0 Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM`` engine supports text-to-image generation with ``vllm-omni==0.34.*`` and ``vllm==0.34.*``."
+msgstr ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` は、 ``SGLang`` でテキストからの画像生成と、順序付きの参照画像を最大 16 枚使った画像編集に対応します。このエンジンには ``sglang[diffusion]>=1.0.0,<2`` が必要です。PyPI では CPython 3.11〜3.13 向けの SGLang 1.0.0 の Linux wheel が提供されています。ARM64 では、diffusion extra のインストール時に ``xatlas`` をソースからビルドするため、C++ コンパイラが必要です。 ``vLLM`` エンジンは ``vllm-omni==0.34.*`` と ``vllm==0.34.*`` でテキストからの画像生成に対応します。"
+
+#: ../../source/models/model_abilities/image.rst:148
+msgid "Both engines use the native checkpoint from Hugging Face (``main``) or ModelScope (``master``). Generation uses six distilled steps with guidance scale 1. The SGLang sampler does not accept negative prompts. Each output in a multi-image response is generated in a separate engine request."
+msgstr "両エンジンは Hugging Face (``main``) または ModelScope (``master``) のネイティブチェックポイントを使用します。生成には蒸留済みの 6 ステップを使い、ガイダンススケールは 1 です。SGLang のサンプラーはネガティブプロンプトに対応していません。複数の画像を返す場合は、画像ごとに個別のエンジンリクエストで生成します。"
 
 #: ../../source/models/model_abilities/image.rst:425
 msgid "Qwen-Image-Edit-2511"
@@ -642,3 +654,15 @@ msgstr "アダプターは既定で、単一の画像に ``model_size=\"gundam\"
 #: ../../source/models/model_abilities/image.rst:653
 msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
 msgstr "``max_new_tokens`` と ``max_tokens`` は出力全体のトークン数の上限を設定します。既定値は入力 1 ページあたり 8192 トークンです。起動オプション ``uocr_max_page_tokens`` の既定値は 20000 で、リクエストごとに ``max_page_tokens`` で引き下げられます。既定では文書全体を処理します。ページ画像のリストが長い場合は、``uocr_doc_split=True`` で起動して、SGLang のページウィンドウ処理を有効にできます。ページウィンドウ処理にはデータ並列ランクが 1 つ必要です。SGLang はこのモデルで投機的デコーディング、パイプライン並列、prefill/decode の分離構成をサポートしません。"
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ""
+"Text-to-image models on the ``diffusers`` engine also support Xinference-"
+"managed continuous batching. It is enabled by default; pass "
+"``--enable_image_batching 0`` to disable it, and optionally tune "
+"``batching_max_size``, ``batching_max_images``, ``batching_max_pixels`` "
+"and ``batching_delay_ms``. The REST and OpenAI-compatible image APIs stay"
+" the same, and requests that cannot be batched safely keep using the "
+"serial path. See :ref:`user_guide_continuous_batching` for the batching "
+"behavior and launch examples."
+msgstr ""

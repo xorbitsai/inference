@@ -1,0 +1,17 @@
+ACE-Music-V1-Flash (acemusic 0.1.2)
+
+Source: https://github.com/ACE-Music/ACE-Music-V1-Flash
+Commit: d51f48d9be1702b4ce6c01e91276eb4918281b09
+License: Apache-2.0 (LICENSE)
+
+This subset contains the unmodified Python pipeline, Transformers and vLLM
+language model workers, PyTorch DiT and audio decoder. Keep the vLLM plugin
+metadata in acemusic/backend/pytorch/vllm_plugins/ with the code. Its entry
+point resolves the top-level acemusic package in the model workers.
+Xinference adds vllm_plugins/__init__.py for setuptools package discovery.
+
+The EAR_VAE2 decoder retains its upstream attribution and Apache-2.0 license
+in acemusic/backend/pytorch/audio_decoder_model.LICENSE.txt.
+
+The upstream CLI and servers, examples, profiling, training and unrelated
+backends are omitted. Xinference manages weights and runtime dependencies.

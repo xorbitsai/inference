@@ -78,3 +78,17 @@ class ModelCatalogUnavailableError(ModelCatalogUpdateError):
 
 class ModelReloadInProgress(RuntimeError):
     """A model-wide reload has admitted its replica snapshot."""
+
+
+class ScaleInNotStarted(RuntimeError):
+    """The Worker rejected this scale-in before claiming the replica for teardown."""
+
+
+class DrainReplicaChanged(ValueError):
+    """The Worker no longer owns the ready replica instances in a drain."""
+
+    def __init__(
+        self,
+        message: str = "A replica changed during manual drain; the drain was cancelled",
+    ):
+        super().__init__(message)

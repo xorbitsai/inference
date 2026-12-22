@@ -181,6 +181,13 @@ class TestRasterizePdf:
         with pytest.raises(ValueError, match="out of range"):
             rasterize_pdf(make_pdf(page_count=2), pages=[3])
 
+    def test_unreadable_pdf_raises_value_error(self):
+        pytest.importorskip("pypdfium2")
+        # a truncated upload still starts with the PDF magic bytes, so it
+        # reaches PDFium; its error must surface as bad input
+        with pytest.raises(ValueError, match="Could not read the uploaded PDF"):
+            rasterize_pdf(make_pdf()[:40])
+
     def test_rendering_is_lazy(self):
         pytest.importorskip("pypdfium2")
         page_iter = rasterize_pdf(make_pdf(page_count=3))
@@ -323,7 +330,7 @@ class TestValidatePdfForParse:
         # deepdoc's `__ocr` appends to `boxes` on every page, including
         # `append([])` for a page that yields nothing, so `len(boxes) == 0`
         # cannot hold for a document that rendered any pages -- the 9x retry
-        # is unreachable in deepdoc-lib 0.2.2. So the requested scale, not the
+        # is unreachable in deepdoc-lib 0.2.2-0.2.6. So the requested scale, not the
         # retry scale, is what an ordinary document is charged for: 100 A4
         # pages are 0.45 G px at zoomin 3 and are admitted, where budgeting
         # every page at 9x would have rejected them. The retry ceiling is a

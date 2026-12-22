@@ -22,6 +22,7 @@ import platform
 import warnings
 from abc import abstractmethod
 from collections import defaultdict
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union
@@ -30,6 +31,7 @@ from ...core.utils import parse_replica_model_uid
 from ...types import PeftModelConfig
 from .reasoning_controls import (
     TEMPLATE_THINKING_BUDGET_FAMILIES,
+    active_guided_constraints,
     normalize_reasoning_controls,
 )
 from .reasoning_parser import (
@@ -65,6 +67,7 @@ class LLM(abc.ABC):
     supports_cache_salt = False
     allow_batch = False
     supports_tool_controls = False
+    supports_parallel_tool_controls = True
     supports_native_request_priority = False
     supports_request_priority_fallback = True
     # Opt in only when coroutine cancellation waits for native request cleanup.
@@ -101,7 +104,7 @@ class LLM(abc.ABC):
         self.model_spec = model_family.model_specs[0]
         self.quantization = model_family.model_specs[0].quantization
         self.model_path = model_path
-        self.reasoning_parser = None
+        self.reasoning_parser: Optional[ReasoningParser] = None
         self.tool_parser = None
         if args:
             raise ValueError(f"Unrecognized positional arguments: {args}")
@@ -196,23 +199,10 @@ class LLM(abc.ABC):
 
         if is_forced_tool_choice(config):
             raise ValueError("Forced tool choice is incompatible with manual thinking")
-        if (
-            (config.get("response_format") or {}).get("type")
-            in {
-                "json_object",
-                "json_schema",
-            }
-            or config.get("guided_json") is not None
-            or any(
-                config.get(key)
-                for key in (
-                    "guided_regex",
-                    "guided_choice",
-                    "guided_grammar",
-                    "guided_json_object",
-                )
-            )
-        ):
+        if (config.get("response_format") or {}).get("type") in {
+            "json_object",
+            "json_schema",
+        } or active_guided_constraints(config):
             raise NotImplementedError(
                 "OpenAI thinking budgets cannot be combined with structured output"
             )
@@ -282,9 +272,8 @@ class LLM(abc.ABC):
             raise NotImplementedError(
                 f"Structured JSON output is not supported by the {engine} engine"
             )
-        if (
-            config.get("parallel_tool_calls") is False
-            and not self.supports_tool_controls
+        if config.get("parallel_tool_calls") is False and not (
+            self.supports_tool_controls and self.supports_parallel_tool_controls
         ):
             raise NotImplementedError(
                 f"disable_parallel_tool_use is not supported by the {engine} engine"
@@ -368,7 +357,9 @@ class LLM(abc.ABC):
             tools=SupportLevel.NATIVE if tools else SupportLevel.UNSUPPORTED,
             parallel_tools=(
                 SupportLevel.NATIVE
-                if tools and self.supports_tool_controls
+                if tools
+                and self.supports_tool_controls
+                and self.supports_parallel_tool_controls
                 else SupportLevel.UNSUPPORTED
             ),
             reasoning=(SupportLevel.NATIVE if reasoning else SupportLevel.UNSUPPORTED),
@@ -536,10 +527,8 @@ class LLM(abc.ABC):
                 "enable_thinking cannot be disabled for non hybrid model, will be ignored"
             )
         abilities = self.model_family.model_ability or []
-        if self.model_family.model_name == "Kimi-K3":
-            self.reasoning_parser = KimiK3ReasoningParser(  # type: ignore
-                reasoning_content
-            )
+        if self.model_family.model_name in ("Kimi-K3", "Kimi-K3.1-Pro"):
+            self.reasoning_parser = KimiK3ReasoningParser(reasoning_content)
             return
         # Seed-OSS writes its own start tag, and thinking_budget=0 closes reasoning
         # in the prompt, so a missing tag means there is no reasoning.
@@ -547,7 +536,7 @@ class LLM(abc.ABC):
         auto_insert_start_tag = "hybrid" not in abilities and not seed_oss
         # Initialize reasoning parser if model has reasoning ability
         parser_class = SeedOssReasoningParser if seed_oss else ReasoningParser
-        self.reasoning_parser = parser_class(  # type: ignore
+        self.reasoning_parser = parser_class(
             reasoning_content,
             self.model_family.reasoning_start_tag,  # type: ignore
             self.model_family.reasoning_end_tag,  # type: ignore
@@ -582,26 +571,36 @@ chat_context_var: ContextVar[dict] = ContextVar("chat_context_var", default={})
 
 def generate_llm_version_info(llm_family: "LLMFamilyV2") -> Dict[str, List[Dict]]:
     res = defaultdict(list)
-    # Prefer model_specs from huggingface, as HuggingFace is the most comprehensive.
-    # A variant that only another hub hosts still needs an entry: the cache tracker
-    # only updates existing entries, so its downloads would stay untracked otherwise.
+    # Projector variants share a directory across hubs, but the filenames
+    # inside it can differ. Keep one row per projector and check each layout.
+    projector_rows: Dict[Tuple, Dict[Optional[str], Dict]] = {
+        (spec.model_format, spec.model_size_in_billions, spec.quantization): {}
+        for spec in llm_family.model_specs
+        if getattr(spec, "multimodal_projectors", None)
+    }
     seen = set()
     for spec in sorted(
         llm_family.model_specs, key=lambda spec: spec.model_hub != "huggingface"
     ):
         variant = (spec.model_format, spec.model_size_in_billions, spec.quantization)
-        if spec.model_hub != "huggingface" and variant in seen:
+        rows = projector_rows.get(variant)
+        if rows is None and spec.model_hub != "huggingface" and variant in seen:
             continue
         seen.add(variant)
         _llm_family = llm_family.copy()
         _llm_family.model_specs = [spec]
-        multimodal_projectors = getattr(spec, "multimodal_projectors", None)
-        if multimodal_projectors:
-            for mmproj in multimodal_projectors:
-                _llm_family.multimodal_projector = mmproj
-                res[_llm_family.model_name].append(_llm_family.to_version_info())
-        else:
+        if rows is None:
             res[_llm_family.model_name].append(_llm_family.to_version_info())
+            continue
+        projectors = getattr(spec, "multimodal_projectors", None) or ()
+        for projector in (*projectors, None):
+            row = rows.get(projector)
+            if row is None:
+                row = rows[projector] = {}
+                res[_llm_family.model_name].append(row)
+            if not row.get("cache_status"):
+                _llm_family.multimodal_projector = projector
+                row.update(_llm_family.to_version_info())
     return res
 
 
@@ -672,9 +671,16 @@ def create_llm_model_instance(
         Literal["huggingface", "modelscope", "openmind_hub", "csghub"]
     ] = None,
     model_path: Optional[str] = None,
+    *,
+    _xinference_llm_selection: Optional[AbstractContextManager[None]] = None,
     **kwargs,
 ) -> LLM:
     from .cache_manager import LLMCacheManager
+    from .context_length import (
+        CONTEXT_LENGTH_KEYS,
+        configure_auto_yarn,
+        map_context_length,
+    )
     from .llm_family import (
         HY_MT3_MODEL_NAMES,
         LlamaCppLLMSpecV2,
@@ -683,31 +689,33 @@ def create_llm_model_instance(
         match_llm,
     )
 
-    if model_engine is None:
-        raise ValueError("model_engine is required for LLM model")
-    from .context_length import (
-        CONTEXT_LENGTH_KEYS,
-        configure_auto_yarn,
-        map_context_length,
-    )
-
-    # Validate early, but retain the per-request value while deriving YaRN.
-    # llama.cpp's native n_ctx is the total capacity across all parallel slots.
-    map_context_length(model_engine, kwargs)
-    llm_family = match_llm(
-        model_name,
-        model_format,
-        model_size_in_billions,
-        quantization,
-        download_hub,
-        model_path,
-    )
-
-    if not llm_family:
-        raise ValueError(
-            f"Model not found, name: {model_name}, format: {model_format}, "
-            f"size: {model_size_in_billions}, quantization: {quantization}"
+    # Catalog selection only reads metadata. Keep adapter hooks and cache
+    # manager construction outside this phase, including for local paths.
+    with _xinference_llm_selection or nullcontext():
+        if model_engine is None:
+            raise ValueError("model_engine is required for LLM model")
+        if model_engine.lower() == "strata" and model_format is None:
+            model_format = "strata"
+        # Validate early, but retain the per-request value while deriving YaRN.
+        # llama.cpp's native n_ctx is the total capacity across all parallel slots.
+        map_context_length(model_engine, kwargs)
+        llm_family = match_llm(
+            model_name,
+            model_format,
+            model_size_in_billions,
+            quantization,
+            download_hub,
+            model_path,
         )
+        if not llm_family:
+            raise ValueError(
+                f"Model not found, name: {model_name}, format: {model_format}, "
+                f"size: {model_size_in_billions}, quantization: {quantization}"
+            )
+        if (model_engine.lower() == "strata") != (
+            llm_family.model_specs[0].model_format == "strata"
+        ):
+            raise ValueError("The Strata engine requires a Strata model registration")
 
     cache_only = kwargs.pop("_xinference_cache_only", False)
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
@@ -751,8 +759,31 @@ def create_llm_model_instance(
             virtualenv_discovery_var.reset(token)
 
     multimodal_projector = kwargs.get("multimodal_projector")
-    if not model_path:
-        spec = llm_family.model_specs[0]
+    spec = llm_family.model_specs[0]
+    if spec.model_format == "strata":
+        from .strata.core import prepare_strata_profile
+        from .strata.terminal import ensure_terminal
+
+        if cache_only:
+            raise ValueError(
+                "Strata model files are managed by the Strata installation"
+            )
+        if model_path or multimodal_projector or peft_model_config:
+            raise ValueError(
+                "Configure Strata model files and adapters in its run config"
+            )
+        venv = kwargs.pop("_xinference_strata_venv", None)
+        executable = ensure_terminal(venv if enable_virtual_env else None)
+        resolved_model_path = str(
+            prepare_strata_profile(
+                llm_family, kwargs.pop("_xinference_model_env", None), executable
+            )
+        )
+        # The replica must serve with the same binary the worker used for setup.
+        kwargs["_xinference_strata_executable"] = executable
+    elif model_path:
+        resolved_model_path = model_path
+    else:
         if (
             isinstance(spec, LlamaCppLLMSpecV2)
             and spec.quantization in (spec.quantization_parts or {})
@@ -765,7 +796,7 @@ def create_llm_model_instance(
                 "and provide `model_path` with the merged file."
             )
         cache_manager = LLMCacheManager(llm_family, multimodal_projector)
-        model_path = cache_manager.cache()
+        resolved_model_path = cache_manager.cache()
 
     # Hy-MT3 recommends an 8K inference context, while its checkpoint
     # config advertises a 256K positional limit.
@@ -779,7 +810,7 @@ def create_llm_model_instance(
             kwargs["context_length"] = llm_family.context_length
 
     kwargs, context_env = configure_auto_yarn(
-        llm_family, model_engine, kwargs, model_path
+        llm_family, model_engine, kwargs, resolved_model_path
     )
     kwargs = map_context_length(model_engine, kwargs)
 
@@ -812,7 +843,7 @@ def create_llm_model_instance(
             model = llm_cls(
                 model_uid,
                 llm_family,
-                model_path,
+                resolved_model_path,
                 kwargs,
                 peft_model,
             )
@@ -821,8 +852,8 @@ def create_llm_model_instance(
                 f"Model not supported with lora, name: {model_name}, format: {model_format}, engine: {model_engine}. "
                 f"Load this without lora."
             )
-            model = llm_cls(model_uid, llm_family, model_path, kwargs)
+            model = llm_cls(model_uid, llm_family, resolved_model_path, kwargs)
     else:
-        model = llm_cls(model_uid, llm_family, model_path, kwargs)
+        model = llm_cls(model_uid, llm_family, resolved_model_path, kwargs)
     model._auto_yarn_env = context_env
     return model

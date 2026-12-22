@@ -364,6 +364,7 @@ def test_parse_request_maps_system_stop_tools_and_thinking():
                 {
                     "name": "weather",
                     "description": "Get weather",
+                    "strict": True,
                     "input_schema": {
                         "type": "object",
                         "properties": {"city": {"type": "string"}},
@@ -399,6 +400,7 @@ def test_parse_request_maps_system_stop_tools_and_thinking():
     ]
     assert body["stop"] == ["END"]
     assert body["tools"][0]["function"]["parameters"]["type"] == "object"
+    assert body["tools"][0]["function"]["strict"] is True
     assert body["tool_choice"] == {
         "type": "function",
         "function": {"name": "weather"},
@@ -732,6 +734,38 @@ async def test_stream_omits_unsigned_thinking_and_maps_text_tool_usage():
     ).get_final_message()
     assert [block.type for block in sdk_message.content] == ["text", "tool_use"]
     assert sdk_message.content[0].text == "hello"
+
+
+@pytest.mark.asyncio
+async def test_stream_thinking_block_start_declares_empty_signature():
+    async def chunks():
+        yield {
+            "choices": [
+                {"delta": {"reasoning_content": "think"}, "finish_reason": None}
+            ]
+        }
+        yield {"choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}]}
+
+    payloads = [
+        json.loads(event["data"])
+        async for event in anthropic_stream_events(
+            chunks(), "virtual-model", "req_signature", include_thinking=True
+        )
+    ]
+    thinking_start = next(
+        payload
+        for payload in payloads
+        if payload.get("type") == "content_block_start"
+        and payload["content_block"]["type"] == "thinking"
+    )
+    assert thinking_start["content_block"]["signature"] == ""
+    signature_delta = next(
+        payload
+        for payload in payloads
+        if payload.get("type") == "content_block_delta"
+        and payload["delta"]["type"] == "signature_delta"
+    )
+    assert signature_delta["delta"]["signature"].startswith("xinference_v1:")
 
 
 @pytest.mark.asyncio

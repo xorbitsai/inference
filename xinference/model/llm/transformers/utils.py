@@ -16,7 +16,7 @@
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union
 
 import torch
 from transformers.cache_utils import DynamicCache
@@ -53,16 +53,20 @@ def get_context_length(config) -> int:
 def prepare_logits_processor(
     temperature: float, repetition_penalty: float, top_p: float, top_k: int
 ) -> LogitsProcessorList:
+    # Same order as Transformers' generate() and vLLM: the repetition penalty,
+    # then temperature, then top-k, then top-p. Top-p must see the
+    # distribution that top-k left, so nucleus mass is taken over the top-k
+    # tokens rather than over the whole vocabulary.
     processor_list = LogitsProcessorList()
+    if repetition_penalty > 1.0:
+        processor_list.append(RepetitionPenaltyLogitsProcessor(repetition_penalty))
     # TemperatureLogitsWarper doesn't accept 0.0, 1.0 makes it a no-op so we skip two cases.
     if temperature >= 1e-5 and temperature != 1.0:
         processor_list.append(TemperatureLogitsWarper(temperature))
-    if repetition_penalty > 1.0:
-        processor_list.append(RepetitionPenaltyLogitsProcessor(repetition_penalty))
-    if 1e-8 <= top_p < 1.0:
-        processor_list.append(TopPLogitsWarper(top_p))
     if top_k > 0:
         processor_list.append(TopKLogitsWarper(top_k))
+    if 1e-8 <= top_p < 1.0:
+        processor_list.append(TopPLogitsWarper(top_p))
     return processor_list
 
 
@@ -177,6 +181,35 @@ def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
     return min(matches)[1] if matches else None
 
 
+def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
+    """Drop the end of streamed text that could still grow into a stop string.
+
+    The held characters are sent with a later chunk once the next tokens show
+    they are not a stop string, or dropped with the stop string itself.
+
+    Tokenization space cleanup can still rewrite the end of the text when the
+    next token arrives. It can remove a space among the last four characters
+    (" n '" becomes "n't" with a " t") or bring back the one before a final
+    apostrophe (" ' " is cleaned to "'", but " ' !" to " '!"). The text before
+    the first space or apostrophe among those characters no longer changes,
+    so a stop string can only start in it if the rest of it is a prefix of
+    that stop string.
+    """
+    stops = [stop_strings] if isinstance(stop_strings, str) else stop_strings
+    stable = len(text)
+    for index in range(max(0, len(text) - 4), len(text)):
+        if text[index] in " '":
+            stable = index
+            break
+    keep = stable
+    for stop in stops:
+        for size in range(min(len(stop), stable), 0, -1):
+            if text.endswith(stop[:size], 0, stable):
+                keep = min(keep, stable - size)
+                break
+    return text[:keep]
+
+
 class _IncrementalDecoder:
     """Decode the generated tokens of one request as they grow.
 
@@ -193,8 +226,9 @@ class _IncrementalDecoder:
     _CONTEXT_TOKENS = 8
     _MIN_CONTEXT_CHARS = 4
 
-    def __init__(self, tokenizer):
+    def __init__(self, tokenizer, special_token_ids_to_skip: Optional[Set[int]] = None):
         self._tokenizer = tokenizer
+        self._special_token_ids_to_skip = special_token_ids_to_skip
         try:
             from tokenizers.decoders import ByteLevel
         except ImportError:
@@ -209,9 +243,12 @@ class _IncrementalDecoder:
         self._context_text = ""
 
     def _decode(self, tokens: List[int]) -> str:
+        skipped = self._special_token_ids_to_skip
+        if skipped is not None:
+            tokens = [token for token in tokens if token not in skipped]
         return self._tokenizer.decode(
             tokens,
-            skip_special_tokens=True,
+            skip_special_tokens=skipped is None,
             spaces_between_special_tokens=False,
             clean_up_tokenization_spaces=True,
         )
@@ -240,10 +277,14 @@ class _IncrementalDecoder:
         return text
 
 
-def _decode_visible_tokens(r: InferenceRequest, tokenizer) -> str:
+def _decode_visible_tokens(
+    r: InferenceRequest, tokenizer, count: Optional[int] = None
+) -> str:
     if r.decoder is None:
         r.decoder = _IncrementalDecoder(tokenizer)
-    return r.decoder.decode(r.new_tokens, r.visible_new_tokens_count)
+    if count is None:
+        count = r.visible_new_tokens_count
+    return r.decoder.decode(r.new_tokens, count)
 
 
 def _get_pad_param(seq_len_idx: int, pad_len: int) -> Tuple:
@@ -490,10 +531,12 @@ def _batch_inference_one_step_internal(
 
             output = None
             was_stopped = r.stopped
+            stop_token_hit = False
             if not was_stopped:
                 r.visible_new_tokens_count = min(len(r.new_tokens), max_new_tokens)
                 visible_tokens = r.new_tokens[: r.visible_new_tokens_count]
                 stopped = bool(visible_tokens) and visible_tokens[-1] in stop_token_ids
+                stop_token_hit = stopped
 
                 if stopped:
                     finish_reason = "stop"
@@ -536,14 +579,23 @@ def _batch_inference_one_step_internal(
                 if not was_stopped and (
                     r.stopped or r.visible_new_tokens_count % stream_interval == 0
                 ):
-                    if output is None:
+                    if stop_token_hit and r not in output_mapping:
+                        # A stop token ends the output without being part
+                        # of it, as in the non-streaming result.
+                        output = _decode_visible_tokens(
+                            r, tokenizer, r.visible_new_tokens_count - 1
+                        )
+                    elif output is None:
                         output = _decode_visible_tokens(r, tokenizer)
 
-                    if r.last_output_length == 0:
+                    if not r.stream_started:
+                        r.stream_started = True
                         r.completion.append(bos_flag)
 
                     # this special character is mainly for qwen
                     output = output.strip("�")
+                    if stop_str and not r.stopped:
+                        output = _hold_stop_prefix(output, stop_str)
                     output = output[r.last_output_length :]
                     r.last_output_length += len(output)
                     r.outputs.append(output)
@@ -606,12 +658,7 @@ def _batch_inference_one_step_internal(
                         r.visible_new_tokens_count,
                     )
                     outputs = (
-                        tokenizer.decode(
-                            r.new_tokens[:visible_token_count],
-                            skip_special_tokens=True,
-                            spaces_between_special_tokens=False,
-                            clean_up_tokenization_spaces=True,
-                        )
+                        _decode_visible_tokens(r, tokenizer, visible_token_count)
                         if r not in output_mapping
                         else output_mapping[r]
                     )

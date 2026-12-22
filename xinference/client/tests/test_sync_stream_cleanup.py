@@ -19,7 +19,11 @@ import threading
 import pytest
 import requests
 
-from ..restful.restful_client import RESTfulChatModelHandle, RESTfulGenerateModelHandle
+from ..restful.restful_client import (
+    RESTfulAudioModelHandle,
+    RESTfulChatModelHandle,
+    RESTfulGenerateModelHandle,
+)
 
 
 @pytest.fixture
@@ -109,6 +113,26 @@ def test_sync_stream_releases_response(streaming_server, handle_type, finish):
             stream.close()
 
         assert response.raw.closed
+    finally:
+        handle.close()
+
+
+@pytest.mark.parametrize("read_first", [False, True])
+def test_closing_speech_stream_releases_response(streaming_server, read_first):
+    streaming_server.payload = b"\x00\xff" * 512
+    url = "http://127.0.0.1:%d" % streaming_server.server_port
+    handle = RESTfulAudioModelHandle("model", url, {})
+    responses = []
+    handle.session.hooks["response"].append(
+        lambda response, *args, **kwargs: responses.append(response)
+    )
+    try:
+        stream = handle.speech("hello", stream=True)
+        if read_first:
+            assert next(stream) == streaming_server.payload
+        assert not responses[0].raw.closed
+        stream.close()
+        assert responses[0].raw.closed
     finally:
         handle.close()
 

@@ -11,8 +11,9 @@ Endpoints and authentication
 ----------------------------
 
 Send message requests to ``/v1/messages`` and token-count requests to
-``/v1/messages/count_tokens``. The standard routes require
-``anthropic-version: 2023-06-01``. The ``/anthropic/v1/messages`` and
+``/v1/messages/count_tokens``. The standard routes require an
+``anthropic-version`` header of ``2023-06-01`` or ``2026-10-21``. The
+``/anthropic/v1/messages`` and
 ``/anthropic/v1/messages/count_tokens`` aliases remain available.
 
 Use your Xinference API key when authentication is enabled. An arbitrary
@@ -184,6 +185,15 @@ The vLLM, SGLang and MLX engines support structured JSON,
 named and required tool choice through constrained JSON decoding. Disabled
 parallel tool use returns at most one tool per response. Forced tool arguments
 are buffered until complete.
+
+A forced tool call constrains only the function name and requires the
+arguments to be a JSON object. The parameter schema reaches the model
+through the prompt, as with ``tool_choice="auto"``, but does not constrain
+decoding, so arguments keep their declared names in any order.
+
+For forced tools declared with ``strict: true``, Xinference validates the
+complete arguments against the tool's parameter schema before returning
+them. If validation fails, the request returns an error.
 
 Xinference automatically connects its existing reasoning parser to
 vLLM and SGLang structured decoding for supported reasoning markers and engines with parser

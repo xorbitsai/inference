@@ -217,6 +217,8 @@ def collect_catalog(
         for family in families:
             for spec in family["model_specs"]:
                 for hub, source in spec["model_src"].items():
+                    if hub == "local":
+                        continue
                     revision = source.get("model_revision") or (
                         "master" if hub == "modelscope" else "main"
                     )

@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import json
 
 import pytest
 
 from ....utils import ModelArtifactSource
-from .. import core
+from ..adapters import clip
 
 
 def _write_json(path, data):
@@ -33,7 +35,7 @@ def _write_json(path, data):
     ],
 )
 def test_patch_jina_clip_config(initial, expected_existing):
-    core._patch_jina_clip_config(initial, "/models/jina-embeddings-v3")
+    clip._patch_jina_clip_config(initial, "/models/jina-embeddings-v3")
 
     assert initial["text_config"]["hf_model_name_or_path"] == (
         "/models/jina-embeddings-v3"
@@ -43,7 +45,7 @@ def test_patch_jina_clip_config(initial, expected_existing):
 
 def test_patch_jina_clip_config_rejects_invalid_text_config():
     with pytest.raises(RuntimeError, match="expected a JSON object"):
-        core._patch_jina_clip_config({"text_config": []}, "/model")
+        clip._patch_jina_clip_config({"text_config": []}, "/model")
 
 
 def test_atomic_write_failure_preserves_original_and_cleans_temp_files(
@@ -55,10 +57,10 @@ def test_atomic_write_failure_preserves_original_and_cleans_temp_files(
     def fail_replace(source, target):
         raise OSError("replace failed")
 
-    monkeypatch.setattr(core.os, "replace", fail_replace)
+    monkeypatch.setattr(clip.os, "replace", fail_replace)
 
     with pytest.raises(OSError, match="replace failed"):
-        core._atomic_write_text(str(path), "replacement")
+        clip._atomic_write_text(str(path), "replacement")
 
     assert path.read_text(encoding="utf-8") == "original"
     assert list(tmp_path.iterdir()) == [path]
@@ -67,17 +69,17 @@ def test_atomic_write_failure_preserves_original_and_cleans_temp_files(
 def test_atomic_write_uses_unique_temp_files(monkeypatch, tmp_path):
     path = tmp_path / "source.py"
     path.write_text("original", encoding="utf-8")
-    replace = core.os.replace
+    replace = clip.os.replace
     temp_paths = []
 
     def record_replace(source, target):
         temp_paths.append(source)
         replace(source, target)
 
-    monkeypatch.setattr(core.os, "replace", record_replace)
+    monkeypatch.setattr(clip.os, "replace", record_replace)
 
-    core._atomic_write_text(str(path), "first")
-    core._atomic_write_text(str(path), "second")
+    clip._atomic_write_text(str(path), "first")
+    clip._atomic_write_text(str(path), "second")
 
     assert len(set(temp_paths)) == 2
     assert path.read_text(encoding="utf-8") == "second"
@@ -141,14 +143,14 @@ def test_prepare_modelscope_jina_clip_v2(monkeypatch, tmp_path):
     cached = []
     monkeypatch.setattr(ModelArtifactSource, "snapshot_download", snapshot_download)
     monkeypatch.setattr(
-        core,
+        clip,
         "_copy_python_sources_to_transformers_cache",
         lambda source_dir: cached.append(source_dir),
     )
 
     source = ModelArtifactSource("modelscope")
-    core._prepare_modelscope_jina_clip_v2(str(model_path), source)
-    core._prepare_modelscope_jina_clip_v2(str(model_path), source)
+    clip._prepare_modelscope_jina_clip_v2(str(model_path), source)
+    clip._prepare_modelscope_jina_clip_v2(str(model_path), source)
 
     clip_config = json.loads((model_path / "config.json").read_text())
     processor_config = json.loads((model_path / "preprocessor_config.json").read_text())

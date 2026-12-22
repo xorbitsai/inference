@@ -63,6 +63,10 @@ msgstr ""
 msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as in the text-to-video request below. The image-to-video and firstlastframe-to-video endpoints read the same JSON string from their ``kwargs`` form field, and a top-level ``response_format`` field is not read. Any other value is rejected with HTTP 400 before generation starts."
 msgstr "Cada endpoint retorna os vídeos gerados como ``b64_json`` (o padrão) ou como ``url``. Passe ``response_format`` dentro da string JSON de ``kwargs``, como na solicitação de texto para vídeo abaixo. Os endpoints de imagem para vídeo e de primeiro e último quadro leem a mesma string JSON do campo de formulário ``kwargs``, e um campo ``response_format`` de nível superior não é lido. Qualquer outro valor é rejeitado com HTTP 400 antes de a geração começar."
 
+#: ../../source/models/model_abilities/video.rst:49
+msgid "For LTX-2.5 and LTX-2.5-Dev, a ``seed`` in ``kwargs`` can be any integer from ``-(2**63)`` to ``2**64 - 1``, and ``-1`` is a fixed seed rather than a random one. For the other ``diffusers`` video models, including MiniMax-H3 and Phai-M1, and for the native MiniMax-H3 engines, a ``seed`` must be ``-1`` (a random seed) or an integer from 0 to 2147483647. Other values are rejected with HTTP 400 before generation starts."
+msgstr "Para LTX-2.5 e LTX-2.5-Dev, um ``seed`` em ``kwargs`` pode ser qualquer inteiro de ``-(2**63)`` a ``2**64 - 1``, e ``-1`` é ali uma semente fixa, não aleatória. Para os demais modelos de vídeo ``diffusers``, incluindo MiniMax-H3 e Phai-M1, e para os motores nativos do MiniMax-H3, um ``seed`` deve ser ``-1`` (uma semente aleatória) ou um inteiro de 0 a 2147483647. Outros valores são rejeitados com HTTP 400 antes de a geração começar."
+
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"
 msgstr "Lista de modelos suportados"

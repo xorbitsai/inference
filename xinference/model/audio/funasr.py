@@ -127,17 +127,18 @@ class FunASRModel:
             "segments": [],
         }
         for sentence in input_data.get("sentence_info") or []:
-            seg_start = sentence["start"] / 1000
-            seg_end = sentence["end"] / 1000
-            output["segments"].append(
-                {
-                    "id": len(output["segments"]),
-                    "start": seg_start,
-                    "end": seg_end,
-                    "text": sentence["text"],
-                    "speaker": sentence["spk"],
-                }
-            )
+            segment = {
+                "id": len(output["segments"]),
+                "start": sentence["start"] / 1000,
+                "end": sentence["end"] / 1000,
+                # ``spk_mode="vad_segment"`` names the text "sentence".
+                "text": sentence.get("text", sentence.get("sentence", "")),
+            }
+            # Only a speaker model assigns speakers. ``sentence_timestamp``
+            # also returns sentences for a model without one.
+            if "spk" in sentence:
+                segment["speaker"] = sentence["spk"]
+            output["segments"].append(segment)
 
         return output
 
@@ -209,14 +210,18 @@ class FunASRModel:
         if not audio:
             raise InvalidAudioInputError("Invalid audio file: audio is empty.")
         if response_format not in ("json", "verbose_json"):
-            raise ValueError(f"Unsupported response format: {response_format}")
+            raise InvalidModelRequestError(
+                f"Unsupported response format: {response_format}"
+            )
+        if temperature != 0:
+            raise InvalidModelRequestError("`temperature` is not supported for FunASR")
+        if timestamp_granularities is not None:
+            raise InvalidModelRequestError(
+                "`timestamp_granularities` is not supported for FunASR"
+            )
 
         from funasr.utils.postprocess_utils import rich_transcription_postprocess
 
-        if temperature != 0:
-            raise RuntimeError("`temperature`is not supported for FunASR")
-        if timestamp_granularities is not None:
-            raise RuntimeError("`timestamp_granularities`is not supported for FunASR")
         if prompt is not None:
             logger.warning(
                 "Prompt for funasr transcriptions will be ignored: %s", prompt

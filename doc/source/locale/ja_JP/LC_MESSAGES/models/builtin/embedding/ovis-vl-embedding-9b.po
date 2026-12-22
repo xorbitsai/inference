@@ -1,0 +1,60 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-06 23:11+0800\n"
+"PO-Revision-Date: 2026-12-06 23:13+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: ja_JP\n"
+"Language-Team: ja_JP\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:5
+msgid "Ovis-VL-Embedding-9B"
+msgstr "Ovis-VL-Embedding-9B"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:7
+msgid "**Model Name:** Ovis-VL-Embedding-9B"
+msgstr "**モデル名:** Ovis-VL-Embedding-9B"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**言語:** 多言語"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:9
+msgid "**Abilities:** embed"
+msgstr "**機能:** embed"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:12
+msgid "Specifications"
+msgstr "仕様"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:14
+msgid "**Dimensions:** 4096"
+msgstr "**次元数:** 4096"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:15
+msgid "**Max Tokens:** 262144"
+msgstr "**最大トークン数:** 262144"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:16
+msgid "**Model ID:** ATH-MaaS/Ovis-VL-Embedding-9B"
+msgstr "**モデル ID:** ATH-MaaS/Ovis-VL-Embedding-9B"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face <https://huggingface.co/ATH-MaaS/Ovis-VL-"
+"Embedding-9B>`__"
+msgstr ""
+"**モデルハブ**: `Hugging Face <https://huggingface.co/ATH-MaaS/Ovis-VL-Embedding-"
+"9B>`__"
+
+#: ../../source/models/builtin/embedding/ovis-vl-embedding-9b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "モデルを起動するには、次のコマンドを実行します::"

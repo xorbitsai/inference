@@ -1,0 +1,94 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-06 12:09+0800\n"
+"PO-Revision-Date: 2026-12-06 12:10+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: de\n"
+"Language-Team: de\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:5
+msgid "OpenEmbed-2B"
+msgstr "OpenEmbed-2B"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:7
+msgid "**Model Name:** OpenEmbed-2B"
+msgstr "**Modellname:** OpenEmbed-2B"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:8
+msgid "**Languages:** en"
+msgstr "**Sprachen:** en"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:9
+msgid "**Abilities:** embed"
+msgstr "**Funktionen:** embed"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:12
+msgid "Specifications"
+msgstr "Spezifikationen"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:14
+msgid "**Dimensions:** 2048"
+msgstr "**Dimensionen:** 2048"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:15
+msgid "**Max Tokens:** 262144"
+msgstr "**Maximale Tokenanzahl:** 262144"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:16
+msgid "**Model ID:** UCSC-VLAA/OpenEmbed-2B"
+msgstr "**Modell-ID:** UCSC-VLAA/OpenEmbed-2B"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face <https://huggingface.co/UCSC-VLAA/OpenEmbed-"
+"2B>`__, `ModelScope <https://modelscope.cn/models/UCSC-VLAA/OpenEmbed-"
+"2B>`__"
+msgstr ""
+"**Modell-Hubs**: `Hugging Face <https://huggingface.co/UCSC-VLAA/OpenEmbed-"
+"2B>`__, `ModelScope <https://modelscope.cn/models/UCSC-VLAA/OpenEmbed-"
+"2B>`__"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "Führen Sie den folgenden Befehl aus, um das Modell zu starten::"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:24
+msgid "Multimodal embeddings"
+msgstr "Multimodale Einbettungen"
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:26
+msgid ""
+"Use ``--model-engine`` to select ``sentence_transformers`` (default) or "
+"``vllm``. Both engines embed text, images, and combined text and images "
+"through ``POST /v1/embeddings``. Send a list to embed multiple inputs in "
+"one request."
+msgstr ""
+"Wählen Sie mit ``--model-engine`` entweder ``sentence_transformers`` "
+"(Standard) oder ``vllm``. Beide Engines erzeugen über ``POST "
+"/v1/embeddings`` Einbettungen für Text, Bilder und Text-Bild-Kombinationen."
+" Übergeben Sie eine Liste, um mehrere Eingaben in einer Anfrage "
+"einzubetten."
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:30
+msgid "This request body embeds one input of each type."
+msgstr "Dieser Anfrageinhalt enthält je eine Eingabe pro Typ."
+
+#: ../../source/models/builtin/embedding/openembed-2b.rst:43
+msgid ""
+"Both engines return the L2-normalized vector of the final ``<embedding>`` "
+"token. The vLLM pooling engine defaults to ``max_model_len=16384``. "
+"Override this limit with ``--max_model_len`` at launch."
+msgstr ""
+"Beide Engines geben den L2-normalisierten Vektor des letzten "
+"``<embedding>``-Tokens zurück. Die vLLM-Pooling-Engine verwendet "
+"standardmäßig ``max_model_len=16384``. Das Limit lässt sich beim Start mit "
+"``--max_model_len`` ändern."

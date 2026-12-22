@@ -1,0 +1,42 @@
+[
+  {
+    "version": 2,
+    "model_name": "Ovis-Omni-Embedding-3B",
+    "dimensions": 2048,
+    "max_tokens": 32768,
+    "model_ability": [
+      "embed_vision",
+      "embed_video",
+      "embed_audio"
+    ],
+    "language": [
+      "multilingual"
+    ],
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "ATH-MaaS/Ovis-Omni-Embedding-3B",
+            "model_revision": "main",
+            "quantizations": [
+              "none"
+            ]
+          }
+        }
+      }
+    ],
+    "virtualenv": {
+      "packages": [
+        "transformers==5.13.1",
+        "accelerate>=1.1.0",
+        "qwen-omni-utils==0.0.9",
+        "audioread",
+        "#system_torch#",
+        "#system_torchvision#"
+      ]
+    },
+    "featured": true,
+    "updated_at": 1796543813
+  }
+]

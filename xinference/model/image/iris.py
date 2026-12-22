@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional
 
+from ...core.exceptions import InvalidModelRequestError
 from .sdapi import SDAPIDiffusionModelMixin
 from .utils import MAX_IMAGE_SEED, handle_image_result, resolve_image_seed_list
 
@@ -135,16 +136,18 @@ class IrisModel(SDAPIDiffusionModelMixin):
         if self._model is None or self._text_encoder is None or self._config is None:
             raise RuntimeError("Iris-3B model is not loaded")
         if not isinstance(prompt, str):
-            raise ValueError("Iris-3B requires a string prompt")
+            raise InvalidModelRequestError("Iris-3B requires a string prompt")
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
-            raise ValueError("n must be a positive integer")
+            raise InvalidModelRequestError("n must be a positive integer")
         config = (self._model_spec.default_generate_config or {}).copy()
         config.update(
             {key: value for key, value in kwargs.items() if value is not None}
         )
-        dimensions = re.fullmatch(r"(\d+)[*xX](\d+)", size)
+        dimensions = (
+            re.fullmatch(r"(\d+)[*xX](\d+)", size) if isinstance(size, str) else None
+        )
         if dimensions is None:
-            raise ValueError(f"Invalid image size: {size!r}")
+            raise InvalidModelRequestError(f"Invalid image size: {size!r}")
         width, height = map(int, dimensions.groups())
         width, height = config.get("width", width), config.get("height", height)
         patch_size = self._config.model.patch_size
@@ -155,12 +158,12 @@ class IrisModel(SDAPIDiffusionModelMixin):
                 or dimension <= 0
                 or dimension % patch_size
             ):
-                raise ValueError(
+                raise InvalidModelRequestError(
                     f"Iris-3B width and height must be positive multiples of {patch_size}"
                 )
         negative_prompt = config.get("negative_prompt", "")
         if not isinstance(negative_prompt, str):
-            raise ValueError("negative_prompt must be a string")
+            raise InvalidModelRequestError("negative_prompt must be a string")
         sampling = {
             "height": height,
             "width": width,
@@ -172,18 +175,18 @@ class IrisModel(SDAPIDiffusionModelMixin):
             if config.get("num_inference_steps", len(self._sigmas)) != len(
                 self._sigmas
             ):
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "Iris-3B Turbo uses the fixed schedule in distill.yaml"
                 )
             if config.get("guidance_scale", 1.0) != 1.0 or negative_prompt:
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "Iris-3B Turbo does not support CFG or negative_prompt"
                 )
             if any(
                 config.get(key) is not None
                 for key in ("order", "shift", "cfg_interval", "sigmas")
             ):
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "Iris-3B Turbo uses the fixed schedule in distill.yaml"
                 )
             sampling["sigmas"] = self._sigmas

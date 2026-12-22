@@ -609,6 +609,10 @@ const en = {
     enableWeightCacheTip:
       'Auto enables weight retention when the model environment and configuration support it; otherwise the model starts normally. Requires vLLM 0.31.0+ or SGLang 0.5.21+ and Linux GPU, with each replica on one worker. Enable explicitly to require it, or disable to opt out.',
     recommendSetup: 'Environment setup may be required.',
+    recommendStrataMemory:
+      'Strata can keep some experts in system RAM when GPU memory is limited. The estimate uses current free memory and may change before launch.',
+    recommendStrataSetup:
+      'Strata will prepare the model at launch and download any missing files on the selected worker.',
     recommendMemory: 'Available memory has not been verified.',
     recommendConfiguration: 'Recommend configuration',
     recommendUnavailable:
@@ -643,6 +647,7 @@ const en = {
     docanalyzeDescription:
       'Parse PDFs or images to extract text, tables, formulas and document structure as structured JSON.',
     audio2text: 'Audio to Text',
+    audio2text_streaming_only: 'Streaming transcription only',
     speaker_embedding: 'Speaker Embedding',
     text2audio: 'Text to Audio',
     text2music: 'Music Generation',
@@ -825,6 +830,7 @@ const en = {
     virtualEnvFindLinks: 'Local Wheel Directories',
     envVariable: 'Environment Variables',
     envVariableConfig: 'Environment Variable Config',
+    modelEnvironmentDefaults: 'Model environment defaults',
     additionalQuantizationParametersForInferenceEngine:
       'Additional quantization parameters passed to the inference engine',
     additionalParametersForInferenceEngine: 'Additional parameters passed to the inference engine',
@@ -915,6 +921,12 @@ const en = {
       title: 'Reconfigure / upgrade model',
       description:
         'Your model keeps serving while the new configuration is prepared. Replicas update one at a time.',
+      vllmWorkerIncompatible:
+        'Check the Worker version for each replica first. Upgrade or restore a compatible Worker, then check again. Relaunch the model only if it lacks retained GPU weights or a compatible shared KV pool.',
+      vllmDisabled:
+        'Replacing a vLLM engine requires retained GPU weights and a compatible shared KV pool. A Worker upgrade cannot add the pool to a running model. Relaunch the model once on a supported configuration to create it.',
+      handoffDescription:
+        'If a change requires an engine replacement, the current engine keeps serving until the new one is ready. New requests then switch to the new engine, while active requests finish on the old one. Running both engines requires extra GPU memory.',
       replicaProgress: 'Replicas updated: {{completed}} / {{total}}',
       mixed: 'Values differ between replicas',
       partial:
@@ -931,12 +943,15 @@ const en = {
       reapply: 'Reapply displayed settings',
       queued: 'Reload queued',
       draining: 'Waiting for current requests to finish',
+      exporting: 'Exporting KV cache metadata',
       loading: 'Rebuilding engine',
       restoring: 'Restoring previous configuration',
       restored: 'Previous configuration restored.',
       python: 'Python executable (optional)',
       environmentHint:
         'Use a prepared environment with Xinference and the engine installed. Different engine versions may need extra GPU memory.',
+      handoffEnvironmentHint:
+        'Install Xinference in the target environment. Its version may differ if it supports the same KV handoff protocol. Match the current vLLM and PyTorch versions.',
       weightsRetained: 'GPU weights retained',
       engineSettings: 'Engine settings',
       responseSettings: 'Response options',
@@ -1065,6 +1080,11 @@ const en = {
       save: 'Save',
       apiExamplesDescription: 'API request examples for the selected model ability.',
       getApiKey: 'Get API key',
+      realtimeConnect:
+        'Connect via WebSocket and send this JSON message. If authentication is enabled, include the Authorization header with a Bearer token.',
+      realtimeAudio:
+        'After session.started, stream binary 16 kHz mono PCM16 (little-endian) without a WAV header. Send {"event":"input.end"} to receive the final transcript.',
+      copyWebSocketUrl: 'Copy WebSocket URL',
       noApiExample: 'No API example is available for this model ability.',
       decision: {
         stateFormat: 'Input format',
@@ -2174,6 +2194,7 @@ const en = {
     settingsTitle: 'AI Assistant',
     settingsEnable: 'Enable assistant',
     settingsModel: 'Assistant model',
+    settingsReloadModel: 'Reload model',
     settingsRefresh: 'Refresh status',
     settingsLoadFailed: 'Could not read assistant settings.',
     settingsSaveFailed: 'Could not save assistant settings.',
@@ -2216,6 +2237,7 @@ const en = {
     goBack: 'Go Back',
     add: 'Add',
     delete: 'Delete',
+    removeSelection: 'Remove {{label}}',
     edit: 'Edit',
     modify: 'Modify',
     actions: 'Actions',

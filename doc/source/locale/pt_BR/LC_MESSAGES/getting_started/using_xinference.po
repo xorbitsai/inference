@@ -795,3 +795,11 @@ msgid ""
 msgstr ""
 "O Xinference carrega automaticamente o modelo dedicado Qwen3.5 0.8B (Q4_K_M)"
 " quando o assistente é iniciado."
+
+#: ../../source/getting_started/using_xinference.rst:130
+msgid ":ref:`strata_backend`"
+msgstr ":ref:`strata_backend`"
+
+#: ../../source/getting_started/using_xinference.rst:189
+msgid "For **Qwen4-35B-A3B**, consider **Strata** when GPU memory is limited and the worker has enough free system RAM to hold some of the expert weights."
+msgstr "Para o **Qwen4-35B-A3B**, considere usar o **Strata** quando a memória da GPU for limitada e o worker tiver RAM livre suficiente para armazenar parte dos pesos dos especialistas."

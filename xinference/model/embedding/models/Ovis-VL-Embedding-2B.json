@@ -1,0 +1,42 @@
+[
+  {
+    "version": 2,
+    "model_name": "Ovis-VL-Embedding-2B",
+    "dimensions": 2048,
+    "max_tokens": 262144,
+    "model_ability": [
+      "embed_vision",
+      "embed_video"
+    ],
+    "language": [
+      "multilingual"
+    ],
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "ATH-MaaS/Ovis-VL-Embedding-2B",
+            "model_revision": "main",
+            "quantizations": [
+              "none"
+            ]
+          }
+        }
+      }
+    ],
+    "virtualenv": {
+      "packages": [
+        "sentence-transformers[image,video]>=5.4.0 ; #engine# == \"sentence_transformers\"",
+        "transformers>=5.12.1,<6 ; #engine# == \"sentence_transformers\"",
+        "accelerate ; #engine# == \"sentence_transformers\"",
+        "av ; #engine# == \"sentence_transformers\"",
+        "#system_torch# ; #engine# == \"sentence_transformers\"",
+        "#system_torchvision# ; #engine# == \"sentence_transformers\"",
+        "vllm>=0.34.0 ; #engine# == \"vllm\""
+      ]
+    },
+    "featured": true,
+    "updated_at": 1796543813
+  }
+]

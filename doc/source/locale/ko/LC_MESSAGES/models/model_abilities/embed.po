@@ -235,3 +235,6 @@ msgstr ""
 " vLLM이 거부 후에도 작업을 대기열에 남겨 두면 기존 엔진 오류 응답이 적용됩니다. 엔진은 각자의 기본 설정에 따라 입력을 잘라낼 수"
 " 있습니다."
 
+#: ../../source/models/model_abilities/embed.rst:59
+msgid "Qwen3-VL-Embedding uses the official Sentence Transformers modules. Use Sentence Transformers 6.3 and Transformers 5.13.1 or compatible newer versions. A local model directory must contain the updated snapshot's ``modules.json``."
+msgstr "Qwen3-VL-Embedding은 Sentence Transformers의 공식 모듈을 사용합니다. Sentence Transformers 6.3 이상 및 Transformers 5.13.1 이상의 호환 버전을 사용하세요. 로컬 모델 디렉터리에는 업데이트된 스냅샷의 ``modules.json`` 파일이 있어야 합니다."

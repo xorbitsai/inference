@@ -1,4 +1,3 @@
-import json
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -43,26 +42,21 @@ class MiniMaxToolParser(ToolParser):
             r"<parameter\s+name=\"([^\"]+)\">(.*?)</parameter>", re.DOTALL
         )
 
-    def _parse_param_value(self, value: str, is_string: bool = False) -> Any:
+    def _parse_param_value(self, value: str, name: Optional[str], key: str) -> Any:
         # A string value sits inline between the tags, so its whitespace is data.
-        if is_string:
+        if self._is_string_parameter(name, key):
             return value
         value = value.strip()
         if not value:
             return value
-        try:
-            return json.loads(value)
-        except Exception:
-            return value
+        return self._decode_argument(name, key, value)
 
     def _parse_invoke_calls(self, tool_block: str) -> List[Tuple[str, Dict[str, Any]]]:
         results = []
         for name, body in self.invoke_regex.findall(tool_block):
             args: Dict[str, Any] = {}
             for key, val in self.param_regex.findall(body):
-                args[key] = self._parse_param_value(
-                    val, self._is_string_parameter(name, key)
-                )
+                args[key] = self._parse_param_value(val, name, key)
             results.append((name, args))
         return results
 
@@ -161,9 +155,7 @@ class MiniMaxToolParser(ToolParser):
 
         def parse_completed(completed: str) -> Dict[str, Any]:
             return {
-                key: self._parse_param_value(
-                    value, self._is_string_parameter(name, key)
-                )
+                key: self._parse_param_value(value, name, key)
                 for key, value in self.param_regex.findall(completed)
             }
 
@@ -176,6 +168,15 @@ class MiniMaxToolParser(ToolParser):
             parse_completed,
             preceding_calls=preceding,
         )
+
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        # Streaming holds back an ending that may start the tool call tag.
+        # When the stream ends there, it was plain text.
+        markup = self._tool_markup(text)
+        settled = self._settled_length(markup)
+        if markup.startswith(self.tool_call_start_token, settled):
+            return None
+        return text[settled:] or None
 
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str

@@ -18,3 +18,7 @@ msgid ""
 msgstr ""
 "vLLM または llama.cpp がコンテキスト上限を超えた埋め込み入力を拒否すると、API はそのリクエストに HTTP 400 を返します。同期"
 " vLLM で拒否後に処理がキューに残る場合は、従来のエンジンエラー応答が適用されます。エンジンによっては、既定の設定に従って入力を切り詰めます。"
+
+#: ../../source/models/model_abilities/embed.rst:59
+msgid "Qwen3-VL-Embedding uses the official Sentence Transformers modules. Use Sentence Transformers 6.3 and Transformers 5.13.1 or compatible newer versions. A local model directory must contain the updated snapshot's ``modules.json``."
+msgstr "Qwen3-VL-Embedding は Sentence Transformers の公式モジュールを使用します。Sentence Transformers 6.3 以降および Transformers 5.13.1 以降の互換バージョンを使用してください。ローカルのモデルディレクトリには、更新済みスナップショットの ``modules.json`` が必要です。"

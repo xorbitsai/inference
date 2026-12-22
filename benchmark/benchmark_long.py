@@ -33,24 +33,30 @@ class LongBenchmarkRunner(ConcurrentBenchmarkRunner):
         for i in range(self.concurrency):
             tasks.append(asyncio.create_task(self.worker(i)))
 
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        try:
+            # If run() is cancelled, let the finally block cancel each worker once.
+            await asyncio.gather(*(asyncio.shield(task) for task in tasks))
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        print()
 
     async def worker(self, i: int):
-        r = random.Random(i)
-        index = r.randint(0, len(self.input_requests) - 1)
         while self.left > 0:
-            request = self.input_requests[index]
-            index += 1
-            index = index % len(self.input_requests)
-            await self.send_request(request)
+            # Claim each input before yielding to another worker.
+            index = len(self.input_requests) - self.left
             self.left -= 1
-            # pring longer space to overwrite the previous when left decrease
-            print("\rdone_request, left %d    " % (self.left), end="")
-        # The last one
-        print("")
+            await self.send_request(self.input_requests[index])
+            remaining = len(self.input_requests) - len(self.outputs)
+            # Print extra spaces to overwrite the previous progress line.
+            print("\rdone_request, left %d    " % remaining, end="")
 
 
 def main(args: argparse.Namespace):
+    if args.concurrency < 1:
+        raise ValueError("--concurrency must be positive.")
     if args.concurrency > args.num_prompts:
         print("Fix concurrency with num_prompts %d" % (args.num_prompts))
         args.concurrency = args.num_prompts
@@ -67,7 +73,7 @@ def main(args: argparse.Namespace):
     # XXX: generate_sorting_prompts() currently only generate prompts 1/2 to 2/3 of context_length,
     # because tokenizers vary by models, consider improve in the future.
     input_requests = generate_sorting_prompts(
-        args.concurrency, args.context_length, args.context_length / 2 - 20, tokenizer
+        args.num_prompts, args.context_length, args.context_length / 2 - 20, tokenizer
     )
 
     logger.info("Benchmark starts.")

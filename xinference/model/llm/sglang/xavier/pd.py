@@ -10,6 +10,7 @@ from typing import Optional
 import xoscar as xo
 
 from .....cache_isolation import cache_scope
+from ...xavier.parallel import ParallelKV
 from ...xavier.pd_contract import prompt_digest, validate_handoff_scope
 from .settings import transfer_timeout
 
@@ -18,6 +19,7 @@ class SGLangXavierHandoff:
     def __init__(self, cache_config: dict, tokenizer):
         self.config, self.tokenizer = cache_config, tokenizer
         self.role = cache_config["role"]
+        self.parallel = ParallelKV(*cache_config.get("parallel_contract", (1, 1)))
         # The directory and namespace live for this model's deployment. Keep
         # request validation/completion as RPCs, without resolving them again.
         self._directory_actor: Optional[xo.ActorRef] = None
@@ -33,6 +35,15 @@ class SGLangXavierHandoff:
             if self._directory_actor is None:
                 self._directory_actor = await xo.actor_ref(
                     address=self.config["address"], uid=self.config["uid"]
+                )
+            if self.parallel.size > 1 and method in {
+                "wait_complete",
+                "check",
+                "renew_completed",
+                "release",
+            }:
+                return await self._directory_actor.parallel_control(
+                    method, args[0], (self.parallel.tp, self.parallel.pp), *args[1:]
                 )
             return await getattr(self._directory_actor, method)(*args)
 
@@ -69,9 +80,13 @@ class SGLangXavierHandoff:
             self.config.get("rank"),
             transfer_timeout(),
         ]
-        if self.config.get("heterogeneous"):
+        if self.config.get("heterogeneous") or self.parallel.size > 1:
             arguments.append(prompt_tokens)
-        await self._call("prepare", *arguments)
+        if self.parallel.size > 1:
+            arguments.insert(5, (self.parallel.tp, self.parallel.pp))
+            await self._call("prepare_parallel", *arguments)
+        else:
+            await self._call("prepare", *arguments)
         return handoff
 
     async def accept(

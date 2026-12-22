@@ -1,5 +1,6 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
+# CI: linux
 r"""Opt-in GPU transfer, native SGLang P/D and slot-lifetime regressions.
 
 Run on a two-GPU Linux host with SGLang >= 0.5.21, xoscar[nixl] >= 0.11.1
@@ -133,7 +134,8 @@ async def test_gpu_bytes_chunks_and_cancel(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_native_sglang_gpu_pd(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tp,pp", [(1, 1), (2, 1), (1, 2)])
+async def test_native_sglang_gpu_pd(tmp_path, monkeypatch, tp, pp):
     import sglang as sgl
     import xoscar as xo
     from sglang.srt.plugins.hook_registry import HookRegistry
@@ -155,7 +157,8 @@ async def test_native_sglang_gpu_pd(tmp_path, monkeypatch):
     prompt = "The Xavier prefill replica computes this prompt before decode. " * 70
     sampling = {"temperature": 0, "max_tokens": 16, "ignore_eos": True}
     common = dict(
-        tp_size=1,
+        tp_size=tp,
+        pp_size=pp,
         dtype="float16",
         context_length=4096,
         max_total_tokens=4096,
@@ -185,7 +188,10 @@ async def test_native_sglang_gpu_pd(tmp_path, monkeypatch):
                 await asyncio.to_thread(configure_xavier, model_path, config, cache)
                 monkeypatch.setenv(GPU_CONFIG_ENV, json.dumps(cache))
                 engine = await asyncio.to_thread(
-                    sgl.Runtime, model_path=model_path, base_gpu_id=rank, **config
+                    sgl.Runtime,
+                    model_path=model_path,
+                    base_gpu_id=rank if tp * pp == 1 else 0,
+                    **config,
                 )
                 engines.append(engine)
                 model = object.__new__(SGLANGModel)
@@ -263,7 +269,10 @@ async def test_native_sglang_gpu_pd(tmp_path, monkeypatch):
                 results[f"gpu{rank}"] = stats
                 assert stats["active_rooms"] == stats["active_transfers"] == 0
                 assert stats["cpu_batches"] == 0
-            assert results["gpu1"]["gpu_batches"] > 0
+            assert any(
+                results[f"gpu{rank}"]["gpu_batches"] > 0
+                for rank in range(tp * pp, 2 * tp * pp)
+            )
         finally:
             for engine in engines:
                 await asyncio.to_thread(engine.shutdown)

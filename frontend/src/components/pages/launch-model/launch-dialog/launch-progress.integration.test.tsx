@@ -121,7 +121,8 @@ async function renderDialog(
   visibleModel: CatalogModel | null = model,
   locale: Locale = 'en',
   modelType: RequestModelType = ModelType.LLM,
-  authenticated = false
+  authenticated = false,
+  gpuAvailable = 1
 ) {
   localStorage.setItem('app_locale', locale);
   await act(async () => {
@@ -131,7 +132,7 @@ async function renderDialog(
           <LaunchDialog
             model={visibleModel ?? undefined}
             modelType={modelType}
-            gpuAvailable={1}
+            gpuAvailable={gpuAvailable}
             onOpenChange={(open) => {
               closed = !open;
             }}
@@ -262,6 +263,41 @@ afterEach(async () => {
   globalThis.clearInterval = originalClearInterval;
   Date.now = originalDateNow;
 });
+
+for (const [uid, instancePath, query] of [
+  ['qwen3.5#1', '/v1/models/qwen3.5%231', ''],
+  ['team/qwen3.5#1', '/v1/model-instances', '?model_uid=team%2Fqwen3.5%231'],
+]) {
+  it(`uses the submitted UID ${uid} for launch polling and cancellation`, async () => {
+    const paths: string[] = [];
+    let submittedUid: string | undefined;
+    const get = request.get;
+    const post = request.post;
+    request.get = ((url, ...args) => {
+      if (url.startsWith(instancePath)) paths.push(url);
+      return get(url, ...args);
+    }) as typeof request.get;
+    request.post = ((url, ...args) => {
+      if (url === '/v1/models') submittedUid = (args[0] as { model_uid?: string }).model_uid;
+      if (url.split('?')[0].endsWith('/cancel')) paths.push(url);
+      return post(url, ...args);
+    }) as typeof request.post;
+
+    await act(async () => form.setFieldsValue({ model_uid: uid }));
+    await deploy();
+    assert.equal(submittedUid, uid);
+    await act(async () => form.setFieldsValue({ model_uid: 'edited-after-submit' }));
+    assert.equal(form.getFieldValue('model_uid'), 'edited-after-submit');
+    await tick();
+    await stop();
+
+    assert.deepEqual(paths, [
+      `${instancePath}/progress${query}`,
+      `${instancePath}/replicas${query}`,
+      `${instancePath}/cancel${query}`,
+    ]);
+  });
+}
 
 it('shows replica progress without an overall launch bar', async () => {
   await act(async () => {
@@ -831,6 +867,94 @@ it('shows the full reason when a Decision engine is unavailable', async () => {
   assert.equal(option.querySelector('.whitespace-normal')?.textContent, reason);
 });
 
+it('defaults ACE-Music to PyTorch and removes vLLM-only quantizations when cleared', async () => {
+  const get = request.get;
+  const name = 'ACE-Music-V1-Flash';
+  const engines = { PyTorch: ['bf16'], vLLM: ['bf16', 'fp8', 'int8', 'int4', 'mxfp8'] };
+  request.get = (async (url: string) => {
+    if (url === `/v1/engines/audio/${name}`) {
+      return Object.fromEntries(
+        Object.entries(engines).map(([engine, quantizations]) => [
+          engine,
+          [{ model_format: 'pytorch', quantizations }],
+        ])
+      );
+    }
+    return get(url);
+  }) as typeof request.get;
+  const modelSpecs = Object.entries(engines).flatMap(([model_engine, options]) =>
+    options.map((quantization) => ({
+      model_engine,
+      quantization,
+      model_uri: '',
+      model_format: 'pytorch',
+      model_size_in_billions: '',
+    }))
+  );
+  await renderDialog(
+    { ...model, model_name: name, abilities: ['text2music'], modelSpecs },
+    'en',
+    ModelType.Audio
+  );
+  assert.equal(form.getFieldValue('model_engine'), 'PyTorch');
+  assert.equal(form.getFieldValue('quantization'), 'bf16');
+  await act(async () => form.setFieldsValue({ model_engine: 'vLLM', quantization: 'fp8' }));
+  assert.equal(form.getFieldValue('quantization'), 'fp8');
+  await act(async () => form.setFieldValue('model_engine', undefined));
+  assert.equal(form.getFieldValue('model_engine'), 'PyTorch');
+  assert.equal(form.getFieldValue('quantization'), 'bf16');
+});
+
+it('selects Transformers for a Decision model on a CPU-only worker', async () => {
+  const get = request.get;
+  const post = request.post;
+  let payload: Record<string, unknown> | undefined;
+  request.get = (async (url: string) => {
+    if (url.startsWith('/v1/engines/decision/')) {
+      return {
+        vLLM: 'The vLLM decision backend requires a visible GPU.',
+        MLX: 'The MLX decision backend requires Apple Silicon.',
+        Transformers: [
+          { model_format: 'pytorch', model_size_in_billions: 0.6, quantizations: ['none'] },
+        ],
+      };
+    }
+    return get(url);
+  }) as typeof request.get;
+  request.post = ((url: string, data: Record<string, unknown>) => {
+    if (url === '/v1/models') payload = data;
+    return post(url, data);
+  }) as typeof request.post;
+  await renderDialog(
+    { ...model, model_name: 'd3-edge', abilities: ['decision'] },
+    'en',
+    ModelType.Decision,
+    false,
+    0
+  );
+  assert.equal(form.getFieldValue('model_engine'), 'Transformers');
+  const device = Array.from(document.querySelectorAll('label')).find((label) =>
+    label.textContent?.startsWith('Device')
+  );
+  const trigger = device?.parentElement?.querySelector<HTMLElement>('.h-9');
+  assert.ok(trigger);
+  await act(async () => trigger.click());
+  const cpu = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-slot="select-option"]')
+  ).find((option) => option.textContent === 'CPU');
+  assert.ok(cpu && !cpu.disabled);
+  await act(async () => cpu.click());
+  await act(async () =>
+    document
+      .querySelector('form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.equal(payload?.model_engine, 'Transformers');
+  assert.equal(payload?.model_format, 'pytorch');
+  assert.equal(payload?.quantization, 'none');
+  assert.equal(payload?.n_gpu, null);
+});
+
 it('launches a Decision checkpoint with the selected quantization', async () => {
   const get = request.get;
   const post = request.post;
@@ -925,3 +1049,96 @@ it('uses the available hub when the selected Decision quantization has a single 
   assert.equal(form.getFieldValue('quantization'), 'Q4_K_M');
   assert.equal(form.getFieldValue('download_hub'), 'huggingface');
 });
+
+it('shows the BF16 dependency error while allowing native Image quantizations', async () => {
+  const get = request.get;
+  const modelName = 'Ideogram-4.6-dev';
+  const reason = 'Ideogram-4.6-dev BF16 requires diffusers==0.43.0.';
+  request.get = (async (url: string) => {
+    if (url === `/v1/engines/image/${modelName}`) {
+      return {
+        diffusers: [
+          {
+            model_format: 'diffusers',
+            quantization: 'FP8',
+            unavailable_quantizations: { BF16: reason },
+          },
+          { model_format: 'diffusers', quantization: 'NF4' },
+        ],
+      };
+    }
+    return get(url);
+  }) as typeof request.get;
+  await renderDialog(
+    { ...model, model_name: modelName, abilities: ['text2image', 'image2image'] },
+    'en',
+    ModelType.Image
+  );
+  await act(async () => form.setFieldValue('quantization', 'BF16'));
+  assert.equal(form.getFieldValue('quantization'), undefined);
+  const label = Array.from(document.querySelectorAll('label')).find((node) =>
+    node.textContent?.startsWith('Quantization')
+  );
+  const trigger = label?.parentElement?.querySelector<HTMLElement>('.h-9');
+  assert.ok(trigger);
+  await act(async () => trigger.click());
+  const options = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-slot="select-option"]')
+  );
+  const bf16 = options.find((option) => option.textContent?.startsWith('BF16'));
+  assert.ok(bf16?.disabled);
+  assert.equal(bf16.querySelector('.whitespace-normal')?.textContent, reason);
+  assert.deepEqual(
+    options.filter((option) => !option.disabled).map((option) => option.textContent?.trim()),
+    ['FP8', 'NF4']
+  );
+  const fp8 = options.find((option) => option.textContent?.startsWith('FP8'));
+  assert.ok(fp8);
+  await act(async () => fp8.click());
+  assert.equal(form.getFieldValue('quantization'), 'FP8');
+});
+
+for (const cachedHub of ['huggingface', 'modelscope']) {
+  it(`shows the native image cache badge for ${cachedHub} and auto`, async () => {
+    const get = request.get;
+    const modelName = 'MiniMax-H3-Image';
+    request.get = (async (url: string) => {
+      if (url === `/v1/engines/image/${modelName}`) {
+        return { SGLang: [{ model_format: 'diffusers', quantizations: ['none'] }] };
+      }
+      return get(url);
+    }) as typeof request.get;
+    const modelSpecs = [
+      ['huggingface', 'main'],
+      ['modelscope', 'master'],
+    ].map(([hub, revision]) => ({
+      model_engine: 'SGLang',
+      model_format: 'diffusers',
+      model_size_in_billions: '',
+      model_uri: '',
+      model_hub: hub,
+      model_revision: revision,
+      cache_name: `${modelName}-sglang--${hub}--${revision}`,
+      cache_status: hub === cachedHub,
+    }));
+    await renderDialog(
+      { ...model, model_name: modelName, abilities: ['text2image'], modelSpecs },
+      'en',
+      ModelType.Image
+    );
+    const label = Array.from(document.querySelectorAll('label')).find((item) =>
+      item.textContent?.startsWith('Model Engine')
+    );
+    const trigger = label?.parentElement?.querySelector<HTMLElement>('.h-9');
+    assert.ok(trigger);
+    await act(async () => trigger.click());
+    for (const hub of ['huggingface', 'modelscope', 'auto']) {
+      await act(async () => form.setFieldValue('download_hub', hub));
+      const option = Array.from(document.querySelectorAll('[data-slot="select-option"]')).find(
+        (item) => item.textContent?.startsWith('SGLang')
+      );
+      assert.ok(option);
+      assert.equal(option.textContent?.includes('Cached'), hub === cachedHub || hub === 'auto');
+    }
+  });
+}

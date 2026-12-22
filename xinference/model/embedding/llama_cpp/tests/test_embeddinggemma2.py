@@ -221,7 +221,10 @@ def test_invalid_options_do_not_reach_backend(kwargs):
     model._llm.handle_embeddings.assert_not_called()
 
 
-@pytest.mark.parametrize("vector", [[1.0] * 512, [float("nan")] * 768, {"0": 1.0}])
+@pytest.mark.parametrize(
+    "vector",
+    [[1.0] * 512, [float("nan")] * 768, {"0": 1.0}, [[1.0]] * 768, ["AQ=="] * 768],
+)
 def test_invalid_backend_embedding_is_rejected(vector):
     model = _make_model()
     model._llm.handle_embeddings.return_value["data"][0]["embedding"] = vector

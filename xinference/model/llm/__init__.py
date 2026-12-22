@@ -79,6 +79,8 @@ def register_builtin_model():
 
 
 def check_format_with_engine(model_format, engine):
+    if model_format == "strata" or engine == "Strata":
+        return model_format == "strata" and engine == "Strata"
     # only llama-cpp-python support and only support ggufv2
     if model_format in ["ggufv2"] and engine not in ["llama.cpp", "vLLM"]:
         return False
@@ -165,6 +167,9 @@ def register_custom_model():
                 ) as fd:
                     user_defined_llm_family = CustomLLMFamilyV2.parse_raw(fd.read())
                     register_llm(user_defined_llm_family, persist=False)
+                    LLM_VERSION_INFOS.update(
+                        generate_llm_version_info(user_defined_llm_family)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_llm_dir}/{f} has error, {e}")
 
@@ -250,6 +255,8 @@ def load_model_family_from_json(
             flattened.extend(flatten_quantizations(spec))
         json_obj["model_specs"] = flattened
         model_spec = LLMFamilyV2.parse_obj(json_obj)
+        # Only the packaged catalog caller can mark a family as bundled.
+        model_spec.is_builtin = False
         key = family_identity_key(model_spec)
         if key not in seen:
             target_families.append(model_spec)
@@ -336,23 +343,24 @@ def _load_model_metadata():
     for family in BUILTIN_LLM_FAMILIES:
         _register_model_family_metadata(family)
 
-    register_custom_model()
 
-
-def _ensure_model_metadata(*, refresh: bool = False):
+def _ensure_model_metadata(*, refresh: bool = False, restore_custom: bool = False):
     # Replicas still need model-family metadata for chat templates, tool calls,
     # inherited capabilities and auxiliary files such as GGUF tokenizers.
     global _metadata_loaded
     with _metadata_lock:
         if refresh or not _metadata_loaded:
             _load_model_metadata()
+            if restore_custom:
+                register_custom_model()
             _metadata_loaded = True
 
 
-def _install():
+def _install(*, restore_custom: bool = True):
     from .llama_cpp.core import XllamaCppModel
     from .mlx.core import MLXChatModel, MLXModel, MLXVisionModel
     from .sglang.core import SGLANGChatModel, SGLANGModel, SGLANGVisionModel
+    from .strata.core import StrataChatModel
     from .transformers.core import PytorchChatModel, PytorchModel
     from .trt_llm.core import TRTLLMModel
     from .vllm.core import VLLMChatModel, VLLMModel, VLLMMultiModel
@@ -374,10 +382,11 @@ def _install():
     SUPPORTED_ENGINES["llama.cpp"] = LLAMA_CLASSES
     SUPPORTED_ENGINES["MLX"] = MLX_CLASSES
     SUPPORTED_ENGINES["TRT-LLM"] = TRTLLM_CLASSES
+    SUPPORTED_ENGINES["Strata"] = [StrataChatModel]
 
     # Distribution-specific engines are appended after the built-ins.
     _run_engine_registration_hooks(MODEL_TYPE_LLM, SUPPORTED_ENGINES)
-    _ensure_model_metadata(refresh=True)
+    _ensure_model_metadata(refresh=True, restore_custom=restore_custom)
 
     # Rebuild the engine and version registries from all currently live families.
     # Custom registration may have populated the old engine table as a side

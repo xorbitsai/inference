@@ -12,7 +12,7 @@ MinerU2.5
 Specifications
 ^^^^^^^^^^^^^^
 
-- **Model ID:** opendatalab/MinerU2.5-2509-1.2B
+- **Model ID:** opendatalab/MinerU2.5-Pro-2605-1.2B
 
 Execute the following command to launch the model::
 

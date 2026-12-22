@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { useEffect, useState } from 'react';
 import { useI18n } from '@/contexts/i18n-context';
 import request from '@/lib/request';
@@ -21,7 +22,7 @@ export function useModelRuntime(modelUid: string, model: RunningModelDetail | nu
     if (!model) return;
     let active = true;
     request
-      .get<ModelRuntime>(`/v1/models/${encodeURIComponent(modelUid)}/runtime`, {
+      .get<ModelRuntime>(modelInstanceUrl(modelUid, '/runtime'), {
         suppressGlobalError: true,
       })
       .then((data) => {

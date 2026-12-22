@@ -243,3 +243,196 @@ msgstr ""
 " Lange MLX-Qwen3-TTS-Eingaben können Textsegmente unter Beibehaltung von "
 "Reihenfolge und Pausen in Batches verarbeiten. Die Streaming-Unterstützung "
 "bleibt unverändert."
+
+
+#: ../../source/user_guide/continuous_batching.rst:71
+msgid "Chunked prefills"
+msgstr "Aufgeteilte Prefills"
+
+#: ../../source/user_guide/continuous_batching.rst:73
+msgid "For the ``transformers`` engine, long prompts are split into chunks and prefilled incrementally: each prefill request advances by one chunk per scheduler step, bounded by ``prefill_chunk_size`` and by the per-step token budget.  When only one request is in flight it may use the whole per-step token budget (``max_num_batched_tokens``), so a single prefill can advance by more than ``prefill_chunk_size`` tokens; the chunk setting bounds how much of the budget one request may take while other prefills compete for it.  Requests that are already decoding keep making progress every step, so a single long prompt no longer blocks the whole batch.  The KV cache is kept per request without padding, so device memory scales with the tokens that were really computed instead of the longest sequence in the batch; the batch cache used by a forward pass is gathered from those exact caches and padded only temporarily, under a memory budget.  As a result, contexts that would otherwise need a full ``(length, vocab_size)`` logits tensor can be served on a single consumer GPU."
+msgstr "Für die ``transformers``-Engine werden lange Prompts in Blöcke aufgeteilt und schrittweise vorbefüllt: Jede Prefill-Anfrage rückt pro Scheduler-Schritt um einen Block vor, begrenzt durch ``prefill_chunk_size`` und das Token-Budget pro Schritt. Ist nur eine Anfrage in Bearbeitung, darf sie das gesamte Token-Budget pro Schritt (``max_num_batched_tokens``) nutzen, sodass ein einzelner Prefill um mehr als ``prefill_chunk_size`` Tokens vorrücken kann; die Blockgröße begrenzt, wie viel des Budgets eine Anfrage beanspruchen darf, während andere Prefills konkurrieren. Anfragen, die bereits dekodieren, machen in jedem Schritt Fortschritte, sodass ein einzelner langer Prompt nicht mehr den gesamten Batch blockiert. Der KV-Cache wird pro Anfrage ohne Padding gehalten, sodass der Gerätespeicher mit den tatsächlich berechneten Tokens statt mit der längsten Sequenz im Batch skaliert; der von einem Forward-Pass genutzte Batch-Cache wird aus diesen exakten Caches gesammelt und nur vorübergehend gepolstert, unter einem Speicherbudget. Dadurch können Kontexte, die sonst einen vollständigen ``(length, vocab_size)``-Logits-Tensor bräuchten, auf einer einzelnen Consumer-GPU bedient werden."
+
+#: ../../source/user_guide/continuous_batching.rst:89
+msgid "The chunked path is enabled by default for models whose cache layout passes a startup probe.  Models with unsupported cache implementations keep the previous batching implementation."
+msgstr "Der aufgeteilte Pfad ist standardmäßig für Modelle aktiviert, deren Cache-Layout eine Startprüfung besteht. Modelle mit nicht unterstützten Cache-Implementierungen behalten die bisherige Batch-Implementierung."
+
+#: ../../source/user_guide/continuous_batching.rst:93
+msgid "The following model config options tune it; pass them to ``launch_model`` or with ``--<option> <value>`` on the command line:"
+msgstr "Die folgenden Modellkonfigurationsoptionen steuern dies; übergeben Sie sie an ``launch_model`` oder mit ``--<option> <value>`` auf der Kommandozeile:"
+
+#: ../../source/user_guide/continuous_batching.rst:96
+msgid "``max_num_seqs`` (default ``16``): maximum number of concurrently running requests."
+msgstr "maximale Anzahl gleichzeitig laufender Anfragen."
+
+#: ../../source/user_guide/continuous_batching.rst:97
+msgid "``max_num_batched_tokens`` (default ``8192``): token budget of one scheduler step."
+msgstr "Token-Budget eines Scheduler-Schritts."
+
+#: ../../source/user_guide/continuous_batching.rst:98
+msgid "``prefill_chunk_size`` (default ``4096``): how many prompt tokens one request may prefill per step while other prefills compete. A lone prefill request may use the whole ``max_num_batched_tokens`` budget, so it can exceed this value."
+msgstr "wie viele Prompt-Tokens eine Anfrage pro Schritt vorbefüllen darf, während andere Prefills konkurrieren. Eine einzelne Prefill-Anfrage darf das gesamte ``max_num_batched_tokens``-Budget nutzen und kann diesen Wert daher überschreiten."
+
+#: ../../source/user_guide/continuous_batching.rst:99
+msgid "``max_padding_ratio`` (default ``3.0``): maximum padding waste of a gathered batch relative to its real tokens."
+msgstr "maximaler Padding-Aufwand eines gesammelten Batches relativ zu seinen echten Tokens."
+
+#: ../../source/user_guide/continuous_batching.rst:100
+msgid "``max_batch_cache_bytes`` (default ``1073741824``): memory budget of one gathered batch cache."
+msgstr "Speicherbudget eines gesammelten Batch-Caches."
+
+#: ../../source/user_guide/continuous_batching.rst:101
+msgid "``kv_cache_block_size`` (default ``64``): token granularity of per-request cache allocation."
+msgstr "Token-Granularität der Cache-Zuweisung pro Anfrage."
+
+#: ../../source/user_guide/continuous_batching.rst:105
+msgid "``enable_chunked_prefill`` (default ``true``): set to ``false`` to use the previous step batching."
+msgstr "auf ``false`` setzen, um das bisherige Schritt-Batching zu verwenden."
+
+#: ../../source/user_guide/continuous_batching.rst:102
+msgid "``enable_decode_cache`` (default ``true``): keep a persistent dense decode cache so decode steps do not rebuild the batch cache every token (auto-disabled for sliding-window models; lower memory/latency trade-off only)."
+msgstr "behält einen persistenten dichten Decode-Cache, sodass Decode-Schritte den Batch-Cache nicht bei jedem Token neu aufbauen (automatisch deaktiviert für Sliding-Window-Modelle; nur geringerer Speicher-/Latenz-Kompromiss)."
+
+#: ../../source/user_guide/continuous_batching.rst:103
+msgid "``enable_prefix_cache`` (default ``false``): copy the longest common prompt prefix of previous requests instead of recomputing it (opt-in; helps repeated system prompts and lowers TTFT). ``prefix_cache_max_bytes`` (default ``268435456``) bounds the cached KV snapshots."
+msgstr "kopiert den längsten gemeinsamen Prompt-Präfix vorheriger Anfragen, statt ihn neu zu berechnen (Opt-in; hilft bei wiederholten System-Prompts und senkt TTFT). ``prefix_cache_max_bytes`` (Standard ``268435456``) begrenzt die gespeicherten KV-Snapshots."
+
+#: ../../source/user_guide/continuous_batching.rst:104
+msgid "``enable_lpm_scheduling`` (default ``true``): rank waiting requests by cached prefix length and let shared-prefix requests reuse one prefill; ``prefill_schedule_policy`` (``fcfs`` by default, or ``shortest_remaining``) controls which chunked prompt is serviced first. ``enable_overlap_scheduling`` (default ``true``) launches all physical forwards of a step before sampling, overlapping host-side preparation with GPU execution."
+msgstr "sortiert wartende Anfragen nach der Länge ihres gecachten Präfixes und lässt Anfragen mit gemeinsamem Präfix einen Prefill wiederverwenden; ``prefill_schedule_policy`` (``fcfs`` standardmäßig oder ``shortest_remaining``) steuert, welcher aufgeteilte Prompt zuerst bedient wird. ``enable_overlap_scheduling`` (Standard ``true``) startet alle physischen Forward-Passes eines Schritts vor dem Sampling und überlappt so die Vorbereitung auf dem Host mit der GPU-Ausführung."
+
+#: ../../source/user_guide/continuous_batching.rst:82
+msgid ""
+"For image-model batching, select the ``vLLM`` or ``SGLang`` engine with "
+"``--model-engine``. SGLang supports dynamic request batching via "
+"``batching_max_size`` and ``batching_delay_ms``; new requests wait while "
+"a batch is running. vLLM-Omni supports request batching via "
+"``max_num_seqs`` and, on supported models, experimental step-level "
+"continuous batching with ``step_execution=true`` and ``max_num_seqs>1``. "
+"See :ref:`image` for supported models, required versions, and launch "
+"instructions."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:108
+msgid ""
+"Requests keep their own sampling parameters: prompt, negative prompt, "
+"seed, ``num_inference_steps``, guidance scale, sampler and image size. "
+"Concurrent requests that share the same image size and denoising "
+"configuration are advanced together at denoise-step boundaries, and each "
+"request leaves the batch when its own final step is reached. Requests "
+"that arrive later join at their own first step, so they do not wait for a"
+" running batch to finish. The REST and OpenAI-compatible APIs are "
+"unchanged: a request for ``n`` images still returns ``n`` images, and "
+"progress and abort continue to use the ``request_id`` passed in the "
+"request's ``kwargs``."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:110
+msgid "The following launch options are available for the ``diffusers`` engine:"
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:113
+msgid ""
+"``batching_max_size``: maximum number of concurrent requests per model "
+"replica."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:114
+msgid ""
+"``batching_max_images``: maximum number of images (the sum of ``n``) in "
+"one denoise batch."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:115
+msgid ""
+"``batching_max_pixels``: soft GPU memory budget in pixels, i.e. the sum "
+"of ``n * width * height``."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:116
+msgid ""
+"``batching_delay_ms``: how long to wait for more requests before starting"
+" an idle batch."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:117
+msgid ""
+"``batching_fusion_window_ms``: how long the engine waits to merge "
+"concurrent denoising steps into one model forward."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:122
+msgid ""
+"Single-request behavior is preserved: a request executed with batching "
+"enabled produces the same image as before. Outputs of requests that were "
+"advanced together are not bit-exact compared with running the same "
+"requests separately, because batched floating-point matrix "
+"multiplications use different reduction orders. The model-level API still"
+" guarantees deterministic per-request results for a fixed execution mode."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:142
+msgid ""
+"Image models launched with ``enable_image_batching`` support the same "
+"abort mechanism: pass a unique ``request_id`` in the request's ``kwargs``"
+" and call ``client.abort_request`` with the model UID and that ID. "
+"Aborted requests stop at the next denoise step and return the same "
+"cancellation error as other aborted requests."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:119
+msgid ""
+"``batching_coalesce_text_encoder``: merge concurrent text-encoder "
+"forwards of different requests (default ``true``)."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:118
+msgid ""
+"``batching_embedding_cache_size``: number of prompt-embedding cache "
+"entries per model replica (default ``16``, ``0`` disables the cache). "
+"Cached embeddings are kept in device memory."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:120
+msgid ""
+"``batching_text_fusion_window_ms``: how long to wait for concurrent text-"
+"encoder forwards before running them (default ``2``)."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:121
+msgid ""
+"``batching_vae_decode_overlap``: run VAE decoding on a side CUDA stream "
+"so it can overlap with other requests' denoising (default ``true``). This"
+" keeps one extra CUDA stream alive and can raise peak VRAM slightly."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:84
+msgid ""
+"The ``diffusers`` engine also supports Xinference-managed continuous "
+"batching for text-to-image models. It is enabled by default for supported"
+" pipelines; pass ``--enable_image_batching 0`` to disable it. The example"
+" below shows the optional tuning parameters:"
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:110
+msgid ""
+"``enable_image_batching``: enable or disable the feature (default "
+"``true``; pass ``0`` to disable)."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:122
+msgid ""
+"Batching is enabled by default and covers the standard single-denoiser "
+"text-to-image pipelines of the ``diffusers`` engine, for example Stable "
+"Diffusion 1.x/2.x, SDXL, Stable Diffusion 3.x, FLUX, Qwen-Image, PixArt, "
+"Kolors, HunyuanDiT, CogView4, Sana, Lumina2 and Chroma. Pipelines outside"
+" this set, such as custom or native wrappers and refiner or other multi-"
+"stage pipelines, transparently fall back to the serial path. Requests "
+"that use per-request LoRA adapters, ControlNet, Lightning adapters, "
+"custom step callbacks or a non-``pil`` output type keep using the "
+"existing serial path. Launch configurations that use CPU offloading, "
+"bitsandbytes or GGUF quantization or DeepCache fall back to the serial "
+"path, and replica autoscaling automatically disables batching."
+msgstr ""
+
+

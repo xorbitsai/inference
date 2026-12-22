@@ -13,8 +13,8 @@ from packaging.version import InvalidVersion, Version
 TRT_VERSION_RANGE = ">=1.2.1,<1.4"
 TRT_PRIVATE_VERSION = "1.2.1"
 TRT_NEW_PD_RANGE = ">=1.3.0rc24,<1.4"
-# TensorRT-LLM 1.4 runs tensor-parallel workers and ordinary Xavier replicas.
-# P/D keeps the private executor hooks validated on the ranges above.
+# TensorRT-LLM 1.4 runs Xavier connectors in its MPI workers. Request bindings
+# and completion fences are shared through the Xavier directory across ranks.
 TRT_PARALLEL_RANGE = ">=1.4.0rc3,<1.5"
 
 
@@ -47,26 +47,20 @@ def validate_runtime_version(config: dict, installed_version: str) -> None:
         or config.get("_nixl_config") is not None
         or connector.get("connector_module") == "xinference.model.llm.trt_llm.connector"
     )
-    ordinary_cache = (
-        cache_config is not None
-        and cache_config.get("role") is None
-        and not cache_config.get("heterogeneous")
-        and config.get("_nixl_config") is None
-    )
     if (
         private_transport
         and parsed.base_version != TRT_PRIVATE_VERSION
         and not _in_range(parsed, TRT_NEW_PD_RANGE)
-        and not (ordinary_cache and parallel_runtime)
+        and not parallel_runtime
     ):
         raise ValueError(
-            f"TRT-LLM Xavier shared caching and P/D require 1.2.1 or {TRT_NEW_PD_RANGE}; "
-            f"ordinary Xavier replicas also accept {TRT_PARALLEL_RANGE}"
+            f"TRT-LLM Xavier shared caching and P/D require 1.2.1, "
+            f"{TRT_NEW_PD_RANGE}, or {TRT_PARALLEL_RANGE}"
         )
 
 
 def initialize_pd_connector() -> None:
-    """Adapt the TP1 connector lifecycle across supported TRT-LLM versions."""
+    """Adapt the Xavier connector lifecycle across supported TRT-LLM versions."""
     from tensorrt_llm._torch.pyexecutor.py_executor import PyExecutor
 
     from .connector import XavierConnectorWorker
@@ -84,7 +78,37 @@ def initialize_pd_connector() -> None:
 
     @wraps(original)
     def initialize(executor):
-        original(executor)
+        manager = executor.kv_connector_manager
+        worker = getattr(manager, "worker", None)
+        plan = getattr(worker, "parallel", None)
+        if isinstance(worker, XavierConnectorWorker) and getattr(plan, "pp", 1) > 1:
+            # TRT's generic guard assumes that a connector has no per-stage
+            # coordination. Xavier registers local layers on every stage and
+            # fences completion through the directory. Exempt only registration
+            # from that guard; keep all other runtime validation and preserve
+            # the real topology in the executor, manager and device workers.
+            mapping = executor.dist
+            if mapping.pp_size != plan.pp:
+                raise ValueError(
+                    "TRT Xavier pipeline topology differs from the executor"
+                )
+
+            class RegistrationMapping:
+                pp_size = 1
+
+                def __getattr__(self, name):
+                    return getattr(mapping, name)
+
+            executor.dist = RegistrationMapping()
+            try:
+                original(executor)
+            finally:
+                executor.dist = mapping
+            from .pipeline import initialize_pipeline
+
+            initialize_pipeline(executor)
+        else:
+            original(executor)
         manager = executor.kv_connector_manager
         if not owns(manager):
             return
@@ -101,23 +125,23 @@ def initialize_pd_connector() -> None:
         output = manager.scheduler_output_manager
         build = output.build_scheduler_output
 
-        def context_output(batch, async_requests, cache):
+        def context_output(batch, *args, **kwargs):
             # Our connector consumes only new context requests. Avoid copying
             # full token histories and block lists on every decode step.
             return build(
                 SimpleNamespace(
                     context_requests=batch.context_requests, generation_requests=[]
                 ),
-                async_requests,
-                cache,
+                *args,
+                **kwargs,
             )
 
         output.build_scheduler_output = context_output
         finished = manager.request_finished
 
-        def request_finished(request, blocks):
+        def request_finished(request, *args, **kwargs):
             try:
-                return finished(request, blocks)
+                return finished(request, *args, **kwargs)
             finally:
                 # An aborted load must not be resumed by a late completion.
                 # The scheduler callback above drains its writes before return.
@@ -172,18 +196,23 @@ def initialize_worker() -> None:
 
 def prepare_runtime(config: dict, *, engine_version: str = TRT_PRIVATE_VERSION) -> None:
     tensor_parallel = config.get("tensor_parallel_size", 1)
+    pipeline_parallel = config.get("pipeline_parallel_size", 1)
     if type(tensor_parallel) is not int or tensor_parallel < 1:
         raise ValueError("tensor_parallel_size must be a positive integer")
-    if tensor_parallel > 1 and not supports_tensor_parallel(engine_version):
+    if type(pipeline_parallel) is not int or pipeline_parallel < 1:
+        raise ValueError("pipeline_parallel_size must be a positive integer")
+    if tensor_parallel * pipeline_parallel > 1 and not supports_tensor_parallel(
+        engine_version
+    ):
         raise ValueError(
             f"TRT-LLM tensor parallelism requires tensorrt-llm{TRT_PARALLEL_RANGE}; "
             "older versions require TP=PP=CP=1"
         )
-    # The adapter's MPI path only covers tensor-parallel replicas.
-    for name in ("pipeline_parallel_size", "context_parallel_size"):
+    # Both tensor ranks and pipeline stages run in TRT's MPI workers.
+    for name in ("context_parallel_size",):
         if type(config.get(name, 1)) is not int or config.get(name, 1) != 1:
-            raise ValueError("The TRT-LLM adapter currently requires PP=CP=1")
-    if tensor_parallel > 1:
+            raise ValueError("The TRT-LLM adapter currently requires CP=1")
+    if tensor_parallel * pipeline_parallel > 1:
         # TRT spawns one MPI worker per rank from this model process.
         os.environ.pop("TLLM_WORKER_USE_SINGLE_PROCESS", None)
     else:

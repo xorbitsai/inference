@@ -27,7 +27,6 @@ import CatalogRefresh from './catalog-refresh';
 import type { VirtualEnv } from '@/types/services';
 import type { CatalogModel, RouteModelType, RequestModelType } from './types';
 import {
-  getString,
   isRecord,
   normalizeModels,
   getLaunchModelEndpointType,
@@ -38,7 +37,6 @@ import {
   clearPendingLaunchModelTarget,
   peekPendingLaunchModelTarget,
   prioritizeModelByName,
-  shouldShowLaunchRegistration,
 } from './navigation-utils.mjs';
 
 interface LaunchModelProps {
@@ -51,6 +49,8 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
   const { hasVirtualEnvList } = useMenuAuth();
   const router = useRouter();
   const isCustomRoute = routeType === ModelType.Custom;
+  // The Decision tab lists both built-in and custom registrations.
+  const allowCloudApi = (model?: CatalogModel) => !isCustomRoute && model?.is_builtin === true;
   const launchTargetRef = useRef(peekPendingLaunchModelTarget());
   const launchTarget = launchTargetRef.current;
   const targetModelName = launchTarget?.modelName;
@@ -120,48 +120,14 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
 
       try {
         const endpointType = getLaunchModelEndpointType(nextType);
-        const url = isCustomRoute
-          ? `/v1/model_registrations/${endpointType}`
-          : `/v1/model_registrations/${endpointType}?detailed=true`;
-        const res = await request.get(url);
-        const modelList = Array.isArray(res) ? res.filter(isRecord) : [];
-        const filteredList = modelList.filter((item) =>
-          shouldShowLaunchRegistration(nextType, isCustomRoute, item.is_builtin)
+        const builtinFilter =
+          nextType === ModelType.Decision ? '' : `&is_builtin=${!isCustomRoute}`;
+        const res = await request.get(
+          `/v1/model_registrations/${endpointType}?detailed=true${builtinFilter}`
         );
-        // Setting `detailed=true` when fetching custom models avoids using Promise.all for details,
-        // but it's slow when there are too many LLM models.
-        // TODO: Add an `is_builtin` param to the backend `/v1/model_registrations/{modelType}` endpoint later.
-        // This will save us from fetching single model details one by one.
-        const modelsWithDetails = isCustomRoute
-          ? await Promise.all(
-              filteredList.map(async (item) => {
-                const modelName = getString(item, ['model_name']);
-
-                if (!modelName) {
-                  return item;
-                }
-
-                try {
-                  const detail = await request.get(
-                    `/v1/model_registrations/${endpointType}/${encodeURIComponent(modelName)}`
-                  );
-
-                  return isRecord(detail)
-                    ? {
-                        ...detail,
-                        ...item,
-                        model_name: modelName,
-                        is_builtin: false,
-                      }
-                    : item;
-                } catch {
-                  return item;
-                }
-              })
-            )
-          : filteredList;
+        const modelList = Array.isArray(res) ? res.filter(isRecord) : [];
         if (requestId === modelRequestIdRef.current) {
-          setModels(normalizeModels(modelsWithDetails));
+          setModels(normalizeModels(modelList));
         }
       } catch {
         if (requestId === modelRequestIdRef.current) {
@@ -382,7 +348,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-          {!isCustomRoute && (
+          {allowCloudApi(model) && (
             <CloudModelApiLink modelType={requestType} modelName={model.model_name} />
           )}
           <Button
@@ -535,7 +501,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
         modelType={requestType}
         gpuAvailable={gpuAvailable}
         allowDownloadOnly={!isCustomRoute}
-        allowCloudApi={!isCustomRoute}
+        allowCloudApi={allowCloudApi(selectedModel)}
         onCacheCompleted={() => fetchModels(requestType)}
         onOpenChange={(open) => !open && setSelectedModel(undefined)}
       />

@@ -23,6 +23,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from .test_cache_removal import cache_cluster as cache_cluster
+from .test_cache_removal import cache_only_worker as cache_only_worker
+
 
 class _ActorStub:
     pass
@@ -38,10 +41,11 @@ class _ProgressorStub:
 
 class _ModelFamilyStub:
     multimodal_projector = None
+    model_specs = [SimpleNamespace()]
 
-    @staticmethod
-    def to_version_info():
+    def to_version_info(self):
         return {
+            "multimodal_projector": self.multimodal_projector,
             "model_version": "demo-v1",
             "model_file_location": "/tmp/demo-v1",
         }
@@ -100,14 +104,24 @@ def test_download_reporter_never_reports_terminal_progress_while_active():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_type", ["LLM", "decision"])
-async def test_shared_download_helper_owns_cache_dispatch(monkeypatch, model_type):
+@pytest.mark.parametrize(
+    "model_type,projector",
+    [
+        ("LLM", None),
+        ("LLM", "local.gguf"),
+        ("decision", "projector"),
+    ],
+)
+async def test_shared_download_helper_owns_cache_dispatch(
+    monkeypatch, model_type, projector
+):
     from xinference.core.worker import DownloadInfo, WorkerActor
 
     worker = _ActorStub()
     worker._upload_download_progress = MagicMock()
     worker.update_cache_status = AsyncMock()
     model_stub = _ModelStub()
+    model_stub.model_family = _ModelFamilyStub()
     if model_type == "decision":
         from xinference.model.decision.core import match_decision_spec
 
@@ -133,18 +147,79 @@ async def test_shared_download_helper_owns_cache_dispatch(monkeypatch, model_typ
         peft_model_config=None,
         download_hub="huggingface",
         model_path=None,
-        model_kwargs={"multimodal_projector": "projector"},
+        model_kwargs={"multimodal_projector": projector},
         completion_stage="completed",
     )
 
+    expected = model.model_family.to_version_info()
     if model_type == "LLM":
-        assert model.model_family.multimodal_projector == "projector"
+        assert model.model_family.multimodal_projector == projector
+        if projector is not None:
+            expected = [{**expected, "multimodal_projector": None}]
     assert downloader.done
     create_model_instance.assert_called_once()
     worker.update_cache_status.assert_awaited_once_with(
-        "demo", model.model_family.to_version_info()
+        "demo", expected, model_type=model_type
     )
     assert os.environ["HF_HUB_DOWNLOAD_WORKERS"] == "17"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "layout", ["text-only", "declared", "local", "incomplete-split"]
+)
+async def test_gguf_download_publication_matches_rebuilt_inventory(
+    tmp_path, monkeypatch, cache_only_worker, layout
+):
+    from xinference.core.worker import WorkerActor
+    from xinference.model.llm.cache_manager import LLMCacheManager
+    from xinference.model.llm.core import generate_llm_version_info
+    from xinference.model.llm.tests.test_llm_family import GGUF_A, GGUF_B, _gguf_family
+
+    family = _gguf_family("my-llm", GGUF_A, GGUF_B)
+    for spec in family.model_specs:
+        spec.multimodal_projectors = ["vision.gguf", "missing.gguf"]
+    ms_spec = family.model_specs[1]
+    ms_spec.model_file_name_split_template = "b-{part}.gguf"
+    ms_spec.quantization_parts = {"q4": ["1", "2"]}
+    selected = family.copy(update={"model_specs": [ms_spec]})
+    cache = Path(LLMCacheManager(selected).get_cache_dir())
+    cache.mkdir(parents=True)
+    external = tmp_path / "external.gguf"
+    external.write_bytes(b"GGUF")
+    (cache / "b-1.gguf").write_bytes(b"GGUF")
+    if layout == "incomplete-split":
+        expected = set()
+    else:
+        (cache / "b-2.gguf").write_bytes(b"GGUF")
+        expected = {None}
+    if layout == "declared":
+        (cache / "vision.gguf").write_bytes(b"GGUF")
+        expected.add("vision.gguf")
+    projector = {"declared": "vision.gguf", "local": str(external)}.get(layout)
+
+    _, tracker, worker, _, _ = cache_only_worker
+    worker.update_cache_status = WorkerActor.update_cache_status.__get__(worker)
+    monkeypatch.setattr(
+        "xinference.core.worker.create_model_instance",
+        lambda *args, **kwargs: SimpleNamespace(model_family=selected),
+    )
+    await WorkerActor.cache_builtin_model(
+        worker,
+        cache_uid="gguf-cache",
+        model_name="my-llm",
+        model_size_in_billions=1,
+        model_format="ggufv2",
+        quantization="q4",
+        model_engine="llama.cpp",
+        download_hub="modelscope",
+        model_path=str(external) if layout == "incomplete-split" else None,
+        multimodal_projector=projector,
+    )
+    published = tracker.list_cached_models(worker.address, "my-llm")
+    assert {r["multimodal_projector"] for r in published} == expected
+    rebuilt = generate_llm_version_info(family)["my-llm"]
+    assert {r["multimodal_projector"] for r in rebuilt if r["cache_status"]} == expected
 
 
 @pytest.mark.asyncio

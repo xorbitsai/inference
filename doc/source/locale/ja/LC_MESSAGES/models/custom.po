@@ -492,3 +492,39 @@ msgstr ""
 "compressed-tensors で量子化されたカスタム PyTorch INT4 チェックポイントを vLLM で実行するには、対応する "
 "``model_specs`` の項目に ``\"quantization_method\": \"compressed-tensors\"`` "
 "を設定します。モデルの JSON ファイルは CLI または Python クライアントで登録します。"
+
+#: ../../source/models/custom.rst:443
+msgid "Run a Strata model"
+msgstr "Strata モデルを実行する"
+
+#: ../../source/models/custom.rst:449
+msgid "For the built-in Qwen4 model, :ref:`launch it directly <strata_backend>`."
+msgstr "組み込みの Qwen4 モデルは :ref:`直接起動できます <strata_backend>`。"
+
+#: ../../source/models/custom.rst:451
+msgid "Prepare the model with :ref:`Strata Terminal <installation_strata>` on the worker. Find the model's ``source_config`` in the command output."
+msgstr "ワーカー上で :ref:`Strata Terminal <installation_strata>` を使ってモデルを準備し、次のコマンドの出力からモデルの ``source_config`` を探します。"
+
+#: ../../source/models/custom.rst:458
+msgid "If ``source_config`` is ``/srv/strata/strata-qwen4-35b-a3b-compact.json``, set the directory before starting the worker."
+msgstr "``source_config`` が ``/srv/strata/strata-qwen4-35b-a3b-compact.json`` の場合、ワーカーの起動前にファイルがあるディレクトリを指定します。"
+
+#: ../../source/models/custom.rst:465
+msgid "This worker loads Strata configurations only from that directory. Models with missing files cannot start. Use trusted files only, as they can specify startup commands."
+msgstr "このワーカーは指定したディレクトリからのみ Strata の設定を読み込みます。設定ファイルがないモデルは起動できません。起動コマンドを指定できるため、信頼できるファイルだけを使ってください。"
+
+#: ../../source/models/custom.rst:469
+msgid "Save the registration as ``strata-model.json``. Use just the filename for ``strata_profile``. Match the model size and quantization to your files and disable ``lazy_load`` in the Strata configuration."
+msgstr "登録情報を ``strata-model.json`` として保存します。``strata_profile`` にはファイル名だけを指定します。モデルのサイズと量子化方式を手元のファイルに合わせ、Strata の設定で ``lazy_load`` を無効にします。"
+
+#: ../../source/models/custom.rst:488
+msgid "Register and launch the model. If the configuration specifies a GPU, use the same GPU in Xinference."
+msgstr "モデルを登録して起動します。設定で GPU を指定している場合、Xinference でも同じ GPU を選択します。"
+
+#: ../../source/models/custom.rst:496
+msgid "Use the model UID with ``/v1/chat/completions``. Add ``tools`` or ``vision`` only if the model and configuration support them."
+msgstr "モデル UID を使って ``/v1/chat/completions`` を呼び出します。``tools`` や ``vision`` はモデルと設定の両方が対応する場合のみ追加します。"
+
+#: ../../source/models/custom.rst:499
+msgid "Strata batches requests and keeps the KV cache on each replica. Each replica runs on one worker. Xavier cache sharing and prefill/decode disaggregation are unavailable."
+msgstr "Strata はリクエストをバッチ処理し、レプリカごとに KV キャッシュを保持します。各レプリカは 1 台のワーカーで動作します。Xavier によるキャッシュ共有やプリフィルとデコードの分離には対応していません。"

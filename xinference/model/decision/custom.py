@@ -2,10 +2,11 @@
 import json
 import logging
 from pathlib import Path
-from typing import Optional, Union
+from typing import List, Optional, Set, Union
 
+from ..cache_manager import CacheManager
 from ..core import CacheableModelSpec
-from ..custom import ModelRegistry
+from ..custom import ModelRegistry, flatten_builtin_families
 from ..utils import is_valid_model_name, is_valid_model_uri
 from . import load_model_family_from_json
 from .core import BUILTIN_DECISION_MODELS, DecisionFamily
@@ -49,6 +50,15 @@ class DecisionModelRegistry(ModelRegistry):
         with self.lock:
             return list(self.families.values())
 
+    def get_builtin_model_families(self) -> List[DecisionFamily]:
+        return flatten_builtin_families(BUILTIN_DECISION_MODELS)
+
+    def get_cache_dirs(self, model_family: DecisionFamily) -> Set[str]:
+        return {
+            CacheManager.get_cache_dir_for_family(spec)
+            for spec in model_family.model_specs
+        }
+
     def restore_custom_models(self, models):
         with self.lock:
             self.families.clear()
@@ -82,6 +92,7 @@ class DecisionModelRegistry(ModelRegistry):
             model_spec.is_builtin = False
             for spec in model_spec.model_specs:
                 spec.custom_registration = True
+            self.check_cache_identity(model_spec)
             if persist:
                 directory = _registration_directory()
                 directory.mkdir(parents=True, exist_ok=True)

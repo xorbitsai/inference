@@ -1278,7 +1278,7 @@ def counter_launch_args(uid="counter-rep0"):
     )
 
 
-@pytest.mark.parametrize("pause", ["status", "stop"])
+@pytest.mark.parametrize("pause", ["status", "stop", "guarded_stop"])
 @pytest.mark.asyncio
 async def test_admitted_termination_finishes_cleanup_during_handoff(
     tmp_path, monkeypatch, pause
@@ -1289,7 +1289,7 @@ async def test_admitted_termination_finishes_cleanup_during_handoff(
     release = asyncio.Event()
     try:
         worker, authority = make_launch_worker(
-            pool, tmp_path, monkeypatch, cleanup=pause == "stop"
+            pool, tmp_path, monkeypatch, cleanup=pause != "status"
         )
         old, new = authority.owner, session(2)
         await worker.install_controller_session(old.to_dict())
@@ -1306,9 +1306,21 @@ async def test_admitted_termination_finishes_cleanup_during_handoff(
 
         if pause == "status":
             worker._status_guard_ref.update_instance_info = status
-        terminating = asyncio.create_task(
-            worker.terminate_model(uid, **{CONTROL_CONTEXT_KEY: command(old).to_dict()})
-        )
+        context = {CONTROL_CONTEXT_KEY: command(old).to_dict()}
+        if pause == "guarded_stop":
+            worker._model_uid_to_model_status[uid].model_state = "ready"
+            survivor_uid = "counter-rep1"
+            survivor = worker._model_uid_to_model[survivor_uid] = object()
+            worker._model_uid_to_model_status[survivor_uid] = ModelStatus(
+                model_state="ready"
+            )
+            pair = {uid: worker._model_uid_to_model[uid], survivor_uid: survivor}
+            tokens = worker.get_drain_replica_tokens(pair)
+            terminating = asyncio.create_task(
+                worker.terminate_drained_model(uid, tokens, **context)
+            )
+        else:
+            terminating = asyncio.create_task(worker.terminate_model(uid, **context))
         if pause == "status":
             await asyncio.wait_for(entered.wait(), 10)
         else:
@@ -1875,7 +1887,7 @@ async def test_control_fault_retry_does_not_duplicate_active_recovery(
     assert launches == ["m-rep0"]
     evict.assert_not_awaited()
     assert worker._pending_control_faults == {}
-    assert worker._recovering_control_faults == set()
+    assert not worker._recovering_models_by_pool
 
 
 @pytest.mark.asyncio
@@ -1892,7 +1904,7 @@ async def test_interrupted_recovery_releases_guard_and_remains_retryable(monkeyp
             await worker.recover_sub_pool("dead:1")
 
     assert "dead:1" in worker._pending_control_faults
-    assert getattr(worker, "_recovering_control_faults", set()) == set()
+    assert not worker._recovering_models_by_pool
     await worker.report_status(
         **{CONTROL_CONTEXT_KEY: command(fence.session).to_dict()}
     )
@@ -1900,7 +1912,7 @@ async def test_interrupted_recovery_releases_guard_and_remains_retryable(monkeyp
     assert recover.await_count == 2
     evict.assert_not_awaited()
     assert worker._pending_control_faults == {}
-    assert getattr(worker, "_recovering_control_faults", set()) == set()
+    assert not worker._recovering_models_by_pool
 
 
 @pytest.mark.asyncio
@@ -1915,4 +1927,4 @@ async def test_recovery_without_control_fence_is_unchanged(monkeypatch):
     recover.assert_awaited_once_with({"model_uid": "m-rep0"})
     evict.assert_not_awaited()
     assert worker._pending_control_faults == {}
-    assert getattr(worker, "_recovering_control_faults", set()) == set()
+    assert not worker._recovering_models_by_pool

@@ -199,12 +199,22 @@ export function isCachedSpec(spec: unknown): boolean {
   return cacheStatus === true;
 }
 
-export function isCachedImageFormat(specs: ModelSpec[], engine: string, format: string): boolean {
+export function isCachedImageFormat(
+  specs: ModelSpec[],
+  engine: string,
+  format: string,
+  downloadHub?: string
+): boolean {
+  const explicitHub = downloadHub && downloadHub !== 'auto' && downloadHub !== 'none';
   return specs.some(
     (spec) =>
       spec.model_format === format &&
       (typeof spec.model_engine !== 'string' ||
         spec.model_engine.toLowerCase() === engine.toLowerCase()) &&
+      (!explicitHub ||
+        !spec.cache_name ||
+        !spec.model_revision ||
+        spec.model_hub === downloadHub) &&
       isCachedSpec(spec)
   );
 }

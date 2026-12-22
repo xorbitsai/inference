@@ -364,7 +364,7 @@ def _prompt(render, tools):
 def test_a_tool_without_arguments_is_listed(render, fields):
     tools = [{"type": "function", "function": {"name": "get_time", **fields}}]
 
-    assert 'Function:def get_time():    """        """' in _prompt(render, tools)
+    assert '\n\nFunction:\ndef get_time():\n    """\n' in _prompt(render, tools)
 
 
 @pytest.mark.parametrize("render", ["vllm", "raw", "tokenizer"])
@@ -379,5 +379,5 @@ def test_a_tool_with_arguments_marks_the_required_ones(render, required, marker)
 
     prompt = _prompt(render, tools)
 
-    assert "Function:def f(city: str):" in prompt
-    assert f"- city (str) [{marker}]: A city" in prompt
+    assert "\n\nFunction:\ndef f(city: str):\n" in prompt
+    assert f"\n    - city (str) [{marker}]: A city\n" in prompt

@@ -13,23 +13,24 @@ TEXT = (
 )
 
 
-def _byte_level_tokenizer():
+def _byte_level_tokenizer(*extra_special_tokens):
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
     from transformers import PreTrainedTokenizerFast
 
     tokenizer = Tokenizer(models.BPE())
     tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     tokenizer.decoder = decoders.ByteLevel()
+    additional_special_tokens = ["<|tool|>", *extra_special_tokens]
     trainer = trainers.BpeTrainer(
         vocab_size=400,
-        special_tokens=["<|im_end|>", "<|tool|>"],
+        special_tokens=["<|im_end|>", *additional_special_tokens],
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
     )
     tokenizer.train_from_iterator([TEXT] * 20, trainer=trainer)
     return PreTrainedTokenizerFast(
         tokenizer_object=tokenizer,
         eos_token="<|im_end|>",
-        additional_special_tokens=["<|tool|>"],
+        additional_special_tokens=additional_special_tokens,
     )
 
 
@@ -65,6 +66,40 @@ def test_incremental_decoder_matches_full_decode(seed):
     while count < len(tokens):
         count = min(len(tokens), count + rng.choice([1, 1, 2, 3]))
         assert decoder.decode(tokens, count) == _full_decode(tokenizer, tokens[:count])
+
+
+def test_incremental_decoder_preserves_selected_minicpm5_tool_tokens():
+    tool_tokens = ["<function", "</function>", "<param", "</param>"]
+    tokenizer = _byte_level_tokenizer(*tool_tokens)
+    tool_token_ids = set(tokenizer.convert_tokens_to_ids(tool_tokens))
+    special_token_ids_to_skip = set(tokenizer.all_special_ids) - tool_token_ids
+    default_decoder = _IncrementalDecoder(tokenizer)
+    tool_decoder = _IncrementalDecoder(tokenizer, special_token_ids_to_skip)
+    prefix = "Unicode weather requests for 東京 and Beijing:\n"
+    tool_call = '<function name="weather"><param name="city">北京</param></function>'
+    tokens = tokenizer.encode(
+        f"{prefix}<|tool|>{tool_call}<|im_end|>", add_special_tokens=False
+    )
+    assert tool_token_ids.issubset(tokens)
+    assert special_token_ids_to_skip.issubset(tokens)
+
+    for count in range(1, len(tokens) + 1):
+        assert default_decoder.decode(tokens, count) == _full_decode(
+            tokenizer, tokens[:count]
+        )
+        visible_token_ids = [
+            token for token in tokens[:count] if token not in special_token_ids_to_skip
+        ]
+        assert tool_decoder.decode(tokens, count) == tokenizer.decode(
+            visible_token_ids,
+            skip_special_tokens=False,
+            spaces_between_special_tokens=False,
+            clean_up_tokenization_spaces=True,
+        )
+
+    normal_text = default_decoder.decode(tokens, len(tokens))
+    assert all(tag not in normal_text for tag in tool_tokens)
+    assert tool_decoder.decode(tokens, len(tokens)) == prefix + tool_call
 
 
 def test_incremental_decoder_falls_back_without_byte_level_decoder():

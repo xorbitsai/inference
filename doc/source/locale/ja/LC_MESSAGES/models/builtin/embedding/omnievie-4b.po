@@ -1,0 +1,161 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-13 20:54+0800\n"
+"PO-Revision-Date: 2026-12-13 20:54+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ja\n"
+"Language: ja\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:5
+msgid "OmniEVIE-4B"
+msgstr "OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:7
+msgid "**Model Name:** OmniEVIE-4B"
+msgstr "**モデル名:** OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**言語:** 多言語"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video"
+msgstr "**機能:** embed, embed_vision, embed_video"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:12
+msgid "Specifications"
+msgstr "仕様"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:14
+msgid "**Dimensions:** 2048"
+msgstr "**次元数:** 2048"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:15
+msgid "**Max Tokens:** 262144"
+msgstr "**最大トークン数:** 262144"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:16
+msgid "**Model ID:** tencent/OmniEVIE-4B"
+msgstr "**モデル ID:** tencent/OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face "
+"<https://huggingface.co/tencent/OmniEVIE-4B>`__, `ModelScope "
+"<https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+msgstr ""
+"**モデルハブ**: `Hugging Face <https://huggingface.co/tencent/OmniEVIE-4B>`__, "
+"`ModelScope <https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "モデルを起動するには、次のコマンドを実行します::"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:26
+msgid "Multi-vector retrieval"
+msgstr "マルチベクトル検索"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:28
+msgid ""
+"Both engines use the BF16 checkpoint from ModelScope (``master``) or Hugging"
+" Face (``main``). The default ``sentence_transformers`` engine uses "
+"``MultiVectorEncoder`` and supports only ``mode=\"full\"``."
+msgstr ""
+"両エンジンとも ModelScope（``master``）または Hugging Face（``main``）の BF16 "
+"重みを使用します。デフォルトの ``sentence_transformers`` エンジンは ``MultiVectorEncoder`` "
+"を使い、``mode=\"full\"`` のみをサポートします。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:32
+msgid ""
+"Send text, an image (including a scanned page), a video or a list of video "
+"frames to ``POST /v1/embeddings``. A query can combine an image and text. "
+"The server encodes each item separately to avoid padding effects. Each "
+"``data[i].embedding`` is a float matrix in input order with one row per "
+"token or cluster. Row counts can differ within a batch."
+msgstr ""
+"テキスト、画像（スキャンしたページを含む）、動画、または動画フレームのリストを ``POST /v1/embeddings`` "
+"に送信します。クエリには画像とテキストを組み合わせられます。サーバーはパディングの影響を避けるため、各入力を個別にエンコードします。``data[i].embedding``"
+" は入力順に返される浮動小数点行列で、各行がトークンまたはクラスタに対応します。同一バッチ内でも行数は異なります。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:50
+msgid ""
+"Use ``input_type=\"query\"`` or ``input_type=\"document\"`` (default). For "
+"queries, set ``target_modality`` to ``text``, ``image`` (default) or "
+"``video``. Use ``video`` for text-to-video retrieval. To override the query "
+"instruction, pass ``prompt``."
+msgstr ""
+"``input_type=\"query\"`` または ``input_type=\"document\"`` （デフォルト）を指定します。クエリの "
+"``target_modality`` は ``text``、``image`` （デフォルト）、``video`` "
+"から選びます。テキストで動画を検索する際は ``video`` を使います。クエリの指示を変更するには ``prompt`` を渡します。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:55
+msgid ""
+"In full mode, choose ``dimensions`` or ``truncate_dim`` from 64, 128, 256, "
+"512, 1024 and 2048 (default). Prefix-MRL renormalizes each truncated row. "
+"Use the same width for queries and documents when scoring with MaxSim."
+msgstr ""
+"フルモードでは ``dimensions`` または ``truncate_dim`` に "
+"64、128、256、512、1024、2048（デフォルト）のいずれかを指定します。Prefix-MRL "
+"は切り詰めた各行を再正規化します。MaxSim でスコアを計算するときは、クエリと文書のベクトル次元を揃えます。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:77
+msgid "Compressed retrieval"
+msgstr "圧縮検索"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:79
+msgid ""
+"Xinference bundles Tencent's official `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ implementation for the "
+"``transformers`` engine. No separate installation from GitHub is needed. Use"
+" a CUDA GPU with BF16 support, PyTorch 2.6 or later, Transformers 5.13.1, "
+"scikit-learn 1.5 or later and a compatible FlashAttention 2 build (2.7 or "
+"later). Install ``ffmpeg`` and ``ffprobe`` for video files. Set ``protocol``"
+" to ``deploy`` (default) or ``mmeb`` for video sampling."
+msgstr ""
+"Xinference には ``transformers`` エンジン用に Tencent 公式の `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ 実装が同梱されています。GitHub "
+"から別途インストールする必要はありません。実行には BF16 対応の CUDA GPU、PyTorch 2.6 以上、Transformers "
+"5.13.1、scikit-learn 1.5 以上、互換性のある FlashAttention 2（2.7 "
+"以上）が必要です。動画ファイルを処理するには ``ffmpeg`` と ``ffprobe`` をインストールします。動画のサンプリングには "
+"``protocol`` を ``deploy`` （デフォルト）または ``mmeb`` に設定します。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:92
+msgid ""
+"This engine also supports ``mode=\"full\"``. Its default "
+"``mode=\"compressed\"`` uses ST-HAC to produce up to 128 floating-point "
+"vectors of 64 dimensions per document. QueryGate supplies one ``weights`` "
+"entry per query token. Only ``ThreeStageIndex.add`` quantizes document "
+"vectors to INT8."
+msgstr ""
+"このエンジンは ``mode=\"full\"`` にも対応します。デフォルトの ``mode=\"compressed\"`` は ST-HAC "
+"を使い、文書ごとに最大 128 個の 64 次元浮動小数点ベクトルを生成します。QueryGate は各クエリトークンに対応する重みを "
+"``weights`` に格納します。文書ベクトルを INT8 に量子化するのは ``ThreeStageIndex.add`` のみです。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:97
+msgid ""
+"The native encoder keeps the first 32768 tokens of compressed text documents"
+" and the first 512 characters of query text by default. Send "
+"``max_chars=null`` to keep the entire query."
+msgstr ""
+"ネイティブエンコーダーはデフォルトで、圧縮モードのテキスト文書の先頭 32768 トークンとクエリの先頭 512 "
+"文字を保持します。クエリ全体を保持するには ``max_chars=null`` を送信します。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:101
+msgid ""
+"With the default ``deploy`` protocol, the ``transformers`` engine selects up"
+" to 16 frames across the entire video file before decoding them for a query."
+" This limit does not apply to pre-sampled frames. The engine processes video"
+" documents one 60-second segment at a time."
+msgstr ""
+"デフォルトの ``deploy`` プロトコルでは、``transformers`` "
+"エンジンは動画ファイルを使ったクエリに対して、デコード前に動画全体から最大 16 "
+"フレームを選びます。この上限は事前に抽出したフレームには適用されません。動画文書は従来どおり 60 秒ごとに区切って順に処理します。"

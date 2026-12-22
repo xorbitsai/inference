@@ -421,3 +421,27 @@ ordinary replica with Xavier disabled.
            "server_url": "grpc://127.0.0.1:5555",
        },
    )
+
+.. _strata_backend:
+
+Strata
+======
+
+.. versionadded:: v5.1.0
+
+When GPU memory is limited, Strata can keep some of the
+:ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` expert weights in system RAM.
+By default, Xinference installs :ref:`Strata Terminal <installation_strata>`
+and downloads missing model files on first launch.
+
+.. code-block:: bash
+
+   xinference launch --model-engine Strata --model-name qwen4-35b-a3b \
+       --size-in-billions 35 --model-format strata --quantization Compact
+
+For GGUF, change only ``Compact`` to ``UD-Q4_K_XL``.
+
+Automatic setup supports text on Apple Silicon (Metal) or one CUDA or HIP
+GPU per replica. Multi-token prediction (MTP) is off.
+
+:ref:`Engine selection <launch_recommendations>` · :ref:`Custom Strata models <custom_strata>`

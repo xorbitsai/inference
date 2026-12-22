@@ -15,8 +15,18 @@ import hashlib
 import random
 import struct
 import sys
+from array import array
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Collection,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+)
 
 import xoscar as xo
 
@@ -37,6 +47,12 @@ def routing_prefix_hashes(tokens, lengths, cache_salt):
         previous = length
 
 
+class _DirectKVDtypes(NamedTuple):
+    role: str
+    layers: Dict[str, str]
+    encoding: Optional[str]
+
+
 class BlockTracker(xo.StatelessActor):
     @classmethod
     def default_uid(cls):
@@ -52,10 +68,14 @@ class BlockTracker(xo.StatelessActor):
         # the incoming batch rather than scanning a rank's entire cache.
         self._rank_to_block_hashes: Dict[int, Dict[int, Dict[int, Set[int]]]] = {}
         self._unavailable_ranks: Set[int] = set()  # type: ignore
-        # Immutable V1 snapshots use their content hash as their address. Keep
-        # only integer keys/values on that path: per-block sets and location
-        # tuples otherwise trigger collections of the serving process's heap.
-        self._snapshot_ranks: Dict[int, Dict[int, Dict[int, None]]] = {}
+        self._unavailable_mask = 0
+        # Mask -> ranks tuple. Masks repeat for every block of a prompt, so a
+        # cache keeps selection O(1) instead of clearing bits per block.
+        self._mask_ranks: Dict[int, Tuple[int, ...]] = {}
+        # Immutable V1 snapshots use their content hash as their address. A
+        # location is a rank bitmask: per-key inner dicts cost hundreds of
+        # bytes each and make every query allocate a list of ranks.
+        self._snapshot_ranks: Dict[int, Dict[int, int]] = {}
         self._rank_snapshots: Dict[int, Dict[int, Dict[int, None]]] = {}
         self._snapshot_directories: Dict[int, "SharedBlockDirectory"] = {}
         self._snapshot_directory_disabled: Set[int] = set()
@@ -63,15 +83,56 @@ class BlockTracker(xo.StatelessActor):
         # entries are offers; the transfer actor authorizes each actual read.
         self._gpu_prefixes: Dict[int, dict] = {}
         self._routing_prefixes: Dict[int, dict] = {}
+        self._direct_kv_dtypes: Dict[int, _DirectKVDtypes] = {}
+        # Live TP shard rows keep the ticket needed for revocation; the mask
+        # answers queries without materializing a rank list or tuple set.
+        # A None ticket is the rank's retained copy, which has no offer lease.
+        self._live_shard_locations: Dict[int, Dict[int, Optional[str]]] = {}
+        self._live_shard_masks: Dict[int, int] = {}
+        self._live_shard_offers: Dict[int, Dict[Optional[str], Collection[int]]] = {}
         from .cache_lifecycle import CacheSessionRegistry
 
         self._cache_sessions = CacheSessionRegistry()
+
+    def register_direct_kv_dtypes(
+        self,
+        rank: int,
+        role: str,
+        dtypes: Dict[str, str],
+        encoding: Optional[str] = None,
+    ) -> None:
+        self._direct_kv_dtypes[rank] = _DirectKVDtypes(role, dtypes, encoding)
+
+    def validate_direct_kv_dtypes(self) -> None:
+        """Check corresponding layers for every routable prefill/decode pair."""
+        for src, prefill in self._direct_kv_dtypes.items():
+            if prefill.role != "prefill":
+                continue
+            for dst, decode in self._direct_kv_dtypes.items():
+                if decode.role != "decode":
+                    continue
+                for layer, dtype in prefill.layers.items():
+                    other = decode.layers.get(layer)
+                    if other is None:
+                        continue
+                    if (
+                        dtype == other == "torch.uint8"
+                        and prefill.encoding
+                        and decode.encoding
+                    ):
+                        dtype, other = prefill.encoding, decode.encoding
+                    if dtype != other:
+                        raise ValueError(
+                            f"Xavier KV cache dtype mismatch for {layer}: "
+                            f"prefill rank {src} uses {dtype}, "
+                            f"decode rank {dst} uses {other}"
+                        )
 
     def update_cache_session(self, session):
         return self._cache_sessions.update(session)
 
     def get_cache_sessions(self, session_ids):
-        return self._cache_sessions.get(session_ids)
+        return self._cache_sessions.get(session_ids, for_retention=True)
 
     def publish_gpu_prefix(self, rank, key, ticket, tokens, groups, routing_hash=None):
         self._gpu_prefixes.setdefault(rank, {})[key] = (ticket, tokens, groups)
@@ -136,6 +197,99 @@ class BlockTracker(xo.StatelessActor):
             return best, self.get_cache_sessions(session_ids)
         return best
 
+    def publish_live_shard_rows(self, rank, ticket, keys):
+        self._live_shard_offers.setdefault(rank, {})[ticket] = keys
+        self._add_live_shard_rows(rank, ticket, keys)
+
+    def replace_retained_shard_rows(self, rank, keys):
+        """Replace the rank's owned copies without revoking any live offer."""
+        offers = self._live_shard_offers.setdefault(rank, {})
+        previous = set(offers.pop(None, ()))
+        retained = set(keys)
+        if retained:
+            offers[None] = retained
+        self._drop_live_shard_rows(rank, None, previous - retained)
+        self._add_live_shard_rows(rank, None, retained - previous)
+
+    def _add_live_shard_rows(self, rank, ticket, keys):
+        directory = self._snapshot_directories.get(0)
+        snapshots = self._snapshot_ranks.get(0, {})
+        bit = 1 << rank
+        with directory.update() if directory is not None else nullcontext():
+            for key in keys:
+                locations = self._live_shard_locations.setdefault(key, {})
+                fresh = not locations
+                if ticket is None:
+                    locations.setdefault(rank, None)
+                else:
+                    locations[rank] = ticket
+                self._live_shard_masks[key] = self._live_shard_masks.get(key, 0) | bit
+                if fresh and key not in snapshots and directory is not None:
+                    directory.add(key)
+
+    def revoke_live_shard_rows(self, rank, ticket):
+        keys = self._live_shard_offers.get(rank, {}).pop(ticket, ())
+        self._drop_live_shard_rows(rank, ticket, keys)
+
+    def _drop_live_shard_rows(self, rank, ticket, keys):
+        directory = self._snapshot_directories.get(0)
+        snapshots = self._snapshot_ranks.get(0, {})
+        retained = self._live_shard_offers.get(rank, {}).get(None, ())
+        bit = 1 << rank
+        with directory.update() if directory is not None else nullcontext():
+            for key in keys:
+                locations = self._live_shard_locations.get(key)
+                if (
+                    locations is not None
+                    and rank in locations
+                    and locations[rank] == ticket
+                ):
+                    if ticket is not None and key in retained:
+                        locations[rank] = None
+                        continue
+                    del locations[rank]
+                    mask = self._live_shard_masks.get(key, 0) & ~bit
+                    if locations:
+                        self._live_shard_masks[key] = mask
+                        continue
+                    del self._live_shard_locations[key]
+                    self._live_shard_masks.pop(key, None)
+                    if key not in snapshots and directory is not None:
+                        directory.remove(key)
+
+    def revoke_live_shard_offers(self, rank, tickets):
+        for ticket in tickets:
+            self.revoke_live_shard_rows(rank, ticket)
+
+    def query_live_shard_blocks(self, rank, hashes, own_snapshots: bool = False):
+        """Return preferred sources and the CPU fallback for each live hit.
+
+        ``own_snapshots`` lets the caller's CPU snapshots serve as the host
+        source or fallback. Live GPU offers always come from peers.
+        """
+        remote = self.query_blocks(
+            0, hashes, exclude_rank=rank, own_snapshots=own_snapshots
+        )
+        host_sources = {
+            key: source for source, matches in remote.items() for key, _, _ in matches
+        }
+        live_fallbacks = {}
+        for key, index in hashes:
+            ranks = [
+                peer
+                for peer in self._live_shard_locations.get(key, ())
+                if peer != rank and peer not in self._unavailable_ranks
+            ]
+            if ranks:
+                host = host_sources.get(key)
+                peer = host if host in ranks else random.choice(ranks)
+                match = (key, key, index)
+                live_fallbacks[key] = host if host is not None else peer
+                if host is not None and host != peer:
+                    remote[host].discard(match)
+                remote.setdefault(peer, set()).add(match)
+        return remote, live_fallbacks
+
     def get_snapshot_directory(self, virtual_engine: int):
         if (
             sys.platform != "linux"
@@ -151,6 +305,12 @@ class BlockTracker(xo.StatelessActor):
                 with directory.update():
                     for key in self._snapshot_ranks.get(virtual_engine, {}):
                         directory.add(key)
+                    if virtual_engine == 0:
+                        for key in (
+                            self._live_shard_masks.keys()
+                            - self._snapshot_ranks.get(0, {}).keys()
+                        ):
+                            directory.add(key)
                 self._snapshot_directories[virtual_engine] = directory
             except OSError:
                 return None
@@ -170,13 +330,16 @@ class BlockTracker(xo.StatelessActor):
         locations = self._snapshot_ranks.setdefault(virtual_engine, {})
         owned = self._rank_snapshots.setdefault(virtual_engine, {}).setdefault(rank, {})
         directory = self._snapshot_directories.get(virtual_engine)
+        bit = 1 << rank
         with directory.update() if directory is not None else nullcontext():
             for key in keys:
-                if key not in locations:
-                    if directory is not None:
+                mask = locations.get(key, 0)
+                if not mask:
+                    if directory is not None and (
+                        virtual_engine != 0 or key not in self._live_shard_masks
+                    ):
                         directory.add(key)
-                    locations[key] = {}
-                locations[key][rank] = None
+                locations[key] = mask | bit
                 owned[key] = None
 
     def _unregister_snapshots(self, virtual_engine: int, rank: int, keys):
@@ -185,16 +348,21 @@ class BlockTracker(xo.StatelessActor):
             return
         locations = self._snapshot_ranks[virtual_engine]
         directory = self._snapshot_directories.get(virtual_engine)
+        bit = 1 << rank
         with directory.update() if directory is not None else nullcontext():
             for key in keys:
-                if key in owned:
-                    del owned[key]
-                    ranks = locations[key]
-                    del ranks[rank]
-                    if not ranks:
-                        del locations[key]
-                        if directory is not None:
-                            directory.remove(key)
+                if key not in owned:
+                    continue
+                del owned[key]
+                mask = locations.get(key, 0) & ~bit
+                if mask:
+                    locations[key] = mask
+                    continue
+                locations.pop(key, None)
+                if directory is not None and (
+                    virtual_engine != 0 or key not in self._live_shard_masks
+                ):
+                    directory.remove(key)
 
     def register_blocks(
         self, virtual_engine: int, block_infos: List[Tuple[int, int]], rank: int
@@ -253,20 +421,25 @@ class BlockTracker(xo.StatelessActor):
         virtual_engine: int,
         hash_contents: List[Tuple[int, int]],
         exclude_rank: Optional[int] = None,
+        own_snapshots: bool = False,
     ) -> Dict[int, Set[Tuple[int, int, int]]]:
+        """Find where each hash can be loaded from.
+
+        ``exclude_rank`` is the caller. Its resident engine blocks are always
+        skipped: the caller's own prefix cache already covers them. With
+        ``own_snapshots`` the caller's CPU snapshots still match, so a replica
+        can restore prefixes it stored after they left its GPU cache.
+        """
         hash_to_rank_and_block_id = self._hash_to_rank_and_block_id.get(
             virtual_engine, {}
         )
         snapshots = self._snapshot_ranks.get(virtual_engine, {})
+        blocked = self._blocked_mask(None if own_snapshots else exclude_rank)
         remote: Dict[int, Set[Tuple[int, int, int]]] = {}
         for hash_content, _id in hash_contents:
-            snapshot_ranks = [
-                rank
-                for rank in snapshots.get(hash_content, ())
-                if rank not in self._unavailable_ranks and rank != exclude_rank
-            ]
-            if snapshot_ranks:
-                rank = random.choice(snapshot_ranks)
+            snapshot_mask = snapshots.get(hash_content, 0) & ~blocked
+            if snapshot_mask:
+                rank = self._choose_rank(snapshot_mask)
                 remote.setdefault(rank, set()).add((hash_content, hash_content, _id))
                 continue
             if (
@@ -289,6 +462,178 @@ class BlockTracker(xo.StatelessActor):
                     else:
                         remote[rank].add((hash_content, block_id, _id))
         return remote
+
+    def _blocked_mask(self, exclude_rank: Optional[int]) -> int:
+        mask = self._unavailable_mask
+        if exclude_rank is not None:
+            mask |= 1 << exclude_rank
+        return mask
+
+    def _choose_rank(self, mask: int) -> int:
+        """Pick a rank uniformly at random from a non-empty bitmask."""
+        ranks = self._ranks_of(mask)
+        if len(ranks) == 1:
+            return ranks[0]
+        return ranks[random.randrange(len(ranks))]
+
+    def _ranks_of(self, mask: int) -> Tuple[int, ...]:
+        ranks = self._mask_ranks.get(mask)
+        if ranks is None:
+            ranks = tuple(
+                index for index in range(mask.bit_length()) if mask >> index & 1
+            )
+            if len(self._mask_ranks) >= 4096:
+                self._mask_ranks.clear()
+            self._mask_ranks[mask] = ranks
+        return ranks
+
+    @staticmethod
+    def _compact_result(remote) -> Dict[int, Tuple[array, array]]:
+        return {
+            rank: (array("Q", block_ids), array("i", placeholders))
+            for rank, (block_ids, placeholders) in remote.items()
+        }
+
+    def query_blocks_compact(
+        self,
+        virtual_engine: int,
+        hash_contents: List[Tuple[int, int]],
+        exclude_rank: Optional[int] = None,
+        own_snapshots: bool = False,
+    ) -> Dict[int, Tuple[array, array]]:
+        """Return transfers as per-rank ``(block ids, placeholder ids)`` arrays.
+
+        Snapshot addresses are content hashes, so the wire format only needs
+        the remote block id and the request-local placeholder index. Arrays
+        pickle as raw buffers and the connector can consume them without
+        materializing a set of 3-tuples per query.
+        """
+        hash_to_rank_and_block_id = self._hash_to_rank_and_block_id.get(
+            virtual_engine, {}
+        )
+        snapshots = self._snapshot_ranks.get(virtual_engine, {})
+        blocked = self._blocked_mask(None if own_snapshots else exclude_rank)
+        mask_ranks = self._mask_ranks
+        remote: Dict[int, Tuple[List[int], List[int]]] = {}
+        for hash_content, placeholder in hash_contents:
+            snapshot_mask = snapshots.get(hash_content, 0) & ~blocked
+            if snapshot_mask:
+                ranks = mask_ranks.get(snapshot_mask)
+                if ranks is None:
+                    ranks = self._ranks_of(snapshot_mask)
+                if len(ranks) == 1:
+                    rank = ranks[0]
+                else:
+                    rank = ranks[hash_content % len(ranks)]
+                bucket = remote.get(rank)
+                if bucket is None:
+                    bucket = remote[rank] = ([], [])
+                bucket[0].append(hash_content)
+                bucket[1].append(placeholder)
+                continue
+            entries = hash_to_rank_and_block_id.get(hash_content)
+            if not entries:
+                continue
+            candidates = [
+                (rank, block_id)
+                for rank, block_id in entries
+                if rank not in self._unavailable_ranks and rank != exclude_rank
+            ]
+            if candidates:
+                rank, block_id = candidates[hash_content % len(candidates)]
+                bucket = remote.get(rank)
+                if bucket is None:
+                    bucket = remote[rank] = ([], [])
+                bucket[0].append(block_id)
+                bucket[1].append(placeholder)
+        return self._compact_result(remote)
+
+    def query_blocks_compact_many(
+        self,
+        virtual_engine: int,
+        queries: List[List[Tuple[int, int]]],
+        exclude_rank: Optional[int] = None,
+        own_snapshots: bool = False,
+    ) -> List[Dict[int, Tuple[array, array]]]:
+        """Answer several requests in one actor call."""
+        return [
+            self.query_blocks_compact(
+                virtual_engine, hashes, exclude_rank, own_snapshots
+            )
+            for hashes in queries
+        ]
+
+    def query_live_shard_blocks_compact(
+        self,
+        rank: int,
+        hash_contents: List[Tuple[int, int]],
+        own_snapshots: bool = False,
+    ) -> Tuple[Dict[int, Tuple[array, array]], Dict[int, int]]:
+        """Single-pass variant of ``query_live_shard_blocks`` with arrays."""
+        snapshots = self._snapshot_ranks.get(0, {})
+        physical = self._hash_to_rank_and_block_id.get(0, {})
+        blocked = self._blocked_mask(rank)
+        # Only the host snapshot lookup may use the caller's own copies.
+        snapshot_blocked = self._unavailable_mask if own_snapshots else blocked
+        mask_ranks = self._mask_ranks
+        remote: Dict[int, Tuple[List[int], List[int]]] = {}
+        live_fallbacks: Dict[int, int] = {}
+        for key, placeholder in hash_contents:
+            snapshot_mask = snapshots.get(key, 0) & ~snapshot_blocked
+            host = None
+            host_block_id = key
+            if snapshot_mask:
+                ranks = mask_ranks.get(snapshot_mask)
+                if ranks is None:
+                    ranks = self._ranks_of(snapshot_mask)
+                host = ranks[0] if len(ranks) == 1 else ranks[key % len(ranks)]
+            else:
+                entries = physical.get(key)
+                if entries:
+                    candidates = [
+                        (peer, block_id)
+                        for peer, block_id in entries
+                        if not (blocked >> peer) & 1
+                    ]
+                    if candidates:
+                        host, host_block_id = candidates[key % len(candidates)]
+            live_mask = self._live_shard_masks.get(key, 0) & ~blocked
+            if live_mask:
+                if host is not None and (live_mask >> host) & 1:
+                    peer = host
+                else:
+                    live_ranks = mask_ranks.get(live_mask)
+                    if live_ranks is None:
+                        live_ranks = self._ranks_of(live_mask)
+                    peer = (
+                        live_ranks[0]
+                        if len(live_ranks) == 1
+                        else live_ranks[key % len(live_ranks)]
+                    )
+                bucket = remote.get(peer)
+                if bucket is None:
+                    bucket = remote[peer] = ([], [])
+                bucket[0].append(key)
+                bucket[1].append(placeholder)
+                live_fallbacks[key] = host if host is not None else peer
+            elif host is not None:
+                bucket = remote.get(host)
+                if bucket is None:
+                    bucket = remote[host] = ([], [])
+                bucket[0].append(host_block_id)
+                bucket[1].append(placeholder)
+        return self._compact_result(remote), live_fallbacks
+
+    def query_live_shard_blocks_compact_many(
+        self,
+        rank: int,
+        queries: List[List[Tuple[int, int]]],
+        own_snapshots: bool = False,
+    ) -> List[Tuple[Dict[int, Tuple[array, array]], Dict[int, int]]]:
+        return [
+            self.query_live_shard_blocks_compact(rank, hashes, own_snapshots)
+            for hashes in queries
+        ]
 
     def unregister_block(self, virtual_engine: int, rank: int, block_id: int):
         self.unregister_blocks(virtual_engine, rank, [block_id])
@@ -314,12 +659,17 @@ class BlockTracker(xo.StatelessActor):
                     hashes.pop(content_hash, None)
 
     def unregister_rank(self, rank: int):
+        self._direct_kv_dtypes.pop(rank, None)
         self._gpu_prefixes.pop(rank, None)
         self._routing_prefixes.pop(rank, None)
+        for ticket in list(self._live_shard_offers.get(rank, ())):
+            self.revoke_live_shard_rows(rank, ticket)
+        self._live_shard_offers.pop(rank, None)
         """
         This rank is in the recovery process, and its query results will be excluded.
         """
         self._unavailable_ranks.add(rank)
+        self._unavailable_mask |= 1 << rank
 
     def register_rank(self, rank: int):
         """
@@ -342,6 +692,7 @@ class BlockTracker(xo.StatelessActor):
                     rank_and_block_id.difference_update(to_delete)
 
         self._unavailable_ranks.discard(rank)
+        self._unavailable_mask &= ~(1 << rank)
 
 
 # Keep the old class import and actor UID for existing deployments.

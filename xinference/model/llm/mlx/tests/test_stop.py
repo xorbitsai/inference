@@ -26,6 +26,7 @@ from .. import core
 def make_model(monkeypatch, parts, engine, max_tokens=100, family_stop=None):
     family = SimpleNamespace(
         model_specs=[SimpleNamespace(model_revision="test", quantization="4bit")],
+        has_architecture=lambda *_: False,
         model_name="stop-test",
         model_family="stop-test",
         model_ability=["chat"],
@@ -187,7 +188,7 @@ async def test_stop_strings(
         assert "".join(choice["text"] for choice in choices) == expected
         if matched:
             assert choices[-1]["finish_reason"] == "stop"
-        elif stream:
+        else:
             assert choices[-1]["finish_reason"] == (
                 "length" if count >= maximum else "stop"
             )

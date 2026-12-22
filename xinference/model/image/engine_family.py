@@ -46,6 +46,40 @@ IMAGE_ENGINES: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
 SUPPORTED_ENGINES: Dict[str, List[Type[ImageEngineModel]]] = {}
 
 
+def filter_image_engine_runtime_params(
+    params: List[Dict[str, Any]], *, enable_virtual_env: bool
+) -> Union[List[Dict[str, Any]], str]:
+    """Filter discovery options without changing the launch registry."""
+    if enable_virtual_env:
+        return params
+
+    available = []
+    unavailable: Dict[Optional[str], Dict[str, str]] = {}
+    for param in params:
+        check_runtime = getattr(
+            param["image_class"], "get_discovery_runtime_failure", None
+        )
+        failure = check_runtime(param["quantization"]) if check_runtime else None
+        if failure is None:
+            available.append(param)
+            continue
+        quantization, reason = failure
+        unavailable.setdefault(param["model_format"], {})[quantization] = reason
+
+    if not available and unavailable:
+        return "; ".join(
+            reason for reasons in unavailable.values() for reason in reasons.values()
+        )
+    return [
+        (
+            dict(param, unavailable_quantizations=unavailable[param["model_format"]])
+            if param["model_format"] in unavailable
+            else param
+        )
+        for param in available
+    ]
+
+
 def check_engine_by_model_name_and_engine(
     model_engine: str,
     model_name: str,

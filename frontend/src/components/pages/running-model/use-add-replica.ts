@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { RequestEvents } from '@/constants';
@@ -100,12 +101,11 @@ export function useAddReplica({
       if (inFlight.current) return inFlight.current;
       const op = current.current;
       if (!op || op.token !== token || !mounted.current) return Promise.resolve();
-      const url = `/v1/models/${encodeURIComponent(op.modelUid)}`;
       const config = { suppressGlobalError: true, signal: controller.current?.signal };
       const task = (async () => {
         const [replicas, progress] = await Promise.allSettled([
-          request.get<ReplicaItem[]>(`${url}/replicas`, config),
-          request.get<LaunchProgressResponse>(`${url}/progress`, config),
+          request.get<ReplicaItem[]>(modelInstanceUrl(op.modelUid, '/replicas'), config),
+          request.get<LaunchProgressResponse>(modelInstanceUrl(op.modelUid, '/progress'), config),
         ]);
         const latest = current.current;
         if (!mounted.current || latest?.token !== token) return;
@@ -182,7 +182,7 @@ export function useAddReplica({
       current.current = op; // Lock synchronously, before React renders again.
       setOperation(op);
       setElapsedSeconds(0);
-      const url = `/v1/models/${encodeURIComponent(modelUid)}/replicas`;
+      const url = modelInstanceUrl(modelUid, '/replicas');
       let posted = false;
       try {
         // Establish the baseline before the POST and before starting status polling.

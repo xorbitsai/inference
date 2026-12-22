@@ -49,3 +49,28 @@ def test_role_markers_are_followed_by_newlines():
         "<|user|>\n<|begin_of_image|><|image|><|end_of_image|>What is in the image?"
         "<|assistant|>\nA cat.<|user|>\nWhat color is it?<|assistant|>\n"
     )
+
+
+def test_text_parts_render_like_strings():
+    # The vLLM multimodal path turns every string content into text parts
+    # before rendering, so system and assistant turns arrive as lists.
+    name = "glm-4.1v-thinking"
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == name)
+    mixin = ChatModelMixin()
+    mixin.tool_parser = None
+    mixin.model_family = SimpleNamespace(
+        model_name=name, model_family=None, model_ability=family.model_ability
+    )
+    messages = [
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": "Hello!"},
+        {"role": "user", "content": "How are you?"},
+    ]
+
+    prompt = mixin.get_full_context(
+        mixin._transform_messages(messages), family.chat_template
+    )
+
+    assert prompt == mixin.get_full_context(messages, family.chat_template)
+    assert "{'type'" not in prompt

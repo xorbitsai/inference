@@ -7,7 +7,7 @@ import time
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 import xoscar as xo
@@ -36,7 +36,7 @@ async def test_shared_catalog_is_frozen_until_handoff_reservation_is_removed(
     schema = MagicMock()
     schema.parse_raw.return_value = SimpleNamespace(model_name="catalog-test")
     source._custom_register_type_to_cls = {
-        "catalog-test": (
+        "rerank": (
             schema,
             register,
             unregister,
@@ -55,9 +55,9 @@ async def test_shared_catalog_is_frozen_until_handoff_reservation_is_removed(
 
     async def change():
         if operation == "register":
-            await source.register_model("catalog-test", "{}", False)
+            await source.register_model("rerank", "{}", False)
         else:
-            await source.unregister_model("catalog-test", "catalog-test")
+            await source.unregister_model("rerank", "catalog-test")
 
     with pytest.raises(RuntimeError, match="handoff is in progress"):
         await change()
@@ -442,6 +442,207 @@ async def restored_supervisor(supervisor_snapshot):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model_name", "controlnet", "worker_only"),
+    [
+        pytest.param(
+            "stable-diffusion-xl-base-1.0", "zoe-depth", False, id="retained-zoe-depth"
+        ),
+        pytest.param(
+            "stable-diffusion-xl-base-1.0", "canny-v2", True, id="worker-canny-v2"
+        ),
+        pytest.param("stable-diffusion-v1.5", "zoe-depth", True, id="worker-zoe-depth"),
+    ],
+)
+async def test_image_versions_after_supervisor_activation(
+    restored_supervisor,
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    controlnet: str,
+    worker_only: bool,
+) -> None:
+    import httpx
+    from fastapi import FastAPI
+
+    from ...api.restful_api import RESTfulAPI
+    from ...api.routers import models
+    from ...model.image import BUILTIN_IMAGE_MODELS, IMAGE_MODEL_DESCRIPTIONS
+    from ..cache_tracker import CacheTrackerActor
+    from ..worker import WorkerActor
+
+    target, worker = restored_supervisor
+    tracker = CacheTrackerActor()
+    ref = target._cache_tracker_ref
+    ref.record_model_version.side_effect = tracker.record_model_version
+    ref.get_model_versions.side_effect = tracker.get_model_versions
+    plain = {
+        "model_version": "DeepDoc",
+        "model_type": "image",
+        "cache_status": True,
+        "model_file_location": "/cache/DeepDoc",
+        "model_revision": "retained-revision",
+    }
+    tracker.record_model_version(
+        {"DeepDoc": [{**plain, "controlnet": "zoe-depth"}]}, worker.address
+    )
+
+    for name in ("DeepDoc", model_name):
+        monkeypatch.setitem(
+            IMAGE_MODEL_DESCRIPTIONS,
+            name,
+            [{**row, "cache_status": False} for row in IMAGE_MODEL_DESCRIPTIONS[name]],
+        )
+
+    family = BUILTIN_IMAGE_MODELS[model_name][0]
+    template = (family.controlnet or [])[0]
+    worker_family = family.copy(
+        update={"controlnet": [template.copy(update={"model_name": controlnet})]}
+    )
+    [variant] = worker_family.to_version_info()
+    version_id = f"{model_name}--{controlnet}"
+    variant.update(
+        cache_status=True,
+        model_file_location=f"/cache/{version_id}",
+        model_revision="worker-revision",
+    )
+    if not worker_only:
+        tracker.record_model_version(
+            {model_name: [{**variant, "model_type": "image"}]}, worker.address
+        )
+
+    await target.activate_supervisor()
+    inventory_worker = WorkerActor.__new__(WorkerActor)
+    inventory_worker.address = worker.address
+    with monkeypatch.context() as worker_catalog:
+        worker_catalog.setitem(
+            IMAGE_MODEL_DESCRIPTIONS,
+            model_name,
+            [{**variant, "cache_status": worker_only}],
+        )
+        await inventory_worker._record_model_versions_best_effort(ref)
+    ref.record_model_version.assert_awaited_with(ANY, worker.address)
+
+    app = FastAPI()
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    monkeypatch.setattr(api, "_supervisor_ref", target, raising=False)
+    api._advanced_auth_service = api._auth_service = None
+    api._router = app.router
+    models.register_routes(api)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for name, row in (
+            ("DeepDoc", plain),
+            (
+                model_name,
+                {
+                    **variant,
+                    "model_version": version_id,
+                    "model_type": "image",
+                    "controlnet": controlnet,
+                },
+            ),
+        ):
+            response = await client.get(f"/v1/models/image/{name}/versions")
+            [actual] = [
+                version
+                for version in response.raise_for_status().json()
+                if version["model_version"] == row["model_version"]
+            ]
+            assert actual == {
+                **row,
+                "model_file_location": {worker.address: row["model_file_location"]},
+            }
+
+
+@pytest.mark.asyncio
+async def test_image_versions_with_plain_and_controlnet_rows() -> None:
+    name = "worker-image"
+    genuine = {"model_version": f"{name}--zoe-depth", "controlnet": "zoe-depth"}
+    plain = {"model_version": name, "controlnet": "zoe-depth"}
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._cache_tracker_ref = SimpleNamespace(
+        get_model_versions=AsyncMock(return_value=[plain, genuine])
+    )
+    assert await supervisor.get_model_versions("image", name) == [
+        {"model_version": name},
+        genuine,
+    ]
+    assert plain["controlnet"] == "zoe-depth"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["MiniMax-H3-Image", "OCRia-1"])
+async def test_image_versions_keep_controlnet_with_model_specific_id(name: str) -> None:
+    from ...model.image import BUILTIN_IMAGE_MODELS
+
+    sdxl = BUILTIN_IMAGE_MODELS["stable-diffusion-xl-base-1.0"][0]
+    zoe = next(cn for cn in sdxl.controlnet or () if cn.model_name == "zoe-depth")
+    family = BUILTIN_IMAGE_MODELS[name][0].copy(update={"controlnet": [zoe]})
+    [row] = family.to_version_info()
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._cache_tracker_ref = SimpleNamespace(
+        get_model_versions=AsyncMock(return_value=[row])
+    )
+    assert await supervisor.get_model_versions("image", name) == [
+        {**row, "controlnet": "zoe-depth"}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine,policy,enabled",
+    [
+        ("vLLM", None, True),
+        ("vllm", {"max_long": 1}, True),
+        ("vLLM", False, False),
+        ("vLLM", "false", False),
+        ("SGLang", None, False),
+    ],
+)
+async def test_prefill_routing_survives_worker_replay_and_handoff(
+    supervisor_snapshot, engine, policy, enabled
+):
+    from ..worker import WorkerActor
+
+    source, worker = supervisor_snapshot
+    owner = WorkerActor.__new__(WorkerActor)
+    owner._model_uid_to_model_spec = {"model-rep0": {}, "model-rep1": {}}
+    owner._model_uid_to_launch_args = {
+        uid: {"model_engine": engine, "prefill_admission": policy}
+        for uid in owner._model_uid_to_model_spec
+    }
+    worker.list_models.return_value = owner._model_uid_to_model_spec
+    states = owner._get_running_replica_states()
+    source._rebuild_worker_replica_state(worker, states)
+    assert source._model_uid_to_replica_info["model"].prefill_routing is enabled
+    snapshot = source.get_supervisor_snapshot()
+    target = SupervisorActor(service_address="public:9999", standby=True)
+    try:
+        await target.restore_supervisor(snapshot)
+        info = target._model_uid_to_replica_info["model"]
+        assert info.active_replica_ids == [0, 1]
+        assert info.prefill_routing is enabled
+        models = {
+            uid: SimpleNamespace(
+                get_chat_prefill_load=AsyncMock(
+                    return_value=(0, {"pending_prefill_tokens": pending}, None)
+                ),
+                reserve_chat_request=AsyncMock(return_value=True),
+            )
+            for uid, pending in (("model-rep0", 40000), ("model-rep1", 0))
+        }
+        worker.get_model.side_effect = lambda model_uid: models[model_uid]
+        selected, reserved = await target.get_chat_model(
+            "model", None, "cold", {"prefix_hint": "group", "messages": []}
+        )
+        assert selected is models["model-rep1" if enabled else "model-rep0"]
+        assert reserved is enabled
+    finally:
+        await target.__pre_destroy__()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_restore_preserves_history_or_defaults_missing_v1_route(
     supervisor_snapshot, legacy
@@ -451,9 +652,11 @@ async def test_restore_preserves_history_or_defaults_missing_v1_route(
     snapshot = source.get_supervisor_snapshot()
     if legacy:
         del snapshot["routes"]["_xavier_history_mapping"]
+        snapshot.pop("prefill_routing", None)
     target = SupervisorActor(service_address="public:9999", standby=True)
     try:
         await target.restore_supervisor(snapshot)
+        assert not target._model_uid_to_replica_info["model"].prefill_routing
         assert target._xavier_history_mapping == (
             {} if legacy else source._xavier_history_mapping
         )

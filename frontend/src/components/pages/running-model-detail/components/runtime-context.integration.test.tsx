@@ -65,7 +65,7 @@ async function render(uid = 'demo') {
 }
 it('shows the serving limit and each replica, using the native endpoint', async () => {
   request.get = async <T,>(url: string) => {
-    assert.equal(url, '/v1/models/model%2Fname/runtime');
+    assert.equal(url, '/v1/model-instances/runtime?model_uid=model%2Fname');
     return {
       runtime_context_length: 4096,
       replicas: [
@@ -139,7 +139,7 @@ it('waits for a loaded model before fetching runtime information', async () => {
   assert.match(host.textContent!, /33604/);
 });
 
-it('shows the loaded value as the primary context and shares it with chat', async () => {
+function setupDetailPage() {
   const Module = require('node:module');
   function mockModule(name: string, exports: unknown) {
     const filename = require.resolve(name);
@@ -148,12 +148,16 @@ it('shows the loaded value as the primary context and shares it with chat', asyn
       loaded: true,
     });
   }
-  mockModule('next/navigation', { useRouter: () => ({ back() {} }) });
+  mockModule('next/navigation', {
+    useRouter: () => ({ back() {} }),
+    usePathname: () => '/running-model/__shell__',
+    useSearchParams: () => new URLSearchParams('model_uid=team%2Fqwen3.5%231'),
+  });
   mockModule('@/components/ui/page-container', {
     default: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
   });
-  mockModule('../capability-config', { CAPABILITY_CONFIGS: {} });
-  mockModule('../panels/capability-task-panel', { default: () => null });
+  mockModule('../capability-config', { CAPABILITY_CONFIGS: { audio2text: {} } });
+  mockModule('../panels/capability-task-panel', { default: () => <input type="file" /> });
   mockModule('../panels/chat-panel', {
     ChatPanel: ({ runtimeContextLength }: { runtimeContextLength?: number | null }) => (
       <div data-chat-context={runtimeContextLength ?? 'unknown'} />
@@ -167,14 +171,43 @@ it('shows the loaded value as the primary context and shares it with chat', asyn
       return null;
     },
   });
-  const RunningModelDetail = require('../index').default as typeof import('../index').default;
+  const { default: RunningModelDetailPage } =
+    require('@/app/running-model/[modelUid]/page-client') as typeof import('@/app/running-model/[modelUid]/page-client');
+  return { RunningModelDetailPage, reload: () => reloadComplete() };
+}
+
+const { RunningModelDetailPage, reload } = setupDetailPage();
+
+it('shows only WebSocket instructions for streaming-only audio models', async () => {
+  const renderAudio = async (abilities: string[]) => {
+    request.get = async <T,>() => ({ model_type: 'audio', model_ability: abilities }) as T;
+    await act(async () => root.render(<RunningModelDetailPage key={abilities.join()} />));
+  };
+  await renderAudio(['audio2text', 'audio2text_streaming_only']);
+  assert.equal(host.querySelector('input[type=file]'), null);
+  assert.match(
+    host.textContent!,
+    /ws:\/\/localhost\/v1\/model-instances\/realtime\?model_uid=team%2Fqwen3.5%231/
+  );
+  const start = JSON.parse(host.querySelector('pre')!.textContent!);
+  assert.equal(start.event, 'session.start');
+  assert.equal(start.task, 'audio.transcription');
+  assert.deepEqual(start.input.audio, { encoding: 'pcm_s16le', sample_rate: 16000, channels: 1 });
+  await renderAudio(['audio2text']);
+  assert.ok(host.querySelector('input[type=file]'));
+  assert.doesNotMatch(host.textContent!, /session.start/);
+});
+
+it('shows the loaded value as the primary context and shares it with chat', async () => {
   let loadedLength = 33604;
   let calls = 0;
   request.get = async <T,>(url: string) => {
-    if (url.endsWith('/runtime')) {
+    if (url.split('?')[0].endsWith('/runtime')) {
+      assert.equal(url, '/v1/model-instances/runtime?model_uid=team%2Fqwen3.5%231');
       calls += 1;
       return { runtime_context_length: loadedLength, replicas: [] } as T;
     }
+    assert.equal(url, '/v1/model-instances?model_uid=team%2Fqwen3.5%231');
     return {
       model_type: 'LLM',
       model_name: 'qwen3',
@@ -183,7 +216,7 @@ it('shows the loaded value as the primary context and shares it with chat', asyn
       model_engine: 'MLX',
     } as T;
   };
-  await act(async () => root.render(<RunningModelDetail modelUid="qwen3" />));
+  await act(async () => root.render(<RunningModelDetailPage />));
   assert.equal(calls, 1);
   assert.match(host.textContent!, /runtimeContextLength33604/);
   assert.match(host.textContent!, /registeredContextLength: 40960/);
@@ -193,7 +226,7 @@ it('shows the loaded value as the primary context and shares it with chat', asyn
     '33604'
   );
   loadedLength = 8192;
-  await act(async () => reloadComplete());
+  await act(async () => reload());
   assert.equal(calls, 2);
   assert.equal(
     host.querySelector('[data-chat-context]')?.getAttribute('data-chat-context'),

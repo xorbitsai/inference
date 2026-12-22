@@ -98,6 +98,7 @@ READS = (
         "get_cache_builtin_model_progress_details",
         "list_model_downloads",
         "get_instance_info",
+        "can_launch_model_uid",
         "get_replica_statuses",
         "get_instance_count",
         "get_model_reload_config",

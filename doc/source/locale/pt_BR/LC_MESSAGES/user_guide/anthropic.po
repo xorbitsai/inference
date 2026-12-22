@@ -37,13 +37,15 @@ msgstr "Endpoints e autenticação"
 #: user_guide/anthropic.rst:13
 msgid ""
 "Send message requests to ``/v1/messages`` and token-count requests to "
-"``/v1/messages/count_tokens``. The standard routes require ``anthropic-"
-"version: 2023-06-01``. The ``/anthropic/v1/messages`` and "
-"``/anthropic/v1/messages/count_tokens`` aliases remain available."
+"``/v1/messages/count_tokens``. The standard routes require an ``anthropic-"
+"version`` header of ``2023-06-01`` or ``2026-10-21``. The "
+"``/anthropic/v1/messages`` and ``/anthropic/v1/messages/count_tokens`` "
+"aliases remain available."
 msgstr ""
 "Envie solicitações de mensagens para ``/v1/messages`` e solicitações de "
 "contagem de tokens para ``/v1/messages/count_tokens``. As rotas padrão "
-"exigem ``anthropic-version: 2023-06-01``. Os aliases "
+"exigem um cabeçalho ``anthropic-version`` com o valor ``2023-06-01`` ou "
+"``2026-10-21``. Os aliases "
 "``/anthropic/v1/messages`` e ``/anthropic/v1/messages/count_tokens`` "
 "continuam disponíveis."
 
@@ -211,6 +213,9 @@ msgstr ""
 "ferramentas por nome ou obrigatória por decodificação JSON restrita. "
 "Desativar ferramentas paralelas permite no máximo uma ferramenta por "
 "resposta. Os argumentos forçados são armazenados até ficarem completos."
+
+msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
+msgstr "Uma chamada forçada de ferramenta restringe apenas o nome da função e exige que os argumentos sejam um objeto JSON. O esquema de parâmetros chega ao modelo pelo prompt, como com ``tool_choice=\"auto\"``, mas não restringe a decodificação; assim, os argumentos mantêm os nomes declarados em qualquer ordem."
 
 #: user_guide/anthropic.rst:157
 msgid ""
@@ -540,3 +545,7 @@ msgstr ""
 "mantêm o limite conservador de dois itens por modalidade compatível; os "
 "limites explícitos são combinados usando o mínimo por modalidade informado "
 "pelas réplicas de decodificação."
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "Em chamadas forçadas de ferramentas declaradas com ``strict: true``, o Xinference valida os argumentos completos de acordo com o esquema de parâmetros da ferramenta antes de retorná-los. Se a validação falhar, a solicitação retorna um erro."

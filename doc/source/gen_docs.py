@@ -105,6 +105,7 @@ def mock_platform_checks():
         vllm_core.VLLMMultiModel._is_linux = lambda: True
         vllm_core.VLLMMultiModel._has_cuda_device = lambda: True
         vllm_core._qwen4_runtime_error = lambda: None
+        vllm_core._minicpm5_moe_vllm_error = lambda *args, **kwargs: None
 
         # Mock SGLang platform checks if available
         try:
@@ -116,6 +117,7 @@ def mock_platform_checks():
             sglang_core.SGLANGVisionModel._is_linux = lambda: True
             sglang_core.SGLANGVisionModel._has_cuda_device = lambda: True
             sglang_core._qwen4_runtime_error = lambda: None
+            sglang_core._minicpm5_moe_runtime_error = lambda **kwargs: None
         except ImportError:
             pass
 
@@ -213,11 +215,21 @@ def get_metrics_from_url(metrics_url):
     from prometheus_client.parser import text_string_to_metric_families
     import requests
 
-    metrics = requests.get(metrics_url).content
+    metrics = requests.get(metrics_url).content.decode("utf-8")
+    # The parser names a counter family without its "_total" suffix, but the
+    # exported series, and so the name to query, keep it.
+    exported_counters = {
+        fields[2]
+        for fields in (line.split() for line in metrics.splitlines())
+        if fields[:2] == ["#", "TYPE"] and fields[3:4] == ["counter"]
+    }
     result = []
-    for family in text_string_to_metric_families(metrics.decode("utf-8")):
+    for family in text_string_to_metric_families(metrics):
+        name = family.name
+        if family.type == "counter" and f"{name}_total" in exported_counters:
+            name = f"{name}_total"
         result.append({
-            "name": family.name,
+            "name": name,
             "type": family.type,
             "help": family.documentation,
         })
@@ -225,10 +237,13 @@ def get_metrics_from_url(metrics_url):
 
 
 def _can_use_transformers_legacy(model, model_spec):
-    # The generic causal-LM loader cannot serve this multimodal architecture.
-    if {"Qwen4ExpForConditionalGeneration", "Qwen4MoeForConditionalGeneration"}.intersection(
-        model.get("architectures", [])
-    ):
+    # The generic causal-LM loader cannot serve these multimodal architectures.
+    if {
+        "KimiK3ForConditionalGeneration",
+        "KimiK31ForConditionalGeneration",
+        "Qwen4ExpForConditionalGeneration",
+        "Qwen4MoeForConditionalGeneration",
+    }.intersection(model.get("architectures", [])):
         return False
     if model_spec.get("model_format") not in _LEGACY_TRANSFORMERS_FORMATS:
         return False
@@ -319,6 +334,12 @@ def main():
                     model_spec['model_id'] = ms_src['model_id']
                     model_spec['quantizations'] = ms_src['quantizations']
                     quantizations = ms_src['quantizations']
+
+                if 'local' in model_spec['model_src']:
+                    local_src = model_spec['model_src']['local']
+                    model_spec['strata_profile'] = local_src['strata_profile']
+                    model_spec['quantizations'] = local_src['quantizations']
+                    quantizations = local_src['quantizations']
             else:
                 # Fallback for old format if still exists
                 model_spec['model_hubs'].append({
@@ -523,30 +544,26 @@ def main():
         rendered_index = env.get_template('image_index.rst.jinja').render(models=sorted_models)
         file.write(rendered_index)
 
+    from xinference.model.audio import iter_audio_engine_specs
+
     models = load_model_catalog('../../xinference/model/audio/models')
 
     models_by_name = {}
-    for model in models:
+    for model in iter_audio_engine_specs(models):
         model_name = model['model_name']
         rendered_model = models_by_name.setdefault(
             model_name, {**model, 'engine_specs': []}
         )
 
-        # Process model_src for template compatibility while retaining one
-        # specification per engine under the canonical model name.
-        model_src = _extract_primary_model_src(model)
-        model_id = None
-        if model_src:
-            if 'huggingface' in model_src:
-                model_id = model_src['huggingface']['model_id']
-            elif 'modelscope' in model_src:
-                model_id = model_src['modelscope']['model_id']
-        rendered_model['engine_specs'].append(
+        model_src = _extract_primary_model_src(model) or {}
+        source = model_src.get('huggingface') or model_src.get('modelscope') or {}
+        rendered_model['engine_specs'].extend(
             {
                 'engine': model.get('engine'),
-                'quantization': model.get('quantization'),
-                'model_id': model_id,
+                'quantization': quantization,
+                'model_id': source.get('model_id'),
             }
+            for quantization in source.get('quantizations', [model.get('quantization')])
         )
 
     sorted_models = sorted(models_by_name.values(), key=lambda x: x['model_name'].lower())
@@ -569,7 +586,7 @@ def main():
                 '^^^^^^^^^^^^^^^^^\n\n'
                 + '\n'.join(f"* ``{engine}``" for engine in engines)
                 + '\n\nAvailable quantizations by engine\n'
-                '^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\n'
+                '^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\n'
                 + '\n'.join(
                     f"* ``{engine}``: " + ', '.join(
                         f"``{spec['quantization'] or 'none'}``"

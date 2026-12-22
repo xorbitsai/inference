@@ -289,7 +289,9 @@ def test_model_load_passes_family_stop_to_reasoning_adapter(native, monkeypatch)
 
     model = object.__new__(SGLANGModel)
     model._model_config = {"reasoning_content": True}
-    model.model_family = SimpleNamespace(stop=["<stop>"])
+    model.model_family = SimpleNamespace(
+        stop=["<stop>"], has_architecture=lambda architecture: False
+    )
     model.reasoning_parser = ReasoningParser(
         reasoning_start_tag="<think>", reasoning_end_tag="</think>"
     )

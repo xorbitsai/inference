@@ -63,6 +63,27 @@ class ImageEditRequest(TypedDict, total=False):
     response_format: str
 
 
+class ImageModelBatchingConfig(TypedDict, total=False):
+    """Launch-time options for diffusers image continuous batching.
+
+    Pass these to ``launch_model`` (they are engine kwargs, not request
+    fields).  Batching is enabled by default for supported pipelines; pass
+    ``enable_image_batching=0`` to disable it.  Requests that cannot be
+    batched safely keep using the serial path.
+    """
+
+    enable_image_batching: bool
+    batching_max_size: int
+    batching_max_images: int
+    batching_max_pixels: int
+    batching_delay_ms: float
+    batching_fusion_window_ms: float
+    batching_embedding_cache_size: int
+    batching_coalesce_text_encoder: bool
+    batching_text_fusion_window_ms: float
+    batching_vae_decode_overlap: bool
+
+
 class SDAPIResult(TypedDict):
     images: List[str]
     parameters: dict
@@ -87,8 +108,9 @@ class EmbeddingUsage(TypedDict):
 class EmbeddingData(TypedDict):
     index: int
     object: str
-    # support sparse embedding
-    embedding: Union[List[float], Dict[str, float]]
+    # Dense, sparse or token-level. Base64 encodes each dense row separately.
+    embedding: Union[List[float], Dict[str, float], List[List[float]], str, List[str]]
+    weights: NotRequired[List[float]]
 
 
 class Embedding(TypedDict):
@@ -350,6 +372,8 @@ class PytorchGenerateConfig(TypedDict, total=False):
     stream_interval: int
     model: Optional[str]
     tools: Optional[List[Dict]]
+    tool_choice: Optional[Union[str, Dict[str, Any]]]
+    chat_template_kwargs: Optional[Union[str, Dict[str, Any]]]
     lora_name: Optional[str]
     stream_options: Optional[Union[dict, None]]
     request_id: Optional[str]
@@ -380,6 +404,20 @@ class PytorchModelConfig(TypedDict, total=False):
     gptq_act_order: bool
     trust_remote_code: bool
     max_num_seqs: int
+    # Chunked prefill / continuous batching tuning (transformers engine).
+    max_num_batched_tokens: NotRequired[int]
+    prefill_chunk_size: NotRequired[int]
+    max_padding_ratio: NotRequired[float]
+    kv_cache_block_size: NotRequired[int]
+    enable_decode_cache: NotRequired[bool]
+    enable_prefix_cache: NotRequired[bool]
+    enable_lpm_scheduling: NotRequired[bool]
+    enable_overlap_scheduling: NotRequired[bool]
+    prefill_schedule_policy: NotRequired[str]
+    prefix_cache_max_bytes: NotRequired[int]
+    prefix_cache_max_entries: NotRequired[int]
+    prefix_cache_min_tokens: NotRequired[int]
+    enable_chunked_prefill: NotRequired[bool]
     enable_tensorizer: Optional[bool]
     reasoning_content: bool
     enable_thinking: bool

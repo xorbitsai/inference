@@ -103,3 +103,101 @@ msgstr "専用の意思決定モデル"
 
 msgid "Use a vLLM 0.34.x model environment for Clef or Decision 3.0 checkpoints. Register a checkpoint, launch it, and call the model UID through the System One API."
 msgstr "Clef または Decision 3.0 のチェックポイントには vLLM 0.34.x のモデル環境を使用します。チェックポイントを登録して起動し、System One API でモデル UID を指定します。"
+
+#: ../../source/user_guide/launch.rst:293
+msgid "On an upgraded supervisor, cache preview and version-only deletion return HTTP 400 when the selected workers' cached reports or guarded path checks reveal a conflict during preflight. A conflict detected during preflight prevents all removal. If a conflict first appears during a selected worker's final check, that worker returns ``false`` and keeps its files and tracker rows. The upgraded supervisor can then return HTTP 200 with ``{\"result\": false}``, and any earlier removals stay in effect. An older supervisor can return ``{\"result\": false}`` when an upgraded worker refuses deletion."
+msgstr "更新済みの Supervisor では、事前検査の際に、選択した Worker のキャッシュ報告またはガード下のパス検査で競合が検出されると、キャッシュのプレビューとバージョンのみを指定した削除が HTTP 400 を返します。事前検査で競合が見つかった場合は、削除は行われません。選択した Worker の最終検査で初めて競合が見つかった場合、その Worker は ``false`` を返し、ファイルとトラッカーのレコードを保持します。この場合、更新済みの Supervisor は HTTP 200 と ``{\"result\": false}`` を返すことがあり、先に完了した削除はそのまま有効です。更新済みの Worker が削除を拒否すると、旧バージョンの Supervisor は ``{\"result\": false}`` を返す場合があります。"
+
+#: ../../source/user_guide/launch.rst:567
+msgid ""
+"For image models, the ``vLLM`` and ``SGLang`` engines batch requests in "
+"their native schedulers, while the ``diffusers`` engine provides "
+"Xinference-managed continuous batching, enabled by default and disabled "
+"with ``enable_image_batching=0``. For video models, batching depends on "
+"the selected native engine and model. See :ref:`image` and :ref:`video`."
+msgstr ""
+
+#: ../../source/user_guide/launch.rst:129
+msgid "Xinference can recommend :ref:`strata_backend` for Qwen4 before installation. Downloads start only when you launch the model."
+msgstr "Xinference はインストール前でも Qwen4 に :ref:`strata_backend` を推奨できます。ダウンロードはモデルの起動時に始まります。"
+
+#: ../../source/user_guide/launch.rst:132
+msgid "For text on one CUDA or HIP GPU, Xinference first looks for a model of the same size that fits entirely in GPU memory. If none fits, it prefers Strata over options with unknown requirements when both GPU memory and system RAM are sufficient."
+msgstr "1 枚の CUDA／HIP GPU でテキスト推論を行う場合、同じサイズの候補のうち、モデル全体が GPU メモリに収まるものを優先します。どれも収まらず、Strata に必要な GPU メモリとシステムメモリが確保できる場合は、必要量が不明な候補よりも Strata を優先します。"
+
+#: ../../source/user_guide/launch.rst:137
+msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
+msgstr "新規設定ではコンテキスト長を 131,072 トークンとしてメモリ使用量を見積もります。``user_args`` が空でない場合は見積もりません。"
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "長いプロンプトの受付制御（vLLM）"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency."
+msgstr "``long_tokens`` のしきい値はキャッシュにない入力トークンの推定数に適用されます。入力 40,000 トークンのうち 36,000 がキャッシュにあれば、プリフィルは 4,000 トークン分です。通常の vLLM レプリカでは、スケジューラの待ち行列、KV キャッシュの使用率、短いプロンプトの遅延に応じて長いプリフィルの受付を調整します。"
+
+#: ../../source/user_guide/launch.rst:531
+msgid "Without Xavier, admission can discount a shared prefix only when prefix caching is enabled and the request has a ``cache_salt``. Otherwise it counts the full prompt even if vLLM later reports a cache hit. For multimodal prompts the estimate excludes additional image and video tokens."
+msgstr "Xavier を使用しない場合、受付時に共有プレフィックスを差し引くには、プレフィックスキャッシュを有効にし、リクエストに ``cache_salt`` を指定する必要があります。それ以外の場合は、後で vLLM がキャッシュヒットを報告しても、受付時にはプロンプト全体を数えます。マルチモーダル入力では、画像や動画で追加されるトークンは見積もりに含まれません。"
+
+#: ../../source/user_guide/launch.rst:533
+msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
+msgstr "実行中の長いプリフィルの数は ``max_long`` で制限できます。既定では未設定です。``request_limits`` またはレプリカの同時実行数の設定で 1 レプリカあたりの上限が N 件（N ≥ 2）の場合、長いプリフィルは実行中と待機中を合わせて最大 ``N - 1`` 件です。短いリクエスト用に 1 枠を確保し、上限を超えた長いリクエストは直ちに拒否します。N = 1 の場合も長いリクエストを 1 件実行できます。"
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "短いプロンプトはキューを通りません。受付制御を無効にするには ``prefill_admission`` を ``false`` に設定し、負荷ルーティングを無効にするには Supervisor で ``XINFERENCE_PREFILL_ROUTING=0`` を設定します。次の例ではバッチのトークン数を指定します。"
+
+#: ../../source/user_guide/launch.rst:726
+msgid "vLLM in-place upgrades always reuse a shared GPU KV pool. At launch, vLLM selects a common block count across TP/PP ranks. Xinference allocates the corresponding bytes for each rank. vLLM keeps its default CUDA Graph and scheduling behavior unless you set ``enforce_eager`` or ``async_scheduling`` at launch. Upgrading a Worker cannot add a pool to a running model. Relaunch that model once on a supported configuration. To set an upper limit per GPU, set ``kv_cache_memory_bytes`` to a positive multiple of 1024. Without a shared pool, the upgrade fails and the current engine keeps serving. Engine replacement requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0 and a text model using full attention alone or combined with sliding-window attention. Keep one Worker per replica, one GPU per rank, fixed TP and PP, and identical model, PyTorch and vLLM versions. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. To keep CUDA Graph or asynchronous scheduling across an upgrade, the target Xinference build must support that mode with shared KV, even when the handoff protocol matches. Both Xinference builds must also support the model's KV layout, including any mix of full and sliding-window attention. Shared KV workers ignore ``VLLM_ENABLE_STARTUP_PLAN`` so each launch respects its current memory budget. With the ``binary`` cache format, compatible shared-KV engines can reuse compiled code across upgrades. With ``unpacked``, each generation uses a separate cache directory. Only batch limits (``max_num_seqs``, ``max_num_batched_tokens``) and supported parser settings can change. P/D, adapters, speculative decoding and external KV connectors are unsupported."
+msgstr "vLLM のインプレース更新では常に GPU 上の共有 KV プールを再利用します。起動時に vLLM は全 TP/PP ランクに共通のブロック数を決定し、Xinference は各ランクに必要なバイト数を割り当てます。起動時に ``enforce_eager`` または ``async_scheduling`` を指定しない限り、CUDA Graph とスケジューリングには vLLM のデフォルト設定が適用されます。Worker を更新しても実行中のモデルにプールは追加されません。対応構成でモデルを一度再起動してください。GPU ごとの容量の上限を指定する場合は ``kv_cache_memory_bytes`` を 1024 の正の倍数に設定します。共有プールがない場合は更新に失敗し、現在のエンジンが処理を続けます。エンジンの置き換えには重みの保持、Linux、NVIDIA GPU、vLLM 0.34.0、全注意機構のみを使うか、全注意機構とスライディングウィンドウ注意機構を併用するテキストモデルが必要です。レプリカごとに Worker を 1 つ、ランクごとに GPU を 1 枚使用し、TP、PP、モデル、PyTorch と vLLM のバージョンを維持してください。両方の環境で Xinference が同じ KV キャッシュ引き継ぎプロトコルをサポートしている必要があります。Xinference パッケージのバージョンは異なっていてもかまいません。引き継ぎプロトコルが一致していても、アップグレード後も CUDA Graph や非同期スケジューリングを使うには、移行先の Xinference が共有 KV キャッシュでその動作モードをサポートしている必要があります。両方のバージョンの Xinference がモデルの KV キャッシュのレイアウトに対応している必要もあります。全注意機構とスライディングウィンドウ注意機構を併用する場合は、その組み合わせへの対応も必要です。共有 KV キャッシュを使う Worker は、起動時のメモリ予算を守るために ``VLLM_ENABLE_STARTUP_PLAN`` を無視します。キャッシュ形式が ``binary`` の場合、KV キャッシュを共有する互換性のあるエンジンはアップグレード後もコンパイル済みのコードを再利用できます。``unpacked`` の場合、世代ごとに別のキャッシュディレクトリを使います。変更できるのはバッチ上限 (``max_num_seqs``, ``max_num_batched_tokens``)と対応するパーサー設定のみです。P/D、アダプター、投機的デコード、外部 KV コネクターには対応していません。"
+
+#: ../../source/user_guide/launch.rst:726
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "Xinference は、保存済みの起動設定で ``false`` が指定されていても、廃止された ``enable_kv_cache_handoff`` を無視します。対応する構成で vLLM を起動すると、共有 KV プールが自動的に使用されます。起動時に ``enable_weight_cache=False`` を指定すると、重みの保持、共有プール、エンジンのインプレース置換がすべて無効になります。"
+
+#: ../../source/user_guide/launch.rst:728
+msgid "New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving. The GPU driver must report per-process memory usage on every serving GPU. At startup, vLLM requires the running engine’s private memory and the new engine’s startup allocations to fit outside the fraction set by ``gpu_memory_utilization``. Shared weights and KV blocks count only once. If needed, lower this fraction at launch. It cannot be changed during handoff."
+msgstr "新しいエンジンのウォームアップ後、新規リクエストは新しいエンジンで処理し、実行中のリクエストは元のエンジンで完了します。両エンジンは完全なプレフィックスブロックを読み取り専用で共有し、別々のブロックに書き込みます。2 つ目のエンジン用に追加の GPU メモリを確保し、コンテキストウィンドウ 2 つ分とスケジューラの予備領域に十分な空き KV ブロックを用意してください。容量または互換性の確認に失敗しても元のエンジンが処理を続けます。推論に使用するすべての GPU で、ドライバーがプロセスごとのメモリ使用量を報告できる必要があります。稼働中のエンジンが専有するメモリと新しいエンジンの起動時に確保するメモリの合計は、``gpu_memory_utilization`` で指定した割合を除いた空き容量に収まる必要があります。共有する重みと KV ブロックは一度だけ計上されます。必要に応じてモデル起動時にこの割合を下げてください。引き継ぎ中は変更できません。"
+
+#: ../../source/user_guide/launch.rst:728
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "引き継ぎ中に元の vLLM エンジンがすべての KV ランクを同期できない場合、キャッシュを保護するためにエンジンが停止します。処理中のリクエストは中断され、再読み込みの状態に ``restored=false`` と表示されます。"
+
+#: ../../source/user_guide/launch.rst:730
+msgid "At launch, keep the planned KV memory free on each GPU until allocation completes. If another process claims that memory after profiling, the launch can fail. Free the memory and retry."
+msgstr "起動時は、割り当てが完了するまで各 GPU で KV キャッシュに必要な空きメモリを確保してください。プロファイリング後に別のプロセスがそのメモリを使用すると、起動に失敗することがあります。メモリを解放して再試行してください。"
+
+#: user_guide/launch.rst
+msgid "With SGLang weight retention enabled, Xinference prepares a replacement model process while the current engine keeps serving. The replacement shares compatible cached weights and builds its own KV cache and CUDA graphs. New requests switch only after loading and a health check succeed; existing requests, including streams, finish on their original engine. Failed preparation leaves the current engine serving. The model UID and GPU reservation stay the same. Terminating the model releases its processes and cached weights."
+msgstr "SGLang で重みの保持を有効にすると、現在のエンジンが処理を続けながら、Xinference が置換用モデルプロセスを準備します。置換先は互換性のあるキャッシュ済み重みを共有し、独自の KV キャッシュと CUDA Graph を構築します。読み込みと正常性確認の成功後に新規リクエストを切り替え、ストリームを含む既存リクエストは元のエンジンで完了します。準備に失敗しても現在のエンジンは処理を続けます。モデル UID と GPU 予約は変わりません。モデルを終了すると、関連プロセスとキャッシュ済み重みが解放されます。"
+
+#: user_guide/launch.rst
+msgid "With SGLang, each engine needs its own KV cache and CUDA graphs during the switch. Reserve enough GPU memory for both engines. Before starting a replacement, Xinference checks free memory while preserving the current engine's configured budget, and rejects insufficient memory or unavailable driver process accounting. Both Xinference environments, and the version that originally launched the model, must support seamless model replacement."
+msgstr "SGLang では、切り替え中は各エンジンに固有の KV キャッシュと CUDA Graph が必要です。両方が動作できる GPU メモリを確保してください。両環境の Xinference と、最初にモデルを起動したバージョンが、中断のないモデル置換に対応している必要があります。 置換先を起動する前に、Xinference は現在のエンジンの設定済みメモリ予算を残して空き容量を確認し、不足時やドライバーのプロセスメモリ情報を取得できない場合は操作を拒否します。"
+
+#: user_guide/launch.rst
+msgid "In this two-engine mode, insufficient memory never triggers an in-place rebuild. Even models launched with the default 0.9 memory fraction need enough spare memory for replacement; otherwise reload fails while inference continues on the current engine."
+msgstr "この 2 エンジン構成では、メモリ不足時にその場での再構築へ自動的に切り替わることはありません。既定のメモリ比率 0.9 で起動したモデルでも、置換用の空き容量が必要です。不足すると再読み込みは失敗し、現在のエンジンが推論を続行します。"
+
+#: user_guide/launch.rst
+msgid "To change the model environment, set ``python_executable`` to an installed absolute Python path on the Worker machine. The target must already contain Xinference and the model engine; packages are not installed by reload. Compatible engine and PyTorch versions reuse the retained weights. With SGLang, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With vLLM, Xinference rejects version mismatches before stopping the current engine. In the Web UI, use **Reconfigure / upgrade model** in the running model's detail view."
+msgstr "モデル環境を変更するには、Worker マシンにインストール済みの Python の絶対パスを ``python_executable`` に指定します。対象環境には Xinference とエンジンが必要で、再読み込みでパッケージはインストールされません。互換性のあるエンジンと PyTorch バージョンは保持した重みを再利用します。SGLang では、異なるバージョンは個別の重みキャッシュを使用するため、追加 GPU メモリが必要です。vLLM では、バージョンが異なると Xinference は現在のエンジンを停止する前に更新を拒否します。上流の互換性確認は有効なままです。Web UI では実行中モデルの詳細画面で **モデルの再設定 / 更新** を使用します。"
+
+#: user_guide/launch.rst
+msgid "Parallelism, GPU placement, model path, precision, quantization and weight-layout options cannot change through reload. Only KV handoff supports fixed pipeline parallelism. Data parallelism, replicas sharded across Workers, LoRA, speculative decoding, weight offloading and PD deployments are not supported by this integration yet. Quantized models must pass the upstream IPC compatibility checks. For vLLM, multi-GPU caching uses its native multiprocessing executor. In the running-model detail page, choose **Reconfigure / upgrade model** to edit the supported values and follow progress."
+msgstr "並列度、GPU 配置、モデルパス、精度、量子化、重みのレイアウトは再読み込みで変更できません。固定のパイプライン並列は KV キャッシュの引き継ぎ時にのみ利用できます。データ並列、単一レプリカを複数 Worker に分割する構成、LoRA、投機的デコード、重みオフロード、PD 構成は未対応です。量子化モデルは上流 IPC 互換性確認に合格する必要があります。vLLM の複数 GPU キャッシュはネイティブのマルチプロセス実行機構を使用します。実行中モデルの詳細画面で **モデルの再設定 / 更新** を選び、対応する値の編集と進捗確認を行います。"
+
+#: user_guide/launch.rst
+msgid "``POST /v1/models/{model_uid}/reload`` accepts a partial ``model_config`` object and optional ``python_executable`` and ``drain_timeout`` fields. It returns HTTP 202 with an ``operation_id``. Poll ``GET /v1/models/{model_uid}/reload`` until ``status`` is ``ready`` or ``error``. On error, ``restored=true`` means the previous engine is serving. Query ``GET /v1/models/{model_uid}/reload/config`` for supported parameters, current values, engine version and Python executable. Invalid patches return HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). After a successful switch, existing requests finish on the original engine."
+msgstr "``POST /v1/models/{model_uid}/reload`` は部分的な ``model_config`` と、省略可能な ``python_executable``、``drain_timeout`` を受け付け、HTTP 202 と ``operation_id`` を返します。``status`` が ``ready`` または ``error`` になるまで ``GET /v1/models/{model_uid}/reload`` をポーリングします。エラー時の ``restored=true`` は、元のエンジンが処理中であることを示します。対応パラメータ、現在値、エンジンバージョン、Python 実行ファイルは ``GET /v1/models/{model_uid}/reload/config`` で確認できます。無効な変更は HTTP 400、再読み込み実行中は HTTP 409 を返します。``drain_timeout`` はパーサーのみの更新時に既存リクエストの完了を待つ時間を制限します（既定 300 秒、最大 3600 秒）。切り替えに成功すると、処理中のリクエストは元のエンジンで完了します。"
+
+#: ../../source/user_guide/launch.rst:730
+msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
+msgstr "再読み込みに成功すると、``kv_cache_ranks`` に参加したランク数が表示されます。``kv_cache_reused_blocks`` は、新しいリクエストの処理先を新エンジンに切り替えた時点で取り込んだ完全なプレフィックスブロックのみを数えます。旧エンジンの停止時に新エンジンが追加で復元できたブロックは、この数に含まれません。"
+
+
+#: user_guide/launch.rst:732
+msgid "For reasoning-capable models, both engines also accept ``reasoning_content`` through the same reload API. This changes only the Xinference reasoning parser and leaves the engine and GPU weights intact. It works without ``enable_weight_cache`` or the minimum engine versions required for weight retention. Existing requests, including streams, finish before the new setting is applied; new requests wait until the parser change is applied. The ``hot_parameters`` field in reload metadata lists these settings; ``enabled`` indicates whether the engine can be replaced. Hot updates also require one Worker per replica and are applied sequentially across replicas. ``weights_reused`` is true only when an engine rebuild uses retained weights."
+msgstr "推論対応モデルでは、同じ API で両エンジンの ``reasoning_content`` も変更できます。この操作は Xinference の推論パーサーのみを変更し、エンジンと GPU 重みを維持します。``enable_weight_cache`` や重み保持用の最低エンジンバージョンは不要です。ストリームを含む既存リクエストの完了後に変更を適用し、新規リクエストはパーサー変更まで待機します。メタデータの ``hot_parameters`` が対象設定を示し、``enabled`` はエンジンを置き換えられるかどうかを示します。ホット更新もレプリカごとに単一 Worker が必要で、レプリカに順番に適用されます。``weights_reused`` が true になるのは、保持重みを使ってエンジンを再構築した場合だけです。"

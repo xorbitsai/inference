@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,17 +31,14 @@ class MiniCPM5ToolParser(ToolParser):
     _FUNCTION_OPEN_RE = re.compile(r"<function\s+name=['\"]([^'\"]+)['\"]\s*>")
     _PARAM_OPEN_RE = re.compile(r"<param\s+name=['\"]([^'\"]+)['\"]\s*>")
 
-    @staticmethod
-    def _parse_value(value: str, is_string: bool = False) -> Any:
+    @classmethod
+    def _parse_value(cls, value: str, function_name: str, parameter_name: str) -> Any:
         value = value.strip()
         if value.startswith("<![CDATA[") and value.endswith("]]>"):
             value = value[9:-3]
-        if is_string:
+        if cls._is_string_parameter(function_name, parameter_name):
             return value
-        try:
-            return json.loads(value)
-        except (TypeError, ValueError):
-            return value
+        return cls._decode_argument(function_name, parameter_name, value)
 
     @classmethod
     def _find_closing_tag(cls, text: str, tag: str, start: int) -> Optional[int]:
@@ -88,7 +84,8 @@ class MiniCPM5ToolParser(ToolParser):
                     break
                 arguments[param_match.group(1)] = cls._parse_value(
                     model_output[param_match.end() : param_end],
-                    cls._is_string_parameter(match.group(1), param_match.group(1)),
+                    match.group(1),
+                    param_match.group(1),
                 )
                 param_position = param_end + len("</param>")
             results.append((None, match.group(1), arguments))
@@ -130,6 +127,14 @@ class MiniCPM5ToolParser(ToolParser):
                 return text[: match.start()]
             position = function_end + len(cls._FUNCTION_END)
         return text
+
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        # Streaming holds back an ending that may start a function tag.
+        # When the stream ends there, it was plain text.
+        held = text[len(self._completed_output(text)) :]
+        if self._FUNCTION_START in held:
+            return None
+        return held or None
 
     _ARGUMENT_OPEN = re.compile(r"""\s*<param\s+name=['"](?P<key>[^'"]+)['"]\s*>""")
 

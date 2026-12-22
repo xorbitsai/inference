@@ -11,6 +11,10 @@ from typing import Any, Callable, Dict, Iterable
 
 CACHE_SESSION_ARG = "_xinference_cache_session"
 CACHE_SESSION_TTL = 300.0
+# vLLM refreshes retention on admissions, so it can miss the entire window.
+WAIT_LEAD_SECONDS = 0.5
+WAIT_GRACE_SECONDS = 1.0
+MAX_EXPECTED_WAIT_MS = int((CACHE_SESSION_TTL - WAIT_GRACE_SECONDS) * 1000)
 MAX_CACHE_SESSIONS = 4096
 MAX_CACHE_SESSIONS_PER_SCOPE = 1024
 MAX_SESSION_PREFIX_KEYS = 4096
@@ -26,9 +30,16 @@ class CacheSessionTag:
     revision: int
     phase: str = "active"
     scope: str = ""
+    expected_wait_ms: int | None = None
+    wait_window_ms: list[int] | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if self.expected_wait_ms is None:
+            del data["expected_wait_ms"]
+        if self.wait_window_ms is None:
+            del data["wait_window_ms"]
+        return data
 
 
 def validate_cache_session(value: Any, *, control: bool = False) -> dict:
@@ -51,7 +62,35 @@ def validate_cache_session(value: Any, *, control: bool = False) -> dict:
     phase = value.get("phase") if control else "active"
     if phase not in ("active", "waiting", "finished"):
         raise ValueError("cache_session.phase must be active, waiting, or finished")
-    return {"id": session_id, "revision": revision, "phase": phase}
+    data = {"id": session_id, "revision": revision, "phase": phase}
+    wait = value.get("expected_wait_ms") if control else None
+    if wait is not None:
+        if (
+            phase != "waiting"
+            or type(wait) is not int
+            or not 0 <= wait <= MAX_EXPECTED_WAIT_MS
+        ):
+            raise ValueError(
+                "cache_session.expected_wait_ms requires phase waiting and "
+                f"an integer from 0 to {MAX_EXPECTED_WAIT_MS}"
+            )
+        data["expected_wait_ms"] = wait
+    window = value.get("wait_window_ms") if control else None
+    if window is not None:
+        if (
+            wait is None
+            or not isinstance(window, list)
+            or len(window) != 2
+            or any(type(ms) is not int for ms in window)
+            or not 0 <= window[0] <= wait <= window[1] <= 300_000
+            or window[0] == window[1]
+        ):
+            raise ValueError(
+                "cache_session.wait_window_ms must bracket expected_wait_ms within "
+                "0..300000 and end after it starts"
+            )
+        data["wait_window_ms"] = list(window)
+    return data
 
 
 class CacheSessionRegistry:
@@ -71,9 +110,11 @@ class CacheSessionRegistry:
         self.scope_capacity = min(scope_capacity, capacity)
         self.scopes: Dict[str, OrderedDict[str, None]] = {}
         self.session_scopes: Dict[str, str] = {}
+        self.wait_windows: Dict[str, tuple[float, float]] = {}
 
     def _remove(self, session_id: str) -> None:
         self.states.pop(session_id)
+        self.wait_windows.pop(session_id, None)
         scope = self.session_scopes.pop(session_id)
         sessions = self.scopes[scope]
         sessions.pop(session_id)
@@ -97,6 +138,21 @@ class CacheSessionRegistry:
                 and phase != previous[1]
             ):
                 return False
+        # A retry or heartbeat extends the TTL, never the estimated return.
+        if previous is None or revision > previous[0]:
+            if phase == "waiting" and session.get("expected_wait_ms") is not None:
+                window = session.get("wait_window_ms")
+                if window is None:
+                    deadline = now + session["expected_wait_ms"] / 1000
+                    start, end = (
+                        deadline - WAIT_LEAD_SECONDS,
+                        deadline + WAIT_GRACE_SECONDS,
+                    )
+                else:
+                    start, end = now + window[0] / 1000, now + window[1] / 1000
+                self.wait_windows[session_id] = (start, end)
+            else:
+                self.wait_windows.pop(session_id, None)
         self.states[session_id] = revision, phase, now + self.ttl
         self.states.move_to_end(session_id)
         scope = session.get("scope", "")
@@ -110,13 +166,22 @@ class CacheSessionRegistry:
             self._remove(next(iter(self.states)))
         return True
 
-    def get(self, session_ids: Iterable[str]) -> Dict[str, str]:
+    def get(
+        self, session_ids: Iterable[str], *, for_retention: bool = False
+    ) -> Dict[str, str]:
         now = self.clock()
-        return {
+        phases = {
             session_id: state[1]
             for session_id in session_ids
             if (state := self.states.get(session_id)) is not None and state[2] > now
         }
+        if for_retention and self.wait_windows:
+            for session_id in phases:
+                window = self.wait_windows.get(session_id)
+                if window is not None and not window[0] <= now <= window[1]:
+                    # Keep the chain tracked, without giving it eviction preference.
+                    phases[session_id] = "deferred"
+        return phases
 
 
 class SessionPrefixPolicy:
@@ -160,17 +225,19 @@ class SessionPrefixPolicy:
         return True
 
     def _prune_prefixes(self) -> Dict[str, str]:
-        phases = self.registry.get(self.prefixes)
+        phases = self.registry.get(self.prefixes, for_retention=True)
         for session_id in list(self.prefixes):
             if session_id not in phases or phases[session_id] == "finished":
                 self.key_count -= len(self.prefixes.pop(session_id))
         return phases
 
-    def waiting_keys(self) -> list[str]:
+    def waiting_keys(self, session_ids: set[str] | None = None) -> list[str]:
         phases = self._prune_prefixes()
         positions: Dict[str, int] = {}
         for session_id, keys in self.prefixes.items():
-            if phases[session_id] == "waiting":
+            if phases[session_id] == "waiting" and (
+                session_ids is None or session_id in session_ids
+            ):
                 for position, key in enumerate(keys):
                     positions[key] = max(position, positions.get(key, -1))
         return sorted(positions, key=positions.__getitem__, reverse=True)

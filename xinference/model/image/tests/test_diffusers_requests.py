@@ -44,6 +44,32 @@ async def test_text_to_image_uses_pipeline(n):
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ability", ["text_to_image", "image_to_image", "inpainting"])
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+async def test_invalid_n_is_rejected_before_generation(ability, n):
+    spec = SimpleNamespace(
+        model_ability=["text2image", "image2image", "inpainting"],
+        default_generate_config={},
+    )
+    model = DiffusionModel("test", model_spec=spec)
+    model._model = Mock()
+    model._get_model = Mock()
+    model._call_model = Mock(return_value={"data": ["image"]})
+    args = {
+        "text_to_image": ("a cat",),
+        "image_to_image": (Mock(),),
+        "inpainting": (Mock(), Mock()),
+    }[ability]
+
+    with pytest.raises(InvalidModelRequestError, match="n must be a positive integer"):
+        result = getattr(model, ability)(*args, n=n)
+        if asyncio.iscoroutine(result):
+            await result
+    model._call_model.assert_not_called()
+    model._get_model.assert_not_called()
+
+
 def test_inpainting_applies_default_generate_config():
     spec = SimpleNamespace(
         model_ability=["inpainting"],
@@ -419,3 +445,34 @@ async def test_image_engines_reject_invalid_sizes(size):
     with pytest.raises(InvalidModelRequestError, match=detail):
         fibo.image_to_image(Image.new("RGB", (8, 8)), "a fox", size=size)
     fibo._call_model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "prompt,n,detail",
+    [
+        ("a fox", 0, "n must be a positive integer"),
+        ("a fox", None, "n must be a positive integer"),
+        (["a fox", "a cat"], 1, "one prompt per request"),
+    ],
+)
+def test_hidream_rejects_invalid_requests_as_client_errors(
+    monkeypatch, prompt, n, detail
+):
+    from .. import BUILTIN_IMAGE_MODELS, _install
+    from ..hidream_o1 import HiDreamO1Model
+
+    _install()
+    pipeline = SimpleNamespace(generate_image=Mock())
+    monkeypatch.setitem(
+        sys.modules, "xinference.thirdparty.hidream_o1.pipeline", pipeline
+    )
+    hidream = HiDreamO1Model(
+        "uid", model_spec=BUILTIN_IMAGE_MODELS["HiDream-O1-Image"][0]
+    )
+    hidream._model = object()
+    hidream._processor = object()
+    # The image routes answer 400 only for InvalidModelRequestError; a plain
+    # ValueError becomes a 500.
+    with pytest.raises(InvalidModelRequestError, match=detail):
+        hidream.text_to_image(prompt, n=n, size="64x64")
+    pipeline.generate_image.assert_not_called()

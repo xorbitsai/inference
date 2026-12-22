@@ -49,6 +49,17 @@ def make_replicas(count=2):
 
 
 @pytest.mark.asyncio
+async def test_reload_refuses_llm_with_replica_autoscaling():
+    owner, workers, _, _ = make_replicas()
+    owner._replica_autoscalers = {"test": SimpleNamespace(model_type="LLM")}
+    workers[0].validate_model_reload = AsyncMock()
+    with pytest.raises(ValueError, match="fixed-replica LLM deployment"):
+        await owner.reload_model("test", {"max_num_seqs": 32})
+    workers[0].validate_model_reload.assert_not_awaited()
+    assert not owner._model_reload_tasks
+
+
+@pytest.mark.asyncio
 async def test_all_replicas_preflight_before_any_engine_changes():
     owner, workers, actors, _ = make_replicas()
     workers[1].validate_model_reload = AsyncMock(
@@ -618,6 +629,86 @@ async def test_mixed_engines_accept_shared_parser_changes_through_rest():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("protocol", [None, 1])
+async def test_supervisor_hides_incompatible_worker_reload(count, protocol):
+    owner, workers, _, uids = make_replicas(count)
+    config = await workers[-1].get_model_reload_config(uids[-1])
+    if protocol is None:
+        config.pop("kv_handoff_protocol")
+    else:
+        config["kv_handoff_protocol"] = protocol
+    # A retained Worker can still advertise the old replacement path.
+    workers[-1].get_model_reload_config = AsyncMock(return_value=config)
+    metadata = await owner.get_model_reload_config("test")
+    assert not metadata["enabled"]
+    assert "kv_cache_handoff" not in metadata
+    assert config["enabled"] and config["kv_cache_handoff"]
+    if count > 1:
+        assert [item["enabled"] for item in metadata["replicas"]] == [True, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("protocol", [None, 1])
+async def test_old_worker_with_current_actor_blocks_rollout(count, protocol):
+    owner, workers, actors, uids = make_replicas(count)
+    # The old Worker returns the retained actor's current metadata unchanged.
+    config = await workers[-1]._model_uid_to_model[uids[-1]].get_reload_config()
+    assert config["kv_handoff_protocol"] == actors[-1].kv_handoff_protocol
+    if protocol is not None:
+        config["worker_kv_handoff_protocol"] = protocol
+    workers[-1].get_model_reload_config = AsyncMock(
+        side_effect=lambda uid: config.copy()
+    )
+    metadata = await owner.get_model_reload_config("test")
+    assert not metadata["enabled"]
+    assert "kv_cache_handoff" not in metadata
+    assert "worker_kv_handoff_protocol" not in metadata
+    assert metadata["kv_handoff_disabled_reason"] == "worker_protocol"
+    if count > 1:
+        assert [item["enabled"] for item in metadata["replicas"]] == [True, False]
+    with pytest.raises(ValueError, match="compatible shared GPU KV pool"):
+        await owner.reload_model("test", {"max_num_seqs": 32})
+    assert not owner._model_reload_tasks
+    assert all(actor._model.stops == 0 for actor in actors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("python_only", [False, True])
+@pytest.mark.parametrize("legacy", ["weights", "old_protocol", "no_protocol"])
+async def test_retained_actor_blocks_rollout_before_any_replica_changes(
+    python_only, legacy
+):
+    from ...model.llm.reasoning_parser import ReasoningParser
+
+    owner, workers, actors, uids = make_replicas()
+    second = workers[1]._model_uid_to_model[uids[1]]
+    config = await second.get_reload_config()
+    if legacy == "weights":
+        config.pop("kv_cache_handoff")
+    elif legacy == "old_protocol":
+        config["kv_handoff_protocol"] -= 1
+    else:
+        config.pop("kv_handoff_protocol")
+    second.get_reload_config = AsyncMock(side_effect=config.copy)
+    assert not (await owner.get_model_reload_config("test"))["enabled"]
+    with pytest.raises(ValueError, match="test-rep1.*compatible shared GPU KV pool"):
+        await owner.reload_model(
+            "test",
+            {} if python_only else {"max_num_seqs": 32},
+            python_executable="/new/python" if python_only else None,
+        )
+    assert not owner._model_reload_tasks
+    assert all(actor._model.stops == 0 for actor in actors)
+    for actor in actors:
+        actor._model.reasoning_parser = ReasoningParser(False, "<think>", "</think>")
+    await owner.reload_model("test", {"reasoning_content": True})
+    await owner._model_reload_tasks["test"]
+    assert all(actor._model.reasoning_parser.reasoning_content for actor in actors)
+
+
+@pytest.mark.asyncio
 async def test_environment_upgrade_preflights_retention_on_every_replica():
     owner, _, actors, _ = make_replicas()
     actors[1]._model._enable_weight_cache = False
@@ -774,11 +865,15 @@ async def test_generation_commit_preserves_operation_order_for_reconstruction(
     monkeypatch.setattr("xinference.core.model_generation.time.time", lambda: 30)
     await anchor.commit_model_generation(candidate, "newer-engine", True, "cache")
     assert anchor.get_reload_status()["started_at"] == 20
+    anchor._reload_status.update(kv_cache_reused_blocks=7, kv_cache_ranks=2)
     # The peer has not received the new rollout yet when the Supervisor is lost.
     status = await owner.get_model_reload_status("test")
     assert status["operation_id"] == "newer-engine"
     assert status["status"] == "error" and status["outcome_unknown"]
     assert [row["replica_uid"] for row in status["replicas"]] == uids[:1]
+    assert "kv_cache_reused_blocks" not in status and "kv_cache_ranks" not in status
+    assert status["replicas"][0]["kv_cache_reused_blocks"] == 7
+    assert status["replicas"][0]["kv_cache_ranks"] == 2
 
 
 @pytest.mark.asyncio
@@ -1111,3 +1206,45 @@ async def test_parser_reload_keeps_operation_identity_on_each_replica():
     assert status["status"] == "error" and status["outcome_unknown"]
     assert status["completed_replicas"] == 2
     assert not status["weights_reused"]
+
+
+@pytest.mark.asyncio
+async def test_kv_counts_survive_replica_recovery_before_first_poll():
+    owner, workers, actors, uids = make_replicas()
+
+    async def commit(uid, patch, python_executable, operation_id, drain_timeout):
+        index = uids.index(uid)
+        actors[index]._reload_status = dict(
+            operation_id=operation_id,
+            status="ready",
+            kv_cache_reused_blocks=7 + index,
+            kv_cache_ranks=2,
+        )
+        return True
+
+    for worker in workers:
+        worker._replace_model_generation = commit
+    await owner.reload_model("test", {"max_num_seqs": 32})
+    await owner._model_reload_tasks["test"]
+    # Fresh replicas have no actor-local record of the completed operation.
+    for actor in actors:
+        actor._reload_status = {}
+    status = await owner.get_model_reload_status("test")
+    assert status["status"] == "ready" and status["weights_reused"]
+    assert [r["kv_cache_reused_blocks"] for r in status["replicas"]] == [7, 8]
+    assert status["kv_cache_reused_blocks"] == 15
+    assert status["kv_cache_ranks"] == 4
+
+
+def test_handoff_progress_aggregates_only_complete_sets():
+    from ..model_reload import _update_progress
+
+    first = dict(status="ready", kv_cache_reused_blocks=7, kv_cache_ranks=2)
+    second = dict(status="reloading")
+    status = dict(status="reloading", replicas=[first, second])
+    _update_progress(status, active=True)
+    assert "kv_cache_reused_blocks" not in status
+    second.update(status="ready", kv_cache_reused_blocks=5, kv_cache_ranks=4)
+    _update_progress(status)
+    assert status["kv_cache_reused_blocks"] == 12
+    assert status["kv_cache_ranks"] == 6

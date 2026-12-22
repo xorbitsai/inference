@@ -23,6 +23,7 @@ import PIL.Image
 if TYPE_CHECKING:
     from ..core import ImageModelFamilyV2
 
+from ....core.exceptions import InvalidModelRequestError
 from .ocr_family import OCRModel
 
 logger = logging.getLogger(__name__)
@@ -65,8 +66,10 @@ def _parse_threshold(kwargs: Dict[str, Any], default: float = 0.2) -> float:
         return default
     try:
         return float(value)
-    except (TypeError, ValueError) as e:
-        raise ValueError(f"Invalid threshold: {value!r}, expected a number") from e
+    except (TypeError, ValueError, OverflowError) as e:
+        raise InvalidModelRequestError(
+            f"Invalid threshold: {value!r}, expected a number"
+        ) from e
 
 
 def parse_zoomin(value: Any, default: int = DEFAULT_PARSE_ZOOMIN) -> int:
@@ -320,6 +323,17 @@ class DeepDocModel(OCRModel):
 
         from deepdoc import PdfModelConfig, PdfParser
 
+        # deepdoc-lib parses documents longer than PDF_PARSER_PAGE_BATCH_SIZE
+        # (default 50) in page windows. The whole-document pixel budget in
+        # ``xinference.api.pdf_ocr`` is sized for every page being rendered at
+        # once, so by default one window spans the page ceiling; the variable
+        # is read on each call. An operator may still set a smaller window to
+        # cap memory: since 0.2.6 (xorbitsai/deepdoc-lib#25) ``top``/``bottom``
+        # stay document-wide across windows.
+        from ....api.pdf_ocr import MAX_PDF_OCR_PAGES
+
+        os.environ.setdefault("PDF_PARSER_PAGE_BATCH_SIZE", str(MAX_PDF_OCR_PAGES))
+
         xgb_dir = self._xgb_model_dir()
         # `model_provider="local"` keeps the onnx/booster side offline. The
         # tokenizer config is left at its default: RagTokenizer raises when
@@ -431,7 +445,7 @@ class DeepDocModel(OCRModel):
             structures = recognizer([img], thr=threshold)
             return {"task": task, "structures": structures[0] if structures else []}
         else:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"Unsupported task for DeepDoc: {task}. "
                 "Supported tasks: 'ocr', 'layout', 'table', 'parse'."
             )
@@ -460,7 +474,17 @@ class DeepDocModel(OCRModel):
         try:
             # `__images__` accepts bytes directly (it wraps them in a BytesIO),
             # so no temporary file is needed.
-            elements = parser.parse_into_bboxes(data, zoomin=zoomin)
+            try:
+                elements = parser.parse_into_bboxes(data, zoomin=zoomin)
+            except ValueError as e:
+                # The arguments were validated above, so a ValueError from
+                # inside deepdoc is a parser defect (numpy's "argmin of an
+                # empty sequence" was one), not bad input. The REST layer
+                # answers ValueError with 400, which would blame the caller
+                # for a server fault and hide it from 5xx alerting.
+                raise RuntimeError(
+                    f"DeepDoc failed to parse the document: {type(e).__name__}: {e}"
+                ) from e
             return {
                 "task": "parse",
                 "elements": [_element_to_json(e, image_scope) for e in elements or []],

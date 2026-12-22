@@ -97,19 +97,20 @@ class ReplicaRequestQueue(asyncio.Queue):
 
 
 class SerializedReplicaAdmission:
-    """One execution slot with the same bounded, transferable waiters as batching.
+    """Bounded, transferable waiters for one or more execution slots.
 
-    A concrete adapter may declare `replica_autoscaling = "serialized"` if all
-    inference completes within the call, with no independent engine scheduler.
+    Serialized adapters use one slot. Native HTTP adapters can admit concurrent
+    calls while keeping overflow requests movable until they reach the engine.
     """
 
-    def __init__(self, capacity: int, timeout: float):
+    def __init__(self, capacity: int, timeout: float, *, slots: int = 1):
         self.queue = ReplicaRequestQueue(capacity, timeout, label="generation")
-        self.running = False
+        self.slots = slots
+        self.running = 0
 
     async def __aenter__(self) -> None:
-        if not self.running:
-            self.running = True
+        if self.running < self.slots:
+            self.running += 1
             return
         future = asyncio.get_running_loop().create_future()
         remaining = batch_queue_budget.get()
@@ -132,7 +133,23 @@ class SerializedReplicaAdmission:
             if not future.done():
                 future.set_result(None)
                 return
-        self.running = False
+        self.running -= 1
+
+
+class BacklogTimer:
+    """Measure the current uninterrupted period with queued work."""
+
+    def __init__(self) -> None:
+        self._since: Optional[float] = None
+
+    def update(self, waiting: int, now: float) -> None:
+        if not waiting:
+            self._since = None
+        elif self._since is None:
+            self._since = now
+
+    def age(self, now: float) -> float:
+        return 0.0 if self._since is None else max(0.0, now - self._since)
 
 
 class EngineLoad(NamedTuple):
@@ -158,6 +175,8 @@ class EngineLoadReporter(Protocol):
         Keep sampling cheap and non-blocking. Return None when unavailable.
         Provide a sample at startup once initialized, including when idle.
         Report work until the engine releases it, including after cancellation.
+        When an engine cannot distinguish waiting work from running work,
+        include both in running so they still prevent scale-in.
         """
         ...
 

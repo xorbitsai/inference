@@ -478,3 +478,39 @@ msgstr ""
 "若要用 vLLM 執行採用 compressed-tensors 量化的自訂 PyTorch INT4 檢查點，請在對應的 "
 "``model_specs`` 項目中設定 ``\"quantization_method\": \"compressed-tensors\"``。透過"
 " CLI 或 Python 用戶端註冊模型 JSON 檔案。"
+
+#: ../../source/models/custom.rst:443
+msgid "Run a Strata model"
+msgstr "執行 Strata 模型"
+
+#: ../../source/models/custom.rst:449
+msgid "For the built-in Qwen4 model, :ref:`launch it directly <strata_backend>`."
+msgstr "內建的 Qwen4 模型可以 :ref:`直接啟動 <strata_backend>`，無需註冊。"
+
+#: ../../source/models/custom.rst:451
+msgid "Prepare the model with :ref:`Strata Terminal <installation_strata>` on the worker. Find the model's ``source_config`` in the command output."
+msgstr "在 Worker 上使用 :ref:`Strata Terminal <installation_strata>` 準備好模型。執行以下命令，找到該模型的設定檔路徑 ``source_config``。"
+
+#: ../../source/models/custom.rst:458
+msgid "If ``source_config`` is ``/srv/strata/strata-qwen4-35b-a3b-compact.json``, set the directory before starting the worker."
+msgstr "假設 ``source_config`` 是 ``/srv/strata/strata-qwen4-35b-a3b-compact.json``，啟動 Worker 前只需指定檔案所在的目錄。"
+
+#: ../../source/models/custom.rst:465
+msgid "This worker loads Strata configurations only from that directory. Models with missing files cannot start. Use trusted files only, as they can specify startup commands."
+msgstr "設定後，這台 Worker 只從該目錄讀取 Strata 設定。缺少對應的檔案時，模型無法啟動。設定檔可指定啟動命令，請只使用可信的檔案。"
+
+#: ../../source/models/custom.rst:469
+msgid "Save the registration as ``strata-model.json``. Use just the filename for ``strata_profile``. Match the model size and quantization to your files and disable ``lazy_load`` in the Strata configuration."
+msgstr "將以下註冊資訊儲存為 ``strata-model.json``。``strata_profile`` 只填檔名。模型大小和量化方式須與實際模型相符。請在 Strata 設定檔中關閉 ``lazy_load``。"
+
+#: ../../source/models/custom.rst:488
+msgid "Register and launch the model. If the configuration specifies a GPU, use the same GPU in Xinference."
+msgstr "註冊並啟動模型。若設定檔指定了顯示卡，請在 Xinference 中選擇同一張卡。"
+
+#: ../../source/models/custom.rst:496
+msgid "Use the model UID with ``/v1/chat/completions``. Add ``tools`` or ``vision`` only if the model and configuration support them."
+msgstr "使用模型 UID 呼叫 ``/v1/chat/completions``。只有模型和設定都支援時，才新增 ``tools`` 或 ``vision``。"
+
+#: ../../source/models/custom.rst:499
+msgid "Strata batches requests and keeps the KV cache on each replica. Each replica runs on one worker. Xavier cache sharing and prefill/decode disaggregation are unavailable."
+msgstr "Strata 負責批次處理。每個副本在一台 Worker 上執行，獨立保存 KV 快取。目前不支援透過 Xavier 共用快取，也不支援預填和解碼分離。"

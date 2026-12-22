@@ -107,6 +107,48 @@ the same Xinference logging configuration. In systemd deployments, journal
 output should remain enabled as a fallback for process lifecycle messages and
 failures that occur before application logging is initialized.
 
+Agent inference diagnostics
+###########################
+
+``agent_inference`` JSON records are logged at ``INFO`` by default. A chat can
+produce several lines without prompts or raw IDs. To disable them, set
+``XINFERENCE_AGENT_DIAGNOSTICS=0`` on the API server, supervisor and workers
+before startup.
+
+Only ``/v1/chat/completions`` supports correlation by public response ``id``.
+Compute the key below. If a ``reply`` record has this ``response_id``, use its
+``inference_id`` instead. The public IDs of ``/v1/messages`` and ``/v1/responses``
+have no such mapping.
+
+.. code-block:: python
+
+   import hashlib
+
+   key = hashlib.sha256(response["id"].encode("utf-8")).hexdigest()[:32]
+
+``stage`` identifies each record. Under ``routing``, ``loads`` lists replica loads
+and is empty if all probes fail. ``resident_tokens`` estimates the prefix
+available per replica out of ``probe_tokens`` examined.
+
+When routing uses timing samples, ``estimated_ttft_ms`` gives the estimated time
+to first token in milliseconds for each candidate replica. Setting
+``XINFERENCE_AGENT_DIAGNOSTICS=0`` on workers stops timing collection and
+disables routing by estimated time to first token.
+
+``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by
+``name`` and ``replica``. A request that fails, is cancelled or disconnects before
+completion can lack an ``engine`` record.
+
+``actor_wait_ms``, ``actor_first_delta_ms`` and ``actor_ms`` measure time from
+chat dispatch to adapter invocation, first streamed content and completion. Native
+``queue_ms``, ``prefill_ms``, ``decode_ms`` and ``engine_ttft_ms`` measure
+queueing, prefill, decoding and time to first token.
+
+``cached_tokens`` counts reused ``input_tokens``. ``output_tokens`` counts
+generated tokens. For split serving use ``pd_prefill`` for cache hits because
+``pd_role=decode`` can include transferred tokens. Missing values are unknown.
+Zero is a measurement.
+
 Model request body logging
 ##########################
 

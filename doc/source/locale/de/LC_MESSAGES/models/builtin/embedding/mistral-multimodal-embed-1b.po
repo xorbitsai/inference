@@ -1,0 +1,116 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-12 18:45+0800\n"
+"PO-Revision-Date: 2026-12-12 18:48+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: de\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:5
+msgid "Mistral-Multimodal-Embed-1B"
+msgstr "Mistral-Multimodal-Embed-1B"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:7
+msgid "**Model Name:** Mistral-Multimodal-Embed-1B"
+msgstr "**Modellname:** Mistral-Multimodal-Embed-1B"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**Sprachen:** mehrsprachig"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video"
+msgstr "**Funktionen:** embed, embed_vision, embed_video"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:12
+msgid "Specifications"
+msgstr "Spezifikationen"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:14
+msgid "**Dimensions:** 1024"
+msgstr "**Dimensionen:** 1024"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:15
+msgid "**Truncation budget (tokens):** 32768"
+msgstr "**Tokenbudget für die Kürzung:** 32768"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:16
+msgid "**Model ID:** mistralai/Mistral-Multimodal-Embed-1B"
+msgstr "**Modell-ID:** mistralai/Mistral-Multimodal-Embed-1B"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face <https://huggingface.co/mistralai/Mistral-"
+"Multimodal-Embed-1B>`__, `ModelScope "
+"<https://modelscope.cn/models/mistralai/Mistral-Multimodal-Embed-1B>`__"
+msgstr ""
+"**Modell-Hubs**: `Hugging Face <https://huggingface.co/mistralai/Mistral-"
+"Multimodal-Embed-1B>`__, `ModelScope "
+"<https://modelscope.cn/models/mistralai/Mistral-Multimodal-Embed-1B>`__"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "Führen Sie den folgenden Befehl aus, um das Modell zu starten::"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:26
+msgid "Multimodal retrieval"
+msgstr "Multimodale Suche"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:28
+msgid ""
+"Use ``--model-engine`` to select ``sentence_transformers`` or "
+"``transformers``. Both engines run the model's custom code and require "
+"Python 3.11 or later. Use ``--download_hub modelscope`` for the ``master`` "
+"revision or ``--download_hub huggingface`` for ``main``."
+msgstr ""
+"Wählen Sie mit ``--model-engine`` entweder ``sentence_transformers`` oder "
+"``transformers``. Beide Engines führen den modellspezifischen Code aus und "
+"benötigen Python 3.11 oder neuer. Verwenden Sie ``--download_hub "
+"modelscope`` für die Revision ``master`` oder ``--download_hub huggingface``"
+" für ``main``."
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:33
+msgid ""
+"Send one text, image, or video per item to ``POST /v1/embeddings``. You can "
+"mix modalities in a batch. Combining text and an image in one item raises an"
+" error. The SDK returns one L2-normalized float32 vector per item in input "
+"order. The dot product gives the cosine similarity between any two vectors."
+msgstr ""
+"Senden Sie mit ``POST /v1/embeddings`` pro Eintrag einen Text, ein Bild oder"
+" ein Video. Sie können die Modalitäten in einem Batch mischen. Text und Bild"
+" im selben Eintrag führen zu einem Fehler. Das SDK gibt für jeden Eintrag "
+"einen L2-normalisierten float32-Vektor in der Reihenfolge der Eingaben "
+"zurück. Das Skalarprodukt zweier Vektoren ergibt ihre Kosinusähnlichkeit."
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:53
+msgid ""
+"Images retain their aspect ratio with ``keep_ratio`` at 448 px. The video "
+"encoder processes 16 evenly spaced frames in chronological order at 224 px. "
+"You can also pass an image as a base64 data URL."
+msgstr ""
+"Bilder behalten mit ``keep_ratio`` bei 448 px ihr Seitenverhältnis. Der "
+"Videoencoder verarbeitet 16 gleichmäßig verteilte Frames in zeitlicher "
+"Reihenfolge bei 224 px. Sie können ein Bild auch als Base64-Daten-URL "
+"übergeben."
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:57
+msgid ""
+"The model has no fixed text limit. By default, Xinference keeps the entire "
+"text. A positive ``truncate_prompt_tokens`` value must be at least ``2`` to "
+"include both BOS and EOS. Xinference rejects ``1``. Use ``0`` for empty text"
+" or ``-1`` for the Xinference budget of 32768 tokens."
+msgstr ""
+"Das Modell hat keine feste Obergrenze für die Textlänge. Standardmäßig "
+"behält Xinference den vollständigen Text bei. Ein positiver Wert für "
+"``truncate_prompt_tokens`` muss mindestens ``2`` betragen, damit BOS und EOS"
+" enthalten sind. Xinference lehnt ``1`` ab. Verwenden Sie ``0`` für leeren "
+"Text oder ``-1`` für das Xinference-Budget von 32768 Tokens."

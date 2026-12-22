@@ -4,6 +4,7 @@ import asyncio
 import pytest
 
 from ..minimax_tool_parser import MiniMaxToolParser
+from ..seed_oss_tool_parser import SeedOssToolParser
 
 OUTPUT = (
     "Let me check.\n"
@@ -150,3 +151,45 @@ def test_a_block_cut_off_before_its_closing_tag_emits_no_call(stream):
     assert calls == []
     assert finish_reason == "length"
     assert content.startswith("Let me check.\n")
+
+
+@pytest.mark.parametrize(
+    "parser_cls,text",
+    [
+        (MiniMaxToolParser, "Use <"),
+        (MiniMaxToolParser, "Use <minimax:tool"),
+        (SeedOssToolParser, "Use <"),
+        (SeedOssToolParser, "Use <seed:tool"),
+    ],
+)
+@pytest.mark.parametrize("same_chunk", [False, True])
+def test_text_ending_in_a_partial_start_tag_reaches_the_chat_stream(
+    parser_cls, text, same_chunk
+):
+    # Text that ends like the start of a tool call is held back while more
+    # may follow, and must be released when the stream ends.
+    from ...utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.tool_parser = parser_cls()
+    model.reasoning_parser = None
+    model.model_family = None
+    model.model_uid = "test-model"
+
+    async def chunks():
+        if same_chunk:
+            yield _completion(text, "stop")
+        else:
+            yield _completion(text, None)
+            yield _completion("", "stop")
+
+    async def collect():
+        return [c async for c in model._async_to_tool_completion_chunks(chunks())]
+
+    choices = [c["choices"][0] for c in asyncio.run(collect())]
+    content = "".join(c["delta"].get("content") or "" for c in choices)
+    calls = [call for c in choices for call in c["delta"].get("tool_calls") or []]
+
+    assert content == text
+    assert calls == []
+    assert choices[-1]["finish_reason"] == "stop"

@@ -56,6 +56,299 @@ def recommend(workers, **constraints):
     )
 
 
+@pytest.mark.parametrize("device", ["cpu", "mps", "cuda"])
+def test_strata_recommendation_requires_compatible_local_placement(device):
+    worker = snapshot(engine="Strata", sizes=(35,), device=device, venv=True)
+    if device in ("cpu", "mps"):
+        worker.update(gpu_count=0, gpu_indices=[])
+    param = worker["engines"]["Strata"][0]
+    param.update(model_format="strata", quantizations=["Compact"])
+    key = spec_key(param, "Compact")
+    worker["launch_specs"] = {key}
+    assert recommend([worker])["status"] == "no_recommendation"
+
+    worker["strata_placements"] = {key: {"device": device}}
+    result = recommend([worker])
+    assert result["config"]["model_engine"] == "Strata"
+    assert result["config"]["quantization"] == "Compact"
+    assert "context_length" not in result["config"]
+    assert all(w["code"] != "virtual_env_not_verified" for w in result["warnings"])
+    assert recommend([worker], context_length=8192)["config"] is None
+    assert recommend([worker], concurrency=2)["config"] is None
+    assert recommend([worker], vision_tokens=128)["config"] is None
+    if device != "cpu":
+        assert recommend([worker], n_gpu=None)["config"] is None
+
+    if device == "cuda":
+        worker["strata_placements"][key]["gpu_indices"] = {"1"}
+        assert recommend([worker])["config"] is None
+        assert recommend([worker], gpu_idx=0)["config"] is None
+        assert recommend([worker], gpu_idx=1)["config"]["gpu_idx"] == 1
+        assert recommend([worker], n_gpu=2)["config"]["n_gpu"] == 2
+        worker["strata_placements"][key]["gpu_mask"] = "1"
+        assert recommend([worker], n_gpu=2)["config"] is None
+        assert recommend([worker], gpu_idx=1)["config"]["gpu_idx"] == 1
+
+
+def test_cold_strata_recommendation_applies_without_a_second_request():
+    worker = snapshot(engine="Strata", sizes=(35,))
+    param = worker["engines"]["Strata"][0]
+    param.update(model_format="strata", quantizations=["Compact", "UD-Q4_K_XL"])
+    compact, ud = (spec_key(param, q) for q in param["quantizations"])
+    worker["launch_specs"] = {compact, ud}
+    worker["strata_placements"] = {
+        key: {"device": "cuda", "prepare": True} for key in worker["launch_specs"]
+    }
+
+    result = recommend([worker], gpu_idx=1)
+    assert result["status"] == "recommended"
+    assert result["config"] == {
+        "model_engine": "Strata",
+        "model_format": "strata",
+        "model_size_in_billions": 35,
+        "quantization": "Compact",
+        "worker_ip": "host:1",
+        "gpu_idx": 1,
+        "enable_virtual_env": False,
+    }
+    assert any(w["code"] == "strata_prepare_on_launch" for w in result["warnings"])
+    for constraints in (
+        {"n_gpu": None},
+        {"n_gpu": 2},
+        {"gpu_idx": [0, 1]},
+        {"concurrency": 2},
+        {"context_length": 8192},
+        {"vision_tokens": 1},
+    ):
+        assert recommend([worker], **constraints)["config"] is None
+
+    # Ready profiles win within Strata. Other fitting engines still win overall.
+    worker["strata_placements"][ud] = {"device": "cuda", "single_gpu": True}
+    assert recommend([worker], n_gpu=2)["config"] is None
+    for gpu in (0, 1):
+        assert (
+            recommend([worker], gpu_idx=gpu)["config"]["quantization"] == "UD-Q4_K_XL"
+        )
+    result = recommend([worker])
+    assert result["config"]["quantization"] == "UD-Q4_K_XL"
+    assert all(w["code"] != "strata_prepare_on_launch" for w in result["warnings"])
+    result = recommend([worker, memory_worker()])
+    assert result["config"]["model_engine"] == "transformers"
+    assert all(w["code"] != "strata_prepare_on_launch" for w in result["warnings"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+async def test_worker_reports_unprepared_builtin_strata_profile(
+    monkeypatch, tmp_path, hub
+):
+    import json
+    from unittest.mock import Mock
+
+    from xinference.core.worker import WorkerActor
+    from xinference.model.llm import llm_family
+    from xinference.model.llm.strata import core as strata_core
+
+    monkeypatch.setattr(
+        llm_family, "download_from_modelscope", lambda: hub == "modelscope"
+    )
+    monkeypatch.setattr("xinference.core.worker.gpu_count", lambda: 1)
+    monkeypatch.setattr("xinference.core.worker.platform.system", lambda: "Linux")
+    options = {
+        "model_format": "strata",
+        "model_size_in_billions": 35,
+        "quantizations": ["Compact", "UD-Q4_K_XL"],
+    }
+    gpu_specs = [
+        dict(options, model_format="pytorch", quantizations=["none"]),
+        dict(options, model_format="fp8", quantizations=["FP8"]),
+    ]
+    engines = {
+        "Strata": [options],
+        "vLLM": gpu_specs,
+        "SGLang": gpu_specs,
+        "llama.cpp": [dict(options, model_format="ggufv2", quantizations=["Q4_K_M"])],
+    }
+    worker = SimpleNamespace(
+        _total_gpu_devices=[0],
+        get_model_registration=AsyncMock(return_value=object()),
+        query_engines_by_model_name=AsyncMock(return_value=engines),
+    )
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR", raising=False)
+    monkeypatch.setattr("xinference.device_utils.get_available_device", lambda: "cuda")
+    monkeypatch.setattr(
+        "xinference.core.worker.get_available_device_env_name",
+        lambda: "CUDA_VISIBLE_DEVICES",
+    )
+    monkeypatch.setattr(strata_core, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(strata_core, "find_terminal", lambda _: "/bin/strata")
+    inventory = json.dumps({"ok": True, "install_dir": str(tmp_path / "absent")})
+    run = Mock(return_value=SimpleNamespace(stdout=inventory))
+    monkeypatch.setattr(strata_core.subprocess, "run", run)
+    info = await WorkerActor.get_model_recommendation_info(
+        worker, "qwen4-35b-a3b", False
+    )
+    info["worker_ip"] = "host:1"
+    assert info["strata_placements"].keys() == {
+        spec_key(options, q) for q in options["quantizations"]
+    }
+    assert len(info["engine_memory_estimates"]) == 4
+    assert all(p["prepare"] for p in info["strata_placements"].values())
+    run.assert_called_once()
+    assert run.call_args.args[0][1:] == [
+        "models",
+        "list",
+        "--installed",
+        "--output",
+        "json",
+    ]
+    assert not (tmp_path / "absent").exists()
+
+    for free, expected in [
+        (8, "Compact"),
+        (12, "Compact"),
+        (24, "Compact"),
+        (128, "FP8"),
+        (192, "none"),
+    ]:
+        info["memory"] = {
+            "gpu_available_mib": {"gpu-0": free * 1024},
+            "host_available_mib": 32 * 1024,
+        }
+        result = recommend([info])
+        assert result["config"]["quantization"] == expected
+        if expected == "Compact":
+            assert result["config"]["model_engine"] == "Strata"
+            assert "context_length" not in result["config"]
+            reasons = {r["code"]: r["message"] for r in result["reasons"]}
+            fit = reasons["strata_memory_fit"]
+            assert "131072 tokens" in fit
+            if free == 24:
+                assert "including 0 MiB of overflow" in fit
+            else:
+                assert "including 0 MiB of overflow" not in fit
+            assert "smallest_size_default" not in reasons
+            assert "memory_estimate" not in reasons
+        else:
+            assert result["config"]["model_engine"] == "vLLM"
+
+    info["memory"]["gpu_available_mib"]["gpu-0"] = 12 * 1024
+    info["memory"]["host_available_mib"] = 8 * 1024
+    result = recommend([info])
+    assert result["config"]["model_engine"] == "llama.cpp"
+
+
+@pytest.mark.asyncio
+async def test_worker_recommends_strata_before_terminal_install(tmp_path, monkeypatch):
+    from xinference.core.worker import WorkerActor
+    from xinference.model.llm.strata import core, terminal
+
+    worker = SimpleNamespace(
+        _total_gpu_devices=[0],
+        get_model_registration=AsyncMock(return_value=object()),
+        query_engines_by_model_name=AsyncMock(
+            return_value={
+                "Strata": [
+                    {
+                        "model_format": "strata",
+                        "model_size_in_billions": 35,
+                        "quantizations": ["Compact"],
+                    }
+                ]
+            }
+        ),
+    )
+    monkeypatch.setattr("xinference.core.worker.gpu_count", lambda: 1)
+    monkeypatch.setattr(
+        "xinference.core.worker.XINFERENCE_VIRTUAL_ENV_DIR", str(tmp_path)
+    )
+    monkeypatch.setattr("xinference.device_utils.get_available_device", lambda: "cuda")
+    monkeypatch.setattr(
+        "xinference.core.worker.get_available_device_env_name",
+        lambda: "CUDA_VISIBLE_DEVICES",
+    )
+    monkeypatch.setattr(core, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(core, "find_terminal", lambda _: None)
+    monkeypatch.setattr(terminal, "_bundle", lambda: ("test", "sha256"))
+    monkeypatch.setattr(terminal, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False)
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR", raising=False)
+    monkeypatch.setattr(
+        terminal,
+        "_unpack_terminal",
+        lambda *_: pytest.fail("installed during recommendation"),
+    )
+
+    async def discover(enabled):
+        info = await WorkerActor.get_model_recommendation_info(
+            worker, "qwen4-35b-a3b", enabled
+        )
+        info.update(
+            platform="Linux",
+            worker_ip="host:1",
+            memory={"gpu_available_mib": {"gpu-0": 8192}, "host_available_mib": 32768},
+        )
+        return recommend([info])
+
+    monkeypatch.setattr("xinference.core.worker.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    assert (await discover(False))["config"] is None
+    choice = await discover(None)
+    assert choice["config"] == (await discover(True))["config"]
+    assert choice["config"]["model_engine"] == "Strata"
+    assert choice["config"]["enable_virtual_env"]
+    assert "virtual_env_candidate" in {r["code"] for r in choice["reasons"]}
+    assert "virtual_env_not_verified" in {w["code"] for w in choice["warnings"]}
+    monkeypatch.setenv("XINFERENCE_STRATA_PROFILE_DIR", str(tmp_path))
+    assert (await discover(True))["config"] is None
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR")
+    monkeypatch.setattr(terminal, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
+    assert (await discover(True))["config"] is None
+    assert not list(tmp_path.iterdir())
+
+
+def test_strata_checks_independent_budgets_and_gpu_placement():
+    from xinference.model.llm.strata.memory import qwen4_memory
+
+    worker = snapshot(engine="Strata", sizes=(35,))
+    param = worker["engines"]["Strata"][0]
+    param.update(model_format="strata", quantizations=["Compact", "UD-Q4_K_XL"])
+    compact, ud = (spec_key(param, q) for q in param["quantizations"])
+    worker["launch_specs"] = {compact, ud}
+    worker["strata_placements"] = {
+        compact: {
+            "device": "cuda",
+            "prepare": True,
+            "memory": qwen4_memory("Compact", "cuda"),
+        },
+        ud: {"device": "cuda", "memory": qwen4_memory("UD-Q4_K_XL", "cuda")},
+    }
+    memory = worker["memory"] = {
+        "gpu_available_mib": {"gpu-0": 4096, "gpu-1": 12 * 1024},
+        "host_available_mib": 64 * 1024,
+    }
+    # Auto may pick either GPU. Host RAM cannot cover the fixed device cost.
+    assert recommend([worker])["config"] is None
+    assert recommend([worker], gpu_idx=1)["config"]["quantization"] == "UD-Q4_K_XL"
+    # UD needs the host PLE table as well as the overflow. Compact can still fit.
+    memory["host_available_mib"] = 24 * 1024
+    assert recommend([worker], gpu_idx=1)["config"]["quantization"] == "Compact"
+    assert (
+        recommend([worker], gpu_idx=1, prefix_cache_bytes=4 * 1024**3)["config"] is None
+    )
+    memory["host_available_mib"] = 12 * 1024
+    assert recommend([worker], gpu_idx=1)["config"] is None
+
+    # A shared-memory device or a missing GPU reading must not gain priority.
+    shared = dict(worker, memory={"host_available_mib": 64 * 1024})
+    assert not any(
+        r["code"] == "strata_memory_fit" for r in recommend([shared])["reasons"]
+    )
+    for unknown in (None, float("nan")):
+        memory["host_available_mib"] = unknown
+        result = recommend([worker], gpu_idx=1)
+        assert any(r["code"] == "smallest_size_default" for r in result["reasons"])
+        assert not any(r["code"] == "strata_memory_fit" for r in result["reasons"])
+
+
 def memory_worker(device="cuda"):
     worker = snapshot(sizes=(4, 8, 14), device=device)
     worker["memory"] = {

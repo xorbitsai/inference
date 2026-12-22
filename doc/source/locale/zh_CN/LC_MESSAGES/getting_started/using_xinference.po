@@ -721,3 +721,11 @@ msgid ""
 "Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model "
 "when the assistant starts."
 msgstr "助手启动时，Xinference 会自动加载专用的 Qwen3.5 0.8B（Q4_K_M）模型。"
+
+#: ../../source/getting_started/using_xinference.rst:130
+msgid ":ref:`strata_backend`"
+msgstr ":ref:`strata_backend`"
+
+#: ../../source/getting_started/using_xinference.rst:189
+msgid "For **Qwen4-35B-A3B**, consider **Strata** when GPU memory is limited and the worker has enough free system RAM to hold some of the expert weights."
+msgstr "如果显存有限，但 Worker 的空闲内存足以容纳部分专家权重，可以考虑用 **Strata** 运行 **Qwen4-35B-A3B**。"

@@ -319,17 +319,16 @@ msgstr ""
 "支援多副本：每個副本獨立保留權重快取，重載時逐個更新。部分失敗、重試和擴充行為請參閱上述指南。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:149
-msgid ""
-"The current engine serves until its replacement is healthy, then existing requests "
-"finish on the old engine. Compatible engine and PyTorch versions can share retained "
-"weights, but each engine needs its own KV cache and CUDA graphs. Reserve extra GPU "
-"memory; incompatible versions also need a separate weight cache. Insufficient memory "
-"rejects the upgrade while the current engine keeps serving. See "
-":ref:`launch_weight_cache_reload` for supported changes and limitations."
-msgstr ""
-"新引擎通過健康檢查前，目前引擎繼續服務；切換後，既有請求由舊引擎執行完成。相容的引擎和 PyTorch 版本可以共用保留的權重，但每個引擎仍需獨立的 KV cache 和 "
-"CUDA graphs。請預留額外顯示記憶體；不相容的版本還需要獨立的權重快取。記憶體不足時會拒絕升級，目前引擎繼續服務。支援的修改和限制請參閱 "
-":ref:`launch_weight_cache_reload` 。"
+msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV pool. New requests switch to the replacement after its health check. Existing requests finish on the old engine. If the pool is unavailable or memory is insufficient, the upgrade fails and the current engine keeps serving. See :ref:`launch_weight_cache_reload` for requirements."
+msgstr "vLLM 原地升級會重用保留的權重和共用的 GPU KV 快取池。新引擎通過健康檢查後接收新請求，現有請求在原引擎上執行完畢。沒有共用池或 GPU 記憶體不足時，升級失敗，原引擎繼續提供服務。詳細需求請參閱 :ref:`launch_weight_cache_reload`。"
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "Xinference 會忽略已移除的 ``enable_kv_cache_handoff`` 參數，即使儲存的啟動設定將其設為 ``false``。符合條件的 vLLM 模型啟動時會自動使用共用 KV 快取池。啟動時設定 ``enable_weight_cache=False`` 會同時停用權重保留、共用快取池和原地引擎替換。"
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "如果原 vLLM 引擎在交接期間無法同步所有 KV rank，就會停止運作以保護快取。此時執行中的請求會中斷，重新載入狀態會顯示 ``restored=false``。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:151
 msgid ""
@@ -468,17 +467,20 @@ msgstr ""
 "``component`` 、 ``source_version`` 、 ``target_version`` 和 ``home`` "
 "的字典。掛鉤必須可安全重試，且相容仍在服務的元件。掛鉤失敗會停止升級；框架不會復原它對資料的修改。"
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:26
+#: ../source/user_guide/zero_downtime_upgrade.rst:87
 msgid ""
-"Worker upgrades preserve the source environment's package versions, "
-"including inference engines and the Torch build. The new Worker environment "
-"reuses base Python packages and reinstalls the source environment's own "
-"packages. If the selected release requires incompatible dependencies, "
-"preparation fails and the existing Worker keeps serving; use a manually "
-"prepared compatible environment for that upgrade."
+"Worker upgrades first try the installed package versions. If the selected "
+"release requires newer dependencies, Xinference retries in the new "
+"environment with compatible updates to its core runtime dependencies. "
+"Xinference pins installed inference engines, Torch builds, extensions, and"
+" packages installed from direct references. If dependency resolution still"
+" fails, the current Worker keeps serving. Use a manually prepared "
+"compatible environment for that upgrade."
 msgstr ""
-"Worker 升級保留原環境的套件版本，包括推論引擎和 Torch 建置。新 Worker 環境重用基礎 Python "
-"的套件，並重新安裝原環境自己的套件。如果所選版本的相依套件不相容，準備程序會失敗，原 Worker 繼續服務；此時請使用手動準備的相容環境升級。"
+"升級 Worker 時，Xinference 會先嘗試沿用已安裝的套件版本。如果所選版本需要更新的相依套件，Xinference "
+"會在新環境中將核心執行階段相依套件更新至相容版本後重試。推論引擎、Torch "
+"組建、擴充功能，以及透過直接參照安裝的套件均會鎖定版本。如果仍無法解析相依套件，目前的 Worker "
+"會繼續提供服務。此時可使用手動準備的相容環境進行升級。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:52
 msgid "Use a custom package source"
@@ -509,15 +511,14 @@ msgstr ""
 "前設定下方位址。接著在介面左下角版本處檢查並安裝更新。升級後，確認 ``GET /v1/cluster/version`` "
 "回傳你發佈的版本，且服務仍可處理請求。"
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:28
+#: ../source/user_guide/zero_downtime_upgrade.rst:89
 msgid ""
-"API and Supervisor upgrades also preserve source packages when guard "
-"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades "
-"install the target release's ``guard`` extra. Dependency conflicts fail "
-"preparation while the current component keeps serving."
+"API and Supervisor upgrades use the same dependency rules when guard "
+"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades"
+" install the target release's ``guard`` extra."
 msgstr ""
-"啟用安全防護或 ``XINFERENCE_EXTENSIONS`` 時，API 和 Supervisor "
-"升級也會保留原環境的套件。啟用安全防護時還會安裝目標版本的 ``guard`` 額外相依套件。相依套件衝突會使準備程序失敗，目前元件繼續提供服務。"
+"啟用 Guard 保護或 ``XINFERENCE_EXTENSIONS`` 時，API 和 Supervisor "
+"升級會套用相同的相依套件規則。啟用 Guard 後，升級會安裝目標版本的 ``guard`` extra。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:30
 msgid ""

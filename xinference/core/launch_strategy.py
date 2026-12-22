@@ -14,12 +14,48 @@
 
 import random
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import xoscar as xo
 
 if TYPE_CHECKING:
     from .supervisor import WorkerStatus
+
+
+def unreserved_gpu_indices(alloc: Dict, devices: Iterable[int]) -> Set[int]:
+    exclusive = {int(dev) for dev in alloc.get("exclusive") or ()}
+    return {int(dev) for dev in devices} - exclusive
+
+
+def reserve_gpu_slots(alloc: Dict, gpu_idx: Iterable[int]) -> None:
+    """Record local GPU reservations while preserving string/int key conventions."""
+    models = alloc.setdefault("models", {})
+    for dev in gpu_idx:
+        key: Union[int, str] = (
+            dev if dev in models or str(dev) not in models else str(dev)
+        )
+        models.setdefault(key, [])
+        models[key].append("__reserved__")
+
+
+def reserve_free_gpu_slots(alloc: Dict, n_gpu: int) -> None:
+    """Reserve free non-shared GPU slots in a local allocation snapshot."""
+    if not alloc or alloc.get("allow_multi_replica_per_gpu", False) or n_gpu <= 0:
+        return
+    models = alloc.get("models") or {}
+    user_specified = alloc.get("user_specified") or {}
+    free_devs = [
+        dev
+        for dev in sorted(unreserved_gpu_indices(alloc, alloc.get("total") or ()))
+        if not (
+            models.get(dev)
+            or models.get(str(dev))
+            or user_specified.get(dev)
+            or user_specified.get(str(dev))
+        )
+    ]
+    if free_devs:
+        reserve_gpu_slots(alloc, free_devs[:n_gpu])
 
 
 class LaunchStrategy(ABC):
@@ -66,6 +102,7 @@ class IdleFirstLaunchStrategy(LaunchStrategy):
             total = alloc.get("total", [])
             models = alloc.get("models", {})
             user_specified = alloc.get("user_specified", {})
+            allow_share = alloc.get("allow_multi_replica_per_gpu", True)
             if total:
                 dev_iter = total
             else:
@@ -78,10 +115,12 @@ class IdleFirstLaunchStrategy(LaunchStrategy):
                     except Exception:
                         continue
             loads = []
-            for dev in dev_iter:
-                models_on_dev = models.get(dev, [])
+            for dev in unreserved_gpu_indices(alloc, dev_iter):
+                models_on_dev = models.get(dev, models.get(str(dev), []))
                 load = len(models_on_dev)
-                load += len(user_specified.get(dev, []))
+                load += len(user_specified.get(dev, user_specified.get(str(dev), [])))
+                if not allow_share and load > 0:
+                    continue
                 loads.append((load, dev))
             if len(loads) < n_gpu:
                 continue
@@ -105,10 +144,7 @@ class IdleFirstLaunchStrategy(LaunchStrategy):
         for candidate in worker_candidates:
             if candidate["ref"] != ref:
                 continue
-            alloc = candidate.setdefault("alloc", {})
-            models = alloc.setdefault("models", {})
-            models.setdefault(dev, [])
-            models[dev].append("__reserved__")
+            reserve_gpu_slots(candidate.setdefault("alloc", {}), (dev,))
             break
 
     def select_worker(

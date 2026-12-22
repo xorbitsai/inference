@@ -409,7 +409,7 @@ msgstr ""
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:496
 msgid ""
-"With retained weights enabled, Xinference prepares a replacement model "
+"With SGLang weight retention enabled, Xinference prepares a replacement model "
 "process while the current engine keeps serving. The replacement shares "
 "compatible cached weights and builds its own KV cache and CUDA graphs. New "
 "requests switch only after loading and a health check succeed; existing "
@@ -418,7 +418,7 @@ msgid ""
 "reservation stay the same. Terminating the model releases its processes and "
 "cached weights."
 msgstr ""
-"Con la retención de pesos activada, Xinference prepara un proceso de modelo "
+"Con la retención de pesos activada para SGLang, Xinference prepara un proceso de modelo "
 "sustituto mientras el motor actual sigue atendiendo solicitudes. El "
 "sustituto comparte los pesos compatibles en caché y crea su propia caché KV "
 "y sus grafos CUDA. Las solicitudes nuevas se desvían solo después de cargar "
@@ -437,8 +437,7 @@ msgid ""
 "``GET /v1/models/{model_uid}/reload/config`` for supported parameters, "
 "current values, engine version and Python executable. Invalid patches return"
 " HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` "
-"controls the wait for parser-only updates (default 300 seconds, maximum "
-"3600); engine replacements never force existing requests to stop."
+"limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). After a successful switch, existing requests finish on the original engine."
 msgstr ""
 "``POST /v1/models/{model_uid}/reload`` acepta un objeto ``model_config`` "
 "parcial y los campos opcionales ``python_executable`` y ``drain_timeout``. "
@@ -448,14 +447,9 @@ msgstr ""
 "sigue atendiendo solicitudes. ``GET /v1/models/{model_uid}/reload/config`` "
 "muestra los parámetros admitidos, valores actuales, versión del motor y "
 "ejecutable Python. Los cambios inválidos devuelven HTTP 400; una recarga en "
-"curso devuelve HTTP 409. ``drain_timeout`` controla la espera en cambios "
-"exclusivos del analizador (300 segundos de forma predeterminada, máximo "
-"3600); sustituir el motor nunca fuerza la interrupción de solicitudes "
-"existentes."
-
-#: ../../user_guide/launch.rst:423
-msgid "vLLM supports changing ``max_num_seqs``, ``max_num_batched_tokens``, ``max_model_len``, ``gpu_memory_utilization`` and ``enforce_eager``."
-msgstr "vLLM permite cambiar ``max_num_seqs``, ``max_num_batched_tokens``, ``max_model_len``, ``gpu_memory_utilization`` y ``enforce_eager``."
+"curso devuelve HTTP 409. ``drain_timeout`` limita la espera a que terminen las solicitudes en curso al actualizar solo el analizador"
+" (300 segundos de forma predeterminada, máximo "
+"3600). Tras un cambio exitoso, las solicitudes en curso finalizan en el motor original."
 
 #: ../../user_guide/launch.rst:425
 msgid "SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
@@ -464,7 +458,7 @@ msgstr "SGLang permite cambiar ``max_running_requests``, ``max_prefill_tokens``,
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:528
 msgid ""
 "Parallelism, GPU placement, model path, precision, quantization and weight-"
-"layout options cannot change through reload. Pipeline/data parallelism, "
+"layout options cannot change through reload. Only KV handoff supports fixed pipeline parallelism. Data parallelism, "
 "replicas sharded across Workers, LoRA, speculative decoding, weight "
 "offloading and PD deployments are not supported by this integration yet. "
 "Quantized models must pass the upstream IPC compatibility checks. For vLLM, "
@@ -474,7 +468,7 @@ msgid ""
 msgstr ""
 "El paralelismo, la ubicación GPU, la ruta del modelo, la precisión, la "
 "cuantización y la disposición de pesos no pueden cambiarse mediante recarga."
-" La integración aún no admite paralelismo de canalización/datos, réplicas "
+" Solo el traspaso de la caché KV admite un paralelismo de canalización fijo. La integración aún no admite paralelismo de datos, réplicas "
 "divididas entre varios Workers, LoRA, decodificación especulativa, descarga "
 "de pesos ni despliegues PD. Los modelos cuantizados deben pasar las "
 "comprobaciones de compatibilidad IPC del motor. Para cachés en varias GPU, "
@@ -514,7 +508,7 @@ msgid ""
 "retention. Existing requests, including streams, finish before the new "
 "setting is applied; new requests wait until the parser change is applied. "
 "The ``hot_parameters`` field in reload metadata lists these settings; "
-"``enabled`` still indicates launch-time weight retention. Hot updates also "
+"``enabled`` indicates whether the engine can be replaced. Hot updates also "
 "require one Worker per replica and are applied sequentially across replicas."
 " ``weights_reused`` is true only when an engine rebuild uses retained "
 "weights."
@@ -525,41 +519,13 @@ msgstr ""
 " ``enable_weight_cache`` ni las versiones mínimas necesarias para retener "
 "pesos. Las solicitudes existentes, incluidos los flujos, terminan antes de "
 "aplicar el cambio; las nuevas esperan hasta que se aplique. "
-"``hot_parameters`` enumera estos ajustes en los metadatos; ``enabled`` sigue"
-" indicando la retención de pesos al iniciar. Las actualizaciones en caliente"
+"``hot_parameters`` enumera estos ajustes en los metadatos; ``enabled`` indica si se puede sustituir el motor. Las actualizaciones en caliente"
 " también requieren un Worker por réplica y se aplican secuencialmente a las "
 "réplicas. ``weights_reused`` solo es true cuando se reconstruye el motor con"
 " pesos retenidos."
 
-msgid ""
-"For vLLM vision models launched with weight retention, "
-"``limit_mm_per_prompt`` can change a positive image count to another "
-"positive count, for example ``{\"image\": 8}``. Unspecified modality limits "
-"are preserved in the engine, recovery and automatic-startup configuration. "
-"The engine is rebuilt to apply multimodal memory profiling and cache budgets"
-" while reusing the retained weights. Setting the image count to zero or "
-"enabling images from an initially disabled encoder is rejected; limits for "
-"other modalities cannot change through this operation."
-msgstr ""
-"Para modelos visuales vLLM iniciados con conservación de pesos, "
-"``limit_mm_per_prompt`` permite cambiar un límite positivo de imágenes por "
-"otro positivo, por ejemplo ``{\"image\": 8}``. Los límites de modalidades no"
-" especificadas se conservan en las configuraciones del motor, recuperación e"
-" inicio automático. El motor se reconstruye para aplicar el perfilado de "
-"memoria multimodal y los presupuestos de caché, reutilizando los pesos "
-"retenidos. Se rechaza establecer el número de imágenes en cero o habilitar "
-"imágenes para un codificador inicialmente deshabilitado. Esta operación no "
-"puede modificar los límites de otras modalidades."
-
 msgid "To change reasoning parsing without restarting the engine:"
 msgstr "Para cambiar el análisis del razonamiento sin reiniciar el motor:"
-
-msgid ""
-"For a vision model launched with weight retention and a positive image "
-"limit:"
-msgstr ""
-"Para un modelo visual iniciado con conservación de pesos y un límite "
-"positivo de imágenes:"
 
 msgid ""
 "For SGLang vision models launched with weight retention, "
@@ -633,16 +599,15 @@ msgstr "``GET /v1/model_favorites`` devuelve los nombres de modelo de la cuenta 
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:500
 msgid ""
-"Both engines need runtime memory during the switch: shared weights do not "
-"share KV cache or CUDA graphs. Reserve enough GPU memory for both engines. "
+"With SGLang, each engine needs its own KV cache and CUDA graphs during the switch."
+" Reserve enough GPU memory for both engines. "
 "Before starting a replacement, Xinference checks free memory while "
 "preserving the current engine's configured budget, and rejects insufficient "
 "memory or unavailable driver process accounting. Both Xinference "
 "environments, and the version that originally launched the model, must "
 "support seamless model replacement."
-msgstr ""
-"Durante el cambio, ambos motores necesitan memoria de ejecución: compartir "
-"pesos no comparte la caché KV ni los grafos CUDA. Reserve suficiente memoria"
+msgstr "Con SGLang, cada motor necesita su propia caché KV y sus propios grafos CUDA durante el cambio."
+" Reserve suficiente memoria"
 " GPU para ambos. Los dos entornos de Xinference y la versión que inició "
 "originalmente el modelo deben admitir la sustitución sin interrupciones. "
 "Antes de iniciar el sustituto, Xinference comprueba la memoria libre "
@@ -655,23 +620,22 @@ msgid ""
 "To change the model environment, set ``python_executable`` to an installed "
 "absolute Python path on the Worker machine. The target must already contain "
 "Xinference and the model engine; packages are not installed by reload. "
-"Compatible engine and PyTorch versions reuse the retained weights. Different"
-" versions use a separate weight cache and need additional GPU memory; "
-"upstream compatibility checks remain enabled. In the Web UI, use "
+"Compatible engine and PyTorch versions reuse the retained weights. With SGLang, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With vLLM, Xinference rejects version mismatches before stopping the current engine."
+" In the Web UI, use "
 "**Reconfigure / upgrade model** in the running model's detail view."
 msgstr ""
 "Para cambiar el entorno del modelo, establezca ``python_executable`` en una "
 "ruta absoluta de Python instalada en la máquina del Worker. El destino debe "
 "contener Xinference y el motor; la recarga no instala paquetes. Las "
 "versiones compatibles del motor y PyTorch reutilizan los pesos retenidos. "
-"Las versiones diferentes usan una caché de pesos separada y necesitan más "
-"memoria GPU; las comprobaciones de compatibilidad del motor siguen activas. "
+"Con SGLang, las versiones diferentes usan una caché de pesos separada y necesitan más memoria GPU. Las comprobaciones de compatibilidad del motor siguen activas. Con vLLM, Xinference rechaza las diferencias de versión antes de detener el motor actual."
+" "
 "En la interfaz web, use **Reconfigurar / actualizar modelo** en los detalles"
 " del modelo en ejecución."
 
 #: ../source/user_guide/launch.rst:502
-msgid "Insufficient memory never triggers an in-place rebuild. Even models launched with the default 0.9 memory fraction need enough spare memory for replacement; otherwise reload fails while inference continues on the current engine."
-msgstr "La falta de memoria nunca provoca una reconstrucción automática del motor actual. Incluso los modelos iniciados con la fracción de memoria predeterminada 0.9 necesitan espacio libre para el reemplazo; de lo contrario, la recarga falla y el motor actual sigue procesando inferencias."
+msgid "In this two-engine mode, insufficient memory never triggers an in-place rebuild. Even models launched with the default 0.9 memory fraction need enough spare memory for replacement; otherwise reload fails while inference continues on the current engine."
+msgstr "En este modo con dos motores, la falta de memoria nunca provoca una reconstrucción automática del motor actual. Incluso los modelos iniciados con la fracción de memoria predeterminada 0.9 necesitan espacio libre para el reemplazo; de lo contrario, la recarga falla y el motor actual sigue procesando inferencias."
 
 #: ../source/user_guide/launch.rst:504
 msgid "For consecutive upgrades, ``drain_timeout`` also bounds waiting for previous engine retirement. A timeout leaves current requests running; a later upgrade retries failed retirement."
@@ -990,3 +954,72 @@ msgstr "Modelos de decisión especializados"
 
 msgid "Use a vLLM 0.34.x model environment for Clef or Decision 3.0 checkpoints. Register a checkpoint, launch it, and call the model UID through the System One API."
 msgstr "Usa un entorno de modelo con vLLM 0.34.x para los checkpoints de Clef o Decision 3.0. Registra e inicia un checkpoint y llama a su UID de modelo mediante la API de System One."
+
+#: ../../source/user_guide/launch.rst:293
+msgid "On an upgraded supervisor, cache preview and version-only deletion return HTTP 400 when the selected workers' cached reports or guarded path checks reveal a conflict during preflight. A conflict detected during preflight prevents all removal. If a conflict first appears during a selected worker's final check, that worker returns ``false`` and keeps its files and tracker rows. The upgraded supervisor can then return HTTP 200 with ``{\"result\": false}``, and any earlier removals stay in effect. An older supervisor can return ``{\"result\": false}`` when an upgraded worker refuses deletion."
+msgstr "Con un supervisor actualizado, la vista previa de la caché y la eliminación solo por versión devuelven HTTP 400 si los informes de caché de los workers seleccionados o las comprobaciones protegidas de las rutas detectan un conflicto durante la comprobación previa. Un conflicto detectado durante la comprobación previa impide cualquier eliminación. Si se detecta un conflicto por primera vez durante la comprobación final de un worker seleccionado, ese worker devuelve ``false`` y conserva sus archivos y las filas del registro de seguimiento. El supervisor actualizado puede entonces devolver HTTP 200 con ``{\"result\": false}``, y las eliminaciones anteriores se mantienen. Un supervisor anterior puede devolver ``{\"result\": false}`` cuando un worker actualizado rechaza la eliminación."
+
+#: ../../source/user_guide/launch.rst:567
+msgid ""
+"For image models, the ``vLLM`` and ``SGLang`` engines batch requests in "
+"their native schedulers, while the ``diffusers`` engine provides "
+"Xinference-managed continuous batching, enabled by default and disabled "
+"with ``enable_image_batching=0``. For video models, batching depends on "
+"the selected native engine and model. See :ref:`image` and :ref:`video`."
+msgstr ""
+
+#: ../../source/user_guide/launch.rst:129
+msgid "Xinference can recommend :ref:`strata_backend` for Qwen4 before installation. Downloads start only when you launch the model."
+msgstr "Xinference puede recomendar :ref:`strata_backend` para Qwen4 incluso antes de instalarlo. Las descargas comienzan al iniciar el modelo."
+
+#: ../../source/user_guide/launch.rst:132
+msgid "For text on one CUDA or HIP GPU, Xinference first looks for a model of the same size that fits entirely in GPU memory. If none fits, it prefers Strata over options with unknown requirements when both GPU memory and system RAM are sufficient."
+msgstr "Para inferencia de texto con una GPU CUDA o HIP, entre modelos del mismo tamaño, Xinference prioriza los que caben por completo en la memoria de la GPU. Si ninguno cabe y hay suficiente memoria de GPU y RAM para Strata, lo prioriza frente a las opciones con requisitos de memoria desconocidos."
+
+#: ../../source/user_guide/launch.rst:137
+msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
+msgstr "Para configuraciones nuevas se estima el uso de memoria con un contexto de 131.072 tokens. Xinference omite la estimación si ``user_args`` no está vacío."
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "Admisión de solicitudes largas (vLLM)"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency."
+msgstr "El umbral ``long_tokens`` se aplica a los tokens de entrada estimados fuera de la caché. Con 40.000 tokens de entrada y 36.000 en caché, la precarga procesa 4.000. Las réplicas normales de vLLM regulan las precargas largas según la cola del planificador, el uso de la caché KV y la latencia de las solicitudes cortas."
+
+#: ../../source/user_guide/launch.rst:531
+msgid "Without Xavier, admission can discount a shared prefix only when prefix caching is enabled and the request has a ``cache_salt``. Otherwise it counts the full prompt even if vLLM later reports a cache hit. For multimodal prompts the estimate excludes additional image and video tokens."
+msgstr "Sin Xavier, la admisión solo descuenta un prefijo compartido si la caché de prefijos está activada y la solicitud incluye ``cache_salt``. De lo contrario, cuenta la entrada completa aunque vLLM indique después un acierto de caché. La estimación de las entradas multimodales excluye los tokens adicionales de imágenes y vídeos."
+
+#: ../../source/user_guide/launch.rst:533
+msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
+msgstr "Use ``max_long`` para limitar las precargas largas activas. Por defecto no se establece este valor. Si ``request_limits`` o la concurrencia por réplica limita la réplica a N solicitudes (N ≥ 2), se admiten en total hasta ``N - 1`` precargas largas en ejecución o en espera. Se reserva una plaza para solicitudes cortas. Las solicitudes largas adicionales se rechazan de inmediato. Con N = 1 se puede ejecutar una solicitud larga."
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "Las solicitudes cortas omiten la cola. Use ``prefill_admission`` en ``false`` para desactivar el control de admisión y ``XINFERENCE_PREFILL_ROUTING=0`` en el Supervisor para desactivar el enrutamiento por carga. El ejemplo modifica el presupuesto del lote."
+
+#: ../../source/user_guide/launch.rst:726
+msgid "vLLM in-place upgrades always reuse a shared GPU KV pool. At launch, vLLM selects a common block count across TP/PP ranks. Xinference allocates the corresponding bytes for each rank. vLLM keeps its default CUDA Graph and scheduling behavior unless you set ``enforce_eager`` or ``async_scheduling`` at launch. Upgrading a Worker cannot add a pool to a running model. Relaunch that model once on a supported configuration. To set an upper limit per GPU, set ``kv_cache_memory_bytes`` to a positive multiple of 1024. Without a shared pool, the upgrade fails and the current engine keeps serving. Engine replacement requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0 and a text model using full attention alone or combined with sliding-window attention. Keep one Worker per replica, one GPU per rank, fixed TP and PP, and identical model, PyTorch and vLLM versions. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. To keep CUDA Graph or asynchronous scheduling across an upgrade, the target Xinference build must support that mode with shared KV, even when the handoff protocol matches. Both Xinference builds must also support the model's KV layout, including any mix of full and sliding-window attention. Shared KV workers ignore ``VLLM_ENABLE_STARTUP_PLAN`` so each launch respects its current memory budget. With the ``binary`` cache format, compatible shared-KV engines can reuse compiled code across upgrades. With ``unpacked``, each generation uses a separate cache directory. Only batch limits (``max_num_seqs``, ``max_num_batched_tokens``) and supported parser settings can change. P/D, adapters, speculative decoding and external KV connectors are unsupported."
+msgstr "Las actualizaciones in situ de vLLM siempre reutilizan la memoria KV compartida en GPU. Al iniciar, vLLM elige un número común de bloques para todos los rangos TP/PP. Xinference asigna los bytes correspondientes a cada rango. vLLM conserva su comportamiento predeterminado para los grafos de CUDA y la planificación, salvo que se configure ``enforce_eager`` o ``async_scheduling`` al iniciar. Actualizar el Worker no añade un pool a un modelo en ejecución. Reinicie el modelo una vez con una configuración compatible. Para establecer un límite máximo por GPU, defina ``kv_cache_memory_bytes`` como un múltiplo positivo de 1024. Sin memoria KV compartida, la actualización falla y el motor actual sigue atendiendo solicitudes. El cambio de motor requiere conservar los pesos, Linux, GPU NVIDIA, vLLM 0.34.0 y un modelo de texto con atención completa, sola o combinada con atención de ventana deslizante. Use un Worker por réplica y una GPU por rango. Mantenga TP, PP, el modelo y las versiones de PyTorch y vLLM. Ambos entornos deben admitir el mismo protocolo de transferencia de caché KV de Xinference. Las versiones del paquete Xinference pueden ser distintas. Para conservar CUDA Graph o la planificación asíncrona al actualizar, la versión de destino de Xinference debe admitir ese modo con la caché KV compartida, aunque coincida el protocolo de transferencia. Ambas versiones de Xinference también deben admitir la disposición de la caché KV del modelo, incluida la combinación de atención completa y atención de ventana deslizante. Los Workers con caché KV compartida ignoran ``VLLM_ENABLE_STARTUP_PLAN`` para respetar el presupuesto de memoria de cada inicio. Con el formato de caché ``binary``, los motores compatibles que comparten la caché KV pueden reutilizar el código compilado tras la actualización. Con ``unpacked``, cada generación usa un directorio de caché independiente. Solo se pueden cambiar los límites de lote (``max_num_seqs``, ``max_num_batched_tokens``) y los ajustes admitidos del analizador. No se admiten P/D, adaptadores, decodificación especulativa ni conectores KV externos."
+
+#: ../../source/user_guide/launch.rst:726
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "Xinference ignora el parámetro retirado ``enable_kv_cache_handoff``, incluso si una configuración de inicio guardada lo establece en ``false``. Las configuraciones de vLLM compatibles usan automáticamente el grupo de memoria KV compartida. Establecer ``enable_weight_cache=False`` al iniciar desactiva la retención de pesos, el grupo compartido y la sustitución del motor en el sitio."
+
+#: ../../source/user_guide/launch.rst:728
+msgid "New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving. The GPU driver must report per-process memory usage on every serving GPU. At startup, vLLM requires the running engine’s private memory and the new engine’s startup allocations to fit outside the fraction set by ``gpu_memory_utilization``. Shared weights and KV blocks count only once. If needed, lower this fraction at launch. It cannot be changed during handoff."
+msgstr "El motor nuevo recibe las solicitudes nuevas tras el calentamiento y el original termina las que están en curso. Ambos comparten los bloques de prefijo completos en modo de solo lectura y escriben en bloques distintos. Reserve memoria de GPU adicional para el segundo motor y suficientes bloques KV libres para dos ventanas de contexto completas y el margen del planificador. Si falla la comprobación de capacidad o de compatibilidad, el motor original sigue en servicio. El controlador debe informar del uso de memoria por proceso en cada GPU que atiende solicitudes. Al arrancar, la memoria privada del motor activo y las asignaciones de arranque del motor nuevo deben caber en la memoria que queda fuera de la fracción definida por ``gpu_memory_utilization``. Los pesos y los bloques KV compartidos se cuentan una sola vez. Si es necesario, reduzca esta fracción al iniciar el modelo. No se puede cambiar durante la transferencia."
+
+#: ../../source/user_guide/launch.rst:728
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "Si el motor vLLM original no puede sincronizar todos los rangos de KV durante la transferencia, se detiene para proteger la caché. Las solicitudes en curso se interrumpen y el estado de la recarga indica ``restored=false``."
+
+#: ../../source/user_guide/launch.rst:730
+msgid "At launch, keep the planned KV memory free on each GPU until allocation completes. If another process claims that memory after profiling, the launch can fail. Free the memory and retry."
+msgstr "Al iniciar el modelo, mantenga libre en cada GPU la memoria prevista para la caché KV hasta que termine la asignación. Si otro proceso ocupa esa memoria después del análisis, el inicio puede fallar. Libere la memoria y vuelva a intentarlo."
+
+#: ../../source/user_guide/launch.rst:730
+msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
+msgstr "Tras una recarga correcta, ``kv_cache_ranks`` indica el número de rangos participantes. ``kv_cache_reused_blocks`` solo cuenta los bloques de prefijo completos importados cuando las nuevas solicitudes pasan al nuevo motor. El nuevo motor puede recuperar más bloques al cerrarse el motor anterior. Estos bloques no se incluyen en el recuento."

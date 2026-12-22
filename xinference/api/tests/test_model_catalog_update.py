@@ -369,3 +369,40 @@ async def test_errors_are_classified_without_echoing_actor_exceptions(
     assert result.json() == {"detail": detail}
     assert TOKEN not in result.text
     assert TOKEN not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_kwargs",
+    [
+        {"content": '{"model":', "headers": {"Content-Type": "application/json"}},
+        {"json": [TOKEN]},
+        {"json": {"model": {"model_name": "custom-llm"}, "persist": True}},
+        {"json": {"model": "{}"}},
+        {"json": [["model", "{}"], ["persist", True]]},
+        {"json": {"model": 7, "persist": False}},
+    ],
+    ids=[
+        "bad-json",
+        "not-an-object",
+        "model-not-a-string",
+        "missing-persist",
+        "list-of-pairs",
+        "model-is-a-number",
+    ],
+)
+async def test_register_invalid_body_is_400_before_rpc(request_kwargs):
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    api._app = FastAPI()
+    api._router = APIRouter()
+    api._auth_service = api._advanced_auth_service = None
+    api._get_supervisor_ref = AsyncMock()
+    models.register_routes(api)
+    api._app.include_router(api._router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api._app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        result = await client.post("/v1/model_registrations/LLM", **request_kwargs)
+    assert result.status_code == 400, result.text
+    api._get_supervisor_ref.assert_not_awaited()

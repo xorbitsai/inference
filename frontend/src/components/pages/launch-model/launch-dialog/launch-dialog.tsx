@@ -1,5 +1,7 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
+
 import { useCallback, useEffect, useId, useMemo, useState, useRef } from 'react';
 import { Ban, Download, Rocket, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
@@ -175,7 +177,7 @@ export default function LaunchDialog({
   );
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cacheUidRef = useRef<string | undefined>(undefined);
-  const launchCancellationRef = useRef({ canceled: false });
+  const launchCancellationRef = useRef({ canceled: false, modelUid: '' });
   const visibleLaunchIdRef = useRef(0);
   const isCanceledDownloadRef = useRef(false);
   const modelEngineRequestIdRef = useRef(0);
@@ -196,6 +198,7 @@ export default function LaunchDialog({
   const launchFormValues = useFormValues(form);
   const modelEngineValue = toOptionValue(useWatch('model_engine', form));
   const modelFormatValue = toOptionValue(useWatch('model_format', form));
+  const downloadHubValue = toOptionValue(useWatch('download_hub', form));
   const modelSizeInBillionsValue = useWatch('model_size_in_billions', form) as
     | ModelEngineItem['model_size_in_billions']
     | undefined;
@@ -344,9 +347,9 @@ export default function LaunchDialog({
   const isCachedFormat = useCallback(
     (engine: string, format: string) =>
       modelType === ModelType.Image
-        ? isCachedImageFormat(model?.modelSpecs || [], engine, format)
+        ? isCachedImageFormat(model?.modelSpecs || [], engine, format, downloadHubValue)
         : cacheIndex.formats.has(format),
-    [cacheIndex.formats, model?.modelSpecs, modelType]
+    [cacheIndex.formats, downloadHubValue, model?.modelSpecs, modelType]
   );
 
   const modelEngineOptions = useMemo(() => {
@@ -395,9 +398,16 @@ export default function LaunchDialog({
     [cacheIndex.sizes, modelFormatValue, selectedFormatIndex, t]
   );
 
+  // An omitted engine launches ACE-Music with PyTorch. Keep vLLM-only weights
+  // out of the selector while engine discovery runs or the selection is cleared.
+  const defaultAudioEngine =
+    modelType === ModelType.Audio && model?.model_name === 'ACE-Music-V1-Flash' ? 'PyTorch' : '';
   const quantizationOptions = useMemo(() => {
     if (modelType === ModelType.Audio) {
-      const audioSpecs = audioSpecsForEngine(model?.modelSpecs || [], modelEngineValue);
+      const audioSpecs = audioSpecsForEngine(
+        model?.modelSpecs || [],
+        modelEngineValue || defaultAudioEngine
+      );
       const quantizations = Array.from(
         new Set(audioSpecs.map((spec) => toOptionValue(spec.quantization)).filter(Boolean))
       );
@@ -436,6 +446,7 @@ export default function LaunchDialog({
     }));
   }, [
     cacheIndex.quantizations,
+    defaultAudioEngine,
     model?.modelSpecs,
     modelEngineValue,
     modelFormatValue,
@@ -444,6 +455,31 @@ export default function LaunchDialog({
     selectedFormatIndex,
     t,
   ]);
+
+  const imageQuantizationOptions = useMemo(() => {
+    const engineItems = modelEngineMap[modelEngineValue];
+    if (modelType !== ModelType.Image || !Array.isArray(engineItems)) {
+      return quantizationOptions;
+    }
+
+    const available = new Set(quantizationOptions.map(({ value }) => value));
+    const unavailable = new Map<string, string>();
+    for (const item of engineItems) {
+      if (item.model_format !== modelFormatValue) continue;
+      for (const [value, reason] of Object.entries(item.unavailable_quantizations || {})) {
+        if (!available.has(value)) unavailable.set(value, reason);
+      }
+    }
+    return [
+      ...quantizationOptions,
+      ...Array.from(unavailable, ([value, description]) => ({
+        label: value,
+        value,
+        disabled: true,
+        description,
+      })),
+    ];
+  }, [modelEngineMap, modelEngineValue, modelFormatValue, modelType, quantizationOptions]);
 
   // The spec currently selected in the form, used to tell whether this
   // format/size/quantization ships a drafter for speculative decoding.
@@ -458,6 +494,10 @@ export default function LaunchDialog({
       ),
     [model?.modelSpecs, modelFormatValue, modelSizeInBillionsKey, quantizationValue]
   );
+  const modelEnvironment =
+    modelEngineValue.toLowerCase() === 'mlx' && !launchFormValues.model_path
+      ? Object.entries(selectedSpec?.environment_variables || {})
+      : [];
   // Drafter conversions available for the selected spec, each flagged with
   // whether it is already downloaded. Empty when the spec declares a drafter
   // without alternatives, in which case there is nothing to pick.
@@ -581,7 +621,6 @@ export default function LaunchDialog({
       value: item,
     }));
   }, [decisionHubs, model?.download_hubs, model?.modelSpecs, modelEngineValue]);
-  const downloadHubValue = toOptionValue(useWatch('download_hub', form));
   useEffect(() => {
     if (
       decisionHubs.length &&
@@ -646,13 +685,19 @@ export default function LaunchDialog({
     const selectableOptions = modelEngineOptions.filter((option) => !option.disabled);
 
     if (
+      !modelEngineValue &&
+      defaultAudioEngine &&
+      selectableOptions.some((option) => option.value === defaultAudioEngine)
+    ) {
+      form.setFieldValue('model_engine', defaultAudioEngine);
+    } else if (
       modelEngineValue &&
       selectableOptions.length > 0 &&
       !selectableOptions.some((option) => option.value === modelEngineValue)
     ) {
       form.setFieldValue('model_engine', '');
     }
-  }, [form, modelEngineOptions, modelEngineValue]);
+  }, [form, modelEngineOptions, modelEngineValue, defaultAudioEngine]);
 
   useEffect(() => {
     if (modelEngineValue && modelFormatOptions.length === 0) return;
@@ -1307,8 +1352,12 @@ export default function LaunchDialog({
         type: 'select',
         label: t('launchModel.quantization'),
         disabled: !modelFormatValue,
-        fieldProps: { options: quantizationOptions },
-        show: !!quantizationOptions.length,
+        fieldProps: { options: imageQuantizationOptions },
+        rules:
+          imageQuantizationOptions.length > quantizationOptions.length
+            ? [{ required: true }]
+            : undefined,
+        show: !!imageQuantizationOptions.length,
       },
       {
         name: 'replica',
@@ -1915,10 +1964,12 @@ export default function LaunchDialog({
 
   const fetchProgress = useCallback(async () => {
     const launchId = visibleLaunchIdRef.current;
-    const modelUid = form.getFieldValue('model_uid') || model?.model_name;
+    const { modelUid } = launchCancellationRef.current;
     const [progressResult, replicaResult] = await Promise.allSettled([
-      request.get<number | string | LaunchProgressResponse>(`/v1/models/${modelUid}/progress`),
-      request.get<unknown>(`/v1/models/${modelUid}/replicas`),
+      request.get<number | string | LaunchProgressResponse>(
+        modelInstanceUrl(modelUid, '/progress')
+      ),
+      request.get<unknown>(modelInstanceUrl(modelUid, '/replicas')),
     ]);
     if (pollingRef.current === null || launchId !== visibleLaunchIdRef.current) return;
 
@@ -1929,7 +1980,7 @@ export default function LaunchDialog({
     if (replicaResult.status === 'fulfilled') {
       setReplicaStatuses(normalizeReplicaStatuses(replicaResult.value));
     }
-  }, [form, model]);
+  }, []);
 
   const fetchDownloadProgress = useCallback(async () => {
     const cacheUid = cacheUidRef.current;
@@ -1966,13 +2017,12 @@ export default function LaunchDialog({
   }, [fetchDownloadProgress]);
 
   const handleCancelLaunch = async () => {
-    const modelUid = form.getFieldValue('model_uid') || model?.model_name;
     const launchId = visibleLaunchIdRef.current;
     const cancellation = launchCancellationRef.current;
     setCanceling(true);
 
     try {
-      await request.post(`/v1/models/${encodeURIComponent(modelUid)}/cancel`);
+      await request.post(modelInstanceUrl(cancellation.modelUid, '/cancel'));
       cancellation.canceled = true;
       if (launchId !== visibleLaunchIdRef.current) return;
       visibleLaunchIdRef.current += 1;
@@ -2033,7 +2083,10 @@ export default function LaunchDialog({
     const launchContext = getLaunchHistoryContext(clusterAuth?.auth);
     const launchRequestValues = getLaunchRequestValues(values);
     if (!launchRequestValues) return;
-    const cancellation = { canceled: false };
+    const cancellation = {
+      canceled: false,
+      modelUid: toOptionValue(launchRequestValues.model_uid || launchRequestValues.model_name),
+    };
     launchCancellationRef.current = cancellation;
     const launchId = ++visibleLaunchIdRef.current;
     const isVisibleLaunch = () => launchId === visibleLaunchIdRef.current;
@@ -2403,6 +2456,16 @@ export default function LaunchDialog({
                 </div>
               </div>
             )}
+          {!loading && modelEnvironment.length > 0 && (
+            <div className="flex flex-wrap items-baseline gap-x-2 rounded-lg bg-muted px-3 py-2 text-sm">
+              <span>{t('launchModel.modelEnvironmentDefaults')}</span>
+              {modelEnvironment.map(([name, value]) => (
+                <code key={name} className="break-all text-xs">
+                  {name}={value}
+                </code>
+              ))}
+            </div>
+          )}
           <Form
             id={formId}
             form={form}

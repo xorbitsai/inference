@@ -26,6 +26,54 @@ def mock_module(monkeypatch, name, **attributes):
     monkeypatch.setitem(sys.modules, name, module)
 
 
+def test_pro_document_model_uses_fresh_cache_on_both_hubs():
+    from .. import load_model_family_from_json
+    from ..cache_manager import ImageCacheManager
+
+    families = {}
+    load_model_family_from_json("models/MinerU2.5.json", families)
+    specs = families["MinerU2.5"]
+    assert {s.model_hub for s in specs} == {"huggingface", "modelscope"}
+    for spec in specs:
+        assert spec.model_ability == ["docanalyze"]
+        assert spec.model_id.lower() == "opendatalab/mineru2.5-pro-2605-1.2b"
+        assert "mineru-vl-utils==1.2.1" in spec.virtualenv.packages
+        path = ImageCacheManager.get_cache_dir_for_family(spec)
+        assert Path(path).name == "MinerU2_5-Pro-2605-1_2B"
+
+
+def test_pro_layout_preserves_content_without_duplicate_image_groups():
+    blocks = [
+        {"type": "doc_title", "content": "Title"},
+        {"type": "image_block"},
+        {"type": "chart", "bbox": [0.1, 0.2, 0.5, 0.6]},
+        {"type": "image"},
+        {"type": "list_item", "content": "item"},
+        {"type": "table", "content": "<table></table>"},
+    ]
+    assert mineru25._normalize_layout(blocks) == [
+        {"type": "title", "content": "Title"},
+        {"type": "image", "bbox": [0.1, 0.2, 0.5, 0.6]},
+        blocks[3],
+        {"type": "text", "content": "item"},
+        blocks[5],
+    ]
+    assert blocks[2]["type"] == "chart"
+
+
+def test_pro_rejects_legacy_client_before_loading_weights(monkeypatch):
+    mock_module(monkeypatch, "mineru_vl_utils", __version__="0.1.14")
+    model = mineru25.Mineru2_5Model(
+        "mineru",
+        model_spec=SimpleNamespace(
+            model_id="opendatalab/MinerU2.5-Pro-2605-1.2B", model_ability=["docanalyze"]
+        ),
+        backend="transformers",
+    )
+    with pytest.raises(ImportError, match="mineru-vl-utils>=1.2.1"):
+        model.load()
+
+
 def test_docanalyze_response_preserves_serialized_json(monkeypatch):
     from xinference.api import restful_api
     from xinference.core.model import ModelActor
@@ -151,19 +199,22 @@ def test_document_is_closed_on_success_failure_and_cancellation(monkeypatch, sta
 
 
 @pytest.mark.parametrize("batch_size", [None, 2])
-def test_batch_size_is_not_forwarded_to_vllm(monkeypatch, batch_size):
+@pytest.mark.parametrize("pro", [False, True])
+def test_batch_size_is_not_forwarded_to_vllm(monkeypatch, batch_size, pro):
     client = Mock()
     engine_args = Mock(return_value="engine_args")
+    processor = Mock()
     mock_module(
         monkeypatch,
-        "xinference.thirdparty.mineru_vl_utils",
+        "mineru_vl_utils" if pro else "xinference.thirdparty.mineru_vl_utils",
+        __version__="1.2.1" if pro else "0.1.14",
         MinerUClient=client,
-        MinerULogitsProcessor=Mock(),
+        MinerULogitsProcessor=processor,
     )
     mock_module(
         monkeypatch,
         "xinference.thirdparty.mineru.backend.vlm.custom_logits_processors",
-        enable_custom_logits_processors=lambda: False,
+        enable_custom_logits_processors=lambda: pro,
     )
     mock_module(monkeypatch, "vllm.engine.arg_utils", AsyncEngineArgs=engine_args)
     mock_module(
@@ -177,11 +228,16 @@ def test_batch_size_is_not_forwarded_to_vllm(monkeypatch, batch_size):
     model = mineru25.Mineru2_5Model(
         "mineru",
         model_path="model",
-        model_spec=SimpleNamespace(model_ability=[]),
+        model_spec=SimpleNamespace(
+            model_ability=["docanalyze"],
+            model_id="OpenDataLab/MinerU2.5-Pro-2605-1.2B" if pro else None,
+        ),
         **kwargs,
     )
     model.load()
     assert "batch_size" not in engine_args.call_args.kwargs
+    if pro:
+        assert engine_args.call_args.kwargs["logits_processors"] == [processor]
     assert client.call_args.kwargs["batch_size"] == (
         8 if batch_size is None else batch_size
     )

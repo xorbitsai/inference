@@ -8,16 +8,20 @@ import logging
 import time
 import uuid
 from collections import OrderedDict
-from typing import Optional
+from typing import TYPE_CHECKING, Optional, Union
 
 import torch
 import xoscar as xo
+from async_timeout import timeout
 
 from ...cache_lifecycle import SessionPrefixPolicy
 from ...contract import KVCacheContract, fingerprint_metadata
 from ..bytes.pools import PoolPageStore
 from ..config import normalize_cache_backend
 from .backend import SnapshotBackend, create_snapshot_backend, read_page_snapshots
+
+if TYPE_CHECKING:
+    from .pool_storage import LMCachePoolPageStore
 
 
 class XavierCacheActor(xo.StatelessActor):
@@ -54,6 +58,7 @@ class XavierCacheActor(xo.StatelessActor):
             evicted_pages=0,
             imported_pages=0,
         )
+        self._backend_prefix_timeouts = 0
         self._handoffs: dict[str, tuple[list[int], float, bool]] = {}
         # Engine-owned pins: the owner that took each, the tickets released
         # before their reserve arrived, and owners that have shut down.
@@ -62,7 +67,10 @@ class XavierCacheActor(xo.StatelessActor):
         self._closed_owners: set = set()
         self._sessions = SessionPrefixPolicy()
         self._session_warmup = None
-        self._pools: Optional[PoolPageStore] = None
+        self._warmup_changed = asyncio.Event()
+        self._warmup_due: dict[str, float] = {}
+        self._pools: Optional[Union[PoolPageStore, "LMCachePoolPageStore"]] = None
+        self._pipeline_pool_registration = None
 
     def get_cache_sessions(self, session_ids):
         return self._sessions.registry.get(session_ids)
@@ -71,38 +79,101 @@ class XavierCacheActor(xo.StatelessActor):
         return self._sessions.bind(session, keys)
 
     def update_cache_session(self, session):
-        accepted = self._sessions.registry.update(session)
+        registry = self._sessions.registry
+        session_id = session["id"]
+        previous = registry.wait_windows.get(session_id)
+        accepted = registry.update(session)
         self._order_waiting_prefixes()
-        if (
-            accepted
-            and session["phase"] == "waiting"
-            and self._backend_name == "lmcache"
-            and self._store is not None
-            and (self._session_warmup is None or self._session_warmup.done())
+        if not accepted or self._backend_name != "lmcache" or self._store is None:
+            return accepted
+        # One coalescing worker per actor. Drop evicted bindings and withdrawn
+        # hints, and never reschedule a timed read on a heartbeat.
+        for key in self._warmup_due.keys() - self._sessions.prefixes.keys():
+            del self._warmup_due[key]
+        window = registry.wait_windows.get(session_id)
+        if session["phase"] != "waiting":
+            self._warmup_due.pop(session_id, None)
+        elif session_id in self._sessions.prefixes and (
+            window is None or window != previous
         ):
-            self._session_warmup = asyncio.create_task(self._warm_waiting_prefix())
+            self._warmup_due[session_id] = (
+                registry.clock() if window is None else window[0]
+            )
+        self._warmup_changed.set()
+        if self._warmup_due and (
+            self._session_warmup is None or self._session_warmup.done()
+        ):
+            self._session_warmup = asyncio.create_task(self._run_session_warmups())
         return accepted
 
-    def _waiting_storage_keys(self):
+    async def _run_session_warmups(self):
+        registry = self._sessions.registry
+        while self._warmup_due:
+            now = registry.clock()
+            due = {key for key, when in self._warmup_due.items() if when <= now}
+            if due:
+                for key in due:
+                    del self._warmup_due[key]
+                timed = due & registry.wait_windows.keys()
+                if timed:
+                    await self._warm_waiting_prefix(timed)
+                # An evicted timer must not trigger an unguarded refresh.
+                untimed = due - timed - self._warmup_due.keys()
+                if untimed:
+                    phases = registry.get(untimed)
+                    if any(
+                        phase == "waiting" and key in self._sessions.prefixes
+                        for key, phase in phases.items()
+                    ):
+                        await self._warm_waiting_prefix(None)
+                continue
+            self._warmup_changed.clear()
+            try:
+                async with timeout(min(self._warmup_due.values()) - now):
+                    await self._warmup_changed.wait()
+            except asyncio.TimeoutError:
+                pass
+
+    def _waiting_storage_keys(self, session_ids=None):
         if self._namespace is None:
             return []
         return XavierCacheActor._keys(
-            self, self._namespace, self._sessions.waiting_keys(), limit=4096
+            self, self._namespace, self._sessions.waiting_keys(session_ids), limit=4096
         )
 
     def _order_waiting_prefixes(self):
         if self._store is not None:
             self._store.ready_keys(self._waiting_storage_keys())
 
-    async def _warm_waiting_prefix(self):
+    async def _warm_waiting_prefix(self, session_ids: set[str] | None):
+        from ..lmcache import LMCacheSnapshotBackend
+
+        store = self._store
+        if not isinstance(store, LMCacheSnapshotBackend):
+            return
+        timed = session_ids is not None
+        if session_ids is None:
+            # Preserve the all-waiters refresh only among untimed sessions.
+            session_ids = (
+                self._sessions.prefixes.keys()
+                - self._sessions.registry.wait_windows.keys()
+            )
+        elif not store.can_warm_prefix():
+            return
         # Refresh a bounded set through real reads: an LMCache directory hit
         # alone does not establish residency after independent disk eviction.
-        keys = self._waiting_storage_keys()
-        limit = max(
-            1, min(self._store.capacity, 16 * 1024**2 // (self._page_elements * 2))
-        )
+        keys = self._waiting_storage_keys(session_ids)
+        if not keys:
+            return
+        limit = min(store.capacity, (16 << 20) // (self._page_elements * 2))
+        if not limit and timed:
+            logging.getLogger(__name__).debug(
+                "Skipping timed LMCache warmup for a %d-byte page over 16 MiB",
+                self._page_elements * 2,
+            )
+            return
         try:
-            await read_page_snapshots(self._store, list(reversed(keys))[:limit])
+            await read_page_snapshots(store, list(reversed(keys))[: max(1, limit)])
         except Exception:
             logging.getLogger(__name__).debug(
                 "Agent cache warmup missed", exc_info=True
@@ -150,6 +221,10 @@ class XavierCacheActor(xo.StatelessActor):
             self._backend_options,
             namespace=f"{self._deployment}-{namespace[:16]}",
             schema={"page": ((self._page_elements,), torch.float16)},
+            retain_prefetched_pages=not (
+                storage_format.get("engine") == "trt-llm"
+                and storage_format.get("shard") == "kv-heads"
+            ),
         )
         self._namespace = namespace
         return namespace
@@ -163,15 +238,72 @@ class XavierCacheActor(xo.StatelessActor):
         """
         if self._namespace is not None:
             raise ValueError("Xavier cache already serves a single-pool layout")
-        if self._backend_name != "native":
-            raise ValueError(
-                "Multi-pool Xavier caches currently require the native CPU backend"
-            )
-        if self._pools is None:
-            self._pools = PoolPageStore(self.capacity_bytes)
-        return self._pools.configure(identity, schema)
+        if self._pools is not None:
+            return self._pools.configure(identity, schema)
+        if self._backend_name == "lmcache":
+            from .pool_storage import LMCachePoolPageStore
 
-    def _require_pools(self) -> PoolPageStore:
+            pools: Union[PoolPageStore, LMCachePoolPageStore] = LMCachePoolPageStore(
+                self._backend_options, self._deployment
+            )
+        else:
+            pools = PoolPageStore(self.capacity_bytes)
+        namespace = pools.configure(identity, schema)
+        self._pools = pools
+        return namespace
+
+    def configure_pipeline_pools(self, identity, schema, stage, stages):
+        """Publish a host layout only after every pipeline stage agrees.
+
+        Stages may have different layers and page sizes. They share one byte
+        budget, including LMCache, but never the same physical pool name.
+        """
+        from ..bytes.pools import _require_schema
+
+        if (
+            type(stages) is not int
+            or not 1 < stages <= 4096
+            or type(stage) is not int
+            or not 0 <= stage < stages
+        ):
+            raise ValueError("Invalid Xavier pipeline stage")
+        _require_schema(schema)
+        fingerprint = fingerprint_metadata({"identity": identity, "stages": stages})
+        registration = self._pipeline_pool_registration
+        if registration is None:
+            if self._pools is not None or self._namespace is not None:
+                raise ValueError("Xavier cache already serves another layout")
+            registration = self._pipeline_pool_registration = {
+                "identity": fingerprint,
+                "schemas": {},
+                "ready": False,
+                "namespace": None,
+                "error": None,
+            }
+        if registration["identity"] != fingerprint:
+            raise ValueError("Xavier pipeline model identity differs between replicas")
+        schemas = registration["schemas"]
+        if stage in schemas and schemas[stage] != schema:
+            raise ValueError("Xavier pipeline stage layout differs between replicas")
+        schemas[stage] = schema
+        if len(schemas) == stages and not registration["ready"]:
+            try:
+                registration["namespace"] = self.configure_pools(
+                    {**identity, "pipeline_stages": stages},
+                    {
+                        f"{pool}@pp{index}": layout
+                        for index, pools in schemas.items()
+                        for pool, layout in pools.items()
+                    },
+                )
+            except Exception as error:
+                registration["error"] = str(error)
+            registration["ready"] = True
+        if registration["error"] is not None:
+            raise ValueError(registration["error"])
+        return registration["namespace"]
+
+    def _require_pools(self) -> Union[PoolPageStore, "LMCachePoolPageStore"]:
         if self._pools is None:
             raise ValueError("Unregistered Xavier pool namespace")
         return self._pools
@@ -183,7 +315,19 @@ class XavierCacheActor(xo.StatelessActor):
         return self._require_pools().get(namespace, entries)
 
     def contains_pool_pages(self, namespace, entries):
-        return self._require_pools().contains(namespace, entries)
+        pools = self._require_pools()
+        registration = self._pipeline_pool_registration
+        if registration is None:
+            return pools.contains(namespace, entries)
+        # The KV anchor establishes a model-wide prefix. A stage's local hit
+        # alone must not skip prefill while another stage has no matching KV.
+        results = []
+        for pool, key in entries:
+            selected = [[pool, key]]
+            if pool.startswith("kv@pp"):
+                selected = [[f"kv@pp{stage}", key] for stage in registration["schemas"]]
+            results.append(all(pools.contains(namespace, selected)))
+        return results
 
     def _keys(self, namespace, keys, limit=128):
         if self._namespace is None or namespace != self._namespace:
@@ -243,6 +387,78 @@ class XavierCacheActor(xo.StatelessActor):
         if owner is not None:
             self._pin_owners[ticket] = owner
         return ticket
+
+    async def reserve_backend_prefix(
+        self, namespace: str, keys: list[str], ticket: str, owner: str, group_size: int
+    ) -> Optional[int]:
+        """Stage the leading complete groups and return their pinned count."""
+        storage_keys = self._keys(namespace, keys, limit=4096)
+        if group_size < 1 or len(storage_keys) % group_size:
+            raise ValueError("Xavier prefix keys must contain whole TP groups")
+        store = self._store
+        assert store is not None
+        limit = min(len(storage_keys), store.capacity) // group_size
+        if not limit or not self._owned_pin(ticket, owner):
+            return None
+
+        # Leave room for L1 buffers and asynchronous writes. A lease holds
+        # each successful batch while we stage the next.
+        batch_groups = max(1, store.capacity // (8 * group_size))
+        provisional = uuid.uuid4().hex
+        count = 0
+        try:
+            try:
+                async with timeout(self._backend_options["read_timeout"]):
+                    while count < limit:
+                        end = min(count + batch_groups, limit)
+                        batch = storage_keys[count * group_size : end * group_size]
+                        if store.can_stage(set(batch)) and await store.prefetch(batch):
+                            if not self._owned_pin(ticket, owner):
+                                return None
+                            if store.reserve(provisional, batch):
+                                count = end
+                                continue
+                        # Capacity can shrink while another request pins pages.
+                        # A miss may also be inside this batch. Retry its leading
+                        # groups only, stopping at the first group we cannot pin.
+                        batch_groups = (end - count) // 2
+                        if not batch_groups or not self._owned_pin(ticket, owner):
+                            break
+            except asyncio.TimeoutError:
+                self._backend_prefix_timeouts += 1
+
+            if not count or not self._owned_pin(ticket, owner):
+                return None
+            pinned = storage_keys[: count * group_size]
+            if not store.reserve(ticket, pinned):
+                return None
+            self._handoffs[ticket] = (pinned, float("inf"), False)
+            self._pin_owners[ticket] = owner
+            return count
+        finally:
+            store.release(provisional)
+
+    def get_pinned(
+        self, namespace: str, keys: list[str], ticket: str
+    ) -> list[torch.Tensor]:
+        """Read owned CPU copies from the caller's prefix lease."""
+        storage_keys = self._keys(namespace, keys)
+        store = self._store
+        assert store is not None
+        handoff = self._handoffs.get(ticket)
+        pinned = store.leases.get(ticket)
+        if (
+            handoff is None
+            or handoff[2]
+            or pinned is None
+            or not pinned.issuperset(storage_keys)
+        ):
+            raise ValueError("Xavier engine prefix pages are no longer pinned")
+        if not storage_keys:
+            return []
+        pages = list(store.read("page", storage_keys).view(torch.uint8).unbind())
+        self._counts["read_pages"] += len(pages)
+        return pages
 
     def prepare_handoff(self, namespace, keys):
         """Reserve capacity before P writes, including pages not yet present."""
@@ -456,6 +672,10 @@ class XavierCacheActor(xo.StatelessActor):
                 "active_handoffs": 0,
             }
         backend_stats = self._store.get_stats() if self._store else {}
+        if self._backend_prefix_timeouts:
+            backend_stats["timeouts"] = (
+                backend_stats.get("timeouts", 0) + self._backend_prefix_timeouts
+            )
         return {
             **self._counts,
             "backend": self._backend_name,
@@ -477,3 +697,6 @@ class XavierCacheActor(xo.StatelessActor):
             await asyncio.gather(self._session_warmup, return_exceptions=True)
         if self._store is not None:
             await self._store.close()
+        close_pools = getattr(self._pools, "close", None)
+        if close_pools is not None:
+            await close_pools()

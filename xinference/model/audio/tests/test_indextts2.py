@@ -12,9 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
+import sys
+from types import ModuleType, SimpleNamespace
+
 import pytest
 
-from ..indextts2 import _resolve_duration_factor
+from ....core.exceptions import InvalidAudioInputError, InvalidModelRequestError
+from ..indextts2 import Indextts2, _resolve_duration_factor
 
 
 @pytest.mark.parametrize(
@@ -53,3 +59,48 @@ def test_resolve_duration_factor_accepts_explicit_value(duration_factor):
 def test_resolve_duration_factor_rejects_invalid_explicit_value(duration_factor):
     with pytest.raises(ValueError, match="duration_factor must be between 0.5 and 2.0"):
         _resolve_duration_factor(1.0, duration_factor)
+
+
+@pytest.mark.parametrize(
+    ("speed", "duration_factor"),
+    [
+        (3.0, None),
+        ("fast", None),
+        pytest.param(10**400, None, id="huge-speed"),
+        (1.0, 0.1),
+        (1.0, "slow"),
+        pytest.param(1.0, 10**400, id="huge-duration-factor"),
+    ],
+)
+def test_resolve_duration_factor_raises_client_error(speed, duration_factor):
+    # /v1/audio/speech returns 400 only for InvalidModelRequestError and
+    # InvalidAudioInputError; a plain ValueError becomes a 500.
+    with pytest.raises(InvalidModelRequestError):
+        _resolve_duration_factor(speed, duration_factor)
+
+
+def _model(is_v2_5: bool) -> Indextts2:
+    model = Indextts2.__new__(Indextts2)
+    model._is_v2_5 = is_v2_5
+    model._model = SimpleNamespace()  # type: ignore[assignment]
+    return model
+
+
+@pytest.fixture
+def stub_soundfile(monkeypatch):
+    # speech() imports soundfile before validating the request; the checks
+    # below must not need the audio runtime.
+    monkeypatch.setitem(sys.modules, "soundfile", ModuleType("soundfile"))
+
+
+@pytest.mark.usefixtures("stub_soundfile")
+@pytest.mark.parametrize("is_v2_5", [False, True])
+def test_speech_without_prompt_speech_is_invalid_audio_input(is_v2_5):
+    with pytest.raises(InvalidAudioInputError, match="requires a reference audio"):
+        _model(is_v2_5).speech("hello", voice="default")
+
+
+@pytest.mark.usefixtures("stub_soundfile")
+def test_speech_with_invalid_speed_is_invalid_request():
+    with pytest.raises(InvalidModelRequestError, match="speed must be between"):
+        _model(True).speech("hello", voice="default", speed=5.0, prompt_speech=b"x")

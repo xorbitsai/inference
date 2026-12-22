@@ -14,6 +14,7 @@
 
 import logging
 import os
+import re
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, Union
 
 from typing_extensions import Annotated, Literal
@@ -41,6 +42,7 @@ from ..utils import (
 from . import LLM
 from .context_length import ContextLengthExtension
 from .model_metadata import ModelMetadata
+from .qwen4 import QWEN4_MOE_ARCHITECTURE
 from .reasoning_controls import ReasoningEffortConfig
 from .tool_parsers import TOOL_PARSERS
 
@@ -48,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CONTEXT_LENGTH = 2048
 HY_MT3_MODEL_NAMES = frozenset(("Hy-MT3-1.8B", "Hy-MT3-7B", "Hy-MT3-30B-A3B"))
+MINICPM5_MOE_ARCHITECTURE = "MiniCPM5MoEForCausalLM"
 BUILTIN_LLM_PROMPT_STYLE: Dict[str, Dict[str, Any]] = {}
 BUILTIN_LLM_MODEL_CHAT_FAMILIES: Set[str] = set()
 BUILTIN_LLM_MODEL_GENERATE_FAMILIES: Set[str] = set()
@@ -58,7 +61,7 @@ BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES: Set[str] = set()
 # first message). Used to derive the ``strict_system_first`` flag exposed in
 # model descriptions, so the API layer can reject misplaced ``system`` messages
 # before the request reaches the worker / GPU. Qwen3-family templates carry
-# this guard (Ornith-1.0-35B / qwen3.5 / qwen3.6 / Nex-N2).
+# this guard (Ornith-1.0-35B / qwen3.5 / qwen3.6).
 STRICT_SYSTEM_FIRST_MARKERS: Tuple[str, ...] = (
     "System message must be at the beginning",
 )
@@ -161,6 +164,8 @@ class MLXLLMSpecV2(BaseModel):
     model_hub: str = "huggingface"
     model_uri: Optional[str]
     model_revision: Optional[str]
+    environment_variables: Optional[Dict[str, str]] = None
+    language_model_only: bool = False
     # for MOE model, illustrates the activated model size
     activated_size_in_billions: Optional[Union[str, int]]
     # Paired drafter checkpoint for speculative decoding (e.g. Gemma 4 MTP),
@@ -186,6 +191,30 @@ class MLXLLMSpecV2(BaseModel):
             else:
                 return int(v)
         return v
+
+
+class StrataLLMSpecV2(BaseModel):
+    model_format: Literal["strata"]
+    model_size_in_billions: Union[str, int]
+    quantization: str
+    strata_profile: str
+    model_hub: Literal["local"] = "local"
+    model_id: None = None
+    model_uri: None = None
+    model_revision: None = None
+    model_metadata: Optional[ModelMetadata] = None
+    activated_size_in_billions: Optional[Union[str, int]] = None
+
+    class Config:
+        smart_union = True
+
+    @validator("strata_profile")
+    def validate_profile_filename(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json", value):
+            raise ValueError(
+                "strata_profile must be a run config filename ending in .json"
+            )
+        return value
 
 
 class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
@@ -329,7 +358,11 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
 
         spec = self.model_specs[0]
         multimodal_projector = getattr(self, "multimodal_projector", None)
-        cache_manager = LLMCacheManager(self, multimodal_projector)
+        cache_manager = (
+            None
+            if spec.model_format == "strata"
+            else LLMCacheManager(self, multimodal_projector)
+        )
 
         return {
             "model_version": get_model_version(
@@ -338,8 +371,12 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
                 spec.model_size_in_billions,
                 spec.quantization,
             ),
-            "model_file_location": cache_manager.get_cache_dir(),
-            "cache_status": cache_manager.get_cache_status(),
+            "model_file_location": (
+                cache_manager.get_cache_dir() if cache_manager else None
+            ),
+            "cache_status": (
+                cache_manager.get_cache_status() if cache_manager else False
+            ),
             "quantization": spec.quantization,
             "multimodal_projector": multimodal_projector,
             "model_format": spec.model_format,
@@ -371,6 +408,20 @@ class CustomLLMFamilyV2(LLMFamilyV2):
         except (ValueError, TypeError, UnicodeDecodeError) as e:
             raise ValidationError([ErrorWrapper(e, loc=ROOT_KEY)], cls)
         llm_spec: CustomLLMFamilyV2 = cls.parse_obj(obj)
+        if any(spec.model_format == "strata" for spec in llm_spec.model_specs):
+            if any(spec.model_format != "strata" for spec in llm_spec.model_specs):
+                raise ValueError(
+                    "Strata model registrations must contain only Strata specs"
+                )
+            if "chat" not in llm_spec.model_ability or not set(
+                llm_spec.model_ability
+            ).issubset({"chat", "tools", "vision", "reasoning", "hybrid"}):
+                raise ValueError(
+                    "Strata model registrations must describe a chat model"
+                )
+            # Strata owns its tokenizer and chat template.
+            return llm_spec
+
         vision_model_names: Set[str] = {
             family.model_name
             for family in BUILTIN_LLM_FAMILIES
@@ -436,7 +487,7 @@ class CustomLLMFamilyV2(LLMFamilyV2):
 
 
 LLMSpecV1 = Annotated[
-    Union[LlamaCppLLMSpecV2, PytorchLLMSpecV2, MLXLLMSpecV2],
+    Union[LlamaCppLLMSpecV2, PytorchLLMSpecV2, MLXLLMSpecV2, StrataLLMSpecV2],
     Field(discriminator="model_format"),
 ]
 
@@ -669,10 +720,14 @@ def match_llm(
         # stay usable even when the selected hub does not host this variant.
         listed_hubs = {spec.model_hub for spec in _model_specs}
         for spec in _family.model_specs:
-            if spec.model_hub not in listed_hubs and (
-                model_path
-                or os.path.exists(
-                    LLMCacheManager.get_cache_dir_for_spec(_family.model_name, spec)
+            if (
+                spec.model_format != "strata"
+                and spec.model_hub not in listed_hubs
+                and (
+                    model_path
+                    or os.path.exists(
+                        LLMCacheManager.get_cache_dir_for_spec(_family.model_name, spec)
+                    )
                 )
             ):
                 yield spec
@@ -685,7 +740,13 @@ def match_llm(
         if family.model_name != model_name:
             continue
         # prepare possible quantization matching options
-        if download_hub is not None:
+        if model_format == "strata" or all(
+            spec.model_format == "strata" for spec in family.model_specs
+        ):
+            model_specs = [
+                spec for spec in family.model_specs if spec.model_format == "strata"
+            ]
+        elif download_hub is not None:
             if download_hub == "huggingface":
                 model_specs = _get_model_specs(family.model_specs, download_hub)
             else:
@@ -708,7 +769,8 @@ def match_llm(
             model_specs += [
                 spec
                 for spec in family.model_specs
-                if spec.model_hub not in (preferred_hub, "huggingface")
+                if spec.model_format != "strata"
+                and spec.model_hub not in (preferred_hub, "huggingface")
             ]
         else:
             if download_from_modelscope():
@@ -743,6 +805,10 @@ def match_llm(
             if quantization and matched_quantization is None:
                 continue
             _llm_family = family.copy()
+            if isinstance(spec, MLXLLMSpecV2) and spec.language_model_only:
+                _llm_family.model_ability = [
+                    ability for ability in family.model_ability if ability != "vision"
+                ]
             has_tools = "tools" in family.model_ability
             if family.model_family and family.model_family != family.model_name:
                 parent = next(
@@ -761,6 +827,8 @@ def match_llm(
                 and _llm_family.tool_parser in TOOL_PARSERS
                 and get_tool_parser_group(_llm_family.tool_parser) is not None
             )
+            if spec.model_format == "strata":
+                _llm_family._matched_chat_tools = "tools" in family.model_ability
             if quantization:
                 _llm_family.model_specs = [
                     _apply_format_to_model_id(spec, matched_quantization)
@@ -814,6 +882,12 @@ def check_engine_by_spec_parameters_with_virtual_env(
     quantization: str,
     llm_family: Optional["LLMFamilyV2"] = None,
 ) -> Type[LLM]:
+    if model_engine.lower() == "strata":
+        # Terminal is a native distribution. Only registered Strata specs apply.
+        return check_engine_by_spec_parameters(
+            model_engine, model_name, model_format, model_size_in_billions, quantization
+        )
+
     from ..utils import (
         _collect_virtualenv_engine_markers,
         _collect_virtualenv_installable_engines,
@@ -848,7 +922,20 @@ def check_engine_by_spec_parameters_with_virtual_env(
     ) -> Optional[Type[LLM]]:
         if not engine_classes:
             return None
-        if model_engine.lower() == "trt-llm" or model_name in HY_MT3_MODEL_NAMES:
+        if (
+            model_engine.lower() == "trt-llm"
+            or model_name in HY_MT3_MODEL_NAMES
+            or family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
+            or (
+                model_engine.lower() in ("vllm", "llama.cpp", "mlx")
+                and family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+            )
+            or (
+                model_engine.lower() == "mlx"
+                and isinstance(spec, MLXLLMSpecV2)
+                and spec.language_model_only
+            )
+        ):
             # On-demand installation satisfies runtime dependencies but cannot
             # extend the engine's checkpoint support.
             token = virtualenv_discovery_var.set(True)

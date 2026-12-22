@@ -59,6 +59,134 @@ def test_base_diffusers_video_rejects_lightning_and_strips_false(ability, image_
     assert "use_lightning" not in model._model.call_args.kwargs
 
 
+@pytest.mark.parametrize(
+    ("ability", "image_args"),
+    [
+        ("text_to_video", ()),
+        ("image_to_video", ("image",)),
+        ("firstlastframe_to_video", ("first_frame", "last_frame")),
+    ],
+)
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+def test_base_diffusers_video_rejects_invalid_n(ability, image_args, n):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+    generate = getattr(model, ability)
+    options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+
+    with pytest.raises(InvalidModelRequestError, match="n must be at least 1"):
+        generate(prompt="test", n=n, **options)
+    model._model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("ability", "image_args"),
+    [
+        ("text_to_video", ()),
+        ("image_to_video", ("image",)),
+        ("firstlastframe_to_video", ("first_frame", "last_frame")),
+    ],
+)
+@pytest.mark.parametrize(
+    "fps",
+    [
+        0,
+        -1,
+        float("nan"),
+        float("inf"),
+        True,
+        "8",
+        # Too large for a float, so math.isfinite raises OverflowError.
+        pytest.param(10**400, id="huge-int"),
+        pytest.param(-(10**400), id="huge-negative-int"),
+    ],
+)
+def test_base_diffusers_video_rejects_invalid_fps(ability, image_args, fps):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+    generate = getattr(model, ability)
+    options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+
+    # fps is only used to write the video, so it has to be checked before the
+    # model spends a whole generation on a request that cannot be exported.
+    with pytest.raises(InvalidModelRequestError, match="fps must be a positive"):
+        generate(prompt="test", fps=fps, **options)
+    model._model.assert_not_called()
+
+
+@pytest.mark.parametrize("fps", [8, 12.5])
+def test_base_diffusers_video_passes_a_valid_fps_to_the_writer(fps):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+
+    assert model.text_to_video(prompt="test", fps=fps) == "video"
+    assert model._output_to_video.call_args.args[1] == fps
+
+
+@pytest.mark.parametrize(
+    ("ability", "image_args"),
+    [
+        ("text_to_video", ()),
+        ("image_to_video", ("image",)),
+        ("firstlastframe_to_video", ("first_frame", "last_frame")),
+    ],
+)
+def test_base_diffusers_video_invalid_default_fps_is_a_server_error(
+    ability, image_args
+):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32, "fps": -1},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+    generate = getattr(model, ability)
+    options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+
+    # The client did not send fps, so a bad model default must not be
+    # reported as a 400, but it still has to fail before generation.
+    with pytest.raises(ValueError, match="fps must be a positive") as exc_info:
+        generate(prompt="test", **options)
+    assert not isinstance(exc_info.value, InvalidModelRequestError)
+    model._model.assert_not_called()
+
+    # A valid fps in the request overrides the bad default.
+    assert generate(prompt="test", fps=8, **options) == "video"
+    assert model._output_to_video.call_args.args[1] == 8
+
+
 def test_process_seed_builds_generator_or_ignores_it(monkeypatch):
     import torch
 
@@ -188,6 +316,33 @@ def test_firstlastframe_to_video_without_max_area(monkeypatch):
 
     assert output["image"].size == (832, 480)
     assert output["last_image"].size == (832, 480)
+
+
+@pytest.mark.parametrize(
+    "kwargs, detail",
+    [
+        ({"n": 2, "video": b"mp4"}, "one video per request"),
+        ({}, "`video` is required"),
+        ({"video": b"mp4", "fps": 0}, "fps must be a positive"),
+        ({"video": b"mp4", "fps": 10**400}, "fps must be a positive"),
+    ],
+)
+def test_wan_animate_request_errors_are_client_errors(kwargs, detail):
+    model = DiffusersVideoModel(
+        "mock",
+        "/tmp/mock",
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="WanAnimate2",
+            model_ability=["image2video"],
+            default_generate_config={},
+        ),
+    )
+    model._model = MagicMock()
+    # /v1/video/generations/image answers 400 only for InvalidModelRequestError;
+    # a plain ValueError becomes a 500.
+    with pytest.raises(InvalidModelRequestError, match=detail):
+        model.image_to_video(Image.new("RGB", (64, 64)), "a dancer", **kwargs)
+    model._model.assert_not_called()
 
 
 @pytest.mark.parametrize("has_image_encoder", [True, False])

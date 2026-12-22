@@ -15,8 +15,13 @@
         "quantization": "none",
         "engines": [
           "vLLM",
-          "MLX"
+          "MLX",
+          "Transformers"
         ],
+        "reference_sha256": {
+          "d3_format.py": "3badfbc70561bb3f5b8ec16a11d2c455b96ddb32caace0a8a54ca102eae1f3fa",
+          "d3_runtime.py": "adf7f7aa085674b5682e492d8b2e3cc4f11c67b0d153515c742e907e9b550917"
+        },
         "model_src": {
           "huggingface": {
             "model_id": "vllm-sr/d3-flash",
@@ -29,11 +34,17 @@
         },
         "virtualenv": {
           "packages": [
-            "vllm>=0.34,<0.35; sys_platform == 'linux'",
-            "mlx-decision>=1.4.0,<2; sys_platform == 'darwin' and platform_machine == 'arm64'"
+            "vllm>=0.34,<0.35 ; #engine# == \"vllm\"",
+            "mlx-decision>=1.4.0,<2 ; #engine# == \"mlx\"",
+            "transformers==5.17.0 ; #engine# == \"transformers\"",
+            "torch>=2.11.0 ; #engine# == \"transformers\"",
+            "torchvision>=0.26.0 ; #engine# == \"transformers\"",
+            "accelerate>=1.10.0 ; #engine# == \"transformers\"",
+            "pillow>=10 ; #engine# == \"transformers\""
           ]
         },
-        "mlx_backend": "mlx-decision"
+        "mlx_backend": "mlx-decision",
+        "transformers_backend": "d3"
       },
       {
         "model_format": "pytorch",

@@ -1,0 +1,67 @@
+[
+  {
+    "version": 2,
+    "model_name": "ACE-Music-V1-Flash",
+    "model_family": "ace_music_v1_flash",
+    "model_description": "ACE-Music-V1-Flash generates 48 kHz stereo songs and instrumentals from a music description, optional lyrics and ABC notation. Supports streaming on NVIDIA CUDA.",
+    "model_ability": [
+      "text2music"
+    ],
+    "multilingual": true,
+    "engine": "PyTorch",
+    "model_format": "pytorch",
+    "default_model_config": {
+      "low_vram": false,
+      "staged": false,
+      "use_drafter": false
+    },
+    "virtualenv": {
+      "packages": [
+        "numpy>=2.3",
+        "scipy>=1.18",
+        "pyyaml>=6.0",
+        "loguru>=0.7",
+        "py3langid>=0.3,<0.4",
+        "torch==2.14.0 ; #engine# == \"PyTorch\" or #engine# == \"vLLM\"",
+        "torchvision==0.29.0",
+        "transformers==5.20.2",
+        "safetensors>=0.8",
+        "flash-linear-attention==0.6.0",
+        "compressed-tensors==0.17.0",
+        "soundfile>=0.13",
+        "av==16.1.0",
+        "vllm==0.34.0 ; #engine# == \"vLLM\""
+      ],
+      "extra_index_url": [
+        "https://download.pytorch.org/whl/cu130"
+      ],
+      "index_strategy": "unsafe-best-match"
+    },
+    "model_src": {
+      "huggingface": {
+        "model_id": "ACE-Music/ACE-Music-V1-Flash",
+        "model_revision": "main",
+        "quantizations": [
+          "bf16",
+          "fp8",
+          "int8",
+          "int4",
+          "mxfp8"
+        ]
+      },
+      "modelscope": {
+        "model_id": "acemusic/ACE-Music-V1-Flash",
+        "model_revision": "master",
+        "quantizations": [
+          "bf16",
+          "fp8",
+          "int8",
+          "int4",
+          "mxfp8"
+        ]
+      }
+    },
+    "updated_at": 1797148517,
+    "featured": true
+  }
+]

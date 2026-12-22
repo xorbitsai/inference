@@ -36,6 +36,12 @@ export function parseLaunchParameterRow(row: {
   value_type_key?: string;
 }) {
   const key = row.key.trim();
+  if (key === 'controlnet' && typeof row.value === 'string') {
+    const value = row.value.trim();
+    if (value.startsWith('{')) return parseStructuredLaunchParameter(key, value);
+    // An operator can replace a structured catalog default with a single name.
+    if (row.value_type === 'json' && !value.startsWith('[')) return transformValueType(value);
+  }
   if (isStructuredLaunchParameter(key)) return parseStructuredLaunchParameter(key, row.value);
   if (row.value_type_key === key) {
     if (row.value_type === 'string') return String(row.value);
