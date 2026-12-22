@@ -1852,8 +1852,11 @@ class MLXModel(LLM, ChatModelMixin):
                 **kwargs,
             ):
                 if first_tokens is not None:
-                    first_tokens.append(response.token)
-                    if response.text:
+                    # mlx-lm flushes buffered text on EOS without decoding EOS.
+                    reason = getattr(response, "finish_reason", None)
+                    if reason != "stop":
+                        first_tokens.append(response.token)
+                    if first_tokens and (response.text or reason is not None):
                         # mlx-lm's BPE detokenizer drops the output's leading space.
                         decoded = self._tokenizer.decode(
                             first_tokens, clean_up_tokenization_spaces=False

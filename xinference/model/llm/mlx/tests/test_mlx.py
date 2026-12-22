@@ -75,6 +75,10 @@ def test_mlx_vision_generation_redacts_salt_only_in_logs(monkeypatch, caplog, st
 @pytest.mark.parametrize(
     "text,max_tokens,expected",
     [
+        ("    return x", 1, " "),
+        (" ", 100, " "),
+        ("    ", 100, "    "),
+        ("    ", 4, "    "),
         (" Paris is", 100, " Paris is"),
         (" Paris is", 1, " P"),
         ("    return x\n", 100, "    return x\n"),
