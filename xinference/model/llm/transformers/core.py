@@ -158,6 +158,10 @@ class PytorchModel(LLM):
             )
         if not generate_config.get("max_tokens") and XINFERENCE_MAX_TOKENS:
             generate_config["max_tokens"] = XINFERENCE_MAX_TOKENS  # type: ignore
+        # An empty stop matches every output at offset zero.
+        stop = generate_config.get("stop")
+        if isinstance(stop, list):
+            generate_config["stop"] = [item for item in stop if item != ""]
         generate_config["model"] = self.model_uid
         return generate_config
 
