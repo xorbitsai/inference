@@ -739,6 +739,7 @@ jobs:
             benchmark/tests/test_benchmark_pd.py
             benchmark/tests/test_benchmark_sglang_pd.py
             benchmark/tests/test_analyze_pd_profile.py
+            benchmark/tests/test_xavier_local_handoff_probe.py
             xinference/model/audio/tests/test_ace_music.py
             xinference/model/audio/tests/test_ace_music_cache.py
             xinference/model/audio/tests/test_audio_batching.py
