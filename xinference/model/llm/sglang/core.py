@@ -75,6 +75,7 @@ from ..tool_parsers.muse_tool_parser import (
     muse_python_error,
     muse_sglang_stop_boundary,
     trim_muse_stop_logprobs,
+    validate_muse_response_format,
     validate_muse_tools,
 )
 from ..utils import (
@@ -1582,6 +1583,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         continuous_usage = continuous_usage_requested(config)
         anthropic = config.get("_anthropic_request", False)
         muse = is_muse_family(getattr(self, "model_family", None))
+        muse_json = muse and validate_muse_response_format(config)
         if muse:
             validate_muse_tools(config, anthropic=anthropic)
             if anthropic:
@@ -1589,14 +1591,20 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         self._apply_thinking_budget(config)
         if anthropic and is_forced_tool_choice(config):
             return await self._forced_tool_chat(messages, config, request_id)
-        plain_json = bool(
-            not anthropic
-            and (
-                (config.get("response_format") or {}).get("type")
-                in {"json_schema", "json_object"}
-                or (muse and config.get("json_schema") is not None)
-            )
-        )
+        if muse:
+            native_schema = config.get("json_schema")
+            if native_schema is not None and not (
+                isinstance(native_schema, dict)
+                or (isinstance(native_schema, str) and native_schema.strip())
+            ):
+                raise InvalidModelRequestError(
+                    "Muse-Spark-Open requires a JSON schema object"
+                )
+            plain_json = not anthropic and (muse_json or native_schema is not None)
+        else:
+            plain_json = not anthropic and (config.get("response_format") or {}).get(
+                "type"
+            ) in {"json_schema", "json_object"}
         raw_muse_output = muse and plain_json
         if muse and not anthropic and is_forced_tool_choice(config):
             raise InvalidModelRequestError(
@@ -1605,11 +1613,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         anthropic_schema = (
             muse
             and anthropic
-            and (
-                config.get("_require_structured_output")
-                or (config.get("response_format") or {}).get("type")
-                in ("json_schema", "json_object")
-            )
+            and (config.get("_require_structured_output") or muse_json)
         )
         parallel = config.pop("parallel_tool_calls", True)
         choice = config.pop("tool_choice", None)

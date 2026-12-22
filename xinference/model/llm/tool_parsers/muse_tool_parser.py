@@ -65,6 +65,26 @@ def muse_anthropic_config(config: Dict[str, Any]) -> Dict[str, Any]:
     return {**config, "chat_template_kwargs": {**kwargs, "enable_thinking": False}}
 
 
+def validate_muse_response_format(config: Dict[str, Any]) -> bool:
+    """Only bypass channel parsing for a usable JSON output constraint."""
+    fmt = config.get("response_format") or {}
+    if fmt.get("type") != "json_schema":
+        return fmt.get("type") == "json_object"
+    spec = fmt.get("json_schema")
+    if isinstance(spec, dict):
+        schema = spec.get("schema_")
+        if schema is None:
+            schema = spec.get("schema")
+        if isinstance(schema, dict):
+            # Both engines accept the serialized alias, including an empty schema.
+            config["response_format"] = {
+                **fmt,
+                "json_schema": {**spec, "schema_": schema},
+            }
+            return True
+    raise InvalidModelRequestError("Muse-Spark-Open requires a JSON schema object")
+
+
 def validate_muse_tools(config: Dict[str, Any], *, anthropic: bool = False) -> None:
     """Keep one-shot iterables available for prompt rendering after validation."""
     if config.get("tool_choice") == "none" or "tools" not in config:
@@ -567,12 +587,49 @@ def _object_readings(root, values, validator, fixed=None):
                 for key in values:
                     if any(True for _ in _property_constraints(part, key)):
                         constrained.add(key)
-                        discriminators.add(key)
                 for keyword in ("if", "then", "else", "not", "anyOf", "oneOf"):
                     children = part.get(keyword)
                     if not isinstance(children, list):
                         children = [children]
                     pending.extend(c for c in children if isinstance(c, dict))
+
+    def condition_result(condition, allowed):
+        # Property checks are independent. If all possible readings agree,
+        # apply the selected branch without enumerating their product.
+        if isinstance(condition, bool):
+            return condition
+        if not isinstance(condition, dict):
+            return None
+        uncertain = False
+        for part in _object_constraints(root, condition):
+            if part is None or set(part) - {
+                "title",
+                "description",
+                "$comment",
+                "properties",
+                "required",
+                "type",
+                "allOf",
+                "$ref",
+            }:
+                return None
+            if False in part.get("allOf", []):
+                return False
+            if part.get("type", "object") != "object":
+                return None
+            if any(k not in values for k in part.get("required", [])):
+                return False
+            for key, schema in part.get("properties", {}).items():
+                if key not in values:
+                    continue
+                check = validator.evolve(schema=schema)
+                results = {check.is_valid(values[key][i]) for i in allowed[key]}
+                if True not in results:
+                    return False
+                if False in results:
+                    discriminators.add(key)
+                    uncertain = True
+        return None if uncertain else True
 
     def visit(branch):
         # A recursive edge adds no new information. The full validator
@@ -600,6 +657,20 @@ def _object_readings(root, values, validator, fixed=None):
                     }
                     if not allowed[key]:
                         return None
+            if "if" in layer:
+                result = condition_result(layer["if"], allowed)
+                if result is not None:
+                    selected = layer.get("then" if result else "else", True)
+                    if selected is False:
+                        return None
+                    if isinstance(selected, dict):
+                        child = resolve(selected)
+                        if child is None:
+                            return None
+                        for key in allowed:
+                            allowed[key] = allowed[key] & child[key]
+                            if not allowed[key]:
+                                return None
             for keyword in ("oneOf", "anyOf"):
                 branches = layer.get(keyword)
                 if not isinstance(branches, list):

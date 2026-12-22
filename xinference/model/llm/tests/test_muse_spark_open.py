@@ -687,7 +687,12 @@ _JSON_FORMATS = [
 
 @pytest.mark.parametrize(
     "engine,fmt",
-    _JSON_FORMATS + [(e, "anthropic") for e in (VLLMMultiModel, SGLANGVisionModel)],
+    _JSON_FORMATS
+    + [
+        (e, fmt)
+        for e in (VLLMMultiModel, SGLANGVisionModel)
+        for fmt in ("anthropic", "empty_alias")
+    ],
 )
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("with_tools", [False, True])
@@ -715,6 +720,7 @@ def test_muse_raw_json(engine, stream, fmt, with_tools):
             config.update(tools=iter(tools), tool_choice="auto")
         if fmt == "anthropic":
             config["_anthropic_request"] = True
+        if fmt in ("anthropic", "empty_alias"):
             config["response_format"]["type"] = "json_schema"
         if fmt in ("json_schema", "anthropic"):
             config["response_format"]["json_schema"] = {
@@ -725,11 +731,28 @@ def test_muse_raw_json(engine, stream, fmt, with_tools):
             "json_object",
             "json_schema",
             "anthropic",
+            "empty_alias",
         ):
             config.pop("response_format")
             config["json_schema"] = _native_schema(fmt)
 
+        if fmt == "empty_alias":
+            config["response_format"]["json_schema"] = {
+                "name": "answer",
+                "schema_": None,
+                "schema": {},
+            }
+            if engine is VLLMMultiModel:
+                config["guided_json"] = None
+        if fmt == "json_object" and engine is VLLMMultiModel:
+            config["guided_json_object"] = False
+
         async def prepare(messages, request):
+            if fmt == "empty_alias":
+                assert request["response_format"]["json_schema"]["schema_"] == {}
+                assert "guided_json" not in request
+            if fmt == "json_object":
+                assert "guided_json_object" not in request
             declared = list(request.pop("tools", []))
             assert declared == (tools or [])
             context = request.get("chat_template_kwargs", {})
@@ -2515,6 +2538,51 @@ def test_muse_conditional_priority(nested):
     _check_muse_parameters(root, values, {**values, "z": 42}, incremental=True)
 
 
+@pytest.mark.parametrize("count", [6, 16])
+@pytest.mark.parametrize("mode", ["numeric", "text"])
+def test_muse_conditional_fields(count, mode):
+    fields = dict.fromkeys([f"x{i}" for i in range(count)], "42")
+    root = {
+        "properties": {
+            "mode": {"enum": ["numeric", "text"]},
+            **{k: {"type": ["string", "integer"]} for k in fields},
+        },
+        "if": {
+            "description": "Select numeric arguments",
+            "properties": {"mode": {"const": "numeric"}},
+        },
+        "then": {"properties": {k: {"type": "integer"} for k in fields}},
+        "else": {"properties": {k: {"type": "string"} for k in fields}},
+    }
+    expected = dict.fromkeys(fields, 42) if mode == "numeric" else fields
+    _check_muse_parameters(
+        root, {"mode": mode, **fields}, {"mode": mode, **expected}, incremental=True
+    )
+
+
+def test_muse_blank_native_schema():
+    import asyncio
+
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = _muse_engine(SGLANGVisionModel)
+    with pytest.raises(InvalidModelRequestError, match="schema object"):
+        asyncio.run(model.async_chat([], {"json_schema": "  "}))
+
+
+def test_muse_ambiguous_condition_before_dependents():
+    fields = dict.fromkeys([f"a{i}" for i in range(10)], "42")
+    root = {
+        "properties": {k: {"type": ["string", "integer"]} for k in [*fields, "z"]},
+        "if": {"properties": {"z": {"type": "integer"}}},
+        "then": {"properties": {k: {"type": "integer"} for k in fields}},
+        "else": False,
+    }
+    _check_muse_parameters(
+        root, {**fields, "z": "1"}, {**dict.fromkeys(fields, 42), "z": 1}
+    )
+
+
 def test_muse_conditional_exclusion():
     root = {
         "properties": {"x": {"type": ["string", "integer"]}},
@@ -2656,6 +2724,26 @@ def test_muse_unsampled_eom_logprobs():
     }
     assert parser.visible_logprobs(lp, raw + "unexpected", "answer") is None
     assert parser.visible_logprobs(lp, raw + "<|eot|>", "answer") is None
+
+
+@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("schema", [None, {"name": "answer"}, {"schema_": None}])
+def test_muse_missing_schema(engine, stream, schema):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = _muse_engine(engine)
+    model._prepare_chat_inputs = AsyncMock()
+    chat = (
+        engine.async_chat.__wrapped__ if engine is VLLMMultiModel else engine.async_chat
+    )
+    fmt = {"type": "json_schema", "json_schema": schema}
+    with pytest.raises(InvalidModelRequestError, match="schema object"):
+        asyncio.run(chat(model, [], {"stream": stream, "response_format": fmt}))
+    model._prepare_chat_inputs.assert_not_awaited()
 
 
 @pytest.mark.parametrize("stream", [False, True])

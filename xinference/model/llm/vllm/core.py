@@ -112,6 +112,7 @@ from ..tool_parsers.muse_tool_parser import (
     muse_python_error,
     muse_vllm_stop_boundary,
     trim_muse_stop_logprobs,
+    validate_muse_response_format,
     validate_muse_tools,
 )
 from ..utils import (
@@ -5285,7 +5286,15 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         continuous_usage = continuous_usage_requested(generate_config)
         anthropic = generate_config.pop("_anthropic_request", False)
         muse = is_muse_family(getattr(self, "model_family", None))
+        muse_json = muse and validate_muse_response_format(generate_config)
         if muse:
+            # Explicit null/false defaults must not mask response_format in
+            # _sanitize_generate_config.
+            if muse_json:
+                if generate_config.get("guided_json") is None:
+                    generate_config.pop("guided_json", None)
+                if not generate_config.get("guided_json_object"):
+                    generate_config.pop("guided_json_object", None)
             validate_muse_tools(generate_config, anthropic=anthropic)
             if anthropic:
                 generate_config = cast(
@@ -5304,11 +5313,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             muse
             and not anthropic
             and not generate_config.get("_structured_reasoning")
-            and (
-                (generate_config.get("response_format") or {}).get("type")
-                in {"json_object", "json_schema"}
-                or bool(active_guided_constraints(generate_config))
-            )
+            and (muse_json or bool(active_guided_constraints(generate_config)))
         )
         if muse and not anthropic and is_forced_tool_choice(generate_config):
             raise InvalidModelRequestError(
@@ -5317,11 +5322,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         anthropic_schema = (
             muse
             and anthropic
-            and (
-                generate_config.get("_require_structured_output")
-                or (generate_config.get("response_format") or {}).get("type")
-                in ("json_schema", "json_object")
-            )
+            and (generate_config.get("_require_structured_output") or muse_json)
         )
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
