@@ -2205,6 +2205,68 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("loss", ["inventory", "health", "notification"])
+async def test_xavier_retirement_loses_second_sibling_during_ready(loss):
+    workers = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in range(3)]
+    owner = _make_supervisor(workers, {})
+    info = owner._model_uid_to_replica_info["demo"] = owner._build_replica_info(3)
+    for i, worker in enumerate(workers):
+        owner._ownership_registry().incarnations[worker.address] = "boot"
+        info.replica_to_worker_refs[i] = [worker]
+        owner._replica_model_uid_to_worker[f"demo-rep{i}"] = worker
+        worker.controller_resource_state = AsyncMock(
+            return_value=dict(resource=f"demo-rep{i}", incarnation="boot", empty=True)
+        )
+    notify = AsyncMock()
+    authority = SimpleNamespace(
+        session=ControllerSession("cluster", "candidate", "boot", 1),
+        validate=AsyncMock(),
+        model_services_changed=notify,
+    )
+    control = owner._controller_control = SupervisorControl(owner, authority)
+    control.fence.ready = True
+    owner._xavier_cache_mapping["demo"] = object()
+    owner._cleanup_distributed_actors = AsyncMock()
+    owner._schedule_autostart = Mock()
+    state = owner._replica_autoscalers["demo"] = SimpleNamespace(
+        draining={2}, reconcile=AsyncMock(), close=Mock()
+    )
+    await owner._handle_dead_worker(workers[0].address)
+    assert await owner._finalize_replica_termination("demo", 2) == 1
+    state.draining.clear()
+    assert info.active_replica_ids == [1] and set(info.unconfirmed_xavier) == {0}
+    if loss == "notification":
+        owner._worker_address_to_worker.pop(workers[0].address)
+        info.pending_service_notification = True
+        await owner.reconcile_autoscaled_replicas("demo")
+        await owner.reconcile_autoscaled_replicas("demo")
+        notify.assert_awaited_once_with("demo")
+        assert info.unconfirmed_xavier and not info.pending_service_notification
+        return
+
+    guard = owner._status_guard_ref
+    update = guard.update_instance_info
+
+    async def lose_second(uid, changes):
+        guard.update_instance_info = update
+        assert changes == {"replica": 1, "status": "READY"}
+        if loss == "health":
+            await owner._handle_dead_worker(workers[1].address)
+        else:
+            await owner._restore_worker_inventory(workers[1], replica_states=[])
+        await update(uid, changes)
+
+    guard.update_instance_info = lose_second
+    await owner.reconcile_autoscaled_replicas("demo")
+    assert owner._model_uid_to_replica_info["demo"] is info
+    assert not info.active_replica_ids and set(info.unconfirmed_xavier) == {1}
+    owner._cleanup_distributed_actors.assert_not_awaited()
+    await owner.reconcile_autoscaled_replicas("demo")
+    assert "demo" in owner._retired_xavier_models
+    owner._cleanup_distributed_actors.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "event",
     [

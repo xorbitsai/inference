@@ -9660,6 +9660,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _settle_xavier_retirement(
         self, model_uid: str, state: Any, cache: Any, info: ReplicaInfo
     ) -> None:
+        # Keep ownership across the last proof and the corrective READY
+        # write even when another sibling has stayed routed throughout.
+        info.pending_xavier_ready = True
         registry = self._ownership_registry()
         # An empty report or a failed health probe can hide a live or
         # recovering sibling. Only its own Worker can confirm absence.
@@ -9687,7 +9690,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # Inventory replay can restore a sibling while StatusGuard is writing.
         # Commit retirement only after the last reversible operation.
         if not info.active_replica_ids:
-            info.pending_xavier_ready = True
             await _await_handoff_status_update(
                 self._status_guard_ref.update_instance_info(
                     model_uid, {"replica": 0, "status": LaunchStatus.TERMINATED.name}
@@ -9812,10 +9814,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                                 model_uid,
                                 exc_info=True,
                             )
-                    elif info.pending_service_notification and info.active_replica_ids:
+                    if info.pending_service_notification and info.active_replica_ids:
                         await control.check()
-                        await self._notify_model_services_changed(model_uid)
-                        info.pending_service_notification = False
+                        if (
+                            self._model_uid_to_replica_info.get(model_uid) is info
+                            and self._xavier_cache_mapping.get(model_uid) is cache
+                            and self._replica_autoscalers.get(model_uid) is state
+                            and info.active_replica_ids
+                        ):
+                            await self._notify_model_services_changed(model_uid)
+                            info.pending_service_notification = False
             finally:
                 self._upgrade_state.maintenance.end()
 

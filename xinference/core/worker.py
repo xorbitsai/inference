@@ -2015,17 +2015,22 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             }
             | pending.keys()
         )
-        donors = recovering[address].intersection(getattr(self, "_scale_in_drains", ()))
-        donors.update(uid for uid, fault in pending.items() if fault.settled_owner)
+        replay = recovering[address].intersection(getattr(self, "_scale_in_drains", ()))
+        replay.update(uid for uid, fault in pending.items() if fault.settled_owner)
         try:
             return await self._recover_sub_pool(address)
         finally:
-            recovering.pop(address)
-            # Registration during a pending exit omitted this donor. Replay
-            # the recovered registration on the next full status report.
+            # Registration can acknowledge an empty snapshot while a donor
+            # or its sibling is between teardown and relaunch.
+            recovered = recovering.pop(address)
+            if getattr(self, "_control_fence", None) is not None:
+                for uid in recovered:
+                    args = self._model_uid_to_launch_args.get(uid, {})
+                    if (args.get("xavier_config") or {}).get("autoscaling_lmcache"):
+                        replay.add(uid)
             if any(
                 uid in self._model_uid_to_model and uid not in self._scale_in_drains
-                for uid in donors
+                for uid in replay
             ):
                 self._registered = False
 
