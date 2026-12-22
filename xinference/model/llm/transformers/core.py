@@ -1407,11 +1407,9 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
 
     def handle_chat_result_streaming(self, req: InferenceRequest):
         results = []
-        parse_tools = (
-            bool(req.tools)
-            and self.tool_parser is not None
-            and self._is_deepseek_v32_exp
-        )
+        # Every tool parser runs on streamed output, as it does without
+        # streaming and on the direct-chat path.
+        parse_tools = bool(req.tools) and self.tool_parser is not None
         tool_reasoning_parser = None
         inline_reasoning = False
         if parse_tools:
