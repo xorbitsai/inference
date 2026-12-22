@@ -698,6 +698,14 @@ class ModelGenerationMixin:
             },
         }
 
+        if handoff and getattr(model, "_xavier_config", None) is not None:
+            # Keep the original rank address. Its TransferActor owns the
+            # snapshot store (including LMCache) across all generations.
+            snapshot["xavier_config"] = copy.deepcopy(model._xavier_config)
+            backend = snapshot["xavier_config"].get("cache_backend", {})
+            options = backend.pop("config", {})
+            if "read_timeout" in options:
+                backend["config"] = {"read_timeout": options["read_timeout"]}
         _require_kv_source(snapshot)
         return snapshot
 

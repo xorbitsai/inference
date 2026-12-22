@@ -3796,6 +3796,7 @@ class ModelGenerationActor(ModelActor):
             supervisor_address,
             worker_address,
             build_generation_model(snapshot),
+            xavier_config=snapshot.get("xavier_config"),
             replica_model_uid=snapshot["model_uid"],
             model_engine=snapshot.get("model_engine", snapshot["engine"]),
             request_limits=snapshot["request_limits"],

@@ -401,7 +401,7 @@ def test_flashinfer_waits_only_for_pending_plan_copies(handoff_engine, monkeypat
     assert ref() is None
 
 
-def test_dense_mla_and_aligned_gdn_only(handoff_engine):
+def test_dense_mla_and_aligned_gdn(handoff_engine):
     from dataclasses import replace
 
     import torch
@@ -439,12 +439,52 @@ def test_dense_mla_and_aligned_gdn_only(handoff_engine):
         assert not supports(replace(gdn, **kwargs))
 
 
+def test_sparse_mla_validates_each_layer_and_model(handoff_engine):
+    from dataclasses import replace
+
+    import torch
+
+    h = handoff_engine
+    v41, glm = "DeepseekV41ForCausalLM", "GlmMoeDsaForCausalLM"
+    common = dict(block_size=64, num_kv_heads=1, head_size=512, dtype=torch.uint8)
+    mla = h.MLAAttentionSpec(**common, model_version="deepseek_v4", tokens_per_state=2)
+    keys = replace(mla, model_version=None, head_size=132)
+    layers = {"kv": mla, "index": keys}
+    group = h.UniformTypeKVCacheSpecs(block_size=64, kv_cache_specs=layers)
+    assert h._supports_handoff(group, v41)
+    assert not h._supports_handoff(group, glm)
+    bad = replace(keys, tokens_per_state=4)
+    assert not h._supports_handoff(
+        replace(group, kv_cache_specs={"kv": mla, "index": bad}), v41
+    )
+    dsa = h.MLAAttentionSpec(
+        **common, topk_buffer_width=2048, is_index_group_leader=True
+    )
+    assert h._supports_handoff(dsa, glm)
+    assert not h._supports_handoff(dsa, v41)
+    assert not h._supports_handoff(
+        replace(dsa, non_causal_multi_token_decode=True), glm
+    )
+    window = h.SlidingWindowMLASpec(
+        **common, model_version="deepseek_v4", sliding_window=128, bounded_replay=True
+    )
+    ring = h.CircularBufferSpec(
+        block_size=8, num_kv_heads=1, head_size=1024, head_size_v=0, dtype=torch.float32
+    )
+    for spec in (window, ring):
+        assert h._supports_handoff(spec, v41) and not spec.prefix_cacheable
+        assert not h._supports_handoff(spec, glm)
+
+
 def test_unsupported_attention_never_joins_a_live_pool(
     handoff_engine, monkeypatch, tmp_path
 ):
     base = handoff_engine.gpu_worker.Worker
     worker = object.__new__(handoff_engine.HandoffWorker)
     worker._path = tmp_path
+    worker.vllm_config = SimpleNamespace(
+        model_config=SimpleNamespace(architecture="unknown")
+    )
     specs = {"layer": object()}
     monkeypatch.setattr(base, "get_kv_cache_spec", lambda self: specs)
     monkeypatch.setattr(base, "determine_available_memory", lambda self: 8192)
@@ -510,6 +550,21 @@ def test_aliased_layout_verifies_group_ownership(handoff_engine, tmp_path, monke
     groups[1].kv_cache_spec = state
     fingerprint = layout()
     groups[1].kv_cache_spec = replace(state, shapes=((2, 8),))
+    assert layout() != fingerprint
+
+    # Packed MLA caches can alias the same bytes with different logical
+    # index/latent interpretations. Check the layer, not just the group.
+    mla = handoff_engine.MLAAttentionSpec(
+        block_size=16, num_kv_heads=1, head_size=132, dtype=torch.uint8
+    )
+    packed = handoff_engine.UniformTypeKVCacheSpecs(
+        block_size=16, kv_cache_specs={"sliding": mla}
+    )
+    groups[1].kv_cache_spec = packed
+    fingerprint = layout()
+    groups[1].kv_cache_spec = replace(
+        packed, kv_cache_specs={"sliding": replace(mla, tokens_per_state=2)}
+    )
     assert layout() != fingerprint
 
 
@@ -669,12 +724,14 @@ def test_flashinfer_warmup_preserves_all_pages(
     assert torch.equal(sliding, original_sliding)
 
 
-def _live_pair(root, minimum=1, tp=2, pp=2, groups=None):
+def _live_pair(root, minimum=1, tp=2, pp=2, groups=None, private_groups=None):
     old = generation(root, {}, None)
     new = generation(root, {}, old.name)
     geometry = dict(tp=tp, pp=pp, blocks=5, block_size=16)
     if groups:
         geometry["groups"] = groups
+    if private_groups:
+        geometry["private_groups"] = private_groups
     write_record(new / "ready.json", dict(geometry=geometry, minimum=minimum))
     for rank in range(tp * pp):
         stage, shard = divmod(rank, tp)
@@ -1320,6 +1377,29 @@ def test_hybrid_rejects_partial_or_unknown_group(group, tokens):
         decode_entries(Pool(), [[1, key.hex(), tokens]], (16, 32))
 
 
+def test_sparse_handoff_keeps_replay_windows_and_rings_private(tmp_path):
+    source, target = _live_pair(
+        tmp_path, groups=[[32, 128], [64, None], [8, None]], private_groups=[0, 2]
+    )
+    pool = source.pool
+    for group, length in enumerate([32, 64, 8]):
+        key = KEY[:32] + group.to_bytes(4, "big")
+        pool._insert_block_hash(key, pool.blocks[group + 1], length)
+        if group in (0, 2):
+            with pytest.raises(ValueError):
+                decode_entries(
+                    target.pool, [[group + 1, key.hex(), length]], target._block_sizes
+                )
+    ring = pool.blocks[3]
+    pool.touch([ring])
+    grant = source.lend(target.path.name, [ring])
+    assert target.accept(grant) == 1
+    assert target.pool.blocks[2].block_hash == pool.blocks[2].block_hash
+    for i in (1, 3):
+        assert target.pool.blocks[i].block_hash is None
+    target.reclaim()
+
+
 def test_gdn_handoff_excludes_partial_recurrent_state(handoff_engine, tmp_path):
     from vllm.v1.core.block_pool import BlockPool
 
@@ -1392,6 +1472,15 @@ def test_hybrid_active_prefix_skips_null_and_unconfirmed_blocks(handoff_engine):
     request.max_tokens = 961
     _, drain = handoff_engine.HandoffScheduler.handoff_plan(scheduler)
     assert drain == 2 + (64 - 5) + cap
+
+
+def test_lend_rejects_replacement_that_drops_xavier(tmp_path):
+    source, target = _live_pair(tmp_path)
+    # The source is using Xavier and the replacement has no connector.
+    source.geometry["xavier"] = ["XavierConnector", "replica", 1, "lmcache"]
+    with pytest.raises(ValueError, match="Incompatible live KV geometry"):
+        source.lend(target.path.name)
+    assert source.peer is None and len(source.pool.free) == 4
 
 
 def test_live_lend_refuses_missing_capacity_or_rank(tmp_path):

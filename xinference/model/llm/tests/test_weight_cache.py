@@ -941,12 +941,21 @@ def test_legacy_worker_cannot_stop_the_engine_for_a_kv_upgrade():
     assert model.stops == 0
 
 
-def _vllm_cache_model(monkeypatch, tmp_path, config, *, model_name="qwen3", size="0_6"):
+def _vllm_cache_model(
+    monkeypatch,
+    tmp_path,
+    config,
+    *,
+    model_name="qwen3",
+    size="0_6",
+    model_format="pytorch",
+    quantization="none",
+):
     from .. import weight_cache
     from ..llm_family import match_llm
     from ..vllm import core
 
-    family = match_llm(model_name, "pytorch", size, "none", "huggingface")
+    family = match_llm(model_name, model_format, size, quantization, "huggingface")
     monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
     monkeypatch.setattr(
         core, "vllm", SimpleNamespace(__version__="0.34.0"), raising=False
@@ -963,6 +972,34 @@ def _vllm_cache_model(monkeypatch, tmp_path, config, *, model_name="qwen3", size
         ),
     )
     return model
+
+
+@pytest.mark.parametrize("parallel", ["tensor_parallel_size", "pipeline_parallel_size"])
+def test_xavier_snapshot_handoff(monkeypatch, tmp_path, parallel):
+    config = {"tensor_parallel_size": 1, "pipeline_parallel_size": 1}
+    config[parallel] = 2
+    model = _vllm_cache_model(monkeypatch, tmp_path, config)
+    monkeypatch.setattr(model, "_is_vllm_v1", lambda: True)
+    xavier = dict(role="hybrid", rank=1, rank_address="127.0.0.1:1234")
+    for backend in ({}, {"name": "lmcache"}):
+        model.set_xavier_config(dict(xavier, cache_backend=backend))
+        model._resolve_weight_cache()
+        assert model._kv_handoff
+        assert model._native_mp_route()[0]
+
+    for overrides in (
+        dict(role="decode"),
+        dict(rank_address="nixl://127.0.0.1:1234"),
+        dict(gpu_cache_bytes=0),
+        dict(cpu_prefix_cache={"uid": "prefix"}),
+        dict(autoscaling_lmcache=True),
+        dict(shared_prefix=True),
+        dict(heterogeneous=True),
+    ):
+        model.set_xavier_config({**xavier, **overrides})
+        model._resolve_weight_cache()
+        assert not model._kv_handoff
+        assert not model._enable_weight_cache
 
 
 @pytest.mark.parametrize(
@@ -1013,6 +1050,76 @@ def test_dense_mla_excludes_sparse_indexers(monkeypatch, tmp_path, arch):
     model._resolve_weight_cache()
     assert model._kv_handoff
     model._model_config["hf_overrides"] = {"index_topk": 2048}
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+)
+def test_v41_handoff_requires_compression_sources(monkeypatch, tmp_path, name):
+    from ..vllm.core import VLLMMultiModel
+
+    text = dict(
+        compress_ratios=[0, 2, 1],
+        kv_source_layer_ids=[1, 2],
+        index_source_layer_ids=[1, 2],
+        index_topk=512,
+        sliding_window=128,
+    )
+    metadata = dict(architectures=["DeepseekV41ForCausalLM"], text_config=text)
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    base = _vllm_cache_model(
+        monkeypatch,
+        tmp_path,
+        {},
+        model_name=name,
+        size=552,
+        model_format="fp8",
+        quantization="fp8",
+    )
+    model = VLLMMultiModel(
+        "test-rep0", base.model_family, str(tmp_path), {"pipeline_parallel_size": 2}
+    )
+    model._resolve_weight_cache()
+    assert model.get_reload_config()["kv_cache_handoff"]
+    model.set_xavier_config(dict(role="hybrid", rank=1, rank_address="replica"))
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    model._model_config["hf_overrides"] = {"text_config": {"kv_source_layer_ids": []}}
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
+@pytest.mark.parametrize(
+    "model_format,quantization", [("pytorch", "none"), ("fp8", "FP8")]
+)
+def test_glm53_handoff_requires_indexed_mla(
+    monkeypatch, tmp_path, model_format, quantization
+):
+    metadata = dict(
+        architectures=["GlmMoeDsaForCausalLM"],
+        kv_lora_rank=512,
+        index_topk=2048,
+        index_head_dim=128,
+    )
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    model = _vllm_cache_model(
+        monkeypatch,
+        tmp_path,
+        {"tensor_parallel_size": 2},
+        model_name="glm-5.3",
+        size=753,
+        model_format=model_format,
+        quantization=quantization,
+    )
+    model._resolve_weight_cache()
+    assert model.get_reload_config()["kv_cache_handoff"]
+    model.set_xavier_config(dict(role="hybrid", rank=1, rank_address="replica"))
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    model._model_config["hf_overrides"] = {"index_topk": 0}
     model._resolve_weight_cache()
     assert not model._kv_handoff
 

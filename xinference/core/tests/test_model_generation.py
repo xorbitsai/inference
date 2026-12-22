@@ -1348,7 +1348,19 @@ async def test_kv_snapshot_probes_daemon_once_off_loop(monkeypatch):
     cache = model._weight_cache
     cache.client_config = MagicMock(side_effect=threading.get_ident)
     cache.export = lambda: {"thread": cache.client_config()}
+    options = dict(read_timeout=45, mooncake_config={"master_server_addr": "server"})
+    model._xavier_config = dict(
+        rank_address="replica",
+        rank=1,
+        cache_backend=dict(name="lmcache", config=options),
+    )
     snapshot = await actor.export_model_generation({})
+    assert snapshot["xavier_config"] == dict(
+        rank_address="replica",
+        rank=1,
+        cache_backend=dict(name="lmcache", config={"read_timeout": 45}),
+    )
+    assert "mooncake_config" in model._xavier_config["cache_backend"]["config"]
     cache.client_config.assert_called_once_with()
     assert snapshot["cache"]["thread"] != threading.get_ident()
     assert snapshot["kv_handoff_protocol"] == PROTOCOL

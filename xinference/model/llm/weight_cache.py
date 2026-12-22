@@ -677,7 +677,10 @@ class WeightCachedModel:
             )
             or config.get("data_parallel_size", config.get("dp_size", 1)) != 1
             or config.get("nnodes", 1) != 1
-            or getattr(self, "_xavier_config", None) is not None
+            or (
+                getattr(self, "_xavier_config", None) is not None
+                and not (engine == "vllm" and getattr(self, "_kv_handoff", False))
+            )
             or getattr(self, "_nixl_config", None) is not None
             or config.get("_xavier_cache_config") is not None
             or config.get("_nixl_config") is not None
