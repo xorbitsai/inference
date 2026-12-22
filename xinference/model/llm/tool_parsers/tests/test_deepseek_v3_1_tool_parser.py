@@ -607,10 +607,11 @@ def test_streaming_flush_keeps_a_call_after_a_cut_short_string(size):
 
 
 @pytest.mark.parametrize("second_call", [False, True])
-def test_argument_stream_keeps_literal_call_markers_in_json(second_call):
+@pytest.mark.parametrize("begin", ["", _CALL_BEGIN])
+def test_argument_stream_keeps_literal_call_markers_in_json(second_call, begin):
     args = {"message": f'Escaped quote: " {_CALL_BEGIN}other{_SEP}{{}}{_CALL_END}'}
     text = (
-        f"{_CALLS_BEGIN}{_CALL_BEGIN}log{_SEP}"
+        f"{_CALLS_BEGIN}{begin}log{_SEP}"
         f"{json.dumps(args, ensure_ascii=False)}{_CALL_END}"
     )
     expected = [(0, "log", args)]

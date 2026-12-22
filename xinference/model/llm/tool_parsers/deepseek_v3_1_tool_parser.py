@@ -177,7 +177,8 @@ class DeepseekV3_1ToolParser(ToolParser):
                 in_wrapper = True
             elif marker[0] == "<｜tool▁calls▁end｜>":
                 in_wrapper = False
-            elif in_wrapper and (head := self._ARGUMENT_HEAD.match(text, position)):
+            # The first call can omit its individual begin marker.
+            if in_wrapper and (head := self._ARGUMENT_HEAD.match(text, position)):
                 # Skip the entire argument before looking for another marker.
                 # Otherwise a JSON string can look like a new call or wrapper.
                 close = self._close_call(text, head.end())
