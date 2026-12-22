@@ -1863,6 +1863,9 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
         "repair",
         "lost_again",
         "late_omission",
+        "late_eviction",
+        "partition",
+        "no_drain",
         "term",
         "late",
         "failed",
@@ -1877,6 +1880,19 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
     info.replica_to_worker_refs.update({0: [sibling], 1: [donor]})
     owner._replica_model_uid_to_worker[uid] = donor
     owner._ownership_registry().incarnations[donor.address] = "boot"
+    if outcome in {
+        "lost_again",
+        "late_omission",
+        "late_eviction",
+        "partition",
+        "no_drain",
+    }:
+        owner._ownership_registry().incarnations[sibling.address] = "original"
+        runtime = WorkerActor("supervisor", None, SimpleNamespace(), gpu_devices=[])
+        runtime._incarnation = "original"
+        sibling.controller_resource_state = AsyncMock(
+            wraps=runtime.controller_resource_state
+        )
     cache = owner._xavier_cache_mapping["demo"] = SimpleNamespace(
         address="cache", uid=b"kv"
     )
@@ -1943,6 +1959,8 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
             "repair",
             "lost_again",
             "late_omission",
+            "late_eviction",
+            "no_drain",
             "term",
             "late",
             "failed",
@@ -1959,7 +1977,33 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
         closed=False,
         close=lambda: setattr(state, "closed", True),
     )
+    if outcome == "no_drain":
+        state.draining.clear()
     owner._rebuild_worker_replica_state(donor, [])
+    if outcome in {"no_drain", "partition"}:
+        if outcome == "no_drain":
+            await owner._restore_worker_inventory(sibling, replica_states=[])
+        else:
+            donor.reconcile_scaled_in_model.return_value = "retired"
+            runtime._model_uid_to_model["demo-rep0"] = object()
+            await owner._handle_dead_worker(sibling.address)
+            owner._worker_address_to_worker.pop(sibling.address)
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert not state.closed and not state.draining
+        if outcome == "partition":
+            donor.reconcile_scaled_in_model.assert_awaited_once()
+            assert owner._model_uid_to_replica_info["demo"] is info
+            owner._worker_address_to_worker[sibling.address] = sibling
+            await owner.reconcile_autoscaled_replicas("demo")
+            sibling.controller_resource_state.assert_awaited()
+        assert "demo" not in owner._retired_xavier_models
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        await owner._restore_worker_inventory(sibling, replica_model_uids=["demo-rep0"])
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert owner._replica_model_uid_to_worker["demo-rep0"] is sibling
+        assert owner._xavier_cache_mapping["demo"] is cache
+        assert not owner._replica_drain_pending("demo")
+        return
     await owner.mark_replica_dead("demo-rep0")
     assert owner._model_uid_to_replica_info["demo"] is info
     assert not info.active_replica_ids
@@ -2009,7 +2053,14 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
             assert "demo-rep0" not in owner._replica_model_uid_to_worker
 
         owner._cleanup_distributed_actors.side_effect = late_replay
-    if outcome in {"replay", "gone_replay", "repair", "lost_again", "late_omission"}:
+    if outcome in {
+        "replay",
+        "gone_replay",
+        "repair",
+        "lost_again",
+        "late_omission",
+        "late_eviction",
+    }:
         donor.reconcile_scaled_in_model.return_value = "retired"
         guard = owner._status_guard_ref
         update = guard.update_instance_info
@@ -2024,7 +2075,7 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
                         sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
                     )
             elif (
-                outcome in {"repair", "lost_again", "late_omission"}
+                outcome in {"repair", "lost_again", "late_omission", "late_eviction"}
                 and guard.instance_updates[-1][1].get("status") == "TERMINATED"
             ):
                 guard.update_instance_info = update
@@ -2033,11 +2084,13 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
 
                 async def omit():
                     async with owner._ownership_registry().lock(sibling.address):
+                        if outcome == "late_eviction":
+                            return await owner._handle_dead_worker(sibling.address)
                         await owner._restore_worker_inventory(
                             sibling, replica_states=[]
                         )
 
-                if outcome == "late_omission":
+                if outcome in {"late_omission", "late_eviction"}:
                     lookup = guard.get_instance_info
 
                     async def pause_lookup(**kwargs):
@@ -2054,14 +2107,23 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
 
         guard.update_instance_info = replay_before_commit
         await owner.reconcile_autoscaled_replicas("demo")
-        if outcome == "late_omission":
+        if outcome in {"late_omission", "late_eviction"}:
             assert info.active_replica_ids == [0]
             release.set()
             await omission
-        if outcome in {"lost_again", "late_omission"}:
+        if outcome in {"lost_again", "late_omission", "late_eviction"}:
             assert not info.active_replica_ids and not state.draining
             with pytest.raises(ValueError, match="scale-in is still settling"):
                 await owner.terminate_model("demo")
+            runtime._recovering_models_by_pool["pool"] = {"demo-rep0"}
+            await owner.reconcile_autoscaled_replicas("demo")
+            runtime._recovering_models_by_pool.clear()
+            runtime._drained_model_terminations["demo-rep0"] = {"token": "pending"}
+            await owner.reconcile_autoscaled_replicas("demo")
+            runtime._drained_model_terminations.clear()
+            runtime._incarnation = "reused-address"
+            await owner.reconcile_autoscaled_replicas("demo")
+            runtime._incarnation = "original"
             owner._cleanup_distributed_actors.assert_not_awaited()
             await owner.reconcile_autoscaled_replicas("demo")
             assert state.closed and "demo" not in owner._replica_autoscalers
@@ -2414,7 +2476,7 @@ async def test_scale_up_reserves_retiring_id_missing_from_worker_replay():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["load", "notification", None])
+@pytest.mark.parametrize("failure", ["load", "both", "notification", None])
 async def test_scale_up_recommits_xavier_service_after_launch_or_rollback(failure):
     args = {
         "n_gpu": None,
@@ -2441,7 +2503,9 @@ async def test_scale_up_recommits_xavier_service_after_launch_or_rollback(failur
     )
     control.fence.ready = True
     config = ReplicaConfig(devices=[DeviceConfig(worker_ip=worker.address, n_gpu=0)])
-    if failure == "load":
+    if failure in {"load", "both"}:
+        if failure == "both":
+            notify.side_effect = asyncio.TimeoutError()
         worker.wait_for_load = AsyncMock(side_effect=RuntimeError("load failed"))
         with pytest.raises(RuntimeError, match="load failed"):
             await supervisor._add_model_replica("demo", config)
@@ -2464,7 +2528,7 @@ async def test_scale_up_recommits_xavier_service_after_launch_or_rollback(failur
         assert result["replica_id"] == 2
     notify.assert_awaited_once_with("demo")
     assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == (
-        [0, 1] if failure == "load" else [0, 1, 2]
+        [0, 1] if failure in {"load", "both"} else [0, 1, 2]
     )
     if failure == "notification":
         state = supervisor._replica_autoscalers["demo"]

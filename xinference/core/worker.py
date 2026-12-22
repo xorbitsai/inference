@@ -1555,7 +1555,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 execute,
             )
 
-    def controller_resource_state(self, model_uid):
+    def controller_resource_state(self, model_uid, *, include_recovery: bool = False):
         """Current resource references, including unfinished allocation/cleanup."""
         status = self._model_uid_to_model_status.get(model_uid)
         tracked = any(
@@ -1577,6 +1577,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             any(uid == model_uid for uid, _ in uids)
             for uids in self._user_specified_gpu_to_model_uids.values()
         )
+        if include_recovery:
+            # A transient gap in registrations is not terminal evidence.
+            tracked = (
+                tracked
+                or self._is_model_recovering(model_uid)
+                or model_uid in self._drained_model_terminations
+                or model_uid in self._scale_in_drains
+            )
         return {
             "version": 1,
             "incarnation": self._incarnation,

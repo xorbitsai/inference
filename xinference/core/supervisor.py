@@ -303,6 +303,9 @@ class ReplicaInfo:
     )
     prefill_routing: bool = False
     pending_xavier_ready: bool = False
+    unconfirmed_xavier: Dict[int, Tuple[str, Optional[str]]] = field(
+        default_factory=dict
+    )
     pending_service_notification: bool = False
 
 
@@ -1050,6 +1053,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 self._replica_model_uid_to_worker_shards.pop(replica_model_uid, None)
                 if parsed is not None:
                     model_uids_to_prune.add(parsed[0])
+                    # The policy owns the donor ticket. A lost sibling route
+                    # during that handoff says nothing about its resources.
+                    if (
+                        replica_info is not None
+                        and SupervisorActor._has_xavier_drain(self, model_uid)
+                        and replica_idx
+                        not in self._replica_autoscalers[model_uid].draining
+                    ):
+                        replica_info.unconfirmed_xavier[replica_idx] = (
+                            worker_address,
+                            self._ownership_registry().incarnations.get(worker_address),
+                        )
 
         for model_uid in model_uids_to_prune:
             replica_info = self._model_uid_to_replica_info.get(model_uid)
@@ -1066,8 +1081,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 in self._replica_model_uid_to_worker
             ]
             if (
+                not replica_info.active_replica_ids
+                and SupervisorActor._has_xavier_drain(self, model_uid)
+            ):
+                replica_info.pending_xavier_ready = True
+            if (
                 replica_info.active_replica_ids
-                or SupervisorActor._has_xavier_drain(self, model_uid)
+                or replica_info.pending_xavier_ready
                 # A full report removes then re-adds even healthy routes.
                 or (preserve is not None and replica_info.pending_service_notification)
             ):
@@ -1402,6 +1422,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 n_worker = replica_metadata[replica_idx]["n_worker"]
                 shard = replica_metadata[replica_idx]["shard"]
                 if n_worker <= 1:
+                    placement = replica_info.unconfirmed_xavier.get(replica_idx)
+                    if placement and placement[0] == worker_ref.address:
+                        del replica_info.unconfirmed_xavier[replica_idx]
                     replica_info.replica_to_worker_refs[replica_idx] = [worker_ref]
                     continue
 
@@ -7699,6 +7722,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # ---- 2. Generate new replica id -----------------------------------------
         autoscaler = getattr(self, "_replica_autoscalers", {}).get(model_uid)
         reserved = autoscaler.draining if autoscaler is not None else set()
+        reserved = reserved.union(replica_info.unconfirmed_xavier)
         new_replica_id = max(reserved.union(replica_info.active_replica_ids)) + 1
         new_replica_uid = build_replica_model_uid(model_uid, new_replica_id)
 
@@ -7926,7 +7950,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     exc_info=True,
                 )
             if xavier_config:
-                await SupervisorActor._notify_model_services_changed(self, model_uid)
+                try:
+                    await SupervisorActor._notify_model_services_changed(
+                        self, model_uid
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to report launch rollback for %s",
+                        model_uid,
+                        exc_info=True,
+                    )
             raise
         finally:
             self._replicas_loading.discard((model_uid, new_replica_id))
@@ -9191,6 +9224,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             # Both confirmed and lost donors finish at the end of the tick,
             # after the policy releases its last drain.
+            if replica_info is not None:
+                replica_info.pending_xavier_ready = True
             return 0
         await self._status_guard_ref.update_instance_info(
             model_uid,
@@ -9501,6 +9536,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return bool(
             getattr(controller, "draining", None)
             or getattr(info, "pending_xavier_ready", False)
+            or getattr(info, "unconfirmed_xavier", None)
         )
 
     def _has_xavier_drain(self, model_uid: str) -> bool:
@@ -9523,6 +9559,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_info = self._model_uid_to_replica_info.get(base_uid)
         remaining = len(replica_info.active_replica_ids) if replica_info else 0
         if remaining or SupervisorActor._has_xavier_drain(self, base_uid):
+            if not remaining and replica_info is not None:
+                replica_info.pending_xavier_ready = True
             status = LaunchStatus.READY if remaining else LaunchStatus.UPDATING
             await self._status_guard_ref.update_instance_info(
                 base_uid,
@@ -9622,6 +9660,30 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _settle_xavier_retirement(
         self, model_uid: str, state: Any, cache: Any, info: ReplicaInfo
     ) -> None:
+        registry = self._ownership_registry()
+        # An empty report or a failed health probe can hide a live or
+        # recovering sibling. Only its own Worker can confirm absence.
+        for index, placement in list(info.unconfirmed_xavier.items()):
+            address, incarnation = placement
+            worker = self._worker_address_to_worker.get(address)
+            if not incarnation or worker is None or registry.lock(address).locked():
+                continue
+            uid = build_replica_model_uid(model_uid, index)
+            resources = await xo.wait_for(
+                worker.controller_resource_state(uid, include_recovery=True), 3
+            )
+            if (
+                resources.get("empty") is True
+                and resources.get("incarnation") == incarnation
+                and registry.incarnations.get(address) == incarnation
+                and resources.get("resource") == uid
+                and self._worker_address_to_worker.get(address) is worker
+                and not registry.lock(address).locked()
+                and info.unconfirmed_xavier.get(index) is placement
+            ):
+                del info.unconfirmed_xavier[index]
+        if info.unconfirmed_xavier:
+            return
         # Inventory replay can restore a sibling while StatusGuard is writing.
         # Commit retirement only after the last reversible operation.
         if not info.active_replica_ids:
@@ -9654,8 +9716,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             await self._controller_control.check()
             # A second inventory can omit the sibling while READY is in
             # flight. Leave the next tick to publish the current membership.
-            if still_owned() and tuple(info.active_replica_ids) == members:
+            if (
+                still_owned()
+                and tuple(info.active_replica_ids) == members
+                # Full inventory and health eviction both hold this lock
+                # through their status lookups and route updates.
+                and not any(
+                    registry.lock(ref.address).locked()
+                    for index in members
+                    for ref in info.replica_to_worker_refs[index]
+                )
+            ):
                 info.pending_xavier_ready = False
+            return
+        if info.unconfirmed_xavier:
             return
         # A late registration must not recreate destroyed services, even
         # after an idempotent DELETE. Only a fresh launch owns the UID again.
@@ -9724,7 +9798,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     # Finish a deferred last-replica eviction only for the
                     # same deployment, after the controller drops its drain.
                     if (
-                        (not info.active_replica_ids or info.pending_xavier_ready)
+                        (info.pending_xavier_ready or info.unconfirmed_xavier)
                         and not state.draining
                         and model_uid not in self._unpublished_model_status
                     ):
@@ -11497,24 +11571,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 return key and (key[0] in retired_models or key[0] in superseded)
 
             normalized = [row for row in normalized if not retired(row)]
-        # An omission can be admitted during the corrective READY write
-        # but only reach this point after it returned. Re-arm retirement
-        # before dropping the last route of a controlled Xavier deployment.
-        if getattr(self, "_controller_control", None) is not None:
-            omitted = set(affected_replica_uids)
-            for model_uid in base_uids_affected - superseded:
-                info = self._model_uid_to_replica_info.get(model_uid)
-                if (
-                    info is not None
-                    and info.active_replica_ids
-                    and model_uid in self._xavier_cache_mapping
-                    and model_uid in self._replica_autoscalers
-                    and all(
-                        build_replica_model_uid(model_uid, i) in omitted
-                        for i in info.active_replica_ids
-                    )
-                ):
-                    info.pending_xavier_ready = True
         self._rebuild_worker_replica_state(worker_ref, normalized, preserve=superseded)
         # The reported model actors may have replaced the ones a pending lookup
         # reached, so every replayed replica starts a new instance.
