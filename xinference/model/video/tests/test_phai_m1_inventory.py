@@ -187,10 +187,15 @@ async def test_modelscope_phai_m1_inventory_after_restart(hub_cache, legacy_cach
             }
         ]
         assert await tracker.list_cached_models(worker.address, SIBLING_NAME) == []
-        assert str(variant_cache) in await worker.list_deletable_models(MODEL_NAME)
-        assert await worker.list_deletable_models(SIBLING_NAME) == []
+        target = (MODEL_NAME, "video", MODEL_NAME, str(variant_cache))
+        assert str(variant_cache) in await worker.list_deletable_models(
+            MODEL_NAME, expected_target=target
+        )
+        assert await tracker.get_deletion_targets(SIBLING_NAME, [worker.address]) == {}
         assert await worker_module.WorkerActor.confirm_and_remove_model(
-            worker, MODEL_NAME
+            worker,
+            MODEL_NAME,
+            expected_target=target,
         )
         assert not variant_cache.exists()
         assert not hub_cache.checkpoint.exists()
@@ -240,12 +245,17 @@ async def test_mixed_phai_m1_cache_is_deletable_after_restart(
     async with restarted_cache_tracker() as (tracker, worker):
         cached = await tracker.list_cached_models(worker.address, MODEL_NAME)
         assert [item["model_file_location"] for item in cached] == [str(variant_cache)]
-        assert set(await worker.list_deletable_models(MODEL_NAME)) == {
+        target = (MODEL_NAME, "video", MODEL_NAME, str(variant_cache))
+        assert set(
+            await worker.list_deletable_models(MODEL_NAME, expected_target=target)
+        ) == {
             str(variant_cache),
             *(str(path) for path in managed),
         }
         assert await worker_module.WorkerActor.confirm_and_remove_model(
-            worker, MODEL_NAME
+            worker,
+            MODEL_NAME,
+            expected_target=target,
         )
         assert await tracker.list_cached_models(worker.address, MODEL_NAME) == []
 

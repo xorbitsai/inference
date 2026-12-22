@@ -114,6 +114,7 @@ async def test_api_forwards_priority(monkeypatch, engine, endpoint, stream, prio
         body.pop("priority")
     if endpoint == "chat":
         body["priority_hint"] = -1
+        monkeypatch.setattr(restful_api.inference_diagnostics, "ENABLED", True)
     request = SimpleNamespace(
         json=AsyncMock(return_value=body), headers={}, state=SimpleNamespace()
     )
@@ -138,9 +139,14 @@ async def test_api_forwards_priority(monkeypatch, engine, endpoint, stream, prio
         )
         assert model_uid == "priority-model"
         assert routing_key is None and reservation_id
+        diagnostic_id = restful_api.inference_diagnostics.correlation_id(
+            "chat" + call.await_args.kwargs["request_id"]
+        )
         assert supervisor.get_chat_model.await_args.kwargs == {
-            "routing_request": {"interactive": True}
+            "routing_request": {"interactive": True, "diagnostic_id": diagnostic_id}
         }
+        assert "diagnostic_id" not in call.await_args.args[1]
+        assert "diagnostic_id" not in call.await_args.kwargs["raw_params"]
         supervisor.describe_model.assert_awaited_once_with(
             "priority-model", selected_replica_uid="priority-model-0"
         )

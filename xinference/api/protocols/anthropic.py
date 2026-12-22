@@ -327,6 +327,8 @@ def _normalize_tools(raw_tools: Any) -> Optional[List[Dict[str, Any]]]:
         function: Dict[str, Any] = {"name": name, "parameters": schema}
         if isinstance(tool.get("description"), str):
             function["description"] = tool["description"]
+        if isinstance(tool.get("strict"), bool):
+            function["strict"] = tool["strict"]
         tools.append({"type": "function", "function": function})
     return tools or None
 
@@ -996,7 +998,11 @@ async def anthropic_stream_events(
                             {
                                 "type": "content_block_start",
                                 "index": active_index,
-                                "content_block": {"type": "thinking", "thinking": ""},
+                                "content_block": {
+                                    "type": "thinking",
+                                    "thinking": "",
+                                    "signature": "",
+                                },
                             }
                         ),
                     }

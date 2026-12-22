@@ -500,6 +500,8 @@ class TestPythonWorkflow(unittest.TestCase):
         paths = [
             "README.md",
             "README_zh_CN.md",
+            "READMES/README_ar.md",
+            "READMES/README_zh_TW.md",
             "doc/source/models/model_abilities/video.rst",
             "doc/source/locale/zh_CN/LC_MESSAGES/models/video.po",
             "doc/source/locale/models/video.pot",
@@ -517,6 +519,7 @@ class TestPythonWorkflow(unittest.TestCase):
         for path in (
             "xinference/api/restful_api.py",
             "frontend/README.md",
+            "READMES/README_update.py",
             "doc/source/conf.py",
             "doc/source/gen_docs.py",
             "doc/build_i18n.py",
@@ -982,8 +985,21 @@ class TestPythonWorkflow(unittest.TestCase):
         # Shared directories discover new tests automatically. A new engine
         # directory needs an explicit platform decision before CI can pass.
         shared = {
-            "llm": {"llama_cpp", "tests", "tool_parsers", "transformers", "xavier"},
-            "embedding": {"flag", "llama_cpp", "sentence_transformers", "tests"},
+            "llm": {
+                "llama_cpp",
+                "strata",  # POSIX-only tests skip on Windows.
+                "tests",
+                "tool_parsers",
+                "transformers",
+                "xavier",
+            },
+            "embedding": {
+                "flag",
+                "llama_cpp",
+                "sentence_transformers",
+                "tests",
+                "wemm_gguf",  # Mocked runner and platform checks.
+            },
             "rerank": {"llama_cpp", "sentence_transformers", "tests"},
         }
         restricted = {

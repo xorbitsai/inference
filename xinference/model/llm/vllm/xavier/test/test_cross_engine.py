@@ -6,9 +6,10 @@ import importlib.util
 import json
 import pickle
 import sys
+from collections import UserList
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -41,6 +42,7 @@ def decode(cross_module, tokens):
     instance._cross_prepare_errors = {}
     instance._pending_aborts = {}
     instance._prefix_history = None
+    instance._parallel = cross_module.ParallelKV()
     instance._call = lambda coro: coro
     instance._prepare = lambda request: 123
     request = SimpleNamespace(
@@ -49,6 +51,28 @@ def decode(cross_module, tokens):
         kv_transfer_params=dict(do_remote_prefill=True),
     )
     return instance, request
+
+
+@pytest.mark.parametrize("has_base_hook", [True, False])
+def test_vllm_decode_keeps_pd_async_admission(
+    connector_module, cross_module, monkeypatch, has_base_hook
+):
+    instance, request = decode(cross_module, [1, 2])
+    base_hook = Mock(
+        side_effect=lambda req: bool(req.kv_transfer_params.get("do_remote_prefill"))
+    )
+    if has_base_hook:
+        monkeypatch.setattr(
+            connector_module.KVConnectorBase_V1,
+            "may_load_async",
+            base_hook,
+            raising=False,
+        )
+    assert instance.may_load_async(request)
+    if has_base_hook:
+        base_hook.assert_called_once_with(request)
+    request.kv_transfer_params["do_remote_prefill"] = False
+    assert not instance.may_load_async(request)
 
 
 @pytest.mark.parametrize("allocated_pages", [3, 4])
@@ -73,7 +97,8 @@ def test_vllm_decode_reports_zero_reuse_prompt_as_load_failure(cross_module):
 
 
 @pytest.mark.asyncio
-async def test_cross_prepare_checks_actual_token_ids_once(cross_module):
+@pytest.mark.parametrize("token_buffer", [list, UserList])
+async def test_cross_prepare_checks_actual_token_ids_once(cross_module, token_buffer):
     instance = cross_module.CrossEngineConnector.__new__(
         cross_module.CrossEngineConnector
     )
@@ -83,7 +108,7 @@ async def test_cross_prepare_checks_actual_token_ids_once(cross_module):
     instance.directory = AsyncMock(return_value=directory)
     request = SimpleNamespace(
         request_id="r",
-        prompt_token_ids=[1, 2, 3],
+        prompt_token_ids=token_buffer([1, 2, 3]),
         kv_transfer_params={
             "sglang_xavier": dict(mode="gpu", room=9),
             "xavier_prompt_digest": cross_module.prompt_digest([1, 2, 3]),
@@ -342,7 +367,10 @@ def test_engine_adapters_share_contract_and_cache_weight_hashes(
     duplicate.assert_not_called()
 
 
-def test_trt_topology_selects_bf16_and_rejects_explicit_fp16(cross_module, tmp_path):
+@pytest.mark.parametrize("tp,pp", [(1, 1), (2, 1), (2, 2)])
+def test_trt_topology_selects_bf16_and_rejects_explicit_fp16(
+    cross_module, tmp_path, tp, pp
+):
     config = dict(
         model_type="qwen3",
         num_hidden_layers=2,
@@ -355,7 +383,158 @@ def test_trt_topology_selects_bf16_and_rejects_explicit_fp16(cross_module, tmp_p
     (tmp_path / "tokenizer.json").write_text("{}")
     cache = dict(role="decode", logical_dtype="bfloat16")
     options = dict(max_model_len=512)
-    cross_module.configure_cross_engine(str(tmp_path), options, cache)
+    cross_module.configure_cross_engine(
+        str(tmp_path),
+        options,
+        cache,
+        tensor_parallel_size=tp,
+        pipeline_parallel_size=pp,
+    )
     assert options["dtype"] == cache["contract"]["logical_dtype"] == "bfloat16"
+    assert cache["parallel_contract"] == (tp, pp)
+    assert (options["tensor_parallel_size"], options["pipeline_parallel_size"]) == (
+        tp,
+        pp,
+    )
     with pytest.raises(ValueError, match="bfloat16"):
         cross_module.configure_cross_engine(str(tmp_path), dict(dtype="float16"), cache)
+
+
+@pytest.mark.parametrize("configured_tp", [1, 2])
+def test_cross_engine_connector_checks_actual_parallel_contract(
+    cross_module, connector_config, configured_tp
+):
+    import torch
+
+    from ....xavier.contract import KVCacheContract
+
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 2, 2, 4, 64, "float16"
+    )
+    config = connector_config
+    config.parallel_config.tensor_parallel_size = 2
+    config.cache_config.block_size = 64
+    config.model_config.dtype = torch.float16
+    config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 1,
+        "contract": contract.to_dict(),
+        "parallel_contract": (configured_tp, 1),
+    }
+    groups = SimpleNamespace(
+        num_blocks=8,
+        kv_cache_groups=[
+            SimpleNamespace(
+                layer_names=["layer"], kv_cache_spec=SimpleNamespace(block_size=64)
+            )
+        ],
+    )
+    if configured_tp == 1:
+        with pytest.raises(ValueError, match="parallel contract"):
+            cross_module.CrossEngineConnector(config, None, groups)
+    else:
+        instance = cross_module.CrossEngineConnector(config, None, groups)
+        assert instance._parallel.tp == 2
+        instance.shutdown()
+
+
+def test_cross_engine_workers_load_their_tp_pp_rooms(cross_module, connector_config):
+    import torch
+
+    from ....xavier.contract import KVCacheContract
+
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 2, 2, 4, 64, "float16"
+    )
+    config = connector_config
+    config.parallel_config.tensor_parallel_size = 2
+    config.parallel_config.pipeline_parallel_size = 2
+    config.cache_config.block_size = 64
+    config.model_config.dtype = torch.float16
+    config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 2,
+        "role": "decode",
+        "contract": contract.to_dict(),
+        "parallel_contract": (2, 2),
+    }
+    for rank in range(4):
+        name = f"model.layers.{rank // 2}.self_attn.attn"
+        groups = SimpleNamespace(
+            num_blocks=4,
+            kv_cache_groups=[
+                SimpleNamespace(
+                    layer_names=[name], kv_cache_spec=SimpleNamespace(block_size=64)
+                )
+            ],
+        )
+        worker = cross_module.CrossEngineConnector(config, None, groups)
+        worker._current_snapshot_shard = lambda rank=rank: rank
+        kv = torch.zeros(4, 2, 64, 1, 4, dtype=torch.float16)
+        expected_room = worker._parallel.room(123, rank)
+
+        async def receive(room, destinations, start):
+            assert (room, destinations, start) == (expected_room, [2], 0)
+            kv[destinations[0]].fill_(rank + 1)
+            return set()
+
+        peer = SimpleNamespace(receive=AsyncMock(side_effect=receive))
+
+        async def map_caches():
+            views = cross_module.canonical_vllm_views(
+                worker._registered_kv_caches,
+                4,
+                worker.contract,
+                layer_indices=worker._local_layer_indices,
+            )
+            assert views["0"].data_ptr() == kv.data_ptr()
+            return peer
+
+        worker._ensure_gpu_cache_mapping = map_caches
+        try:
+            worker.register_kv_caches({name: kv})
+            worker._get_connector_metadata = lambda: cross_module.CrossEngineMetadata(
+                loads=[("request", 123, [2])]
+            )
+            worker.start_load_kv(None)
+            assert worker.get_finished(set()) == (set(), {"request"})
+            assert (kv[2] == rank + 1).all()
+            assert not kv[0].any()
+            peer.receive.assert_awaited_once_with(expected_room, [2], 0)
+        finally:
+            worker.shutdown()
+
+
+def test_cross_engine_prefill_publishes_every_parallel_room(cross_module, monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.v1.request",
+        SimpleNamespace(RequestStatus=SimpleNamespace(FINISHED_ABORTED="aborted")),
+    )
+    scheduler, request = decode(cross_module, [1, 2])
+    scheduler._is_producer, scheduler._is_consumer = True, False
+    scheduler._block_size = 64
+    scheduler._rank, scheduler._snapshot_shard = 1, None
+    scheduler._parallel = cross_module.ParallelKV(2, 2)
+    scheduler._transfer_ref = None
+    scheduler._prepare = AsyncMock(return_value=123)
+    scheduler._call = asyncio.run
+    peers = {i: f"peer-{i}" for i in range(4, 8)}
+    scheduler.directory = AsyncMock(
+        return_value=SimpleNamespace(get_stats=AsyncMock(return_value={"peers": peers}))
+    )
+    actors = {address: AsyncMock() for address in peers.values()}
+
+    async def actor_ref(address, uid):
+        assert uid == f"{cross_module.CrossEngineGPUActor.default_uid()}-{address[-1]}"
+        return actors[address]
+
+    monkeypatch.setattr(cross_module.xo, "actor_ref", actor_ref)
+    request.status, request.output_token_ids = "finished", [42]
+    request.kv_transfer_params.update(
+        do_remote_decode=True, sglang_xavier={"room": 123}
+    )
+    hold, metadata = scheduler.request_finished(request, [7])
+    assert hold and metadata["do_remote_prefill"]
+    for rank, actor in enumerate(actors.values()):
+        actor.register_prefill.assert_awaited_once_with(
+            scheduler._parallel.room(123, rank), request.request_id, [7], 42, 2
+        )

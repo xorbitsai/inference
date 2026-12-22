@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import {
   type ReactNode,
   useMemo,
@@ -185,7 +186,10 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
 
       void request
         .post(
-          `/v1/models/${encodeURIComponent(activeRequest.modelUid)}/requests/${encodeURIComponent(activeRequest.requestId)}/abort`,
+          modelInstanceUrl(
+            activeRequest.modelUid,
+            `/requests/${encodeURIComponent(activeRequest.requestId)}/abort`
+          ),
           { block_duration: 30 }
         )
         .catch(() => undefined);
@@ -226,7 +230,11 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
           : undefined;
       const audioStreamSession =
         speechOptions?.canStream && booleanValue(values.stream)
-          ? new AudioStreamSession(speechOptions.responseFormat, speechOptions.pcmSampleRate)
+          ? new AudioStreamSession(
+              speechOptions.responseFormat,
+              speechOptions.pcmSampleRate,
+              speechOptions.pcmChannels
+            )
           : undefined;
 
       if (audioStreamSession) {
@@ -345,7 +353,7 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
 
           if (response instanceof Blob && config.ability !== ModelAbility.ImageToMesh) {
             const blob = speechOptions?.pcmSampleRate
-              ? pcmAudioToWav(response, speechOptions.pcmSampleRate)
+              ? pcmAudioToWav(response, speechOptions.pcmSampleRate, speechOptions.pcmChannels)
               : response;
             setResult(new File([blob], audioFileName(model.model_name, blob), { type: blob.type }));
           } else {

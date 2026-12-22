@@ -5,6 +5,7 @@
 
 import asyncio
 import sys
+from importlib import import_module
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
@@ -20,27 +21,37 @@ from ..sentence_transformers.core import SentenceTransformerRerankModel
 from ..vllm.core import VLLMRerankModel
 
 MODEL_NAMES = [f"Yuanbao-Reranker-{size}" for size in ("0.6B", "4B", "8B")]
+V15_MODEL_NAMES = [f"Tencent-Yuanbao-Reranker-v1.5-{size}" for size in ("0.4B", "2B")]
 PREFIX = (
     "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query "
     'and the Instruct provided. Note that the answer can only be "yes" or "no".'
     "<|im_end|>\n<|im_start|>user\n"
 )
 SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+V15_SUFFIX = "<|im_end|>\n<|im_start|>assistant" + "\n" * 5
 DEFAULT_INSTRUCTION = (
     "Given a web search query, retrieve relevant passages that answer the query"
 )
 
 
-@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@pytest.mark.parametrize("model_name", MODEL_NAMES + V15_MODEL_NAMES)
 def test_yuanbao_catalog_and_engines(model_name):
     records = load_model_catalog(Path(__file__).parents[1] / "models")
     record = next(r for r in records if r["model_name"] == model_name)
-    source = record["model_specs"][0]["model_src"]["huggingface"]
-    assert source == {
-        "model_id": f"Yuanbao-Search/{model_name}",
+    sources = record["model_specs"][0]["model_src"]
+    is_v15 = model_name in V15_MODEL_NAMES
+    hf_owner = "tencent" if is_v15 else "Yuanbao-Search"
+    assert sources["huggingface"] == {
+        "model_id": f"{hf_owner}/{model_name}",
         "model_revision": "main",
         "quantizations": ["none"],
     }
+    if is_v15:
+        assert sources["modelscope"] == {
+            "model_id": f"Tencent-Yuanbao/{model_name}",
+            "model_revision": "master",
+            "quantizations": ["none"],
+        }
     assert record["max_tokens"] == 8192
     assert record["type"] == "normal"
     family = match_rerank(model_name, "pytorch", "none", "huggingface")
@@ -59,13 +70,47 @@ def test_yuanbao_catalog_and_engines(model_name):
         assert params[0]["quantization"] == "none"
 
 
-def test_yuanbao_requires_transformers_only(monkeypatch):
+@pytest.mark.parametrize("model_name", V15_MODEL_NAMES)
+@pytest.mark.parametrize(
+    ("hub", "owner", "revision", "module"),
+    [
+        ("huggingface", "tencent", "main", "huggingface_hub"),
+        ("modelscope", "Tencent-Yuanbao", "master", "modelscope.hub.snapshot_download"),
+    ],
+)
+def test_yuanbao_v15_download_source(
+    monkeypatch, tmp_path, model_name, hub, owner, revision, module
+):
+    from ..cache_manager import RerankCacheManager
+
+    family = match_rerank(model_name, "pytorch", "none", hub)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    config = snapshot / "config.json"
+    config.write_text("{}")
+    download = Mock(return_value=str(snapshot))
+    monkeypatch.setattr(import_module(module), "snapshot_download", download)
+    monkeypatch.delenv("HF_HUB_DOWNLOAD_WORKERS", raising=False)
+    monkeypatch.setattr("xinference.model.utils.IS_NEW_HUGGINGFACE_HUB", True)
+    manager = RerankCacheManager(family)
+    cache = tmp_path / Path(manager.get_cache_dir()).name
+    manager.cache_helper._cache_dir = str(cache)
+
+    assert manager.cache() == str(cache)
+    download.assert_called_once_with(f"{owner}/{model_name}", revision=revision)
+    assert (cache / config.name).resolve() == config
+    assert manager.cache() == str(cache)
+    assert download.call_count == 1
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES[:1] + V15_MODEL_NAMES)
+def test_yuanbao_requires_transformers_only(monkeypatch, model_name):
     from ..sentence_transformers import core
 
     monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", False)
     dependency = Mock(return_value=True)
     monkeypatch.setattr(core, "check_dependency_available", dependency)
-    family = match_rerank(MODEL_NAMES[0], "pytorch", "none", "huggingface")
+    family = match_rerank(model_name, "pytorch", "none", "huggingface")
     spec = family.model_specs[0]
     assert SentenceTransformerRerankModel.match_json(family, spec, "none") is True
     dependency.assert_called_once_with("transformers", "transformers")
@@ -78,7 +123,7 @@ def test_yuanbao_requires_transformers_only(monkeypatch):
 
 
 @pytest.fixture
-def tiny_yuanbao(monkeypatch):
+def tiny_yuanbao(monkeypatch, request):
     import transformers
     from tokenizers import Tokenizer, models, pre_tokenizers
 
@@ -86,6 +131,7 @@ def tiny_yuanbao(monkeypatch):
     sample = (
         PREFIX
         + SUFFIX
+        + V15_SUFFIX
         + DEFAULT_INSTRUCTION
         + " Find matching code. capital of China Beijing Shanghai is a financial center "
         "北京是中国的首都 Instruct Query Document search long short longer document other "
@@ -125,7 +171,8 @@ def tiny_yuanbao(monkeypatch):
     monkeypatch.setattr(
         transformers.AutoModelForCausalLM, "from_pretrained", load_model
     )
-    family = match_rerank(MODEL_NAMES[0], "pytorch", "none", "huggingface")
+    model_name = getattr(request, "param", MODEL_NAMES[0])
+    family = match_rerank(model_name, "pytorch", "none", "huggingface")
     family.max_tokens = 192
     model = SentenceTransformerRerankModel(
         "yuanbao", "/model", family, "none", device="cpu", enable_flash_attn=False
@@ -135,21 +182,40 @@ def tiny_yuanbao(monkeypatch):
     return model, tokenizer, native
 
 
+def _reference_parts(model_name, instruction, query, document):
+    if model_name in V15_MODEL_NAMES:
+        return (
+            f"{PREFIX}: {instruction or DEFAULT_INSTRUCTION}\n: {query}\n",
+            f": {document}",
+            V15_SUFFIX,
+        )
+    task = DEFAULT_INSTRUCTION if instruction is None else instruction
+    return (
+        f"{PREFIX}<Instruct>: {task}\n\n<Query>: {query}\n\n",
+        f"<Document>: {document}",
+        SUFFIX,
+    )
+
+
+@pytest.mark.parametrize(
+    "tiny_yuanbao", MODEL_NAMES[:1] + V15_MODEL_NAMES, indirect=True
+)
 @pytest.mark.parametrize("instruction", [None, "Find matching code.", ""])
 def test_yuanbao_matches_reference_logits_and_prompt(tiny_yuanbao, instruction):
     model, tokenizer, native = tiny_yuanbao
     query = "capital of China"
     documents = ["Beijing", "Shanghai is a financial center", "北京是中国的首都"]
-    task = DEFAULT_INSTRUCTION if instruction is None else instruction
+    model_name = model.model_family.model_name
     expected_prompts = [
-        f"{PREFIX}<Instruct>: {task}\n\n<Query>: {query}\n\n<Document>: {doc}{SUFFIX}"
+        "".join(_reference_parts(model_name, instruction, query, doc))
         for doc in documents
     ]
+    suffix = V15_SUFFIX if model_name in V15_MODEL_NAMES else SUFFIX
     captured = []
     process_inputs = model.process_inputs
 
     def process(pairs):
-        assert [PREFIX + pair + SUFFIX for pair in pairs] == expected_prompts
+        assert [PREFIX + pair + suffix for pair in pairs] == expected_prompts
         inputs = process_inputs(pairs)
         captured.append(inputs)
         return inputs
@@ -168,19 +234,25 @@ def test_yuanbao_matches_reference_logits_and_prompt(tiny_yuanbao, instruction):
     assert torch.equal(inputs["position_ids"], positions)
     with torch.inference_mode():
         logits = native(**expected, position_ids=positions, use_cache=False).logits
-    expected_scores = logits[:, -1, [3, 2]].float().softmax(dim=-1)[:, 1].tolist()
+    expected_scores = (
+        (logits[:, -1, 2].float() - logits[:, -1, 3].float()).sigmoid().tolist()
+    )
     assert scores == pytest.approx(expected_scores)
     assert model._get_input_tokens() == mask.sum(dim=1).tolist()
 
 
+@pytest.mark.parametrize(
+    "tiny_yuanbao", MODEL_NAMES[:1] + V15_MODEL_NAMES, indirect=True
+)
 def test_yuanbao_truncation_preserves_suffix(tiny_yuanbao):
     model, tokenizer, _ = tiny_yuanbao
-    inputs = model.process_inputs(
-        ["<Instruct>: search\n\n<Query>: query\n\n<Document>: " + "long " * 500]
+    query, document, suffix = _reference_parts(
+        model.model_family.model_name, "search", "query", "long " * 500
     )
+    inputs = model.process_inputs([query.removeprefix(PREFIX) + document])
     tokens = inputs["input_ids"][0].tolist()
     assert len(tokens) == model.model_family.max_tokens
-    suffix_ids = tokenizer.encode(SUFFIX, add_special_tokens=False)
+    suffix_ids = tokenizer.encode(suffix, add_special_tokens=False)
     assert tokens[-len(suffix_ids) :] == suffix_ids
 
 
@@ -219,7 +291,7 @@ async def test_yuanbao_batched_results_and_empty_input(tiny_yuanbao):
     assert empty["meta"]["tokens"]["input_tokens"] == 0
 
 
-@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@pytest.mark.parametrize("model_name", MODEL_NAMES + V15_MODEL_NAMES)
 @pytest.mark.parametrize("version", ["0.12.0", "0.18.0"])
 def test_yuanbao_vllm_load_and_score(monkeypatch, tiny_yuanbao, model_name, version):
     from ..vllm import core
@@ -247,23 +319,25 @@ def test_yuanbao_vllm_load_and_score(monkeypatch, tiny_yuanbao, model_name, vers
     assert config.get("task") == ("score" if version == "0.12.0" else None)
     model._rerank(["doc a", "doc b"], ["query a", "query b"], instruction="Find code.")
     queries, documents = llm.return_value.score.call_args.args
-    assert queries == [
-        f"{PREFIX}<Instruct>: Find code.\n\n<Query>: query {letter}\n\n"
+    parts = [
+        _reference_parts(model_name, "Find code.", f"query {letter}", f"doc {letter}")
         for letter in ("a", "b")
     ]
-    assert documents == [f"<Document>: doc {letter}{SUFFIX}" for letter in ("a", "b")]
+    assert queries == [query for query, _, _ in parts]
+    assert documents == [document + suffix for _, document, suffix in parts]
     queries, _ = model._prepare_pairs(["doc"], "query")
-    assert f"<Instruct>: {DEFAULT_INSTRUCTION}\n\n<Query>: query\n\n" in queries[0]
+    assert queries == [_reference_parts(model_name, None, "query", "doc")[0]]
 
 
+@pytest.mark.parametrize("model_name", MODEL_NAMES[:1] + V15_MODEL_NAMES)
 @pytest.mark.parametrize("route", ["sync", "0.19.0", "0.20.2"])
 @pytest.mark.parametrize("engine_limit", [4096, 8192, 16384])
 @pytest.mark.parametrize("long_input", ["document", "query"])
 def test_yuanbao_vllm_token_budget(
-    monkeypatch, tiny_yuanbao, route, engine_limit, long_input
+    monkeypatch, tiny_yuanbao, model_name, route, engine_limit, long_input
 ):
     _, tokenizer, _ = tiny_yuanbao
-    family = match_rerank(MODEL_NAMES[0], "pytorch", "none", "huggingface")
+    family = match_rerank(model_name, "pytorch", "none", "huggingface")
     model = VLLMRerankModel("yuanbao-budget", "/model", family, "none")
     model._tokenizer = tokenizer
     config = SimpleNamespace(
@@ -341,11 +415,15 @@ def test_yuanbao_vllm_token_budget(
         )
         assert [p["prompt_token_ids"] for p, _ in inputs] == prompts
     limit = min(family.max_tokens, engine_limit)
-    suffix = tokenizer.encode(SUFFIX, add_special_tokens=False)
     for tokens, doc in zip(prompts, [document, "short"]):
-        body = f"{PREFIX}<Instruct>: {instruction}\n\n<Query>: {query}\n\n<Document>: {doc}"
+        query_text, doc_text, suffix_text = _reference_parts(
+            model_name, instruction, query, doc
+        )
+        suffix = tokenizer.encode(suffix_text, add_special_tokens=False)
         expected = (
-            tokenizer.encode(body, add_special_tokens=False)[: limit - len(suffix)]
+            tokenizer.encode(query_text + doc_text, add_special_tokens=False)[
+                : limit - len(suffix)
+            ]
             + suffix
         )
         assert tokens == expected

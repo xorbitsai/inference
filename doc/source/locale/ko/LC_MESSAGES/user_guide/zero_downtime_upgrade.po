@@ -334,18 +334,16 @@ msgstr ""
 "유지하며 모델 재로드 시 순서대로 업데이트됩니다. 부분 실패, 재시도 및 확장은 연결된 가이드를 참조하세요."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:149
-msgid ""
-"The current engine serves until its replacement is healthy, then existing requests "
-"finish on the old engine. Compatible engine and PyTorch versions can share retained "
-"weights, but each engine needs its own KV cache and CUDA graphs. Reserve extra GPU "
-"memory; incompatible versions also need a separate weight cache. Insufficient memory "
-"rejects the upgrade while the current engine keeps serving. See "
-":ref:`launch_weight_cache_reload` for supported changes and limitations."
-msgstr ""
-"새 엔진의 상태 확인이 완료될 때까지 현재 엔진이 서비스하며, 전환 후에도 기존 요청은 이전 엔진에서 완료됩니다. 호환되는 엔진과 PyTorch 버전은 "
-"유지된 가중치를 공유할 수 있지만 각 엔진에는 별도의 KV 캐시와 CUDA 그래프가 필요합니다. 추가 GPU 메모리를 확보하세요. 호환되지 않는 버전은 "
-"별도의 가중치 캐시도 필요합니다. 메모리가 부족하면 업그레이드가 거부되고 현재 엔진이 계속 서비스합니다. 지원되는 변경과 제한 사항은 "
-":ref:`launch_weight_cache_reload` 를 참조하세요."
+msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV pool. New requests switch to the replacement after its health check. Existing requests finish on the old engine. If the pool is unavailable or memory is insufficient, the upgrade fails and the current engine keeps serving. See :ref:`launch_weight_cache_reload` for requirements."
+msgstr "vLLM의 인플레이스 업그레이드는 보존된 가중치와 공유 GPU KV 풀을 재사용합니다. 새 엔진은 상태 확인을 통과한 뒤 새 요청을 받습니다. 기존 요청은 이전 엔진에서 완료됩니다. 공유 풀이 없거나 메모리가 부족하면 업그레이드가 실패하고 기존 엔진이 계속 요청을 처리합니다. 요구 사항은 :ref:`launch_weight_cache_reload` 를 참조하세요."
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "Xinference는 저장된 시작 설정에서 ``false`` 로 지정했더라도 폐지된 ``enable_kv_cache_handoff`` 설정을 무시합니다. 지원되는 구성으로 vLLM을 시작하면 공유 KV 풀이 자동으로 사용됩니다. 시작할 때 ``enable_weight_cache=False`` 를 지정하면 가중치 유지, 공유 풀 및 엔진의 인플레이스 교체가 모두 비활성화됩니다."
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "인계 중에 기존 vLLM 엔진이 모든 KV 랭크를 동기화하지 못하면 캐시를 보호하기 위해 종료됩니다. 진행 중인 요청이 중단되고 재로드 상태에 ``restored=false`` 가 표시됩니다."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:151
 msgid ""
@@ -490,18 +488,20 @@ msgstr ""
 "``home`` 이 포함된 사전을 받습니다. 훅은 안전하게 재시도할 수 있어야 하며 서비스 중인 구성 요소와 호환되어야 합니다. 훅 실패"
 " 시 업그레이드가 중지되지만 프레임워크가 데이터 변경을 되돌리지는 않습니다."
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:26
+#: ../source/user_guide/zero_downtime_upgrade.rst:87
 msgid ""
-"Worker upgrades preserve the source environment's package versions, "
-"including inference engines and the Torch build. The new Worker environment "
-"reuses base Python packages and reinstalls the source environment's own "
-"packages. If the selected release requires incompatible dependencies, "
-"preparation fails and the existing Worker keeps serving; use a manually "
-"prepared compatible environment for that upgrade."
+"Worker upgrades first try the installed package versions. If the selected "
+"release requires newer dependencies, Xinference retries in the new "
+"environment with compatible updates to its core runtime dependencies. "
+"Xinference pins installed inference engines, Torch builds, extensions, and"
+" packages installed from direct references. If dependency resolution still"
+" fails, the current Worker keeps serving. Use a manually prepared "
+"compatible environment for that upgrade."
 msgstr ""
-"Worker 업그레이드는 추론 엔진과 Torch 빌드를 포함한 원래 환경의 패키지 버전을 유지합니다. 새 환경은 기본 Python "
-"패키지를 재사용하고 원래 환경 자체의 패키지를 다시 설치합니다. 선택한 릴리스의 의존성이 호환되지 않으면 준비가 실패하고 기존 "
-"Worker는 계속 서비스합니다. 이 경우 수동으로 준비한 호환 환경을 사용하세요."
+"Worker를 업그레이드할 때 먼저 설치된 패키지 버전으로 시도합니다. 선택한 릴리스에 더 새로운 의존성이 필요하면 새 환경에서 "
+"Xinference 핵심 의존성을 호환되는 버전으로 업데이트하여 다시 시도합니다. Xinference는 설치된 추론 엔진, Torch"
+" 빌드, 확장 및 직접 참조로 설치한 패키지 버전을 고정합니다. 의존성 해결에 다시 실패하면 현재 Worker가 계속 요청을 "
+"처리합니다. 이 업그레이드에는 수동으로 준비한 호환 환경을 사용하세요."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:52
 msgid "Use a custom package source"
@@ -532,16 +532,14 @@ msgstr ""
 "Xinference 시작 전에 아래 URL을 설정합니다. 왼쪽 아래 버전 표시에서 업데이트를 확인하고 설치합니다. 업그레이드 후 "
 "``GET /v1/cluster/version`` 이 게시한 버전을 반환하고 서비스가 계속 요청을 처리하는지 확인하세요."
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:28
+#: ../source/user_guide/zero_downtime_upgrade.rst:89
 msgid ""
-"API and Supervisor upgrades also preserve source packages when guard "
-"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades "
-"install the target release's ``guard`` extra. Dependency conflicts fail "
-"preparation while the current component keeps serving."
+"API and Supervisor upgrades use the same dependency rules when guard "
+"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades"
+" install the target release's ``guard`` extra."
 msgstr ""
-"보안 기능 또는 ``XINFERENCE_EXTENSIONS`` 가 활성화되면 API 및 Supervisor 업그레이드도 원래 환경의 "
-"패키지를 유지합니다. 보안 기능이 활성화되면 대상 릴리스의 ``guard`` 추가 의존성도 설치합니다. 의존성이 충돌하면 준비가 실패하고"
-" 현재 구성 요소는 계속 서비스합니다."
+"Guard 보호 또는 ``XINFERENCE_EXTENSIONS``가 활성화된 경우 API와 Supervisor 업그레이드에도 동일한"
+" 의존성 규칙이 적용됩니다. Guard가 활성화되면 대상 릴리스의 ``guard`` extra를 설치합니다."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:30
 msgid ""

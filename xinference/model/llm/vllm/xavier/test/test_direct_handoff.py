@@ -41,6 +41,31 @@ def peer_for(source):
     )
 
 
+def test_unpublished_rollback_has_no_completion_or_history(monkeypatch):
+    source = direct_runtime(monkeypatch)
+    source.register_direct("new", "request", [1])
+    source.discard_direct("new")
+    assert source.poll_direct() == set() and not source.direct_requests
+    assert not source.store.blocks
+
+
+@pytest.mark.asyncio
+async def test_pipeline_partition_mismatch_recomputes_only_its_destinations(
+    monkeypatch,
+):
+    source, dest = direct_runtime(monkeypatch), direct_runtime(monkeypatch)
+    dest.caches["other-stage-layer"] = dest.caches["K"].clone()
+    source.register_direct("mismatch", "p", [1])
+    source.register_direct("unrelated", "other", [2])
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=peer_for(source)))
+    invalid = await dest.load_direct(
+        [{0: {"K": {1: 5}, "other-stage-layer": {1: 6}}}], ["mismatch"]
+    )
+    assert invalid == {5, 6}
+    assert source.poll_direct() == {"p"}
+    assert "unrelated" in source.direct_requests
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("actor_uid", ["vllm-transfer-actor", "adapter-transfer"])
 @pytest.mark.parametrize("medium_slab", [False, True])
@@ -664,3 +689,70 @@ def test_full_local_hit_releases_unused_direct_ticket(connector):
     actor.release_remote_direct_gpu_v1.assert_awaited_once_with(0, "ticket")
     assert request.kv_transfer_params["do_remote_prefill"] is False
     assert not connector._requests_need_load
+
+
+@pytest.mark.parametrize("page_rows", [8, 9 * 1024**2])
+def test_grouped_direct_mapping_uses_shared_slab_and_views(monkeypatch, page_rows):
+    """Grouped P and D size their slabs alike, whatever the model, so a
+    receiver's prefix view always exists on the sender; a page never exceeds
+    the slab."""
+    import torch.multiprocessing.reductions as reductions
+
+    from .. import gpu_transfer
+    from ..snapshot import KVSnapshotStore
+
+    monkeypatch.setattr(gpu_transfer, "version", lambda name: "0.11.1")
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(xo, "buffer_ref", lambda address, buffer: buffer)
+    cache = torch.ones(4, page_rows, dtype=torch.uint8)
+    monkeypatch.setattr(reductions, "rebuild_cuda_tensor", lambda *desc: cache)
+    actor = SimpleNamespace(
+        address="nixl://127.0.0.1:1234", _snapshot_store=KVSnapshotStore(4)
+    )
+    GPUTransferMixin.map_gpu_caches_v1(
+        actor, {"K": ("descriptor",)}, 0, direct_handoff="grouped"
+    )
+    r = actor._gpu_transfer
+    assert isinstance(r, DirectGPUTransfer)
+    assert r.slab_bytes == max(gpu_transfer.DIRECT_SLAB_BYTES, page_rows)
+    expected = {
+        size for size in gpu_transfer.DIRECT_SLAB_VIEWS if size < r.slab_bytes
+    } | {256 * 1024, r.slab_bytes}
+    assert set(r.recv_refs) == set(r.send_buffers) == expected
+
+
+def test_single_group_direct_mapping_keeps_its_slab_sizes(monkeypatch):
+    """Single-group P/D peers of different releases must agree on slab
+    sizes during a staggered upgrade: no shared slab or extra views."""
+    import torch.multiprocessing.reductions as reductions
+
+    from .. import gpu_transfer
+    from ..snapshot import KVSnapshotStore
+
+    monkeypatch.setattr(gpu_transfer, "version", lambda name: "0.11.1")
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(xo, "buffer_ref", lambda address, buffer: buffer)
+    cache = torch.ones(4, 1024, dtype=torch.uint8)
+    monkeypatch.setattr(reductions, "rebuild_cuda_tensor", lambda *desc: cache)
+
+    def mapped(direct_handoff):
+        actor = SimpleNamespace(
+            address="nixl://127.0.0.1:1234", _snapshot_store=KVSnapshotStore(4)
+        )
+        GPUTransferMixin.map_gpu_caches_v1(
+            actor, {"K": ("descriptor",)}, 0, direct_handoff=direct_handoff
+        )
+        return actor._gpu_transfer
+
+    direct = mapped(True)
+    assert isinstance(direct, DirectGPUTransfer)
+    legacy = gpu_transfer.GPUTransfer(
+        SimpleNamespace(
+            address="nixl://127.0.0.1:1234", _snapshot_store=KVSnapshotStore(4)
+        ),
+        {"K": cache},
+        0,
+    )
+    assert direct.slab_bytes == legacy.slab_bytes
+    assert set(direct.recv_refs) == set(legacy.recv_refs)
+    assert not set(direct.recv_refs) & set(gpu_transfer.DIRECT_SLAB_VIEWS)

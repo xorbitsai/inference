@@ -1,0 +1,48 @@
+# cohere-transcribe-2.0 translations for Xinference.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version:  Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-09 11:47+0800\n"
+"PO-Revision-Date: 2026-12-09 11:48+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: ko\n"
+"Language-Team: ko\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:5
+msgid "cohere-transcribe-2.0"
+msgstr "cohere-transcribe-2.0"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:7
+msgid "**Model Name:** cohere-transcribe-2.0"
+msgstr "**모델 이름:** cohere-transcribe-2.0"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:8
+msgid "**Model Family:** cohere_asr_v2"
+msgstr "**모델 계열:** cohere_asr_v2"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:9
+msgid "**Abilities:** ['audio2text']"
+msgstr "**기능:** ['audio2text']"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:10
+msgid "**Multilingual:** True"
+msgstr "**다국어 지원:** 예"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:13
+msgid "Specifications"
+msgstr "사양"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:15
+msgid "**Model ID:** CohereLabs/cohere-transcribe-2.0"
+msgstr "**모델 ID:** CohereLabs/cohere-transcribe-2.0"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:17
+msgid "Execute the following command to launch the model::"
+msgstr "다음 명령으로 모델을 시작하세요::"

@@ -7,8 +7,9 @@ attention configuration and effective position/RoPE configuration. A model
 name, mutable revision or local path alone does not establish compatibility.
 Engine names, physical cache slots and local layer names are not identities.
 
-Version 1 supports unquantized FP16/BF16 text models with TP=PP=1 and contiguous
-positions starting at zero. Each logical layer uses global indices 0..L-1.
+Version 1 supports unquantized FP16/BF16 text models with contiguous positions
+starting at zero. Parallel adapters describe each rank by global layer/head
+coverage; only complete canonical pages are shared between topologies. Each logical layer uses global indices 0..L-1.
 Its canonical payload is [blocks, K/V, tokens, KV heads, head dimension], with
 K before V, serialized as little-endian uint8 bytes. Physical layout conversion
 belongs to the device backend. This protocol does not change vLLM's V1 keys or

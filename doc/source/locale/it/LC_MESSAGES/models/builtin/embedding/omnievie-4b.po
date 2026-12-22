@@ -1,0 +1,175 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-13 20:54+0800\n"
+"PO-Revision-Date: 2026-12-13 20:54+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: it\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0 ? 1 : 2);\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:5
+msgid "OmniEVIE-4B"
+msgstr "OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:7
+msgid "**Model Name:** OmniEVIE-4B"
+msgstr "**Nome del modello:** OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**Lingue:** multilingue"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video"
+msgstr "**Funzionalità:** embed, embed_vision, embed_video"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:12
+msgid "Specifications"
+msgstr "Specifiche"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:14
+msgid "**Dimensions:** 2048"
+msgstr "**Dimensioni:** 2048"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:15
+msgid "**Max Tokens:** 262144"
+msgstr "**Numero massimo di token:** 262144"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:16
+msgid "**Model ID:** tencent/OmniEVIE-4B"
+msgstr "**ID del modello:** tencent/OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face "
+"<https://huggingface.co/tencent/OmniEVIE-4B>`__, `ModelScope "
+"<https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+msgstr ""
+"**Repository del modello**: `Hugging Face "
+"<https://huggingface.co/tencent/OmniEVIE-4B>`__, `ModelScope "
+"<https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "Esegui il seguente comando per avviare il modello::"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:26
+msgid "Multi-vector retrieval"
+msgstr "Ricerca multivettoriale"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:28
+msgid ""
+"Both engines use the BF16 checkpoint from ModelScope (``master``) or Hugging"
+" Face (``main``). The default ``sentence_transformers`` engine uses "
+"``MultiVectorEncoder`` and supports only ``mode=\"full\"``."
+msgstr ""
+"Entrambi i motori usano i pesi BF16 di ModelScope (``master``) o Hugging "
+"Face (``main``). Il motore predefinito ``sentence_transformers`` usa "
+"``MultiVectorEncoder`` e supporta solo ``mode=\"full\"``."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:32
+msgid ""
+"Send text, an image (including a scanned page), a video or a list of video "
+"frames to ``POST /v1/embeddings``. A query can combine an image and text. "
+"The server encodes each item separately to avoid padding effects. Each "
+"``data[i].embedding`` is a float matrix in input order with one row per "
+"token or cluster. Row counts can differ within a batch."
+msgstr ""
+"Invia testo, un’immagine (anche una pagina acquisita con scanner), un video "
+"o un elenco di fotogrammi a ``POST /v1/embeddings``. Una query può combinare"
+" immagine e testo. Il server codifica ogni elemento separatamente per "
+"evitare che il padding influisca sui risultati. Ogni ``data[i].embedding`` "
+"contiene una matrice in virgola mobile con una riga per token o gruppo. Le "
+"matrici rispettano l’ordine di input e possono avere un numero di righe "
+"diverso nello stesso batch."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:50
+msgid ""
+"Use ``input_type=\"query\"`` or ``input_type=\"document\"`` (default). For "
+"queries, set ``target_modality`` to ``text``, ``image`` (default) or "
+"``video``. Use ``video`` for text-to-video retrieval. To override the query "
+"instruction, pass ``prompt``."
+msgstr ""
+"Usa ``input_type=\"query\"`` o ``input_type=\"document\"`` (predefinito). "
+"Per le query, imposta ``target_modality`` su ``text``, ``image`` "
+"(predefinito) o ``video``. Usa ``video`` per cercare video tramite testo. "
+"Per sostituire l’istruzione della query, passa ``prompt``."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:55
+msgid ""
+"In full mode, choose ``dimensions`` or ``truncate_dim`` from 64, 128, 256, "
+"512, 1024 and 2048 (default). Prefix-MRL renormalizes each truncated row. "
+"Use the same width for queries and documents when scoring with MaxSim."
+msgstr ""
+"In modalità completa, scegli 64, 128, 256, 512, 1024 o 2048 (predefinito) "
+"per ``dimensions`` o ``truncate_dim``. Prefix-MRL normalizza di nuovo ogni "
+"riga troncata. Per calcolare i punteggi con MaxSim, usa la stessa dimensione"
+" per query e documenti."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:77
+msgid "Compressed retrieval"
+msgstr "Ricerca con compressione"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:79
+msgid ""
+"Xinference bundles Tencent's official `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ implementation for the "
+"``transformers`` engine. No separate installation from GitHub is needed. Use"
+" a CUDA GPU with BF16 support, PyTorch 2.6 or later, Transformers 5.13.1, "
+"scikit-learn 1.5 or later and a compatible FlashAttention 2 build (2.7 or "
+"later). Install ``ffmpeg`` and ``ffprobe`` for video files. Set ``protocol``"
+" to ``deploy`` (default) or ``mmeb`` for video sampling."
+msgstr ""
+"Xinference include l’implementazione ufficiale di `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ di Tencent per il motore "
+"``transformers``. Non occorre installarla separatamente da GitHub. Usa una "
+"GPU CUDA con supporto BF16, PyTorch 2.6 o successivo, Transformers 5.13.1, "
+"scikit-learn 1.5 o successivo e una versione compatibile di FlashAttention 2"
+" (2.7 o successiva). Installa ``ffmpeg`` e ``ffprobe`` per i file video. Per"
+" il campionamento video imposta ``protocol`` su ``deploy`` (predefinito) o "
+"``mmeb``."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:92
+msgid ""
+"This engine also supports ``mode=\"full\"``. Its default "
+"``mode=\"compressed\"`` uses ST-HAC to produce up to 128 floating-point "
+"vectors of 64 dimensions per document. QueryGate supplies one ``weights`` "
+"entry per query token. Only ``ThreeStageIndex.add`` quantizes document "
+"vectors to INT8."
+msgstr ""
+"Questo motore supporta anche ``mode=\"full\"``. La modalità predefinita "
+"``mode=\"compressed\"`` usa ST-HAC per generare fino a 128 vettori in "
+"virgola mobile di 64 dimensioni per documento. QueryGate fornisce una voce "
+"in ``weights`` per ogni token della query. Solo ``ThreeStageIndex.add`` "
+"quantizza i vettori dei documenti in INT8."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:97
+msgid ""
+"The native encoder keeps the first 32768 tokens of compressed text documents"
+" and the first 512 characters of query text by default. Send "
+"``max_chars=null`` to keep the entire query."
+msgstr ""
+"Per impostazione predefinita, il codificatore nativo conserva i primi 32768 "
+"token dei documenti di testo compressi e i primi 512 caratteri delle query. "
+"Invia ``max_chars=null`` per conservare l’intera query."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:101
+msgid ""
+"With the default ``deploy`` protocol, the ``transformers`` engine selects up"
+" to 16 frames across the entire video file before decoding them for a query."
+" This limit does not apply to pre-sampled frames. The engine processes video"
+" documents one 60-second segment at a time."
+msgstr ""
+"Con il protocollo predefinito ``deploy``, il motore ``transformers`` "
+"seleziona fino a 16 fotogrammi dall’intero file video fornito nella query "
+"prima di decodificarli. Questo limite non si applica ai fotogrammi già "
+"campionati. Il motore elabora i documenti video in segmenti consecutivi di "
+"60 secondi."

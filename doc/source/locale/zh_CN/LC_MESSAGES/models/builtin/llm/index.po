@@ -823,3 +823,34 @@ msgid ""
 msgstr ""
 "Qwen4-35B-A3B 是一款多模态混合专家模型。主模型有 350 亿参数，每个 token 激活 30 亿参数。它还包含 200 亿参数的 n-gram 嵌入表和 "
 "20 亿参数的多 token 预测模块，支持工具调用和可调节的推理强度。"
+
+#: models/builtin/llm/index.rst:189
+msgid ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+msgstr ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+
+#: models/builtin/llm/index.rst:192
+msgid ""
+"DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It "
+"accepts text and images and supports parallel tool calls and configurable "
+"reasoning effort."
+msgstr ""
+"DeepSeek-V4.1-Flash-1214 是一款拥有 5520 "
+"亿参数的多模态混合专家模型。它接受文本和图片输入，支持并行调用工具和调节推理强度。"
+
+#: models/builtin/llm/index.rst:379
+msgid ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+
+#: models/builtin/llm/index.rst:380
+msgid "chat, vision, reasoning, tools"
+msgstr "对话、视觉、推理、工具调用"
+
+#: models/builtin/llm/index.rst:381
+msgid "1048576"
+msgstr "1048576"
+
+#: models/builtin/llm/index.rst:382
+msgid ""
+"Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi"
+" K3 with a one-million-token context window."
+msgstr "Kimi K3.1 Pro 是在 Kimi K3 基础上经过后训练的多模态混合专家模型，支持 100 万 token 的上下文窗口。"

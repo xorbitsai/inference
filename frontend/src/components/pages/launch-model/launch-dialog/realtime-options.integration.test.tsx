@@ -130,6 +130,22 @@ describe('structured launch parameter conversion', () => {
     localStorage.clear();
   });
 
+  it('submits a local ControlNet directory from image launch parameters', () => {
+    const paths = { canny: '/local/canny' };
+    const result = transformFormToFetch({
+      model_type: ModelType.Image,
+      kwargs: [{ key: 'controlnet', value: JSON.stringify(paths) }],
+    });
+    assert.deepEqual(result.controlnet, paths);
+    const named = transformFormToFetch({
+      model_type: ModelType.Image,
+      kwargs: [
+        { key: 'controlnet', value: 'canny', value_type: 'json', value_type_key: 'controlnet' },
+      ],
+    });
+    assert.equal(named.controlnet, 'canny');
+  });
+
   for (const value of [JSON_OPTIONS, ` \n${JSON_OPTIONS}\t `, OPTIONS, {}, '{}']) {
     it(`submits a JSON object from ${JSON.stringify(value)}`, () => {
       const input = withOptions(value);

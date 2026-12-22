@@ -16,6 +16,14 @@ from ...model.llm.tests.test_weight_cache import FakeCachedModel
 from ...model.llm.weight_cache import ModelReloadError
 from ..exceptions import ModelNotReadyError
 from ..launch_history_store import LaunchHistoryStore
+from ..metrics import (
+    _VLLM_SCHEDULER_GAUGES,
+    PREFILL_GAUGES,
+    clear_replica_request_gauges,
+    clear_vllm_scheduler_gauges,
+    model_request_limit_gauge,
+    model_serve_count,
+)
 from ..model import ModelActor, request_limit
 from ..rpc_context import actor_call, rpc_context
 from ..supervisor import SupervisorActor
@@ -31,10 +39,20 @@ def make_actor():
 
 
 def make_pipeline(actor):
+    def metadata():
+        config = actor.get_reload_config()
+        # This fixture replaces the cross-process transport with a local
+        # engine double. Advertise a current serving generation by default.
+        if config["engine"] == "vllm" and config["enabled"]:
+            config.update(
+                kv_cache_handoff=True, kv_handoff_protocol=actor.kv_handoff_protocol
+            )
+        return config
+
     ref = SimpleNamespace(
         reload=actor.reload,
         validate_reload=actor.validate_reload,
-        get_reload_config=AsyncMock(side_effect=actor.get_reload_config),
+        get_reload_config=AsyncMock(side_effect=metadata),
         get_reload_status=AsyncMock(side_effect=actor.get_reload_status),
     )
     worker = WorkerActor.__new__(WorkerActor)
@@ -501,6 +519,144 @@ async def test_worker_forces_pool_removal_during_engine_rebuild():
     ref.get_pool_addresses.assert_not_called()
     pool.remove_sub_pool.assert_awaited_once_with("model-pool", force=True)
     assert not worker._model_uid_to_model_status and not worker._model_uid_to_model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_model_die", [False, True])
+async def test_worker_clears_scheduler_gauges_after_forced_termination(is_model_die):
+    pool = SimpleNamespace(remove_sub_pool=AsyncMock(), sub_processes={})
+    worker = WorkerActor("supervisor", None, pool, [])
+    worker.address = "scheduler-test-worker"
+    worker.get_supervisor_ref = AsyncMock()
+    worker._status_guard_ref = SimpleNamespace(
+        update_instance_info=AsyncMock(), update_replica_status=AsyncMock()
+    )
+    worker._remove_persisted_launch_args = MagicMock()
+    uid = "scheduler-cleanup-rep0"
+    other_uid = "scheduler-cleanup-rep1"
+    address = "model-pool"
+    pid = 123
+    ref = SimpleNamespace(stop=AsyncMock(), get_pool_addresses=AsyncMock())
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="reloading")
+    worker._model_uid_to_model[uid] = ref
+    worker._model_uid_to_addr.update({uid: address, other_uid: "other-pool"})
+    worker._model_uid_to_pid.update({uid: pid, other_uid: 456})
+    labels = {
+        "model_uid": "scheduler-cleanup",
+        "replica_index": "0",
+        "worker_address": worker.address,
+        "engine_index": "0",
+    }
+    second_engine = {**labels, "engine_index": "1"}
+    other_labels = {**labels, "replica_index": "1"}
+    replica = {**labels, "engine_index": "replica"}
+    other_replica = {**other_labels, "engine_index": "replica"}
+    prefill = {field: 1 for field in PREFILL_GAUGES}
+    values = {"waiting": 7, "skipped_waiting": 2, "running": 3, "kv_cache_usage": 0.5}
+
+    def assert_removed():
+        for gauge in _VLLM_SCHEDULER_GAUGES.values():
+            published = [series_labels for series_labels, _ in gauge.get_all()]
+            assert labels not in published
+            assert second_engine not in published
+            assert replica not in published
+
+    try:
+        worker.record_vllm_scheduler_gauges(uid, address, pid, labels, values)
+        worker.record_vllm_scheduler_gauges(uid, address, pid, second_engine, values)
+        worker.record_vllm_scheduler_gauges(uid, address, pid, replica, prefill)
+        worker.record_vllm_scheduler_gauges(
+            other_uid, "other-pool", 456, other_replica, prefill
+        )
+        worker.record_vllm_scheduler_gauges(
+            other_uid, "other-pool", 456, other_labels, values
+        )
+        for field, gauge in _VLLM_SCHEDULER_GAUGES.items():
+            if field in PREFILL_GAUGES:
+                assert gauge.get(replica) == prefill[field]
+            else:
+                assert gauge.get(labels) == values[field]
+                assert gauge.get(second_engine) == values[field]
+
+        await worker.terminate_model(uid, is_model_die=is_model_die)
+        ref.stop.assert_not_called()
+        pool.remove_sub_pool.assert_awaited_once_with(address, force=True)
+        assert_removed()
+
+        # Late reports cannot recreate gauges, even if a new process took over
+        # the same address and replica UID.
+        worker.record_vllm_scheduler_gauges(uid, address, pid, labels, values)
+        worker.record_vllm_scheduler_gauges(uid, address, pid, replica, prefill)
+        assert_removed()
+        worker._model_uid_to_addr[uid] = address
+        worker._model_uid_to_pid[uid] = pid + 1
+        worker.record_vllm_scheduler_gauges(uid, address, pid, labels, values)
+        worker.record_vllm_scheduler_gauges(uid, address, pid, replica, prefill)
+        assert_removed()
+        for field, gauge in _VLLM_SCHEDULER_GAUGES.items():
+            if field in PREFILL_GAUGES:
+                assert gauge.get(other_replica) == prefill[field]
+            else:
+                assert gauge.get(other_labels) == values[field]
+
+        worker.record_vllm_scheduler_gauges(uid, address, pid + 1, labels, values)
+        assert _VLLM_SCHEDULER_GAUGES["waiting"].get(labels) == 7
+    finally:
+        for index in (0, 1):
+            clear_vllm_scheduler_gauges("scheduler-cleanup", index, worker.address)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_model_die", [False, True])
+async def test_worker_drops_request_gauges_of_terminated_replica(is_model_die):
+    pool = SimpleNamespace(remove_sub_pool=AsyncMock(), sub_processes={})
+    worker = WorkerActor("supervisor", None, pool, [])
+    worker.address = "request-gauge-worker"
+    worker.get_supervisor_ref = AsyncMock()
+    worker._status_guard_ref = SimpleNamespace(
+        update_instance_info=AsyncMock(), update_replica_status=AsyncMock()
+    )
+    worker._remove_persisted_launch_args = MagicMock()
+    uid = "request-gauges-rep0"
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    worker._model_uid_to_model[uid] = SimpleNamespace(
+        stop=AsyncMock(), get_pool_addresses=AsyncMock()
+    )
+    worker._model_uid_to_addr[uid] = "model-pool"
+    labels = {
+        "model_type": "LLM",
+        "model_uid": "request-gauges",
+        "replica_index": "0",
+        "model_name": "qwen3",
+        "engine": "vllm",
+        "worker_address": worker.address,
+        "format": "pytorch",
+        "quantization": "none",
+        "gpu_index": "0",
+    }
+    other_replica = {**labels, "replica_index": "1", "gpu_index": "1"}
+    other_worker = {**labels, "worker_address": "other-worker"}
+    kept = (other_replica, other_worker)
+
+    try:
+        for series in (labels, *kept):
+            worker.record_metrics(
+                "model_serve_count", "set", {"labels": series, "value": 9}
+            )
+            worker.record_metrics(
+                "model_request_limit_gauge", "set", {"labels": series, "value": 10}
+            )
+
+        await worker.terminate_model(uid, is_model_die=is_model_die)
+
+        for gauge in (model_serve_count, model_request_limit_gauge):
+            published = [series for series, _ in gauge.get_all()]
+            assert labels not in published
+            assert all(series in published for series in kept)
+    finally:
+        clear_replica_request_gauges("request-gauges", 0, worker.address)
+        clear_replica_request_gauges("request-gauges", 1, worker.address)
+        clear_replica_request_gauges("request-gauges", 0, "other-worker")
 
 
 @pytest.mark.asyncio

@@ -194,6 +194,17 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
                 **kwargs,
             ).eval()
 
+    def _render_chat_template(self, messages: List[Dict], **kwargs) -> Any:
+        # The processor's default template is the checkpoint's own. Nex-N2
+        # checkpoints (Pro-fp8 in particular) still require the system message
+        # first, while the catalog template accepts one mid-conversation, as the
+        # REST API does. Render with the catalog template so that all paths agree.
+        if self.model_family.model_name == "Nex-N2" and self.model_family.chat_template:
+            kwargs.setdefault("chat_template", self.model_family.chat_template)
+        return self._processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True, **kwargs
+        )
+
     def build_inputs_from_messages(
         self,
         messages: List[Dict],
@@ -209,12 +220,7 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
             )
             or {}
         )
-        text = self._processor.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
-            **chat_template_kwargs,
-        )
+        text = self._render_chat_template(messages, **chat_template_kwargs)
         image_inputs, video_inputs = process_vision_info(messages)
         inputs = self._processor(
             text=[text],
@@ -266,10 +272,49 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
         """
         from transformers import GenerationConfig
 
-        gen_config = GenerationConfig.from_pretrained(self.model_path).to_dict()
+        try:
+            gen_config = GenerationConfig.from_pretrained(self.model_path).to_dict()
+        except (OSError, ValueError):
+            # Some mirrors ship without generation_config.json.
+            gen_config = {}
         raw_config = req.inference_kwargs.get("raw_params", {})
         gen_config.update(raw_config)
+        # The batching API passes the request parameters positionally, so they
+        # are not part of `raw_params`.  Merge them explicitly, otherwise the
+        # chunked batching path would silently ignore max_tokens/temperature.
+        for key, value in (req.generate_config or {}).items():
+            if value is not None:
+                gen_config[key] = value
         return gen_config
+
+    def build_prompt_token_ids(self, prompts: List, req_list: List[InferenceRequest]):
+        """Token ids for the text-only chunked prefill path."""
+        if not all(isinstance(prompt, str) for prompt in prompts):
+            token_ids = []
+            for prompt, req in zip(prompts, req_list):
+                # Mirror ``build_inputs_from_messages``: per-request template
+                # options (e.g. ``enable_thinking``) must reach the processor,
+                # otherwise chunked batching renders a different prompt than
+                # direct chat.
+                chat_template_kwargs = (
+                    self._get_chat_template_kwargs_from_generate_config(
+                        req.generate_config, self.reasoning_parser
+                    )
+                    or {}
+                )
+                text = self._render_chat_template(prompt, **chat_template_kwargs)
+                inputs = self._processor(
+                    text=[text],
+                    images=None,
+                    videos=None,
+                    padding=False,
+                    return_tensors="pt",
+                )
+                token_ids.append(inputs["input_ids"][0].tolist())
+            return token_ids
+        return [
+            list(ids) for ids in self._tokenizer(list(prompts), padding=False).input_ids
+        ]
 
     def _get_full_prompt(self, messages: List[Dict], tools, generate_config: dict):
         return self._transform_messages(messages)
@@ -278,9 +323,7 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
         import torch
         from qwen_vl_utils import process_vision_info
 
-        batch_text = self._processor.apply_chat_template(
-            prompts, tokenize=False, add_generation_prompt=True
-        )
+        batch_text = self._render_chat_template(prompts)
         image_inputs, video_inputs = process_vision_info(prompts)
         inputs = self._processor(
             text=batch_text,

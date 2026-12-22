@@ -1553,3 +1553,80 @@ def test_gpu_transfer_missing_dependency_fails_without_cpu_fallback(
     )
     with pytest.raises(RuntimeError, match=r"xoscar\[nixl\]>=0.11.1"):
         gpu_pool_options("10.0.0.1:1234", {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sending", [False, True])
+async def test_partial_slab_failure_holds_lock_until_fenced(monkeypatch, sending):
+    from threading import Event
+
+    from ....xavier.backends.torch import gpu_transfer
+
+    r = runtime(monkeypatch)
+    stage(r, 1)
+    entered, resume = asyncio.Event(), Event()
+    loop = asyncio.get_running_loop()
+    lock = r.send_lock if sending else r.recv_lock
+
+    def sync(device):
+        loop.call_soon_threadsafe(entered.set)
+        assert resume.wait(5)
+
+    monkeypatch.setattr(torch.cuda, "synchronize", sync)
+    release = r.actor.release_remote_blocks_v1 = AsyncMock()
+    if sending:
+        read = LayerRead("K", [1], [0], (2,), torch.bfloat16)
+        stack = torch.stack
+
+        def fail(*args, **kwargs):
+            stack(*args, **kwargs)
+            raise ValueError("partial gather")
+
+        monkeypatch.setattr(torch, "stack", fail)
+        job = r.send([read], r.recv_ref, r.slab_bytes)
+    else:
+        peer = SimpleNamespace(
+            gpu_snapshot_locations_v1=AsyncMock(return_value={1: "gpu"}),
+            send_gpu_request_v1=AsyncMock(),
+        )
+        monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=peer))
+        unpack = gpu_transfer.unpack_reads
+
+        def partial(*args):
+            yield from unpack(*args)
+            raise ValueError("partial scatter")
+
+        monkeypatch.setattr(gpu_transfer, "unpack_reads", partial)
+        job = r.load_requests_with_leases([{0: {"K": {1: 2}}}], [("lease", [0])])
+    task = asyncio.create_task(job)
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert lock.locked()
+        release.assert_not_awaited()
+        task.cancel()
+        await asyncio.sleep(0)
+        assert lock.locked() and not task.done()
+        release.assert_not_awaited()
+    finally:
+        resume.set()
+    with pytest.raises(ValueError, match="partial"):
+        await task
+    assert not lock.locked()
+    if not sending:
+        release.assert_awaited_once_with("lease", [0])
+
+
+@pytest.mark.asyncio
+async def test_failed_slab_fence_prevents_reuse(monkeypatch):
+    r = runtime(monkeypatch)
+    stage(r, 1)
+    read = LayerRead("K", [1], [0], (2,), torch.bfloat16)
+
+    def fail(device):
+        raise RuntimeError("device error")
+
+    monkeypatch.setattr(torch.cuda, "synchronize", fail)
+    with pytest.raises(RuntimeError, match="device error"):
+        await r.send([read], r.recv_ref, r.slab_bytes)
+    with pytest.raises(RuntimeError, match="slab synchronization failed"):
+        await r.send([read], r.recv_ref, r.slab_bytes)

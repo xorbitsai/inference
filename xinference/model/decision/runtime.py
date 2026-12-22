@@ -18,21 +18,25 @@ import base64
 import hashlib
 import io
 import json
+import math
 import socket
 import subprocess
 import sys
 import threading
 import time
 from contextlib import ExitStack
+from functools import cache
 from pathlib import Path
 from secrets import token_urlsafe
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, Optional
 
 import httpx
+from xoscar import extensible
 
 from ...core.exceptions import InvalidModelRequestError
 from ...core.replica_load import EngineLoad
+from ..batch import BatchMixin
 from .core import (
     DecisionSpec,
     _validate_max_model_len,
@@ -40,9 +44,60 @@ from .core import (
     decision_engine_error,
 )
 
-_CLEF_REFERENCE_SHA256 = (
-    "0e304cf7c6500e8bb59bef7e2afd2c6373f82596dfb3b57d1aa93c175e2dc3a3"
-)
+
+@cache
+def _bundled_reference_hashes() -> frozenset[tuple[str, str]]:
+    # Custom registrations and downloaded catalogs must not authorize their own code.
+    from ..._model_catalog import load_model_catalog
+    from . import _BUNDLED_MODELS
+
+    return frozenset(
+        (filename, digest)
+        for family in load_model_catalog(_BUNDLED_MODELS)
+        for spec in family["model_specs"]
+        for filename, digest in spec.get("reference_sha256", {}).items()
+    )
+
+
+def _load_reference(path: Path, spec: DecisionSpec, name: str) -> ModuleType:
+    """Execute only the verified bytes, without importing from the model directory."""
+    source = path.read_bytes()
+    digest = hashlib.sha256(source).hexdigest()
+    # Older registrations without per-model hashes can still use bundled implementations.
+    if (path.name, digest) not in _bundled_reference_hashes() or (
+        spec.reference_sha256 is not None
+        and spec.reference_sha256.get(path.name) != digest
+    ):
+        raise ValueError(
+            f"Expected a pinned Decision reference implementation for {path.name}."
+        )
+    module = ModuleType(name)
+    module.__file__ = str(path)
+    module.__package__ = name.rpartition(".")[0]
+    # Dataclasses look up their defining module while the class is created.
+    sys.modules[name] = module
+    try:
+        exec(compile(source, str(path), "exec"), module.__dict__)
+    finally:
+        sys.modules.pop(name, None)
+    return module
+
+
+def _load_d3_reference(path: Path, spec: DecisionSpec) -> ModuleType:
+    # Keep relative imports private to this replica. The optional ROCm extension
+    # otherwise imports additional Python files from the checkpoint directory.
+    name = "_xinference_d3_" + token_urlsafe(12)
+    package = ModuleType(name)
+    package.__path__ = []
+    package.__dict__["d3_fast"] = SimpleNamespace(install=lambda model: None)
+    sys.modules[name] = package
+    try:
+        fmt = _load_reference(path / "d3_format.py", spec, name + ".d3_format")
+        sys.modules[fmt.__name__] = fmt
+        return _load_reference(path / "d3_runtime.py", spec, name + ".d3_runtime")
+    finally:
+        sys.modules.pop(name + ".d3_format", None)
+        sys.modules.pop(name, None)
 
 
 class DecisionModel:
@@ -82,6 +137,8 @@ class HTTPDecisionModel(DecisionModel):
     """Manage the upstream serving engine inside a normal Xinference replica."""
 
     replica_autoscaling = "native"
+    # Forward concurrent requests to the engine's own scheduler.
+    allow_batch = True
 
     def __init__(self, *args, mem_fraction_static: float = 0.88, **kwargs):
         super().__init__(*args, **kwargs)
@@ -206,7 +263,16 @@ class HTTPDecisionModel(DecisionModel):
             waiting_for_metrics = False
             load_probe_error: Optional[Exception] = None
             self._client = httpx.Client(
-                base_url=url, headers=headers, trust_env=False, timeout=300
+                base_url=url,
+                headers=headers,
+                trust_env=False,
+                timeout=300,
+                # Replica admission already bounds inference. Keep the metrics
+                # endpoint reachable even when all slots are in use.
+                limits=httpx.Limits(
+                    max_connections=None if self._report_engine_load else 100,
+                    max_keepalive_connections=20,
+                ),
             )
             while time.monotonic() < deadline:
                 code = self._process.poll()
@@ -363,27 +429,18 @@ class TransformersDecisionModel(DecisionModel):
 
         from ...device_utils import get_available_device
 
-        reference = self.model_path / "joint_schema_model.py"
-        source = reference.read_bytes()
-        if hashlib.sha256(source).hexdigest() != _CLEF_REFERENCE_SHA256:
-            raise ValueError(
-                "The model directory must contain the pinned Cloudflare Clef Flash reference implementation."
-            )
-        module = ModuleType("_xinference_clef_reference")
-        module.__file__ = str(reference)
-        sys.modules[module.__name__] = module
-        try:
-            exec(compile(source, str(reference), "exec"), module.__dict__)
-        except BaseException:
-            sys.modules.pop(module.__name__, None)
-            raise
+        module = _load_reference(
+            self.model_path / "joint_schema_model.py",
+            self.model_family,
+            "_xinference_clef_" + token_urlsafe(12),
+        )
 
         device = self.device or get_available_device()
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         self._model, self._processor = module.load_release_model(
             self.model_path, device=device, dtype=dtype
         )
-        self._predict = module.systemone
+        self._reference = module
         self._lock = threading.Lock()
 
     def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -392,11 +449,123 @@ class TransformersDecisionModel(DecisionModel):
             if images:
                 payload = {**payload, "images": images}
             try:
-                return self._predict(
+                return self._reference.systemone(
                     self._model, self._processor, payload, max_length=self.max_model_len
                 )
             except ValueError as exc:
                 raise InvalidModelRequestError(str(exc)) from exc
+
+
+class _BatchedDecisionModel(DecisionModel, BatchMixin):
+    wait_for_batch_on_cancel = True
+
+    def __init__(
+        self,
+        *args,
+        batch_size: int | str | None = None,
+        batch_interval: float | str | None = None,
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+        BatchMixin.__init__(self, self.async_decide)  # type: ignore
+        size, interval = self._parse_batch_options(batch_size, batch_interval)
+        # The model subprocess can have different BatchMixin defaults.
+        if batch_size is not None:
+            self.batch_size = size
+        if batch_interval is not None:
+            self.batch_interval = interval
+
+    @classmethod
+    def _parse_batch_options(
+        cls, batch_size: int | str | None, batch_interval: float | str | None
+    ) -> tuple[int, float]:
+        if isinstance(batch_size, (float, bool)):
+            raise ValueError("Decision batch_size must be a positive integer.")
+        size = cls.batch_size if batch_size is None else int(batch_size)
+        interval = (
+            cls.batch_interval if batch_interval is None else float(batch_interval)
+        )
+        if size < 1:
+            raise ValueError("Decision batch_size must be a positive integer.")
+        if not math.isfinite(interval) or interval < 0:
+            raise ValueError("Decision batch_interval must be finite and nonnegative.")
+        return size, interval
+
+    def _get_batch_size(self, payload):
+        # Reserve an entire batch for media so the native image path stays isolated.
+        return self.batch_size if payload.get("images") else 1
+
+    @extensible
+    async def async_decide(self, payload):
+        try:
+            return await asyncio.to_thread(self.decide, payload)
+        except NotImplementedError as exc:
+            # xoscar treats this exception as a missing single-request method
+            # and would retry this and all later images as text batches.
+            raise RuntimeError(str(exc)) from exc
+
+    @async_decide.batch  # type: ignore
+    async def async_decide(self, args_list, kwargs_list):
+        payloads = [
+            args[0] if args else kwargs["payload"]
+            for args, kwargs in zip(args_list, kwargs_list)
+        ]
+        return await asyncio.to_thread(self._decide_batch, payloads)
+
+    def _decide_batch(self, payloads):
+        raise NotImplementedError
+
+
+class ClefFlashTransformersDecisionModel(
+    _BatchedDecisionModel, TransformersDecisionModel
+):
+    replica_autoscaling = "batch"
+
+    def _decide_batch(self, payloads):
+        from .batch import clef_text_batch
+
+        with self._lock:
+            return clef_text_batch(
+                self._reference,
+                self._model,
+                self._processor,
+                payloads,
+                self.max_model_len,
+            )
+
+
+class D3TransformersDecisionModel(_BatchedDecisionModel):
+    replica_autoscaling = "batch"
+
+    def _decide_batch(self, payloads):
+        from .batch import d3_text_batch
+
+        with self._lock:
+            return d3_text_batch(self._model, payloads, self.max_model_len)
+
+    def load(self) -> None:
+        self.check_runtime()
+        runtime = _load_d3_reference(self.model_path, self.model_family)
+        self._model = runtime.D3.from_pretrained(
+            self.model_path,
+            device=self.device,
+            max_length=self.max_model_len,
+            local_files_only=True,
+        )
+        self._lock = threading.Lock()
+
+    def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock, ExitStack() as stack:
+            images = _open_images(payload, stack)
+            try:
+                result = self._model.system_one(
+                    state=payload["state"],
+                    questions=payload["questions"],
+                    images=images,
+                )
+            except ValueError as exc:
+                raise InvalidModelRequestError(str(exc)) from exc
+        return {**result, "model": payload["model"]}
 
 
 class MLXDecisionModel(DecisionModel):

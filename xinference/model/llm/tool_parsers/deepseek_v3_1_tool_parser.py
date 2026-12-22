@@ -1,10 +1,14 @@
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser
+from .abstract_tool_parser import (
+    ToolParser,
+    find_outside_json_string,
+    flush_with_finish_reason,
+)
 from .argument_stream import ArgumentStart, open_block
 
 logger = logging.getLogger(__name__)
@@ -25,17 +29,59 @@ class DeepseekV3_1ToolParser(ToolParser):
         Initialize the DeepSeek V3.1 tool parser.
         """
         super().__init__()
-        # Sentinel tokens for streaming mode
-        self.new_tool_calls_regex = re.compile(
-            r"(?:<｜tool▁calls▁begin｜>|<｜tool▁call▁begin｜>)(?:<｜tool▁call▁begin｜>)?\s*(.*?)\s*<｜tool▁sep｜>\s*(.*?)\s*<｜tool▁call▁end｜>",
+        # The start of a call, up to the separator before its arguments
+        self._call_head_regex = re.compile(
+            r"(?:<｜tool▁calls▁begin｜>|<｜tool▁call▁begin｜>)(?:<｜tool▁call▁begin｜>)?\s*(.*?)\s*(?=<｜tool▁sep｜>)",
             re.DOTALL,
         )
-        # One call plus a trailing end-of-calls token, so the text around it
-        # can be returned as content.
-        self.tool_call_span_regex = re.compile(
-            self.new_tool_calls_regex.pattern + r"(?:\s*<｜tool▁calls▁end｜>)?",
-            re.DOTALL,
+        self._calls_end_regex = re.compile(r"\s*<｜tool▁calls▁end｜>")
+
+    _SEPARATOR = "<｜tool▁sep｜>"
+    _CALL_BEGIN = "<｜tool▁call▁begin｜>"
+    _CALL_END = "<｜tool▁call▁end｜>"
+
+    def _call_end(self, text: str, separator: int, final: bool = False) -> int:
+        """
+        Return the index just past the end of the call whose separator token is
+        at ``separator``, or -1 while it is still open. A JSON argument ends
+        where the JSON does, so a literal call end token inside a string value
+        does not end the call. With ``final`` the text is complete, so a JSON
+        string still open at its end was cut short and the first call end
+        token counts.
+        """
+        close = find_outside_json_string(
+            text,
+            self._CALL_END,
+            separator + len(self._SEPARATOR),
+            self._CALL_BEGIN,
+            final,
         )
+        return -1 if close == -1 else close + len(self._CALL_END)
+
+    def _iter_calls(
+        self,
+        text: str,
+        position: int = 0,
+        call_end: Optional[Callable[[str, int], int]] = None,
+        final: bool = False,
+    ) -> Iterator[Tuple[str, str, int, int]]:
+        """
+        Yield ``(name, arguments, start, end)`` for each complete call in
+        ``text`` from ``position`` on, where ``end`` is just past the call and
+        the end of calls token that follows it, if any. ``call_end`` stands in
+        for ``_call_end``, and ``final`` is as in ``_call_end``.
+        """
+        call_end = call_end or (lambda text, index: self._call_end(text, index, final))
+        while (head := self._call_head_regex.search(text, position)) is not None:
+            separator = head.end()
+            close = call_end(text, separator)
+            if close == -1:
+                return
+            arguments = text[separator + len(self._SEPARATOR) : close]
+            arguments = arguments[: -len(self._CALL_END)].strip()
+            trailing = self._calls_end_regex.match(text, close)
+            position = trailing.end() if trailing else close
+            yield head[1], arguments, head.start(), position
 
     def extract_tool_calls(
         self, model_output: str
@@ -64,7 +110,8 @@ class DeepseekV3_1ToolParser(ToolParser):
             >>> print(result)
             [(None, 'get_weather', {'location': 'Beijing'})]
         """
-        new_matches = list(self.tool_call_span_regex.finditer(model_output))
+        # The output is complete, so a string cut short did not hide the calls after it
+        new_matches = list(self._iter_calls(model_output, final=True))
 
         if not new_matches:
             # No tool calls found, return the original output as content
@@ -77,12 +124,11 @@ class DeepseekV3_1ToolParser(ToolParser):
         )
 
         content_start = 0
-        for match in new_matches:
-            content = model_output[content_start : match.start()]
+        for name, args_json, start, end in new_matches:
+            content = model_output[content_start:start]
             if content:
                 results.append((content, None, None))
-            name, args_json = match.groups()
-            content_start = match.end()
+            content_start = end
             tool_call_tuple: Tuple[
                 Optional[str], Optional[str], Optional[Dict[str, Any]]
             ]
@@ -136,9 +182,11 @@ class DeepseekV3_1ToolParser(ToolParser):
             close_frame=self._close_call,
         )
 
-    @staticmethod
-    def _close_call(text: str, start: int) -> int:
-        return text.find("<｜tool▁call▁end｜>", start)
+    @classmethod
+    def _close_call(cls, text: str, start: int) -> int:
+        # Same boundary as _call_end: a call end token inside a JSON string
+        # value does not close the call.
+        return find_outside_json_string(text, cls._CALL_END, start, cls._CALL_BEGIN)
 
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str
@@ -177,27 +225,47 @@ class DeepseekV3_1ToolParser(ToolParser):
 
             # New pattern check
             if new_pattern_start in current_text:
-                # Calculate tool calls in previous and current text to detect new completions
-                full_previous_text = "".join(previous_text)
-                # Every match ends with the call end token, so the number of
-                # complete calls can only grow when this delta adds one.
-                call_end = "<｜tool▁call▁end｜>"
-                if current_text.startswith(full_previous_text) and (
-                    current_text.find(
-                        call_end, max(len(full_previous_text) - len(call_end) + 1, 0)
-                    )
-                    == -1
-                ):
-                    return None
-                previous_tool_calls = self.new_tool_calls_regex.findall(
-                    full_previous_text
-                )
-                current_tool_calls = self.new_tool_calls_regex.findall(current_text)
+                # The end of a call is read once per delta, for the block scan
+                # and for the count of complete calls
+                ends: Dict[int, int] = {}
 
+                def call_end_of(text: str, separator: int) -> int:
+                    if text is not current_text:
+                        return self._call_end(text, separator)
+                    if separator not in ends:
+                        ends[separator] = self._call_end(text, separator)
+                    return ends[separator]
+
+                # Text outside the tool calls block is content, even when it
+                # shares a chunk with a marker
+                content = self._text_outside_blocks(
+                    current_text,
+                    delta_text,
+                    new_pattern_start,
+                    "<｜tool▁calls▁end｜>",
+                    call_start=self._SEPARATOR,
+                    call_end=call_end_of,
+                    call_close=self._CALL_END,
+                )
+                content_events = [(content, None, None)] if content else []
+                # A call is complete when its end token arrives, or when the
+                # start of the next call shows that a cut short JSON string
+                # ended it, so the calls are counted, not located. The stream's
+                # progress is carried forward: calls already complete are not
+                # read again on every delta.
+                previous_length = len(current_text) - len(delta_text)
                 new_tool_calls: List[
                     Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]
                 ] = []
-                for name, args_json in current_tool_calls[len(previous_tool_calls) :]:
+                for name, args_json, _, _ in self._new_in_delta(
+                    "calls",
+                    current_text,
+                    previous_length,
+                    lambda text, position: self._iter_calls(
+                        text, position, call_end_of
+                    ),
+                    self._CALL_END,
+                ):
                     try:
                         arguments = json.loads(args_json)
                     except json.JSONDecodeError:
@@ -206,6 +274,7 @@ class DeepseekV3_1ToolParser(ToolParser):
                         continue
                     new_tool_calls.append((None, name, arguments))
 
+                new_tool_calls = content_events + new_tool_calls
                 if new_tool_calls:
                     return (
                         new_tool_calls[0]
@@ -231,3 +300,46 @@ class DeepseekV3_1ToolParser(ToolParser):
         except Exception as e:
             logger.error("Error in DeepSeek V3.1 streaming tool call extraction: %s", e)
             raise
+
+    @flush_with_finish_reason
+    def flush_streaming_tool_calls(
+        self, current_text: str
+    ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
+        """
+        Return what the finished stream adds once the text is known to be
+        complete: a JSON string still open at the end was cut short, so the
+        calls it hid are complete, and so is the text after them.
+        """
+        if "<｜tool▁calls▁begin｜>" not in current_text:
+            self._finish_stream(current_text)
+            # No block: only a piece held back as a possible marker is left
+            held = self._partial_marker_length(current_text, ["<｜tool▁calls▁begin｜>"])
+            return [(current_text[-held:], None, None)] if held else []
+        emitted = len(list(self._iter_calls(current_text)))
+        late = list(self._iter_calls(current_text, final=True))[emitted:]
+        results: List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]] = (
+            []
+        )
+        for name, args_json, _, _ in late:
+            try:
+                results.append((None, name, json.loads(args_json)))
+            except json.JSONDecodeError:
+                continue
+        # Text the stream held back or that a block cut short hid: the part
+        # outside the blocks that was not released yet, and never the markup of
+        # a call that did not parse
+        content = self._text_outside_blocks(
+            current_text,
+            "",
+            "<｜tool▁calls▁begin｜>",
+            "<｜tool▁calls▁end｜>",
+            call_start=self._SEPARATOR,
+            call_end=lambda text, index: self._call_end(text, index, True),
+            call_close=self._CALL_END,
+            final=True,
+            call_begin=self._CALL_BEGIN,
+        )
+        if content:
+            results.append((content, None, None))
+        self._finish_stream(current_text)
+        return results

@@ -21,12 +21,17 @@
           "packages": [
             "vllm>=0.34.0 ; #engine# == \"vllm\"",
             "sglang>=0.5.23 ; #engine# == \"sglang\"",
-            "transformers==5.10.2 ; #engine# == \"transformers\"",
+            "transformers==5.17.0 ; #engine# == \"transformers\"",
+            "tokenizers==0.23.2 ; #engine# == \"transformers\"",
             "torch>=2.11.0 ; #engine# == \"transformers\"",
             "torchvision>=0.26.0 ; #engine# == \"transformers\"",
             "accelerate ; #engine# == \"transformers\"",
             "pillow"
           ]
+        },
+        "transformers_backend": "clef-flash",
+        "reference_sha256": {
+          "joint_schema_model.py": "0e304cf7c6500e8bb59bef7e2afd2c6373f82596dfb3b57d1aa93c175e2dc3a3"
         },
         "model_src": {
           "huggingface": {

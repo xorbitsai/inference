@@ -34,6 +34,8 @@ Based on the log above, the endpoint is `http://127.0.0.1:9997`. Users can conne
 
 Models are categorized into LLM, embedding, image, etc. We plan to introduce more model types in the future.
 
+For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400.
+
 LLM
 ~~~
 
@@ -131,13 +133,17 @@ For vision-capable models, Chat Completions accepts Base64 PDF data in a user me
 Agent cache lifecycle
 =====================
 
-Supported Xavier adapters for vLLM hybrid models, SGLang, TRT-LLM and MLX advertise ``supports_agent_cache_lifecycle: true``. Attach ``cache_session={"id": "run-1", "revision": 0}`` to chat requests through the OpenAI client's ``extra_body`` or the Xinference client's ``generate_config``. Session IDs are scoped to the request credential. Cache isolation still uses ``cache_salt``.
+Supported Xavier adapters for vLLM ordinary and hybrid models, SGLang, TRT-LLM and MLX advertise ``supports_agent_cache_lifecycle: true``. Ordinary vLLM replicas require vLLM >= 0.34, enabled prefix caching and the snapshot connector; both tensor and pipeline parallelism are supported. Attach ``cache_session={"id": "run-1", "revision": 0}`` to chat requests through the OpenAI client's ``extra_body`` or the Xinference client's ``generate_config``. Session IDs are scoped to the request credential. Cache isolation still uses ``cache_salt``.
 
-A single replica can use ``enable_xavier=True`` and ``xavier_gpu_cache_bytes=0`` for lifecycle-aware resident prefixes. This mode requires vLLM >= 0.32 and a recurrent-hybrid model combining attention with recurrent state. Non-hybrid single-replica launches are rejected.
+A single vLLM replica can use ``enable_xavier=True`` and ``xavier_gpu_cache_bytes=0`` for lifecycle-aware resident prefixes. Ordinary models require vLLM >= ``0.34.0``; recurrent-hybrid models require vLLM >= ``0.32.0``. TP>1 or PP>1 on these paths requires vLLM >= ``0.34.0``.
 
 Send ``id``, an integer ``revision``, and ``phase`` (``waiting``, ``active`` or ``finished``) to ``POST /v1/models/{model_uid}/cache_sessions``. Chat marks the session active. Older revisions and phase changes at the same revision are rejected. Increase the revision after chat before sending ``waiting``. Repeating the same revision and phase refreshes the 300-second TTL. Xagent sends phase changes automatically; waits longer than five minutes require explicit refreshes.
 
-Waiting prefixes receive a soft retention preference: vLLM reorders free hybrid GPU blocks; all four adapters refresh shared CPU prefixes, and LMCache can prefetch a bounded prefix from disk. Finished or expired sessions lose this preference without deleting shared pages. Blocks remain allocatable; active requests and transfer leases keep ownership. Storage failures fall back to prefill. P/D lifecycle hints are not supported.
+Waiting prefixes receive a soft retention preference: vLLM reorders free GPU blocks, including ordinary TP/PP replicas; supported storage adapters refresh shared CPU prefixes, and LMCache can prefetch a bounded prefix from disk. Finished or expired sessions lose this preference without deleting shared pages. Blocks remain allocatable; active requests and transfer leases keep ownership. Ordinary vLLM tracking is bounded to 4096 block references per replica and verifies their cache hashes before changing eviction order. Storage failures fall back to prefill. P/D lifecycle hints are not supported.
+
+On a ``waiting`` update, omit ``expected_wait_ms`` or send ``null`` to keep the usual preference throughout the wait. Chat requests ignore this field. With an estimate (an integer from 0 to 299000 ms), the preference starts 500 ms before the expected return and ends 1 second after it, even if the tool takes longer. Increase the revision to change the estimate. vLLM refreshes on request admission and can miss this window. Only single-pool LMCache stores that retain prefetched pages can prefetch on a timer. Busy stores skip the attempt without retrying.
+
+For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes.
 
 The registry holds at most 4096 sessions per model and 1024 per credential scope. Requests without credentials share one anonymous scope. Lifecycle IDs are independent of ``cache_salt``; use distinct session IDs for independent workflows, including workflows with different salts.
 
@@ -153,15 +159,17 @@ For streaming requests, set ``stream_options={"include_usage": True}`` to receiv
 Chat replica affinity
 =====================
 
-For a model with ordinary chat replicas, send the same optional ``routing_key`` for each request in a session. Xinference uses in-flight request counts and available cache information to select a replica. The last replica for the same model, credential and key breaks ties. With ``priority_hint: -1`` and no explicit ``priority``, requests prefer the least loaded replica, even without a routing key. Other requests without a key use round-robin routing. The key must be a non-blank string of at most 128 characters and does not control cache isolation.
+For a model with ordinary chat replicas, send the same optional ``routing_key`` for each request in a session. Xinference uses in-flight request counts and available cache information to select a replica. The last replica for the same model, credential and key breaks ties. With ``priority_hint: -1`` and no explicit ``priority``, requests prefer the least loaded replica, even without a routing key. With multiple Xavier replicas, Xinference can route concurrent requests with a long shared text prefix to the same replica without a key. This does not create session affinity. Other requests without a key use round-robin routing. The key must be a non-blank string of at most 128 characters and does not control cache isolation.
 
 Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature.
+
+With multiple Xavier replicas, requests without a key and new ``routing_key`` sessions can share load probes. During a burst, Xinference can keep different long prefixes on the replicas already processing them when this preserves the allocation across similarly loaded replicas. For an isolated arrival, one request can follow a producer from 50 ms to 1 second after reservation, subject to capacity. Existing sessions keep their affinity. Requests never wait for another response. The engine verifies token reuse. Single replicas and separate prefill and decode deployments keep their usual behavior.
 
 Xinference retains at most 4096 routing keys per model in a least-recently-used table shared across credentials. High key churn from one credential can evict another credential's affinity; this affects replica preference only.
 
 With vLLM, affinity uses a positive integer ``max_num_seqs`` multiplied by the number of data-parallel ranks served by the replica as an advisory capacity. External load balancing serves one rank; hybrid load balancing counts local ranks. Invalid values disable this engine-specific capacity check. If every replica is busy, Xinference uses the preferred replica's normal admission behavior. The load counts requests, including pending reservations, so requests with ``n > 1`` may consume more sequence slots than counted.
 
-For text prompts using the vLLM Xavier hybrid GPU or tiered connector, Xinference can match resident GPU prefixes using the prompt tokens and ``cache_salt``. A longer prefix can favor a replica that has one more request in flight. Other adapters use load and affinity when cache information is unavailable. An explicit nonzero ``priority`` preserves session affinity until the preferred replica is unavailable or full.
+For text prompts using the vLLM Xavier hybrid GPU or tiered connector, Xinference can match resident GPU prefixes using the prompt tokens and ``cache_salt``. Xavier compares shared text at 8, 16 and 32 KiB. With a resident match and recent timings for all candidates, routing estimates time to first token from queueing and uncached prefill work. Otherwise it uses load and available cache information. Other adapters use load and affinity when cache information is unavailable. An explicit nonzero ``priority`` preserves session affinity until the preferred replica is unavailable or full.
 
 OpenAI Client Tool Calls
 ========================

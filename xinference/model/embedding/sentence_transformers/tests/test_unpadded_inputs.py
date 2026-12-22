@@ -11,6 +11,7 @@ import torch
 
 from ...core import EmbeddingModelFamilyV2, TransformersEmbeddingSpecV1
 from .. import core
+from ..adapters import qwen
 
 
 class _InputModule(torch.nn.Module):
@@ -69,7 +70,7 @@ def model(monkeypatch, request):
     util.truncate_embeddings = lambda values, dim: values[..., :dim]
     monkeypatch.setitem(sys.modules, "sentence_transformers", st)
     monkeypatch.setitem(sys.modules, "sentence_transformers.util", util)
-    monkeypatch.setattr(core, "is_flash_attn_available", lambda: True)
+    monkeypatch.setattr(qwen, "is_flash_attn_available", lambda: True)
     family = EmbeddingModelFamilyV2(
         version=2,
         model_name="Qwen3-Embedding-0.6B",

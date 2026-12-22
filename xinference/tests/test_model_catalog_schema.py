@@ -222,6 +222,23 @@ def test_gguf_requires_file_template_for_every_hub(tmp_path, kind):
     validate(tmp_path, kind, [record])
 
 
+def test_strata_catalog_requires_a_local_run_config(tmp_path):
+    record = model_record("llm")
+    sources = {"local": {"quantizations": ["Compact"], "strata_profile": "demo.json"}}
+    record["model_specs"].append(
+        {"model_format": "strata", "model_size_in_billions": 35, "model_src": sources}
+    )
+    validate(tmp_path, "llm", [record])
+
+    del sources["local"]["strata_profile"]
+    with pytest.raises(ValueError, match=r"model_src/local:.*strata_profile"):
+        validate(tmp_path, "llm", [record])
+    sources["local"]["strata_profile"] = "demo.json"
+    sources["huggingface"] = record["model_specs"][0]["model_src"]["huggingface"]
+    with pytest.raises(ValueError, match=r"model_src:.*huggingface"):
+        validate(tmp_path, "llm", [record])
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -267,6 +284,21 @@ def test_multiple_audio_engine_variants_in_one_file(tmp_path):
     second = copy.deepcopy(first)
     second.update(engine="MLX", model_format="mlx", quantization="4bit")
     validate(tmp_path, "audio", [first, second])
+
+
+def test_audio_gguf_requires_per_source_quantizations_and_template(tmp_path):
+    record = model_record("audio")
+    record.update(model_format="ggufv2", engine="llama.cpp")
+    source = record["model_src"]["huggingface"]
+    source["quantizations"] = ["f16", "Q8_0"]
+    with pytest.raises(ValueError, match="model_file_name_template"):
+        validate(tmp_path, "audio", [record])
+    source["model_file_name_template"] = "demo-{quantization}.gguf"
+    validate(tmp_path, "audio", [record])
+    for invalid in ([], ["f16", "f16"]):
+        source["quantizations"] = invalid
+        with pytest.raises(ValueError, match="quantizations"):
+            validate(tmp_path, "audio", [record])
 
 
 @pytest.mark.parametrize("kind", ["image", "world"])

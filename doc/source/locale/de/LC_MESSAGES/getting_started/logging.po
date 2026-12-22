@@ -184,3 +184,35 @@ msgstr "Unter **Überwachung > Protokollzentrum > Laufzeitprotokolle** sind aktu
 #: ../../source/getting_started/logging.rst
 msgid "The runtime view shows the latest part of the active file and keeps a bounded amount of text in the browser. Search filters only loaded text. Output written directly to stdout or stderr outside Xinference logging, and failures before the API starts, may require the terminal or ``docker logs``. Log access uses the ``logs:list`` permission when authentication is enabled."
 msgstr "Die Laufzeitansicht zeigt den neuesten Teil der aktiven Datei und begrenzt die im Browser gespeicherte Textmenge. Die Suche erfasst nur geladenen Text. Direkte Ausgaben auf stdout oder stderr außerhalb der Xinference-Protokollierung sowie Fehler vor dem API-Start müssen gegebenenfalls im Terminal oder mit ``docker logs`` geprüft werden. Bei aktivierter Authentifizierung ist die Berechtigung ``logs:list`` erforderlich."
+
+#: ../../source/getting_started/logging.rst
+msgid "Agent inference diagnostics"
+msgstr "Diagnose der Agenteninferenz"
+
+#: ../../source/getting_started/logging.rst
+msgid "``agent_inference`` JSON records are logged at ``INFO`` by default. A chat can produce several lines without prompts or raw IDs. To disable them, set ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on the API server, supervisor and workers before startup."
+msgstr "Standardmäßig werden JSON-Einträge für ``agent_inference`` auf Stufe ``INFO`` protokolliert. Pro Chat können mehrere Zeilen ohne Prompts oder Klartext-IDs entstehen. Zum Abschalten setzen Sie vor dem Start auf API-Server, Supervisor und Workern ``XINFERENCE_AGENT_DIAGNOSTICS=0``."
+
+#: ../../source/getting_started/logging.rst
+msgid "Only ``/v1/chat/completions`` supports correlation by public response ``id``. Compute the key below. If a ``reply`` record has this ``response_id``, use its ``inference_id`` instead. The public IDs of ``/v1/messages`` and ``/v1/responses`` have no such mapping."
+msgstr "Nur bei ``/v1/chat/completions`` ist eine Zuordnung über die öffentliche ``id`` der Antwort möglich. Berechnen Sie den Schlüssel wie unten gezeigt. Entspricht er der ``response_id`` eines Eintrags vom Typ ``reply``, verwenden Sie dessen ``inference_id``. Für die öffentlichen IDs von ``/v1/messages`` und ``/v1/responses`` gibt es keine solche Zuordnung."
+
+#: ../../source/getting_started/logging.rst
+msgid "``stage`` identifies each record. Under ``routing``, ``loads`` lists replica loads and is empty if all probes fail. ``resident_tokens`` estimates the prefix available per replica out of ``probe_tokens`` examined."
+msgstr "``stage`` gibt den Eintragstyp an. Bei ``routing`` zeigt ``loads`` die Last pro Replik und bleibt leer, wenn alle Abfragen fehlschlagen. ``resident_tokens`` schätzt die je Replik verfügbare Präfixlänge innerhalb der geprüften ``probe_tokens``."
+
+#: ../../source/getting_started/logging.rst
+msgid "When routing uses timing samples, ``estimated_ttft_ms`` gives the estimated time to first token in milliseconds for each candidate replica. Setting ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on workers stops timing collection and disables routing by estimated time to first token."
+msgstr "Wenn das Routing Messwerte verwendet, gibt ``estimated_ttft_ms`` für jedes infrage kommende Replikat die geschätzte Zeit bis zum ersten Token in Millisekunden an. Mit ``XINFERENCE_AGENT_DIAGNOSTICS=0`` auf den Workern werden keine Zeitmessungen mehr erfasst und das Routing anhand dieser Schätzungen wird deaktiviert."
+
+#: ../../source/getting_started/logging.rst
+msgid "``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by ``name`` and ``replica``. A request that fails, is cancelled or disconnects before completion can lack an ``engine`` record."
+msgstr "``engine`` und ``pd_prefill`` kennzeichnen den ausführenden und den separaten Prefill-Worker anhand von ``name`` und ``replica``. Bei Fehlern, Abbruch oder Verbindungsverlust vor Abschluss kann der Eintrag ``engine`` fehlen."
+
+#: ../../source/getting_started/logging.rst
+msgid "``actor_wait_ms``, ``actor_first_delta_ms`` and ``actor_ms`` measure time from chat dispatch to adapter invocation, first streamed content and completion. Native ``queue_ms``, ``prefill_ms``, ``decode_ms`` and ``engine_ttft_ms`` measure queueing, prefill, decoding and time to first token."
+msgstr "``actor_wait_ms``, ``actor_first_delta_ms`` und ``actor_ms`` messen die Zeit ab der Chat-Zuteilung bis zum Adapteraufruf, zum ersten gestreamten Inhalt und zum Abschluss. Die Engine misst mit ``queue_ms``, ``prefill_ms``, ``decode_ms`` und ``engine_ttft_ms`` die Wartezeit, die Prefill- und Dekodierdauer und die Zeit bis zum ersten Token."
+
+#: ../../source/getting_started/logging.rst
+msgid "``cached_tokens`` counts reused ``input_tokens``. ``output_tokens`` counts generated tokens. For split serving use ``pd_prefill`` for cache hits because ``pd_role=decode`` can include transferred tokens. Missing values are unknown. Zero is a measurement."
+msgstr "``cached_tokens`` zählt die wiederverwendeten ``input_tokens``, ``output_tokens`` die erzeugten Token. Nutzen Sie bei getrennten Workern ``pd_prefill`` für Cachetreffer, da ``pd_role=decode`` übertragene Token einschließen kann. Fehlende Werte sind unbekannt. Null ist ein Messwert."

@@ -835,3 +835,38 @@ msgstr ""
 "tabla de embeddings de n-gramas de 20 mil millones de parámetros y un módulo de "
 "predicción de múltiples tokens de 2 mil millones. Admite llamadas a herramientas y "
 "razonamiento configurable."
+
+#: models/builtin/llm/index.rst:189
+msgid ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+msgstr ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+
+#: models/builtin/llm/index.rst:192
+msgid ""
+"DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It "
+"accepts text and images and supports parallel tool calls and configurable "
+"reasoning effort."
+msgstr ""
+"DeepSeek-V4.1-Flash-1214 es un modelo multimodal de mezcla de expertos con "
+"552 mil millones de parámetros. Acepta texto e imágenes y permite llamar a "
+"herramientas en paralelo y ajustar el esfuerzo de razonamiento."
+
+#: models/builtin/llm/index.rst:379
+msgid ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+
+#: models/builtin/llm/index.rst:380
+msgid "chat, vision, reasoning, tools"
+msgstr "chat, visión, razonamiento, uso de herramientas"
+
+#: models/builtin/llm/index.rst:381
+msgid "1048576"
+msgstr "1048576"
+
+#: models/builtin/llm/index.rst:382
+msgid ""
+"Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi"
+" K3 with a one-million-token context window."
+msgstr ""
+"Kimi K3.1 Pro es un modelo multimodal de mezcla de expertos obtenido mediante"
+" el entrenamiento posterior de Kimi K3. Su ventana de contexto admite un "
+"millón de tokens."

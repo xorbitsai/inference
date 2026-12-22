@@ -72,6 +72,7 @@ export enum ModelAbility {
   Image2image = 'image2image',
   Inpainting = 'inpainting',
   Audio2text = 'audio2text',
+  Audio2textStreamingOnly = 'audio2text_streaming_only',
   SpeakerEmbedding = 'speaker_embedding',
   Text2audio = 'text2audio',
   Text2music = 'text2music',

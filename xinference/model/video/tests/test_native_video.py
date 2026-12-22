@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# CI: linux
 
 import asyncio
 import dataclasses
@@ -197,6 +198,81 @@ async def test_missing_outputs_and_invalid_arguments(native_registry, monkeypatc
         await model.text_to_video("prompt", response_format="invalid")
     with pytest.raises(ValueError, match="n must"):
         await model.text_to_video("prompt", n=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+async def test_invalid_n_is_a_client_error(native_registry, monkeypatch, n):
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = make_model(SGLangVideoModel)
+
+    async def unexpected_generation(*args):
+        raise AssertionError("generation must not start")
+
+    monkeypatch.setattr(model, "_generate_videos", unexpected_generation)
+    with pytest.raises(InvalidModelRequestError, match="n must"):
+        await model.text_to_video("prompt", n=n)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", [SGLangVideoModel, VLLMVideoModel])
+@pytest.mark.parametrize(
+    "fps",
+    [
+        0,
+        -1,
+        float("nan"),
+        float("inf"),
+        True,
+        "8",
+        pytest.param(10**400, id="huge-int"),
+        pytest.param(-(10**400), id="huge-negative-int"),
+    ],
+)
+async def test_invalid_fps_is_a_client_error(native_registry, monkeypatch, cls, fps):
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = make_model(cls)
+
+    async def unexpected_generation(*args):
+        raise AssertionError("generation must not start")
+
+    monkeypatch.setattr(model, "_generate_videos", unexpected_generation)
+    # fps is only used to export the frames, after the whole generation.
+    with pytest.raises(InvalidModelRequestError, match="fps must be a positive"):
+        await model.text_to_video("prompt", fps=fps)
+
+
+@pytest.mark.asyncio
+async def test_invalid_default_fps_is_a_server_error(native_registry, monkeypatch):
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = make_model(SGLangVideoModel)
+    monkeypatch.setattr(
+        model, "_model_spec", SimpleNamespace(default_generate_config={"fps": -1})
+    )
+    generated = []
+
+    async def generate(prompt, n, width, height, config):
+        generated.append(prompt)
+        return [b"video"] * n
+
+    monkeypatch.setattr(model, "_generate_videos", generate)
+    monkeypatch.setattr(
+        native, "_export_videos", lambda videos, fps, fmt: (videos, fps, fmt)
+    )
+    # The client sent no fps, so a bad model default is not a request error.
+    with pytest.raises(ValueError, match="fps must be a positive") as exc_info:
+        await model.text_to_video("prompt")
+    assert not isinstance(exc_info.value, InvalidModelRequestError)
+    assert generated == []
+    # A valid fps in the request overrides the bad default.
+    assert await model.text_to_video("prompt", fps=12.5) == (
+        [b"video"],
+        12.5,
+        "b64_json",
+    )
 
 
 @pytest.mark.parametrize("cls", [SGLangVideoModel, VLLMVideoModel])

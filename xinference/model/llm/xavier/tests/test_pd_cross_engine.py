@@ -1,5 +1,6 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
+# CI: linux
 import asyncio
 import json
 import struct
@@ -395,3 +396,15 @@ def test_cross_engine_namespace_mismatch_names_contract_field(kv_contract, field
     other = replace(kv_contract, **{field: "f" * 64})
     with pytest.raises(ValueError, match=field):
         directory.configure(other.fingerprint, other.to_dict())
+
+
+@pytest.mark.asyncio
+async def test_ipc_close_failure_still_releases_gc_freeze(kv_contract):
+    actor = cpu_actor(kv_contract, None, 1)
+    actor.transfer.close = AsyncMock()
+    actor._close_ipc_imports = Mock(side_effect=RuntimeError("IPC close failed"))
+    actor._gc_freeze = SimpleNamespace(close=Mock())
+    with pytest.raises(RuntimeError, match="IPC close failed"):
+        await actor.__pre_destroy__()
+    actor.transfer.close.assert_awaited_once()
+    actor._gc_freeze.close.assert_called_once()

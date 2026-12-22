@@ -296,6 +296,9 @@ async def test_failed_initial_launch_recovery(
         rt.owner._worker_address_to_worker = {w.address: w for w in rt.workers}
     operation = await _failed_launch(rt, wait_ready)
     assert rt.guard.get_instance_info(model_uid="failed")[0].status == "ERROR"
+    assert await rt.owner.can_launch_model_uid("failed") == (
+        loss not in ("rollback", "worker")
+    )
     if loss in ("rollback", "worker"):
         assert rt.owner._initial_model_launches["failed"] is operation
         assert operation.cleanup_pending and not operation.cancelling
@@ -321,6 +324,7 @@ async def test_failed_initial_launch_recovery(
         rt.kwargs["replica_config"] = targets
         rt.replacing = True
         assert await rt.owner.launch_builtin_model(**rt.kwargs) == "failed"
+        assert not await rt.owner.can_launch_model_uid("failed")
         assert all(w.models for w in rt.workers)
         with pytest.raises(ValueError, match="already"):
             await rt.owner.launch_builtin_model(**{**rt.kwargs, "replica_config": None})
@@ -332,6 +336,16 @@ async def test_failed_initial_launch_recovery(
     assert not rt.owner._initial_model_launches
     assert not rt.owner._model_uid_to_replica_info
     assert not rt.owner._replica_model_uid_to_worker
+
+
+@pytest.mark.asyncio
+async def test_launch_eligibility_checks_reservation_before_instance_registration(
+    failed_launch_runtime,
+):
+    owner = failed_launch_runtime.owner
+    assert await owner.can_launch_model_uid("failed")
+    owner._model_uid_to_replica_info["failed"] = owner._build_replica_info(1)
+    assert not await owner.can_launch_model_uid("failed")
 
 
 @pytest.mark.asyncio

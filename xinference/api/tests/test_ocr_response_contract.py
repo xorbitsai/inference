@@ -21,8 +21,8 @@ with response.json(). The endpoint must therefore declare application/json:
 with text/plain, aiohttp's content-type check makes the async client raise
 ContentTypeError on perfectly normal OCR text.
 
-The model actor is replaced by a stub that runs the real OCR adapter and
-serializes its output exactly like ModelActor does. The adapters use mocked
+The HTTP tests use a stub that runs the real OCR adapter and serializes
+its output exactly like ModelActor does. The adapters use mocked
 DeepDoc detection or a tiny Transformers causal LM with a mocked processor.
 The requests go through the actual HTTP endpoint on a uvicorn server.
 """
@@ -38,7 +38,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import uvicorn
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request, UploadFile
 
 from ...core.utils import json_dumps
 from ..restful_api import RESTfulAPI
@@ -119,12 +119,11 @@ class _FakeModelRef:
     def __init__(self, model):
         self._model = model
 
-    async def ocr(self, image, **kwargs):
+    async def ocr(self, image, *, _ocr_call_id=None, **kwargs):
         return json_dumps(self._model.ocr(image, **kwargs))
 
 
-@pytest.fixture
-def endpoint(request):
+def _ocr_api(model_ref):
     # Skip RESTfulAPI.__init__: no supervisor, auth or on-disk stores are
     # needed to exercise create_ocr (same pattern as test_auth_advanced_toggle).
     api = RESTfulAPI.__new__(RESTfulAPI)
@@ -133,16 +132,21 @@ def endpoint(request):
     api._uid_to_model_name = {}
     api._running_tasks = weakref.WeakValueDictionary()
 
-    model_factory = getattr(request, "param", _make_deepdoc_model)
     supervisor = MagicMock()
-    supervisor.get_model = AsyncMock(return_value=_FakeModelRef(model_factory()))
+    supervisor.get_model = AsyncMock(return_value=model_ref)
 
     async def _get_supervisor_ref():
         return supervisor
 
     api._get_supervisor_ref = _get_supervisor_ref
     api._report_error_event = AsyncMock()
+    return api
 
+
+@pytest.fixture
+def endpoint(request):
+    model_factory = getattr(request, "param", _make_deepdoc_model)
+    api = _ocr_api(_FakeModelRef(model_factory()))
     app = FastAPI()
     router = APIRouter()
     router.add_api_route("/v1/images/ocr", api.create_ocr, methods=["POST"])
@@ -168,6 +172,179 @@ def _png_bytes() -> bytes:
     bio = io.BytesIO()
     Image.new("RGB", (16, 16), "white").save(bio, format="PNG")
     return bio.getvalue()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_pdf", [False, True], ids=["image", "multipage"])
+async def test_ocria_disconnect_holds_slot_until_native_stop(is_pdf):
+    from ...core.model import ModelActor
+    from ...model.image.ocr.ocria import LlamaCppOCRiaModel
+
+    if is_pdf:
+        pytest.importorskip("pypdfium2")
+        from .test_ocr_pdf import make_pdf
+
+        data = make_pdf(page_count=2)
+    else:
+        data = _png_bytes()
+
+    loop = asyncio.get_running_loop()
+    started, draining = asyncio.Event(), asyncio.Event()
+    idle = threading.Event()
+    scheduler = []
+    calls = []
+
+    def generate(request, callback=None):
+        calls.append(request)
+        if len(calls) == 1:
+            loop.call_soon_threadsafe(started.set)
+            while not idle.wait(0.01):
+                if callback and callback({"choices": []}):
+                    return
+        if callback is None:
+            return {"choices": [{"message": {"content": "ok"}}]}
+        callback({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    def metrics():
+        busy = int(not idle.is_set())
+        scheduler.append(busy)
+        loop.call_soon_threadsafe(draining.set)
+        return f"llamacpp:requests_deferred 0\nllamacpp:requests_processing {busy}\n"
+
+    spec = SimpleNamespace(to_description=lambda: {"model_type": "image"})
+    model = LlamaCppOCRiaModel("ocria", model_spec=spec)
+    model._model = SimpleNamespace(
+        handle_chat_completions=generate, handle_metrics=metrics
+    )
+    actor = ModelActor("supervisor", "worker", model, "ocria-rep0", request_limits=1)
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor.abort_request = AsyncMock(wraps=actor.abort_request)
+    api = _ocr_api(actor)
+
+    async def receive():
+        await started.wait()
+        return {"type": "http.disconnect"}
+
+    async def submit(content, listener):
+        request = Request(
+            {"type": "http", "headers": [], "client": ("test", 1)}, listener
+        )
+        with io.BytesIO(content) as file:
+            kwargs = None if is_pdf else json.dumps({"request_id": "doc"})
+            return await api.create_ocr(request, "ocria", UploadFile(file=file), kwargs)
+
+    task = asyncio.create_task(submit(data, receive))
+    try:
+        await asyncio.wait_for(draining.wait(), 5)
+        assert actor._serve_count == 1
+        assert actor._lock.locked()
+        assert not task.done()
+    finally:
+        idle.set()
+        response = await asyncio.wait_for(task, 5)
+    assert response.status_code == 499
+    actor.abort_request.assert_awaited_once()
+    assert actor.abort_request.await_args.args[0].startswith("ocr-")
+    assert scheduler[0] == 1 and scheduler[-1] == 0
+    assert actor._serve_count == 0
+    assert len(calls) == 1  # A disconnect on page one must not submit page two.
+
+    response = await asyncio.wait_for(submit(_png_bytes(), asyncio.Queue().get), 5)
+    assert response.status_code == 200
+    assert json.loads(response.body) == "ok"
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "disconnect_at, expected_pages", [("page_completion", [1]), ("next_render", [1, 2])]
+)
+async def test_ocr_pdf_disconnect_between_pages(
+    monkeypatch, disconnect_at, expected_pages
+):
+    from PIL import Image
+
+    from .. import restful_api
+
+    loop = asyncio.get_running_loop()
+    messages = asyncio.Queue()
+    disconnect = {"type": "http.disconnect"}
+    rendered = []
+
+    def rasterize_pdf(*args, **kwargs):
+        for page in (1, 2):
+            rendered.append(page)
+            if page == 2 and disconnect_at == "next_render":
+                loop.call_soon_threadsafe(messages.put_nowait, disconnect)
+            yield page, Image.new("RGB", (16, 16))
+
+    async def ocr(**kwargs):
+        if disconnect_at == "page_completion" and rendered == [1]:
+            # Wake the listener and finish page one in the same loop turn.
+            messages.put_nowait(disconnect)
+        return json_dumps("ok")
+
+    monkeypatch.setattr(restful_api, "rasterize_pdf", rasterize_pdf)
+    model = SimpleNamespace(ocr=AsyncMock(side_effect=ocr), abort_request=AsyncMock())
+    receive = AsyncMock(side_effect=messages.get)
+    request = Request({"type": "http", "headers": [], "client": ("test", 1)}, receive)
+    with io.BytesIO(b"%PDF") as file:
+        response = await _ocr_api(model).create_ocr(
+            request, MODEL_UID, UploadFile(file=file), None
+        )
+
+    model.ocr.assert_awaited_once()
+    assert rendered == expected_pages
+    receive.assert_awaited_once()
+    assert response.status_code == 499
+    model.abort_request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ocr_abort_only_cancels_the_owned_call():
+    from PIL import Image
+
+    from ...core.exceptions import RequestIdConflictError
+    from ...core.model import ModelActor
+
+    started = asyncio.Event()
+    stopped = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def recognize(image, **kwargs):
+        assert kwargs == {"request_id": "doc"}
+        loop.call_soon_threadsafe(started.set)
+        assert stopped.wait(5)
+        return "done"
+
+    adapter = SimpleNamespace(
+        ocr=recognize,
+        model_family=SimpleNamespace(to_description=lambda: {"model_type": "image"}),
+    )
+    actor = ModelActor("supervisor", "worker", adapter, "ocr-rep0")
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+
+    with Image.new("RGB", (10, 10)) as image:
+        first = asyncio.create_task(
+            actor.ocr(image, request_id="doc", _ocr_call_id="first")
+        )
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            # A client can disconnect before its image arrives at the actor.
+            await actor.abort_request("second")
+            with pytest.raises(RequestIdConflictError, match="aborted"):
+                await actor.ocr(image, request_id="doc", _ocr_call_id="second")
+            assert not first.done()
+            await actor.abort_request("first")
+            await asyncio.sleep(0)
+            assert actor._serve_count == 1
+        finally:
+            stopped.set()
+            await asyncio.gather(first, return_exceptions=True)
+        assert first.cancelled()
+        assert actor._serve_count == 0
 
 
 def test_response_body_is_json(endpoint):
@@ -293,3 +470,48 @@ def test_async_client_structured_results(endpoint):
             await handle.close()
 
     assert asyncio.run(run()) == {"task": "layout", "layouts": [{"type": "text"}]}
+
+
+def _pdf_bytes() -> bytes:
+    from PIL import Image
+
+    bio = io.BytesIO()
+    Image.new("RGB", (200, 280), "white").save(bio, format="PDF")
+    return bio.getvalue()
+
+
+def _make_deepdoc_model_with_failing_parser():
+    model = _make_deepdoc_model()
+
+    class _Parser:
+        def parse_into_bboxes(self, fnm, zoomin=3):
+            # what deepdoc-lib 0.2.2 raised for a document whose only
+            # content sat inside tables
+            raise ValueError("attempt to get argmin of an empty sequence")
+
+    model._pdf_parser = _Parser()
+    return model
+
+
+@pytest.mark.parametrize(
+    "endpoint", [_make_deepdoc_model_with_failing_parser], indirect=True
+)
+def test_parse_failure_inside_deepdoc_is_a_server_error(endpoint):
+    import requests
+
+    def post(kwargs):
+        files = [
+            ("model", (None, MODEL_UID)),
+            ("kwargs", (None, json.dumps(kwargs))),
+            ("image", ("doc.pdf", _pdf_bytes(), "application/pdf")),
+        ]
+        return requests.post(f"{endpoint}/v1/images/ocr", files=files)
+
+    response = post({"task": "parse"})
+    assert response.status_code == 500, response.text
+    assert "DeepDoc failed to parse" in response.json()["detail"]
+
+    # A bad argument is still the caller's mistake.
+    response = post({"task": "parse", "image_scope": "bogus"})
+    assert response.status_code == 400, response.text
+    assert "image_scope" in response.json()["detail"]

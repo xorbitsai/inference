@@ -16,10 +16,11 @@
 
 import logging
 import time
+import weakref
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Optional, Tuple
 
-from ..core.replica_load import EngineLoad
+from ..core.replica_load import BacklogTimer, EngineLoad
 
 logger = logging.getLogger(__name__)
 
@@ -30,27 +31,50 @@ class VLLMSchedulerLoad:
     def __init__(self):
         self.waiting = 0
         self.running = 0
-        self.waiting_since = 0.0
+        self._backlog = BacklogTimer()
         self.updated_at = 0.0
+        self.observed_at = 0.0
+        self._native_sample: Optional[Tuple[Any, float]] = None
+        self.last_idle_at = 0.0
+        # Raw scheduler fields for the queue gauges (VLLMModel.scheduler_metrics).
+        self.skipped_waiting = 0
+        self.kv_cache_usage: Optional[float] = None
 
-    def record(self, scheduler_stats, iteration_stats, **kwargs):
+    def record(self, scheduler_stats, iteration_stats, *args, **kwargs):
+        sample, self._native_sample = self._native_sample, None
+        # vLLM 0.10.x passes engine_idx positionally; newer releases add
+        # mm_cache_stats and pass the rest as keywords.
         waiting = getattr(scheduler_stats, "num_waiting_reqs", None)
         if not isinstance(waiting, int):
             return
-        self.update(
-            waiting + getattr(scheduler_stats, "num_skipped_waiting_reqs", 0),
-            scheduler_stats.num_running_reqs,
+        skipped = getattr(scheduler_stats, "num_skipped_waiting_reqs", 0)
+        self.skipped_waiting = skipped if isinstance(skipped, int) else 0
+        usage = getattr(scheduler_stats, "kv_cache_usage", None)
+        if usage is None:
+            # Older vLLM v1 releases name it gpu_cache_usage.
+            usage = getattr(scheduler_stats, "gpu_cache_usage", None)
+        self.kv_cache_usage = (
+            float(usage)
+            if isinstance(usage, (int, float)) and not isinstance(usage, bool)
+            else None
         )
+        self.update(waiting + self.skipped_waiting, scheduler_stats.num_running_reqs)
+        if sample is not None and sample[0] is scheduler_stats:
+            timestamp = sample[1]
+            if type(timestamp) is float and 0 < timestamp <= self.updated_at:
+                self.observed_at = timestamp
 
     def update(self, waiting: int, running: int):
         self.updated_at = time.monotonic()
-        if waiting and not self.waiting:
-            self.waiting_since = self.updated_at
+        self.observed_at = 0.0
+        self._backlog.update(waiting, self.updated_at)
         self.waiting = waiting
         self.running = running
+        if not waiting and not running:
+            self.last_idle_at = self.updated_at
 
     def backlog_age(self, now: float):
-        return max(0.0, now - self.waiting_since) if self.waiting else 0.0
+        return self._backlog.age(now)
 
     def log(self):
         pass
@@ -60,6 +84,49 @@ class VLLMSchedulerLoad:
 
     def record_sleep_state(self, *args, **kwargs):
         pass
+
+
+def track_scheduler_observations(
+    client: Any, loads: Dict[int, VLLMSchedulerLoad]
+) -> None:
+    """Pair a local V1 core's monotonic output timestamp with its logger call."""
+    # Remote cores need not share our clock. Only locally spawned processes
+    # covering every managed rank provide a comparable monotonic timestamp.
+    manager = getattr(getattr(client, "resources", None), "engine_manager", None)
+    processes = getattr(manager, "processes", None)
+    ranks = getattr(client, "engine_ranks_managed", None)
+    if (
+        not isinstance(processes, list)
+        or not isinstance(ranks, list)
+        or len(processes) != len(ranks)
+        or not ranks
+        or set(ranks) != loads.keys()
+    ):
+        return
+
+    # AsyncLLM forwards scheduler_stats to the logger without the enclosing
+    # EngineCoreOutputs timestamp. Observe this client only, without keeping
+    # it alive or mutating the shared stats object.
+    try:
+        original = weakref.WeakMethod(client.get_output_async)
+    except (AttributeError, TypeError):
+        return
+
+    async def get_output_async(*args, **kwargs):
+        receive = original()
+        assert receive is not None
+        output = await receive(*args, **kwargs)
+        load = loads.get(getattr(output, "engine_index", None))
+        stats = getattr(output, "scheduler_stats", None)
+        if load is not None and stats is not None:
+            load._native_sample = (stats, getattr(output, "timestamp", None))
+        return output
+
+    try:
+        client.get_output_async = get_output_async
+    except (AttributeError, TypeError):
+        # Read-only clients retain the normal logger and fixed-step recovery.
+        return
 
 
 class _PoolingProgress:
@@ -108,7 +175,7 @@ class VLLMPoolingLoad:
     def native_request(self) -> Iterator[None]:
         if not self._native_requests:
             for load in self._schedulers.values():
-                load.waiting = load.running = 0
+                load.update(0, 0)
         self._native_requests += 1
         try:
             yield

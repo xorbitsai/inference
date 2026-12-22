@@ -11,7 +11,7 @@ import torch
 import xoscar as xo
 
 from .direct_history import DirectHistoryMixin
-from .gpu_transfer import GPUTransfer
+from .gpu_transfer import GPUTransfer, gpu_peer
 from .request_transfer import LayerRead, batch_reads, unpack_reads
 
 logger = logging.getLogger(__name__)
@@ -153,6 +153,15 @@ class DirectGPUTransfer(DirectHistoryMixin, GPUTransfer):
             del self.direct_requests[ticket]
             self.metrics["direct_finished"] += 1
 
+    def discard_direct(self, ticket):
+        """Undo unpublished registration without history or completion events."""
+        state = self.direct_requests.get(ticket)
+        if state is not None:
+            if state.claimed or state.reading:
+                raise RuntimeError("Cannot discard a published Xavier handoff")
+            state.indices.clear()
+            del self.direct_requests[ticket]
+
     async def revoke_shared_prefix(self, ticket):
         self.release_direct(ticket)
         # No future slab can read a released ticket. Wait for any gather
@@ -177,6 +186,13 @@ class DirectGPUTransfer(DirectHistoryMixin, GPUTransfer):
             if sum(read.nbytes for read in reads) > slab_bytes:
                 raise ValueError("Direct transfer exceeds slab capacity")
             for read in reads:
+                if (
+                    read.layer not in state.layer_blocks
+                    or read.layer not in self.caches
+                ):
+                    # A peer can have a different PP layer partition. Treat
+                    # this request as unavailable before reading any cache.
+                    return False
                 cache = self.caches[read.layer]
                 if (
                     not set(read.keys) <= state.layer_blocks[read.layer]
@@ -253,10 +269,7 @@ class DirectGPUTransfer(DirectHistoryMixin, GPUTransfer):
                 if len(ranks) != 1:
                     raise ValueError("Direct handoff requires one producer")
                 rank, layers = next(iter(ranks.items()))
-                sender = await xo.actor_ref(
-                    address=self.actor._world_addresses[rank],
-                    uid=f"{self.actor.default_uid()}-{rank}",
-                )
+                sender = await gpu_peer(self.actor, rank)
                 indices: dict[tuple[int, ...], torch.Tensor] = {}
                 scatter_pending = False
                 try:

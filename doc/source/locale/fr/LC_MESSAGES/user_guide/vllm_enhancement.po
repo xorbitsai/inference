@@ -19,6 +19,12 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
 "Generated-By: Babel 2.18.0\n"
 
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+msgstr "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+
+
 #: ../../source/user_guide/vllm_enhancement.rst:5
 msgid "Xavier: KV Cache Sharing"
 msgstr "Xavier : Partage du cache KV"
@@ -62,9 +68,18 @@ msgstr "Le transfert GPU de vLLM nécessite des GPU NVIDIA."
 msgid "SGLang replicas"
 msgstr "Répliques SGLang"
 
-#: source/user_guide/vllm_enhancement.rst
-msgid "SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` and ``enable_xavier=True``. Each replica runs on one worker; PP, DP, context parallelism, LoRA and speculation are unsupported."
-msgstr "SGLang >= ``0.5.21`` peut partager le cache KV des préfixes via le backend de stockage HiCache de Xavier. Lancez plusieurs réplicas avec ``model_engine=\"SGLang\"`` et ``enable_xavier=True``. Chaque réplica s'exécute sur un seul worker ; PP, DP, le parallélisme de contexte, LoRA et le décodage spéculatif ne sont pas pris en charge."
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache "
+"storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` "
+"and ``enable_xavier=True``. Each replica runs on one worker; DP, context "
+"parallelism, LoRA and speculation are unsupported."
+msgstr ""
+"SGLang >= ``0.5.21`` peut partager le cache KV des préfixes via le backend "
+"de stockage HiCache de Xavier. Lancez plusieurs réplicas avec "
+"``model_engine=\"SGLang\"`` et ``enable_xavier=True``. Chaque réplica "
+"s'exécute sur un seul worker ; DP, le parallélisme de contexte, LoRA et le "
+"décodage spéculatif ne sont pas pris en charge."
 
 #: source/user_guide/vllm_enhancement.rst
 msgid "``xavier_cache_bytes`` sets the deployment's shared CPU cache budget (default: ``536870912``, 512 MiB). Each SGLang replica also allocates its own GPU and HiCache host pools. Eviction or unavailable storage becomes a cache miss for ordinary replicas. Cache namespaces include the actual weights, tokenizer, model configuration, KV geometry and engine format; for cross-engine reuse, use :ref:`xavier-cross-engine-sharing`."
@@ -88,6 +103,10 @@ msgstr "Les modèles de texte Qwen2, Qwen3 et Llama non quantifiés, à attentio
 #: ../../user_guide/vllm_enhancement.rst
 msgid "Tensor-parallel or quantized Qwen2, Qwen3 and Llama models, and DeepSeek-V4 and V4.1 including image input, share SGLang's own HiCache host pools instead; this requires SGLang >= ``0.5.23``. Every replica must register the same pools from the same checkpoint files, SGLang version and cache settings. Checkpoint files are identified by content, so the first launch reads every weight file once; digests are cached per file. Replicated MLA pages are written once per replica and read by every tensor-parallel rank; sharded pages are stored per rank. DeepSeek-V4.1 on SGLang requires SGLang >= ``0.5.23`` with its ``deepseek-recipe`` package."
 msgstr "Les modèles Qwen2, Qwen3 et Llama en parallélisme de tenseurs ou quantifiés, ainsi que DeepSeek-V4 et V4.1, y compris avec des images en entrée, partagent à la place les pools hôte HiCache propres à SGLang ; cela nécessite SGLang >= ``0.5.23``. Tous les réplicas doivent enregistrer les mêmes pools à partir des mêmes fichiers de checkpoint, de la même version de SGLang et des mêmes paramètres de cache. Les fichiers de checkpoint sont identifiés par leur contenu ; le premier lancement lit donc chaque fichier de poids une fois, et les empreintes sont mises en cache par fichier. Les pages MLA répliquées sont écrites une fois par réplica et lues par chaque rang de parallélisme de tenseurs ; les pages partitionnées sont stockées par rang. DeepSeek-V4.1 sur SGLang nécessite SGLang >= ``0.5.23`` avec son paquet ``deepseek-recipe``."
+
+#: ../../source/user_guide/vllm_enhancement.rst:128
+msgid "For SGLang host pools, set ``xavier_cache_backend=\"lmcache\"`` to use LMCache with tensor parallelism. All pools and TP ranks share the deployment's LMCache memory and L2 budgets. Xavier preserves each pool's page size and SGLang prefetches the pages through HiCache."
+msgstr "Pour les pools de mémoire hôte de SGLang, définissez ``xavier_cache_backend=\"lmcache\"`` pour utiliser LMCache avec le parallélisme tensoriel. Tous les pools et rangs TP partagent les budgets de mémoire et de niveau L2 de LMCache pour le déploiement. Xavier préserve la taille des pages de chaque pool et SGLang précharge les pages via HiCache."
 
 #: ../../user_guide/vllm_enhancement.rst
 msgid "SGLang sizes each replica's HiCache host pool from free host memory without counting other replicas. Unless ``hicache_ratio``, ``hicache_size`` or ``hicache_host_memory_fraction`` is set, Xavier sets ``hicache_host_memory_fraction`` to ``0.5`` divided by the replica count. DeepSeek-V4 host pools cannot be sized automatically and mirror tens of millions of compressed device tokens, so Xavier sets ``hicache_ratio`` to the same value instead."
@@ -236,8 +255,25 @@ msgid "``read_timeout`` bounds a cache lookup's wait in seconds (default: 30). M
 msgstr "``read_timeout`` limite l'attente d'une recherche en cache en secondes (30 par défaut). Une lecture manquante, indisponible ou expirée entraîne un prefill local. Une seule tâche de préchargement LMCache s'exécute par instance de stockage ; même après expiration ou annulation, elle libère ses verrous de lecture. Les lectures dépassant la capacité temporaire renvoient un préfixe borné ou recourent au prefill local. Comparez TTFT et latence de lecture au coût du prefill pour votre charge."
 
 #: source/user_guide/vllm_enhancement.rst
-msgid "Ordinary deployments support one or more replicas of the same engine and retain existing Xavier model, dtype and parallelism limits. MLX requires a Linux supervisor for LMCache storage; Metal model workers remain separate. Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. Namespaces are deployment-scoped; entries are not recovered after relaunch and graceful shutdown removes the owned directory. Single-replica vLLM requires a recurrent-hybrid model and vLLM >= 0.32."
-msgstr "Les déploiements ordinaires acceptent une ou plusieurs répliques du même moteur et conservent les limites Xavier de modèle, dtype et parallélisme. MLX nécessite un superviseur Linux pour LMCache ; les workers Metal restent séparés. Le vLLM hybride utilise ``xavier_gpu_cache_bytes=0`` et le ``cpu_bytes`` du backend pour le déchargement. vLLM V0 et les groupes LMCache ordinaires à moteurs mixtes restent exclus. Pour l’historique P/D, voir :ref:`xavier-pd-lmcache`. Les espaces de noms sont propres au déploiement ; les redémarrages ne récupèrent pas les entrées et l’arrêt propre supprime le répertoire détenu. vLLM avec une seule réplique nécessite un modèle hybride récurrent et vLLM >= 0.32."
+msgid ""
+"Ordinary deployments support one or more replicas of the same engine and "
+"retain existing Xavier model, dtype and parallelism limits. MLX requires a "
+"Linux supervisor for LMCache storage; Metal model workers remain separate. "
+"Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for "
+"its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups "
+"remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. "
+"Namespaces are deployment-scoped; entries are not recovered after relaunch "
+"and graceful shutdown removes the owned directory."
+msgstr ""
+"Les déploiements ordinaires acceptent une ou plusieurs répliques du même "
+"moteur et conservent les limites Xavier de modèle, dtype et parallélisme. "
+"MLX nécessite un superviseur Linux pour LMCache ; les workers Metal restent "
+"séparés. Le vLLM hybride utilise ``xavier_gpu_cache_bytes=0`` et le "
+"``cpu_bytes`` du backend pour le déchargement. vLLM V0 et les groupes "
+"LMCache ordinaires à moteurs mixtes restent exclus. Pour l’historique P/D, "
+"voir :ref:`xavier-pd-lmcache`. Les espaces de noms sont propres au "
+"déploiement ; les redémarrages ne récupèrent pas les entrées et l’arrêt "
+"propre supprime le répertoire détenu."
 
 #: source/user_guide/vllm_enhancement.rst:34
 msgid "LMCache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas."
@@ -284,19 +320,22 @@ msgstr "vLLM"
 msgid "V1 connector"
 msgstr "Connecteur V1"
 
-#: ../../source/user_guide/vllm_enhancement.rst:73
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"The V1 connector requires vLLM >= ``0.21.0``, PP=1 and no LoRA. "
-"Prompt-embedding inputs are unsupported. Versions 0.11 through 0.20 are "
-"unsupported. Use the P/D guide for recurrent model requirements and GPU "
-"history settings."
+"The V1 connector requires vLLM >= ``0.21.0`` and no LoRA. Pipeline-parallel "
+"snapshot replicas and an ordinary single replica with "
+"``xavier_gpu_cache_bytes=0`` require vLLM >= ``0.34.0``. Prompt-embedding "
+"inputs are unsupported. Versions 0.11 through 0.20 are unsupported. Use the "
+"P/D guide for recurrent model requirements and GPU history settings."
 msgstr ""
-"Le connecteur V1 nécessite vLLM >= ``0.21.0`` et PP=1, sans LoRA. Les "
-"entrées prompt embeddings ne sont pas prises en charge, ni les versions "
-"0.11 à 0.20. Consultez le guide P/D pour les modèles récurrents et les "
-"réglages de l’historique GPU."
+"Le connecteur V1 nécessite vLLM >= ``0.21.0`` et ne prend pas en charge "
+"LoRA. Les répliques de snapshots parallèles en pipeline et une réplique "
+"ordinaire unique avec ``xavier_gpu_cache_bytes=0`` nécessitent vLLM >= "
+"``0.34.0``. Les entrées prompt embeddings ne sont pas prises en charge, ni "
+"les versions 0.11 à 0.20. Consultez le guide P/D pour les modèles récurrents"
+" et les réglages de l’historique GPU."
 
-#: ../../source/user_guide/vllm_enhancement.rst:80
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "Ordinary replicas that share CPU snapshots (``xavier_cache_bytes`` unset) "
 "can span several GPUs with tensor parallelism and serve multimodal models. "
@@ -306,48 +345,38 @@ msgid ""
 "the image content. Only the cache groups that vLLM itself reuses for prefix "
 "hits are shared; vLLM rebuilds per-request state such as sliding windows. "
 "These cache groups must use one block size, so models that mix block sizes "
-"are rejected with TP>1 or multimodal inputs. P/D roles, "
-"``xavier_gpu_cache_bytes=0``, ``xavier_cache_bytes`` and recurrent models "
-"still require TP=1 and text-only prompts."
+"are rejected with TP>1 or multimodal inputs."
 msgstr ""
 "Les réplicas ordinaires qui partagent des instantanés CPU "
 "(``xavier_cache_bytes`` non défini) peuvent s’étendre sur plusieurs GPU "
 "grâce au parallélisme tensoriel et servir des modèles multimodaux. Donnez à "
 "chaque réplica les mêmes ``tensor_parallel_size`` et ``n_gpu``. Chaque rang "
 "TP stocke et charge son propre fragment d’un bloc ; un bloc est partagé une "
-"fois tous ses fragments stockés. Les blocs couvrant des emplacements "
-"d’image sont identifiés par le contenu de l’image. Seuls les groupes de "
-"cache que vLLM réutilise lui-même pour les correspondances de préfixe sont "
-"partagés ; vLLM reconstruit l’état propre à chaque requête, comme les "
-"fenêtres glissantes. Ces groupes de cache doivent utiliser une seule taille "
-"de bloc ; les modèles qui mélangent plusieurs tailles de bloc sont donc "
-"refusés avec TP>1 ou des entrées multimodales. Les rôles P/D, "
-"``xavier_gpu_cache_bytes=0``, ``xavier_cache_bytes`` et les modèles "
-"récurrents exigent toujours TP=1 et des prompts textuels."
+"fois tous ses fragments stockés. Les blocs couvrant des emplacements d’image"
+" sont identifiés par le contenu de l’image. Seuls les groupes de cache que "
+"vLLM réutilise lui-même pour les correspondances de préfixe sont partagés ; "
+"vLLM reconstruit l’état propre à chaque requête, comme les fenêtres "
+"glissantes. Ces groupes de cache doivent utiliser une seule taille de bloc ;"
+" les modèles qui mélangent plusieurs tailles de bloc sont donc refusés avec "
+"TP>1 ou des entrées multimodales."
 
-#: ../../source/user_guide/vllm_enhancement.rst:82
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"A positive ``xavier_gpu_cache_bytes`` also keeps recent snapshot rows on "
-"each TP rank's GPU, up to that many bytes per GPU. A replica reads them "
-"over NIXL from the matching ranks of the replica that stored them and reads "
-"the remaining rows from CPU snapshots. This requires NVIDIA GPUs and "
-"``xoscar[nixl]>=0.11.1``. Each GPU also holds two transfer buffers of 256 "
-"MiB divided by ``tensor_parallel_size`` and a CUDA context of the transfer "
-"actor; leave room for them when setting ``gpu_memory_utilization``. On "
-"hosts with several network interfaces, set ``UCX_NET_DEVICES`` to the "
-"interface that the workers use; loopback addresses use ``lo``."
+"With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 can load resident "
+"peer GPU blocks through NIXL when ``xavier_gpu_cache_bytes`` is omitted, "
+"with CPU fallback. A positive ``xavier_gpu_cache_bytes`` retains independent"
+" GPU history and supports pipeline parallelism; its budget is divided across"
+" TP and PP ranks. NIXL requires Linux, NVIDIA GPUs and "
+"``xoscar[nixl]>=0.11.1`` in worker and model environments. Reserve "
+"additional memory for transfer buffers and CUDA contexts."
 msgstr ""
-"Une valeur positive de ``xavier_gpu_cache_bytes`` conserve en plus les "
-"lignes d’instantané récentes sur le GPU de chaque rang TP, jusqu’à ce "
-"nombre d’octets par GPU. Un réplica les lit via NIXL depuis les rangs "
-"correspondants du réplica qui les a stockées et lit les autres lignes "
-"depuis les instantanés CPU. Cela nécessite des GPU NVIDIA et "
-"``xoscar[nixl]>=0.11.1``. Chaque GPU contient aussi deux tampons de "
-"transfert de 256 Mio divisés par ``tensor_parallel_size`` ainsi qu’un "
-"contexte CUDA de l’acteur de transfert ; prévoyez de la place pour eux en "
-"définissant ``gpu_memory_utilization``. Sur les hôtes dotés de plusieurs "
-"interfaces réseau, définissez ``UCX_NET_DEVICES`` sur l’interface utilisée "
-"par les workers ; les adresses de bouclage utilisent ``lo``."
+"Avec vLLM >= ``0.34.0``, les répliques TP ordinaires avec PP=1 chargent les "
+"blocs GPU résidents des pairs via NIXL lorsque ``xavier_gpu_cache_bytes`` "
+"est omis, avec repli CPU. Un ``xavier_gpu_cache_bytes`` positif conserve un "
+"historique GPU indépendant et permet le parallélisme en pipeline ; le budget"
+" est réparti entre les rangs TP et PP. NIXL nécessite Linux, des GPU NVIDIA "
+"et ``xoscar[nixl]>=0.11.1`` dans les environnements worker et modèle. "
+"Réservez de la mémoire pour les tampons et contextes CUDA."
 
 #: ../../source/user_guide/vllm_enhancement.rst:84
 msgid ""
@@ -379,22 +408,20 @@ msgstr ""
 msgid "TRT-LLM replicas"
 msgstr "Réplicas TRT-LLM"
 
-#: ../../source/user_guide/vllm_enhancement.rst:114
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"TRT-LLM requires Linux/CUDA and ``tensorrt-llm==1.2.1``. Xavier supports "
-"unquantized BF16 dense Qwen3 text models, one worker and one GPU per replica"
-" (TP=PP=CP=1). Chunked prefill and overlap scheduling are disabled. "
-"Quantization, hybrid attention, multimodal input, LoRA and speculative "
-"decoding are unsupported with Xavier. See :ref:`trt_llm_backend` for the "
-"engine environment requirements."
+"``tensorrt-llm==1.2.1``: Xavier supports unquantized BF16 dense Qwen3 text "
+"models, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and"
+" overlap scheduling are disabled. Quantization, hybrid attention, multimodal"
+" input, LoRA and speculative decoding are unsupported with Xavier. See "
+":ref:`trt_llm_backend` for the engine environment requirements."
 msgstr ""
-"TRT-LLM nécessite Linux/CUDA et ``tensorrt-llm==1.2.1``. Xavier prend en "
-"charge les modèles texte Qwen3 denses BF16 non quantifiés avec un worker et "
-"un GPU par réplica (TP=PP=CP=1). Le prefill par blocs et la planification "
-"avec chevauchement sont désactivés. La quantification, l’attention hybride, "
-"les entrées multimodales, LoRA et le décodage spéculatif ne sont pas pris en"
-" charge avec Xavier. Consultez :ref:`trt_llm_backend` pour l’environnement "
-"requis."
+"``tensorrt-llm==1.2.1``: Xavier prend en charge les modèles texte Qwen3 "
+"denses BF16 non quantifiés avec un worker et un GPU par réplica "
+"(TP=PP=CP=1). Le prefill par blocs et la planification avec chevauchement "
+"sont désactivés. La quantification, l’attention hybride, les entrées "
+"multimodales, LoRA et le décodage spéculatif ne sont pas pris en charge avec"
+" Xavier. Consultez :ref:`trt_llm_backend` pour l’environnement requis."
 
 #: ../../source/user_guide/vllm_enhancement.rst:120
 msgid ""
@@ -413,26 +440,19 @@ msgstr ""
 "supplémentaire. Xavier P/D transfère les pages KV actives via NIXL ; voir "
 ":ref:`user_guide_pd_separation`."
 
-#: ../../source/user_guide/vllm_enhancement.rst:146
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
-"parallelism. Give every replica the same ``n_gpu``; "
-"``tensor_parallel_size`` defaults to it. Each rank stores and loads its "
-"own share of the KV heads, and a page is reused only once every rank has "
-"stored its share. ``num_key_value_heads`` must be divisible by TP, and "
-"TP>1 requires the native cache backend. P/D roles still require TP=1. "
-"Because chunked prefill is disabled, prompts must fit in "
-"``max_num_tokens``; raise it for long prompts."
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "
+"support TP>1 and PP>1. Each rank handles its local KV heads and layers; "
+"publication and completion require every rank. KV heads and TP must divide "
+"one another. Set ``n_gpu`` to TP times PP. Prompts must fit in "
+"``max_num_tokens`` because chunked prefill is disabled."
 msgstr ""
-"Avec ``tensorrt-llm>=1.4.0rc3,<1.5``, les réplicas ordinaires peuvent "
-"utiliser le parallélisme tensoriel. Donnez le même ``n_gpu`` à tous les "
-"réplicas ; ``tensor_parallel_size`` prend cette valeur par défaut. Chaque"
-" rang stocke et charge uniquement sa part des têtes KV, et une page n’est"
-" réutilisée qu’une fois que tous les rangs ont stocké leur part. "
-"``num_key_value_heads`` doit être divisible par TP, et TP>1 nécessite le "
-"backend de cache natif. Les rôles P/D exigent toujours TP=1. Comme le "
-"prefill par blocs est désactivé, les prompts doivent tenir dans "
-"``max_num_tokens`` ; augmentez cette valeur pour les prompts longs."
+"Avec ``tensorrt-llm>=1.4.0rc3,<1.5``, le partage ordinaire et Xavier P/D "
+"acceptent TP>1 et PP>1. Chaque rang traite ses têtes KV et couches ; "
+"publication et achèvement exigent tous les rangs. Le nombre de têtes KV et "
+"TP doivent se diviser mutuellement. Définissez ``n_gpu`` à TP multiplié par "
+"PP. Sans prefill découpé, les prompts doivent tenir dans ``max_num_tokens``."
 
 #: ../../source/user_guide/vllm_enhancement.rst:148
 msgid ""
@@ -554,21 +574,19 @@ msgstr ""
 "inversement. Activez Xavier et choisissez un moteur par réplica ; les rôles "
 "prefill/decode sont inutiles."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "All replicas must use identical local checkpoint and tokenizer files, "
 "effective context limits and unquantized full-attention models. "
 "vLLM/SGLang/MLX combinations support FP16 Qwen2, Qwen3 and Llama text "
 "models. A topology containing TRT-LLM requires BF16 dense Qwen3 on every "
-"replica. Use one worker and one device per replica; existing engine version "
-"requirements apply."
+"replica."
 msgstr ""
 "Tous les réplicas doivent utiliser les mêmes fichiers locaux de poids et de "
 "tokenizer, les mêmes limites effectives de contexte et des modèles non "
 "quantifiés à attention complète. vLLM/SGLang/MLX prennent en charge Qwen2, "
 "Qwen3 et Llama texte en FP16. Avec TRT-LLM, tous les réplicas doivent "
-"utiliser Qwen3 dense en BF16. Prévoyez un Worker et un appareil par réplica "
-"; les exigences de version existantes restent applicables."
+"utiliser Qwen3 dense en BF16."
 
 #: user_guide/vllm_enhancement.rst
 msgid ""
@@ -601,20 +619,19 @@ msgstr ""
 "stockage déclenchent un prefill local. Les modèles incompatibles échouent à "
 "la configuration avant tout partage."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "This mode uses the native backend. LMCache/Mooncake storage and retained GPU"
-" history are not supported for cross-engine sharing. Quantization, sharded "
-"KV, LoRA, speculation, multimodal input and hybrid attention remain "
-"unsupported. TRT-LLM retains its existing ``cache_salt`` restriction; vLLM, "
-"SGLang and MLX preserve request-scoped isolation."
+" history are not supported for cross-engine sharing. Quantization, LoRA, "
+"speculation, multimodal input and hybrid attention remain unsupported. TRT-"
+"LLM retains its existing ``cache_salt`` restriction; vLLM, SGLang and MLX "
+"preserve request-scoped isolation."
 msgstr ""
 "Ce mode utilise le backend native. LMCache/Mooncake et la conservation de "
 "l’historique GPU ne sont pas pris en charge pour le partage entre moteurs. "
-"Quantification, KV partitionné, LoRA, décodage spéculatif, entrée "
-"multimodale et attention hybride restent exclus. TRT-LLM conserve sa "
-"restriction ``cache_salt`` ; vLLM, SGLang et MLX maintiennent l’isolation "
-"par requête."
+"Quantification, LoRA, décodage spéculatif, entrée multimodale et attention "
+"hybride restent exclus. TRT-LLM conserve sa restriction ``cache_salt`` ; "
+"vLLM, SGLang et MLX maintiennent l’isolation par requête."
 
 #: user_guide/vllm_enhancement.rst
 msgid "Measure repeated-prefix TTFT against local prefill on the receiving engine. CPU copies and network transfer can exceed prefill cost for short prefixes. Use cached-token usage to confirm reuse on every engine. The ``imported_pages`` counter reports completed imports only for vLLM and TRT-LLM receivers; SGLang and MLX receivers use cached-token usage instead. Response correctness alone does not prove a cache hit."
@@ -623,6 +640,10 @@ msgstr "Mesurez la TTFT des préfixes répétés par rapport au prefill local su
 #: user_guide/vllm_enhancement.rst
 msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
 msgstr "Les requêtes doivent utiliser des options prises en charge par tous les moteurs du déploiement. TRT-LLM refuse les outils, ``response_format``, les probabilités logarithmiques, ``echo`` et ``n>1``. MLX Xavier refuse les sorties structurées avec ``response_format``, le choix forcé d’outils et les budgets de raisonnement. Sinon, le succès peut dépendre du réplicat qui reçoit la requête."
+
+#: ../user_guide/vllm_enhancement.rst:270
+msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
+msgstr "Les réplicas TRT-LLM ordinaires utilisant le parallélisme tensoriel requièrent ``tensorrt-llm>=1.4.0rc3,<1.5``. Avec LMCache, Xavier réutilise le plus long préfixe de pages dont les fragments de tous les rangs TP tiennent en mémoire CPU. TRT-LLM recalcule le suffixe restant."
 
 #: source/user_guide/vllm_enhancement.rst
 msgid "LMCache history for P/D"
@@ -682,9 +703,24 @@ msgstr ""
 msgid "Hybrid attention replicas"
 msgstr "Répliques à attention hybride"
 
-#: ../../source/user_guide/vllm_enhancement.rst:91
-msgid "For hybrid attention models such as Qwen3.5, ordinary vLLM replicas can share attention KV and recurrent state with vLLM >= ``0.32.0``. Launch multiple replicas with ``enable_xavier=True``. For CPU-only sharing, set a positive ``xavier_cache_bytes``. Use ``language_model_only=True`` for multimodal checkpoints. This path uses ``mamba_cache_mode=\"align\"`` and requires prefix caching, single-GPU replicas, and no LoRA or speculative decoding."
-msgstr "Pour les modèles à attention hybride comme Qwen3.5, les répliques vLLM ordinaires peuvent partager les KV d’attention et l’état récurrent avec vLLM >= ``0.32.0``. Lancez plusieurs répliques avec ``enable_xavier=True``. Pour un partage exclusivement sur CPU, attribuez une valeur positive à ``xavier_cache_bytes``. Pour les checkpoints multimodaux, utilisez ``language_model_only=True``. Ce mode utilise ``mamba_cache_mode=\"align\"`` et exige le cache de préfixes ainsi qu’un seul GPU par réplique, sans LoRA ni décodage spéculatif."
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"For hybrid attention models such as Qwen3.5, ordinary vLLM replicas can "
+"share attention KV and recurrent state with vLLM >= ``0.32.0``. Launch "
+"multiple replicas with ``enable_xavier=True``. For CPU-only sharing, set a "
+"positive ``xavier_cache_bytes``. Use ``language_model_only=True`` for "
+"multimodal checkpoints. Use ``mamba_cache_mode=\"align\"`` and prefix "
+"caching; LoRA and speculative decoding are unsupported. TP>1 or PP>1 "
+"requires vLLM >= ``0.34.0``."
+msgstr ""
+"Pour les modèles à attention hybride comme Qwen3.5, les répliques vLLM "
+"ordinaires peuvent partager les KV d’attention et l’état récurrent avec vLLM"
+" >= ``0.32.0``. Lancez plusieurs répliques avec ``enable_xavier=True``. Pour"
+" un partage exclusivement sur CPU, attribuez une valeur positive à "
+"``xavier_cache_bytes``. Pour les checkpoints multimodaux, utilisez "
+"``language_model_only=True``. Utilisez ``mamba_cache_mode=\"align\"`` et le "
+"cache de préfixes ; LoRA et le décodage spéculatif restent exclus. TP>1 ou "
+"PP>1 nécessite vLLM >= ``0.34.0``."
 
 #: ../../source/user_guide/vllm_enhancement.rst:93
 msgid "``xavier_cache_bytes`` sets the shared CPU cache capacity and the CPU staging capacity of each replica. Size the budget for the prefix you want to reuse, including recurrent state. A cache miss or failed import triggers local prefill."
@@ -701,3 +737,36 @@ msgstr "Le déchargement de vLLM hybride nécessite aussi ``xinference[xavier-lm
 #: ../../source/user_guide/vllm_enhancement.rst:97
 msgid "With vLLM's single-process or multiprocessing executor on one node, Xavier automatically chooses finer prefix matching when the hybrid cache layout supports it. An explicit ``prefix_match_unit`` takes precedence. Other executors use vLLM's normal defaults. Whole-block checkpoints are still available when finer checkpoints cannot be reused."
 msgstr "Avec l’exécuteur vLLM à un ou plusieurs processus sur un seul nœud, Xavier choisit automatiquement une correspondance de préfixe plus fine si la disposition du cache hybride le permet. Une valeur explicite de ``prefix_match_unit`` est prioritaire. Les autres exécuteurs utilisent les valeurs par défaut de vLLM. Les points de reprise en fin de bloc restent disponibles lorsque les points plus précis ne peuvent pas être réutilisés."
+
+#: ../../source/user_guide/vllm_enhancement.rst:105
+msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can automatically prefetch remote prefixes for waiting requests while all execution slots are occupied. vLLM admits these loads based on free KV blocks and existing reservations. This can reduce time to first token for workloads with frequent cross-replica prefix hits. Transfers share GPU bandwidth with ongoing decoding and may slow it down. Deployments with CPU fallback schedule loads when an execution slot is available by default."
+msgstr "Avec vLLM >= ``0.34.0``, plusieurs répliques utilisant le partage direct entre GPU peuvent précharger automatiquement les préfixes distants des requêtes en attente lorsque tous les créneaux d'exécution sont occupés. vLLM admet ces chargements en fonction des blocs KV libres et des réservations existantes. Cela peut réduire le temps jusqu'au premier jeton si les préfixes sont souvent trouvés sur d'autres répliques. Les transferts partagent la bande passante du GPU avec le décodage en cours et peuvent le ralentir. Avec un repli sur le CPU, les chargements démarrent par défaut lorsqu'un créneau d'exécution se libère."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+#, fuzzy
+msgid "With vLLM >= ``0.34.0``, ordinary snapshot replicas support TP>1 and PP>1 with either native storage or LMCache. Xavier prefetches asynchronously for ordinary LMCache replicas with TP>1 or PP>1, for native CPU-snapshot replicas including TP=1 multi-replica deployments, and for TP>1 deployments using live GPU blocks. A deferred lookup discovers a remote prefix from a background task while the scheduler keeps stepping, and lookups that arrive together share one directory RPC. vLLM admits loads using available KV blocks. LMCache defaults to one in-flight load. A request at the head of the queue can delay later requests if it cannot allocate blocks. A request uses the restored prefix after every tensor rank in every pipeline stage finishes loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
+msgstr ""
+
+#: user_guide/vllm_enhancement.rst:88
+msgid "Native CPU snapshot reservations have a five-second deadline. LMCache reserves up to its ``read_timeout`` per source plus five seconds for RPCs. Once the worker starts a host transfer, five seconds without a completed batch or thirty seconds total triggers local prefill."
+msgstr "Une réservation d’instantané CPU natif est limitée à cinq secondes. Pour LMCache, le délai est le ``read_timeout`` par source plus cinq secondes pour les RPC. Après le début du transfert depuis la mémoire hôte, cinq secondes sans lot terminé ou trente secondes au total déclenchent un préremplissage local."
+
+#: user_guide/vllm_enhancement.rst:270
+msgid "A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard."
+msgstr "Une seule réplique vLLM non récurrente avec parallélisme tensoriel et sans ``xavier_gpu_cache_bytes`` peut restaurer ses propres instantanés LMCache. Avec vLLM >= ``0.34.0``, ces répliques prennent aussi en charge le parallélisme de pipeline avec DP=PCP=DCP=1. Un préfixe devient réutilisable lorsque chaque rang TP de chaque étape a enregistré son fragment."
+
+#: ../../source/user_guide/vllm_enhancement.rst:272
+msgid "For an autoscaled deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. This mode supports a single Supervisor without controller failover. This mode requires a replica policy provider with Xavier scale-in handoff support, vLLM >= ``0.34.0``, < ``0.35``, one full-attention KV group with equal cache and hash block sizes, and one worker per replica with the native vLLM executor. Each replica writes prefix blocks through vLLM offload to the same storage actor, including when the replicas run on different machines. Install LMCache >= ``0.5.9`` and < ``0.6`` on the model-service or supervisor host. The filesystem budget and path belong to that storage host. Replicas must load matching checkpoint assets and use the same KV layout. Their local paths can differ. On each model Worker, allow about ``cpu_bytes`` of ``/dev/shm`` per replica for vLLM staging, in addition to other shared memory use. Include replicas added during scale-out. This budget is separate from LMCache memory on the storage host."
+msgstr "Pour la mise à l’échelle automatique, indiquez la politique ``autoscaling`` avec ``enable_xavier=True`` et les paramètres LMCache ci-dessus. Ce mode requiert un fournisseur de politiques de réplication prenant en charge le transfert Xavier lors du retrait d’une réplique, vLLM >= ``0.34.0``, < ``0.35``, un seul groupe KV à attention complète avec des blocs de cache et de hachage de même taille, et un Worker par réplique utilisant l’exécuteur natif de vLLM. Même sur des machines différentes, les répliques écrivent les blocs de préfixe dans le même acteur de stockage via le déchargement de vLLM. Installez LMCache >= ``0.5.9`` et < ``0.6`` sur l’hôte du service de modèles ou du Supervisor. La capacité et le chemin du système de fichiers se rapportent à cet hôte. Les fichiers de point de contrôle et la disposition KV doivent être identiques sur toutes les répliques. Les chemins locaux peuvent varier. Ce mode prend en charge un seul Supervisor sans basculement du contrôleur. Sur chaque Worker du modèle, prévoyez environ ``cpu_bytes`` dans ``/dev/shm`` par réplique pour le stockage temporaire de vLLM, en plus des autres usages de la mémoire partagée. Comptez aussi les répliques ajoutées lors de la montée en charge. Cet espace est indépendant de la mémoire de LMCache sur l’hôte de stockage."
+
+#: ../../source/user_guide/vllm_enhancement.rst:274
+msgid "Enable prefix caching and set ``DP=PCP=DCP=1``. Tensor and pipeline parallelism are supported. Leave ``speculative_config``, ``kv_offloading_size``, ``kv_transfer_config`` and ``scheduler_cls`` unset. Xavier manages the scheduler and KV transfer, so speculative decoding and separate KV offloading or transfer configurations are incompatible with this mode. If you override ``tokenizer`` or ``hf_config_path``, point each setting to existing local files or directories on every replica. Each setting supplies one path for all Workers. Mounts or symlinks can resolve it to different local locations. All ranks must allocate the same number of KV bytes per block. Each directory is fingerprinted recursively, so the relative paths and contents of all non-hidden files must match across replicas, including unused files such as README."
+msgstr "Activez le cache de préfixes et définissez ``DP=PCP=DCP=1``. Le parallélisme tensoriel et le parallélisme en pipeline sont pris en charge. Ne définissez pas ``speculative_config``, ``kv_offloading_size``, ``kv_transfer_config`` ni ``scheduler_cls``. Xavier gère l’ordonnanceur et le transfert KV. Ce mode est donc incompatible avec le décodage spéculatif et les configurations distinctes de déchargement ou de transfert KV. Si vous définissez ``tokenizer`` ou ``hf_config_path``, indiquez un fichier ou un répertoire local existant sur chaque réplique. Chaque paramètre définit un chemin commun à tous les Workers. Les montages ou les liens symboliques peuvent le faire pointer vers des emplacements locaux différents. Chaque rang doit allouer le même nombre d’octets de KV par bloc. L’empreinte de chaque répertoire est calculée récursivement. Les chemins relatifs et le contenu de tous les fichiers non cachés doivent donc être identiques sur toutes les répliques, y compris pour les fichiers inutilisés comme README."
+
+#: ../../source/user_guide/vllm_enhancement.rst:276
+msgid "Before scale-in, Xavier fills in any reusable GPU prefix blocks missing from shared LMCache. It holds the acknowledged CPU or disk objects until the source replica exits. If storage cannot accept or reserve the complete prefix inventory, the source resumes serving and the controller can retry. Surviving replicas and subsequent scale-outs load from the shared cache on demand. Normal cache eviction applies after the handoff completes."
+msgstr "Avant le retrait d’une réplique, Xavier complète le cache LMCache partagé avec les blocs de préfixe réutilisables du GPU qui y manquent. Les objets confirmés restent réservés en mémoire CPU ou sur disque jusqu’à l’arrêt de la réplique source. Si le stockage ne peut pas accueillir ou réserver tous les blocs, la réplique source reprend le service et le contrôleur peut réessayer. Les répliques restantes et celles ajoutées par la suite chargent les blocs à la demande depuis le cache partagé. La politique d’éviction habituelle s’applique après le transfert."
+
+#: ../../source/user_guide/vllm_enhancement.rst:278
+msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
+msgstr "La mise à l’échelle automatique requiert l’adaptateur L2 du système de fichiers et une configuration commune des clés de préfixe. Utilisez ``sha256`` ou ``sha256_cbor`` et laissez ``PYTHONHASHSEED`` non défini sur tous les Workers ou attribuez-lui partout la même valeur. Lors du retrait, le Worker renouvelle la réservation du cache. S’il perd l’accès au cache, la réservation expire trois minutes après le dernier renouvellement. Si la suspension du moteur, la copie ou la reprise ne peut être confirmée, le Worker restaure la réplique source avant qu’elle accepte à nouveau des requêtes."

@@ -803,3 +803,50 @@ async def test_native_completed_source_releases_live_transmission():
     await pd.release("r")
     release.assert_called_once_with(123)
     request.abort.assert_not_called()
+
+
+def test_mpi_callback_recovers_string_salt_binding_and_retires_local_state(monkeypatch):
+    import struct
+
+    from ...xavier.parallel import ParallelKV
+    from .. import pd
+
+    monkeypatch.setitem(sys.modules, "tensorrt_llm.inputs", SimpleNamespace())
+    state = pd.XavierRequest("prefill", (1, 2, 3), 12345)
+    rpc_calls, bindings = [], {}
+
+    def rpc(method, *args):
+        rpc_calls.append((method, args))
+        if method == "bind_request":
+            replica, salt, room, tokens, role, heterogeneous = args
+            bindings[replica, salt] = dict(
+                room=room,
+                tokens=struct.pack("<3I", *tokens),
+                role=role,
+                heterogeneous=heterogeneous,
+            )
+        elif method == "request_binding":
+            return bindings.get(tuple(args))
+        else:
+            raise AssertionError(method)
+
+    def enqueue(tokens, params, **kwargs):
+        assert kwargs["cache_salt"] in {key[1] for key in bindings}
+        return SimpleNamespace()
+
+    client = SimpleNamespace(
+        parallel=ParallelKV(2, 2), config={"rank": 1}, pd_gpu=True, rpc=rpc
+    )
+    handle = pd.submit_xavier(
+        SimpleNamespace(generate_async=enqueue), [1, 2, 3], None, state, client
+    )
+    salt = handle._xinference_xavier_salt_id
+    assert isinstance(salt, str) and len(salt) == 32
+    pd.forget_request(handle)  # Simulate the separate MPI worker's empty registry.
+    native = SimpleNamespace(cache_salt=salt)
+    recovered = pd.request_state(native, client)
+    assert recovered == state and recovered is not state
+    assert pd.request_state(native, client) is recovered
+    assert [method for method, _ in rpc_calls] == ["bind_request", "request_binding"]
+    pd.forget_salt(pd.request_identity(native))
+    assert salt not in pd._requests

@@ -30,7 +30,7 @@ import asyncio
 import pytest
 import torch
 
-from ..core import (
+from ..adapters.jina import (
     JINA_V3_TASK_TO_PROMPT_NAME,
     JINA_V4_VALID_TASKS,
     JINA_V5_PROMPT_NAME_ALIASES,
@@ -166,6 +166,9 @@ class TestJinaMappingTables:
             "passage",
             "query",
             "document",
+            "separation",
+            "classification",
+            "text-matching",
         }
         assert expected == set(JINA_V3_TASK_TO_PROMPT_NAME.keys())
 
@@ -186,7 +189,13 @@ class TestJinaMappingTables:
         assert JINA_V3_TASK_TO_PROMPT_NAME["retrieval"] == "retrieval.passage"
 
     def test_v3_dotted_tasks_map_to_themselves(self):
-        for task in ("retrieval.passage", "retrieval.query"):
+        for task in (
+            "retrieval.passage",
+            "retrieval.query",
+            "separation",
+            "classification",
+            "text-matching",
+        ):
             assert JINA_V3_TASK_TO_PROMPT_NAME[task] == task
 
     def test_v5_valid_tasks(self):
@@ -293,6 +302,9 @@ class _V3Encoder:
     prompts = {
         "retrieval.query": "Represent the query for retrieving evidence documents: ",
         "retrieval.passage": "Represent the document for retrieval: ",
+        "separation": "",
+        "classification": "",
+        "text-matching": "",
     }
     default_prompt_name = None
     truncate_dim = None
@@ -324,6 +336,9 @@ class _V3Encoder:
         ("retrieval.passage", "retrieval.passage"),
         ("passage", "retrieval.passage"),
         ("document", "retrieval.passage"),
+        ("separation", "separation"),
+        ("classification", "classification"),
+        ("text-matching", "text-matching"),
         (None, None),
     ],
 )

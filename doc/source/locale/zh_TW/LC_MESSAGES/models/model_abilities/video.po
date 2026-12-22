@@ -55,7 +55,11 @@ msgstr "首尾幀生成影片介面根據首幀與尾幀之間的過渡生成影
 
 #: ../../source/models/model_abilities/video.rst:38
 msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as in the text-to-video request below. The image-to-video and firstlastframe-to-video endpoints read the same JSON string from their ``kwargs`` form field, and a top-level ``response_format`` field is not read. Any other value is rejected with HTTP 400 before generation starts."
-msgstr "每個端點以 ``b64_json``（預設）或 ``url`` 形式回傳產生的影片。請像下面的文字生成影片請求那樣，在 JSON 編碼的 ``kwargs`` 字串中傳入 ``response_format``。圖片生成影片與首尾影格生成影片端點從 ``kwargs`` 表單欄位讀取同樣的 JSON 字串，頂層的 ``response_format`` 欄位不會被讀取。其他值會在產生開始前以 HTTP 400 拒絕。"
+msgstr "每個端點以 ``b64_json`` （預設）或 ``url`` 形式回傳產生的影片。請像下面的文字生成影片請求那樣，在 JSON 編碼的 ``kwargs`` 字串中傳入 ``response_format``。圖片生成影片與首尾影格生成影片端點從 ``kwargs`` 表單欄位讀取同樣的 JSON 字串，頂層的 ``response_format`` 欄位不會被讀取。其他值會在產生開始前以 HTTP 400 拒絕。"
+
+#: ../../source/models/model_abilities/video.rst:49
+msgid "For LTX-2.5 and LTX-2.5-Dev, a ``seed`` in ``kwargs`` can be any integer from ``-(2**63)`` to ``2**64 - 1``, and ``-1`` is a fixed seed rather than a random one. For the other ``diffusers`` video models, including MiniMax-H3 and Phai-M1, and for the native MiniMax-H3 engines, a ``seed`` must be ``-1`` (a random seed) or an integer from 0 to 2147483647. Other values are rejected with HTTP 400 before generation starts."
+msgstr "對於 LTX-2.5 與 LTX-2.5-Dev，``kwargs`` 中的 ``seed`` 可以是 ``-(2**63)`` 到 ``2**64 - 1`` 之間的任意整數，且 ``-1`` 是固定種子而非隨機種子。對於其他 ``diffusers`` 影片模型（包括 MiniMax-H3 與 Phai-M1）以及原生 MiniMax-H3 引擎，``seed`` 必須是 ``-1`` （隨機種子）或 0 到 2147483647 之間的整數。其他值會在產生開始前以 HTTP 400 拒絕。"
 
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"

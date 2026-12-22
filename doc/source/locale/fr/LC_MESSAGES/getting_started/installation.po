@@ -1025,3 +1025,15 @@ msgid ""
 msgstr ""
 "Xinference charge automatiquement le modèle dédié Qwen3.5 0.8B (Q4_K_M) au "
 "démarrage de l’assistant."
+
+#: ../../source/getting_started/installation.rst:223
+msgid "Strata Backend"
+msgstr "Moteur Strata"
+
+#: ../../source/getting_started/installation.rst:227
+msgid "On Linux (x86-64 or ARM64) and Apple Silicon, Xinference reuses ``strata`` on the worker's ``PATH``. If it is missing, the first launch downloads Strata Terminal, verifies its SHA-256 checksum and installs it in the model's virtual environment. See :ref:`strata_backend` for a launch example."
+msgstr "Sous Linux (x86-64 ou ARM64) et sur Apple Silicon, Xinference réutilise l’exécutable ``strata`` présent dans le ``PATH`` du worker. S’il est absent, Xinference télécharge Strata Terminal au premier lancement, vérifie sa somme de contrôle SHA-256 et l’installe dans l’environnement virtuel du modèle. Consultez l’exemple de lancement dans :ref:`strata_backend`."
+
+#: ../../source/getting_started/installation.rst:232
+msgid "If model virtual environments are disabled or the worker is offline, install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ in advance. Run these checks as the worker's service account."
+msgstr "Si les environnements virtuels des modèles sont désactivés ou si le worker est hors ligne, installez `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ au préalable. Effectuez ces vérifications avec le compte de service du worker."

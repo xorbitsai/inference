@@ -43,6 +43,8 @@ dependencies = [
     "requests",
     "aiohttp",
     "pydantic",
+    "jsonschema>=4.18,<5",  # Validate strict forced tool arguments
+    "referencing",  # Resolve local tool schema references without external retrieval
     "anyio",
     "fastapi>=0.110.3,<0.137",
     "python-multipart>=0.0.18",  # required by FastAPI's Form/File/UploadFile params; used to come in transitively via gradio
@@ -98,7 +100,6 @@ xavier-lmcache = [
     "lmcache>=0.5.6,<0.6; sys_platform == 'linux' and python_version < '3.14'",
 ]
 dev = [
-    "jsonschema>=4.18,<5",  # Built-in model catalog authoring/CI validation
     "xxhash",  # CPU tests for the Xavier connector
     "cython>=0.29",
     "pytest>=3.5.0",
@@ -107,6 +108,7 @@ dev = [
     "pytest-forked>=1.0",
     "pytest-asyncio>=0.14.0",
     "pytest-mock>=3.11.1",
+    "prometheus_client",  # Engine metrics tests without GPU engine dependencies
     "ipython>=6.5.0",
     "sphinx>=3.0.0",
     "pydata-sphinx-theme>=0.3.0",

@@ -1114,3 +1114,144 @@ def test_baichuan_m2_reasoning_then_tool_call_output():
     (tool_call,) = choice["message"]["tool_calls"]
     assert tool_call["function"]["name"] == "get_weather"
     assert json.loads(tool_call["function"]["arguments"]) == {"city": "Beijing"}
+
+
+@pytest.mark.parametrize(
+    "tools", [None, [{"type": "function", "function": {"name": "get_weather"}}]]
+)
+def test_streaming_keeps_whitespace_chunks_of_content_after_tool_call(tools):
+    from ...utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.tool_parser = QwenToolParser()
+    call = (
+        '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}'
+        "\n</tool_call>"
+    )
+    # A whitespace-only delta can be a token of its own: "\n\n", " ".
+    deltas = ["Let me check.", "\n", call, "\n\n", "It", " is", " ", "sunny", "."]
+    deltas += ["\n", call, "\n", " ", "Bye", "\n"]
+
+    previous_texts, state = [""], {}
+    content, calls = [], []
+    for i, delta in enumerate(deltas + [""]):
+        finish_reason = "stop" if i == len(deltas) else None
+        chunk = {
+            "id": "id",
+            "model": "qwen",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": delta},
+                    "finish_reason": finish_reason,
+                }
+            ],
+        }
+        result = model._post_process_completion_chunk(
+            None,
+            "qwen",
+            chunk,
+            previous_texts=previous_texts,
+            tool_call_state=state,
+            tools=tools,
+        )
+        if result:
+            content.append(result["choices"][0]["delta"]["content"])
+            calls.extend(result["choices"][0]["delta"]["tool_calls"])
+
+    text = "".join(deltas)
+    expected = [c for c, name, _ in model.tool_parser.extract_tool_calls(text) if c]
+    assert "".join(content) == "".join(expected)
+    assert "".join(content) == "Let me check.\n\n\nIt is sunny.\n\n Bye\n"
+    assert [c["index"] for c in calls if "name" in c["function"]] == [0, 1]
+
+
+def test_streaming_prose_after_tool_call_checks_only_new_and_held_text(monkeypatch):
+    from ...utils import ChatModelMixin
+
+    examined = []
+    window = QwenToolParser._plain_text_window
+    whitespace_start = QwenToolParser._trailing_whitespace_start
+
+    def counting_window(text, start, end):
+        examined.append(end - start)
+        return window(text, start, end)
+
+    def counting_whitespace_start(text):
+        index = whitespace_start(text)
+        examined.append(len(text) - index)
+        return index
+
+    monkeypatch.setattr(
+        QwenToolParser, "_plain_text_window", staticmethod(counting_window)
+    )
+    monkeypatch.setattr(
+        QwenToolParser,
+        "_trailing_whitespace_start",
+        staticmethod(counting_whitespace_start),
+    )
+    call = (
+        '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}'
+        "\n</tool_call>"
+    )
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+
+    def chunks(text):
+        return [text[i : i + 8] for i in range(0, len(text), 8)]
+
+    def stream(deltas):
+        model = ChatModelMixin()
+        model.tool_parser = QwenToolParser()
+        previous_texts, state, content = [""], {}, []
+        examined.clear()
+        for i, delta in enumerate(deltas + [""]):
+            finish_reason = "stop" if i == len(deltas) else None
+            chunk = {
+                "id": "id",
+                "model": "qwen",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": delta},
+                        "finish_reason": finish_reason,
+                    }
+                ],
+            }
+            result = model._post_process_completion_chunk(
+                None,
+                "qwen",
+                chunk,
+                previous_texts=previous_texts,
+                tool_call_state=state,
+                tools=tools,
+            )
+            if result:
+                content.append(result["choices"][0]["delta"]["content"])
+        return "".join(content), sum(examined)
+
+    for size in (4096, 32768):
+        prose = ("The weather is fine.  \n\n" * size)[:size]
+        deltas = ["Checking.", call, "\n", call, "\n\n"] + chunks(prose) + [" ", "\n"]
+        content, checked = stream(deltas)
+        # The newline between the two calls is a separator, not content; the
+        # whitespace that ends the stream is flushed with the finish chunk.
+        assert content == "Checking.\n\n" + prose + " \n"
+        # Each character is checked while new and again while held back as
+        # trailing whitespace; the streamed prose is never scanned again.
+        assert checked <= 3 * len(prose) + 64
+
+    for size in (8192, 16384):
+        run = "\n" * size
+        # A long run of whitespace-only deltas is held back without being
+        # scanned again on each delta. It is released before prose ...
+        content, checked = stream([call] + chunks(run) + ["Resume."])
+        assert content == run + "Resume."
+        assert checked <= 3 * size + 64
+        # ... dropped when it only separates two calls ...
+        content, checked = stream([call] + chunks(run) + [call])
+        assert content == ""
+        assert checked <= 3 * size + 64
+        # ... and flushed when it ends the content at stream completion.
+        content, checked = stream([call, "Resume."] + chunks(run))
+        assert content == "Resume." + run
+        assert checked <= 3 * size + 64

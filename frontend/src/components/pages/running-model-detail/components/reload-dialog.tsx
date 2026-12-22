@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { useEffect, useId, useState } from 'react';
 import { isAxiosError } from 'axios';
 import {
@@ -27,6 +28,8 @@ import request from '@/lib/request';
 
 interface ReloadConfig {
   enabled: boolean;
+  kv_cache_handoff?: boolean;
+  kv_handoff_disabled_reason?: 'worker_protocol';
   model_config: Record<string, number | boolean | Record<string, number>>;
   parameters: Record<string, string>;
   hot_parameters?: string[];
@@ -103,7 +106,8 @@ export function ReloadDialog({
   const [submitting, setSubmitting] = useState(false);
   const [python, setPython] = useState('');
   const [submittedValues, setSubmittedValues] = useState<Record<string, string | boolean>>({});
-  const url = `/v1/models/${encodeURIComponent(modelUid)}/reload`;
+  const url = modelInstanceUrl(modelUid, '/reload');
+  const configUrl = modelInstanceUrl(modelUid, '/reload/config');
   const busy = submitting || job?.status === 'reloading';
 
   useEffect(() => {
@@ -115,7 +119,7 @@ export function ReloadDialog({
     setPython('');
     setSubmittedValues({});
     Promise.all([
-      request.get<ReloadConfig>(`${url}/config`, { suppressGlobalError: true }),
+      request.get<ReloadConfig>(configUrl, { suppressGlobalError: true }),
       request.get<ReloadStatus>(url, { suppressGlobalError: true }),
     ])
       .then(([metadata, status]) => {
@@ -136,7 +140,7 @@ export function ReloadDialog({
     return () => {
       active = false;
     };
-  }, [open, url]);
+  }, [open, url, configUrl]);
 
   useEffect(() => {
     if (!open || job?.status !== 'reloading') return;
@@ -149,7 +153,7 @@ export function ReloadDialog({
         if (status.status === 'error') {
           // Keep the form busy until the new comparison baseline is available.
           try {
-            const metadata = await request.get<ReloadConfig>(`${url}/config`, {
+            const metadata = await request.get<ReloadConfig>(configUrl, {
               suppressGlobalError: true,
             });
             if (!active) return;
@@ -184,7 +188,7 @@ export function ReloadDialog({
       active = false;
       clearTimeout(timer);
     };
-  }, [open, job?.status, url, onReady, onOpenChange, submittedValues]);
+  }, [open, job?.status, url, configUrl, onReady, onOpenChange, submittedValues]);
 
   const engineVersions = [
     ...new Set(
@@ -248,6 +252,9 @@ export function ReloadDialog({
   const liveParameters = parameters.filter(([key]) => config?.hot_parameters?.includes(key));
   const engineParameters = parameters.filter(([key]) => !config?.hot_parameters?.includes(key));
   const changeCount = Object.keys(patch).length + Number(Boolean(python.trim()));
+  const replacesEngine =
+    Boolean(python.trim()) ||
+    Object.keys(patch).some((key) => !config?.hot_parameters?.includes(key));
 
   const renderParameter = ([key, kind]: [string, string]) => {
     const label =
@@ -335,7 +342,11 @@ export function ReloadDialog({
             </div>
           </div>
           <DialogDescription className="text-sm leading-6">
-            {t('runningModels.reload.description')}
+            {t(
+              config?.kv_cache_handoff && (changeCount === 0 || replacesEngine)
+                ? 'runningModels.reload.handoffDescription'
+                : 'runningModels.reload.description'
+            )}
           </DialogDescription>
           {config && (
             <div className="flex flex-wrap items-center gap-2">
@@ -365,7 +376,13 @@ export function ReloadDialog({
           )}
           {config?.enabled === false && (
             <p className="rounded-xl border bg-muted/40 px-4 py-3 text-sm leading-6 text-muted-foreground">
-              {t('runningModels.reload.disabled')}
+              {t(
+                config.kv_handoff_disabled_reason === 'worker_protocol'
+                  ? 'runningModels.reload.vllmWorkerIncompatible'
+                  : config.engine?.toLowerCase() === 'vllm'
+                    ? 'runningModels.reload.vllmDisabled'
+                    : 'runningModels.reload.disabled'
+              )}
             </p>
           )}
           {engineParameters.length > 0 && (
@@ -382,13 +399,11 @@ export function ReloadDialog({
                 {t('runningModels.reload.responseSettings')}
               </h3>
               {liveParameters.map(renderParameter)}
-              {config?.hot_parameters?.includes('reasoning_content') &&
-                !python.trim() &&
-                Object.keys(patch).every((key) => config.hot_parameters?.includes(key)) && (
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    {t('runningModels.reload.reasoningHint')}
-                  </p>
-                )}
+              {config?.hot_parameters?.includes('reasoning_content') && !replacesEngine && (
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {t('runningModels.reload.reasoningHint')}
+                </p>
+              )}
             </section>
           )}
           {config?.enabled && config.can_upgrade_environment !== false && (
@@ -422,7 +437,11 @@ export function ReloadDialog({
                   placeholder={config.python_executable || '/opt/xinference/bin/python'}
                 />
                 <p className="text-xs leading-5 text-muted-foreground">
-                  {t('runningModels.reload.environmentHint')}
+                  {t(
+                    config.kv_cache_handoff
+                      ? 'runningModels.reload.handoffEnvironmentHint'
+                      : 'runningModels.reload.environmentHint'
+                  )}
                 </p>
               </div>
             </details>

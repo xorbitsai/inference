@@ -301,6 +301,11 @@ class SupervisorUpgradeState:
                 {name: getattr(owner, name) for name in ROUTING_FIELDS}
             ),
             "router_instances": copy.deepcopy(owner._token_router_registry._instances),
+            "prefill_routing": [
+                uid
+                for uid, info in owner._model_uid_to_replica_info.items()
+                if info.prefill_routing
+            ],
             "system_settings": dict(owner._system_settings),
             "uptime": owner._uptime,
             "replica_autoscaling": {
@@ -439,6 +444,11 @@ class SupervisorUpgradeState:
             raise RuntimeError(
                 "Worker coordinator inventory changed while preparing Supervisor"
             )
+        # Older snapshots leave reconstructed replicas on ordinary routing.
+        for uid in snapshot.get("prefill_routing", ()):
+            info = owner._model_uid_to_replica_info.get(uid)
+            if info is not None:
+                info.prefill_routing = True
         # Protocol-v1 Supervisors predating P-side history omit this new field.
         routes = {"_xavier_history_mapping": {}, **snapshot["routes"]}
         for name in ROUTING_FIELDS:

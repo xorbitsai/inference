@@ -1,0 +1,126 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-12 13:29+0800\n"
+"PO-Revision-Date: 2026-12-12 13:30+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: es\n"
+"Language-Team: es <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:5
+msgid "Ideogram-4.6-dev"
+msgstr "Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:7
+msgid "**Model Name:** Ideogram-4.6-dev"
+msgstr "**Nombre del modelo:** Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:8
+msgid "**Model Family:** ideogram46"
+msgstr "**Familia del modelo:** ideogram46"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:9
+msgid "**Abilities:** text2image, image2image"
+msgstr "**Capacidades:** text2image, image2image"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**ControlNet disponible:** Ninguno"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:13
+msgid "Specifications"
+msgstr "Especificaciones"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:15
+msgid "**Model ID:** ideogram-ai/Ideogram-4.6-dev"
+msgstr "**ID del modelo:** ideogram-ai/Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:17
+msgid "Execute the following command to launch the model::"
+msgstr "Ejecute el siguiente comando para iniciar el modelo::"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:22
+msgid "Checkpoints"
+msgstr "Puntos de control"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:24
+msgid ""
+"BF16 is the default and uses the upstream Diffusers "
+"``Ideogram46Pipeline`` backported into Xinference on top of the PyPI "
+"release ``diffusers==0.43.0``. FP8 and NF4 use the official Ideogram "
+"loader bundled with Xinference. NF4 requires a CUDA or ROCm GPU. All "
+"three use the ``diffusers`` launch engine and are cached separately by "
+"hub and checkpoint."
+msgstr ""
+"BF16 es la precisión predeterminada y utiliza ``Ideogram46Pipeline`` de "
+"Diffusers, integrada en Xinference para funcionar con la versión de PyPI "
+"``diffusers==0.43.0``. FP8 y NF4 usan el cargador oficial de Ideogram "
+"incluido en Xinference. NF4 requiere una GPU compatible con CUDA o ROCm. "
+"Las tres variantes se inician con el motor ``diffusers`` y se almacenan "
+"en caché por separado para cada plataforma y punto de control."
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:30
+msgid "**BF16**: ``ideogram-ai/Ideogram-4.6-dev``"
+msgstr "**BF16**: ``ideogram-ai/Ideogram-4.6-dev``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:31
+msgid "**FP8**: ``ideogram-ai/Ideogram-4.6-dev-fp8``"
+msgstr "**FP8**: ``ideogram-ai/Ideogram-4.6-dev-fp8``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:32
+msgid "**NF4**: ``ideogram-ai/Ideogram-4.6-dev-nf4``"
+msgstr "**NF4**: ``ideogram-ai/Ideogram-4.6-dev-nf4``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:34
+msgid ""
+"All checkpoint IDs are available on Hugging Face at ``main`` and on "
+"ModelScope at ``master``. Select a checkpoint with ``--quantization`` and"
+" optionally a download source with ``--download_hub``::"
+msgstr ""
+"Todos los ID de los puntos de control están disponibles en la rama "
+"``main`` de Hugging Face y en la rama ``master`` de ModelScope. "
+"Seleccione un punto de control con ``--quantization`` y, opcionalmente, "
+"una fuente de descarga con ``--download_hub``::"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:42
+msgid ""
+"Send prompts to ``POST /v1/images/generations``. Send a prompt and one or"
+" more reference images to ``POST /v1/images/edits``. The model receives "
+"the images in multipart upload order. Inference defaults to 12 steps "
+"without classifier-free guidance. When supplying ``size``, each side must"
+" be a multiple of 16 and between 256 and 8192 pixels. The pixel count "
+"cannot exceed 4096² and the larger side cannot exceed six times the "
+"smaller side. In editing, omit ``size`` to preserve the first reference "
+"image's dimensions. Reference images share the official budget of 20,480 "
+"reference tokens per request."
+msgstr ""
+"Envíe las instrucciones a ``POST /v1/images/generations``. Envíe una "
+"instrucción y una o más imágenes de referencia a ``POST "
+"/v1/images/edits``. El modelo recibe las imágenes en el orden de carga de"
+" la solicitud multipart. Por defecto, la inferencia usa 12 pasos y "
+"prescinde del guiado sin clasificador. Si especifica ``size``, cada lado "
+"debe ser múltiplo de 16 y medir entre 256 y 8192 píxeles. El total de "
+"píxeles no puede superar 4096² y el lado mayor no puede medir más de seis"
+" veces el menor. En una edición, omita ``size`` para conservar las "
+"dimensiones de la primera imagen de referencia. Las imágenes de "
+"referencia comparten el límite oficial de 20 480 tokens de referencia por"
+" solicitud."
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:51
+msgid ""
+"The separate `ComfyUI weights <https://huggingface.co/ideogram-"
+"ai/Ideogram-4.6-dev-Comfy>`_ and `prompt enhancer <https://huggingface.co"
+"/ideogram-ai/Ideogram-4.6-dev-prompt-enhancer>`_ are optional upstream "
+"downloads. Xinference uses the selected checkpoint repo."
+msgstr ""
+"Los `pesos para ComfyUI <https://huggingface.co/ideogram-ai/Ideogram-4.6"
+"-dev-Comfy>`_ y el `optimizador de instrucciones <https://huggingface.co"
+"/ideogram-ai/Ideogram-4.6-dev-prompt-enhancer>`_ son descargas opcionales"
+" independientes del proyecto original. Xinference utiliza el repositorio "
+"del punto de control seleccionado."

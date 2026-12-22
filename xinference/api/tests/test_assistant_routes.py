@@ -25,6 +25,8 @@ from xinference.core.model_recommendation import (
 )
 from xinference.core.status_guard import InstanceInfo, LaunchStatus, StatusGuardActor
 
+from .deep_json import too_deeply_nested
+
 
 async def call_tool(client, session_id, connector_key, name, arguments):
     response = await client.post(
@@ -1177,6 +1179,7 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
                 for uid in ("existing", "replacement")
             }
         ),
+        can_launch_model_uid=AsyncMock(return_value=True),
         get_model_runtime_info=AsyncMock(
             return_value={"runtime_context_length": 16384}
         ),
@@ -1213,7 +1216,8 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
         ).json()
         default_launch = empty["setup_model_launch"]
         expected_launch = assistant_stack.AssistantSettings().launch()
-        assert default_launch.pop("model_uid") != expected_launch.pop("model_uid")
+        default_uid = default_launch.pop("model_uid")
+        assert default_uid != expected_launch.pop("model_uid")
         assert default_launch == expected_launch
         supervisor.list_assistant_reusable_models.return_value = reusable_models
         settings = (
@@ -1282,6 +1286,50 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
             )
         ).status_code == 409
 
+        supervisor.list_assistant_reusable_models.return_value = {}
+        unavailable = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert unavailable["model"]["status"] == "unavailable"
+        assert "setup_model_launch" not in unavailable
+
+        supervisor.list_assistant_reusable_models.return_value = {
+            default_uid: {"model_uid": default_uid, "model_name": "qwen3.5"}
+        }
+        selected = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": default_uid},
+        )
+        assert selected.status_code == 200, selected.text
+        assert "setup_model_launch" not in selected.json()
+
+        supervisor.list_assistant_reusable_models.return_value = {}
+        stopped = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert stopped["model"]["status"] == "unavailable"
+        assert stopped["setup_model_launch"] == {
+            **expected_launch,
+            "model_uid": default_uid,
+        }
+
+        supervisor.can_launch_model_uid.return_value = False
+        busy = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert "setup_model_launch" not in busy
+
+    supervisor.can_launch_model_uid.return_value = True
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as client:
+        retry = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert retry["setup_model_launch"] == stopped["setup_model_launch"]
+    supervisor.can_launch_model_uid.assert_awaited_with(default_uid)
+
 
 @pytest.mark.parametrize("supports_pairing", [False, True])
 def test_xagent_setup_checks_version_and_admin_before_creating_resources(
@@ -1332,3 +1380,33 @@ def test_xagent_setup_checks_version_and_admin_before_creating_resources(
     if supports_pairing:
         expected += [("GET", "/api/auth/setup-status"), ("POST", "/api/auth/login")]
     assert requests == expected
+
+
+@pytest.mark.asyncio
+async def test_assistant_mcp_rejects_a_too_deeply_nested_body(monkeypatch, tmp_path):
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_SHARED_SECRET", "s" * 32)
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_XAGENT_URL", "https://xagent.example")
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_AGENT_ID", "7")
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_XAGENT_API_URL", raising=False)
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_BINDING_FILE", raising=False)
+    auth = AdvancedAuthService(str(tmp_path / "auth.db"), "login-secret", "encryption")
+    app = FastAPI()
+    router = APIRouter()
+    assistant.register_routes(
+        SimpleNamespace(_router=router, _app=app, _auth_service=auth)
+    )
+    app.include_router(router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/assistant/mcp",
+            content=too_deeply_nested(),
+            headers={"Content-Type": "application/json"},
+        )
+    assert response.status_code == 400
+    assert response.json() == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32600, "message": "Invalid request"},
+    }

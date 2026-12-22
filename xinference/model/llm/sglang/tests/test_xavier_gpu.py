@@ -82,14 +82,18 @@ def test_salted_sglang_storage_hashes_cannot_reuse_other_salts(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backend", ["native", "lmcache", "mooncake"])
-async def test_real_sglang_remote_prefix_restore(tmp_path, backend):
+@pytest.mark.parametrize(
+    ("backend", "tp_size"),
+    [("native", 1), ("lmcache", 1), ("mooncake", 1), ("lmcache", 2)],
+)
+async def test_real_sglang_remote_prefix_restore(tmp_path, backend, tp_size):
     if backend != "native":
         pytest.importorskip("lmcache")
     import requests
     import sglang as sgl
     import torch
     import xoscar as xo
+    from packaging.version import Version
     from transformers import AutoTokenizer
 
     from ...xavier.backends.torch.storage import XavierCacheActor
@@ -107,6 +111,13 @@ async def test_real_sglang_remote_prefix_restore(tmp_path, backend):
         ).split(",")
     ]
     assert len(gpu_indices) == 2 and torch.cuda.device_count() > max(gpu_indices)
+    if tp_size > 1:
+        if (
+            Version(sgl.__version__) < Version("0.5.23")
+            or torch.cuda.device_count() < 2
+        ):
+            pytest.skip("Requires two CUDA GPUs and SGLang 0.5.23 for Xavier TP=2")
+        gpu_indices = [0, 0]  # The second engine uses both GPUs after the first exits.
     if backend == "mooncake":
         mooncake_backend_config()
     cache_bytes = int(
@@ -147,9 +158,13 @@ async def test_real_sglang_remote_prefix_restore(tmp_path, backend):
             address=pool.external_address,
             uid="xavier-test",
         )
-        cache = {"address": actor.address, "uid": "xavier-test"}
+        cache = {
+            "address": actor.address,
+            "uid": "xavier-test",
+            "sglang_version": sgl.__version__,
+        }
         config = {
-            "tp_size": 1,
+            "tp_size": tp_size,
             "mem_fraction_static": 0.3,
             "max_total_tokens": 4096,
             "context_length": 4096,
@@ -158,9 +173,11 @@ async def test_real_sglang_remote_prefix_restore(tmp_path, backend):
             "enable_cache_report": True,
             "log_level": "info",
         }
+        if tp_size > 1:
+            config["attention_backend"] = "triton"
         await asyncio.to_thread(configure_xavier, model_path, config, cache)
         engines = []
-        results = {"backend": backend}
+        results = {"backend": backend, "tp_size": tp_size}
 
         async def generate(engine):
             response = await asyncio.to_thread(
@@ -188,7 +205,7 @@ async def test_real_sglang_remote_prefix_restore(tmp_path, backend):
             results["cold"] = await generate(producer)
             for _ in range(100):
                 stats = await actor.get_stats()
-                if stats["pages"] >= 15:
+                if stats["pages"] >= 15 * tp_size:
                     break
                 await asyncio.sleep(0.1)
             assert stats["stored_pages"] > 0, stats

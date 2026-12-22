@@ -824,3 +824,36 @@ msgid ""
 msgstr ""
 "Qwen4-35B-A3B는 주 모델의 파라미터가 350억 개이고 토큰마다 30억 개가 활성화되는 멀티모달 전문가 혼합 모델입니다. 200억 개 파라미터의 "
 "n-gram 임베딩 테이블과 20억 개 파라미터의 다중 토큰 예측 모듈을 갖추고 있습니다. 도구 호출과 추론 강도 설정을 지원합니다."
+
+#: models/builtin/llm/index.rst:189
+msgid ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+msgstr ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+
+#: models/builtin/llm/index.rst:192
+msgid ""
+"DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It "
+"accepts text and images and supports parallel tool calls and configurable "
+"reasoning effort."
+msgstr ""
+"DeepSeek-V4.1-Flash-1214는 매개변수가 5,520억 개인 멀티모달 전문가 혼합(MoE) 모델입니다. 텍스트와 이미지를 "
+"입력받으며 병렬 도구 호출과 추론 강도 조절을 지원합니다."
+
+#: models/builtin/llm/index.rst:379
+msgid ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+
+#: models/builtin/llm/index.rst:380
+msgid "chat, vision, reasoning, tools"
+msgstr "채팅, 시각, 추론, 도구 호출"
+
+#: models/builtin/llm/index.rst:381
+msgid "1048576"
+msgstr "1048576"
+
+#: models/builtin/llm/index.rst:382
+msgid ""
+"Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi"
+" K3 with a one-million-token context window."
+msgstr ""
+"Kimi K3.1 Pro는 Kimi K3를 기반으로 후속 학습을 진행한 멀티모달 전문가 혼합 모델로, 100만 토큰의 컨텍스트 창을 "
+"지원합니다."

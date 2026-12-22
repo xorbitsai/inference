@@ -24,7 +24,7 @@ import numpy as np
 
 from .....core.exceptions import InvalidModelRequestError
 from ....batch import BatchMixin
-from .. import core as core_module
+from ..adapters import wemm as wemm_adapter
 from ..core import SentenceTransformerEmbeddingModel
 
 
@@ -32,7 +32,7 @@ def _make_model(monkeypatch):
     fake_st = types.ModuleType("sentence_transformers")
     fake_st.SentenceTransformer = object
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake_st)
-    monkeypatch.setattr(core_module, "ensure_wemm_video_reader", lambda: None)
+    monkeypatch.setattr(wemm_adapter, "ensure_wemm_video_reader", lambda: None)
 
     model = SentenceTransformerEmbeddingModel.__new__(SentenceTransformerEmbeddingModel)
     model.model_family = SimpleNamespace(model_name="WeMM-Embedding-2B")

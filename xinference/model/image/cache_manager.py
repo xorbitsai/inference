@@ -1,7 +1,22 @@
+import hashlib
+import json
+import logging
 import os
 from typing import Any, Dict, Optional
 
 from ..cache_manager import CacheManager
+
+logger = logging.getLogger(__name__)
+
+
+def _is_builtin_canny(model_family: Any) -> bool:
+    from .core import ImageModelFamilyV2
+
+    return (
+        type(model_family) is ImageModelFamilyV2
+        and model_family.model_family == "controlnet"
+        and model_family.model_name == "canny"
+    )
 
 
 class ImageCacheManager(CacheManager):
@@ -19,6 +34,21 @@ class ImageCacheManager(CacheManager):
             cache_config[pattern_key] = self._checkpoint_files
             model_family = model_family.copy(update={"cache_config": cache_config})
         super().__init__(model_family)
+
+    @staticmethod
+    def get_cache_dir_for_family(model_family) -> str:
+        cache_dir = CacheManager.get_cache_dir_for_family(model_family)
+        if _is_builtin_canny(model_family):
+            # The old v2/canny may contain either checkpoint. Use checkpoint
+            # identity and a separator that is invalid in custom model names.
+            checkpoint = json.dumps(
+                (
+                    model_family.model_hub,
+                    model_family.model_id,
+                    model_family.model_revision,
+                )
+            )
+            cache_dir = f"{cache_dir}+{hashlib.sha256(checkpoint.encode()).hexdigest()}"
         model_format = getattr(model_family, "model_format", None)
         quantization = getattr(model_family, "quantization", None)
         suffix_parts = []
@@ -28,7 +58,8 @@ class ImageCacheManager(CacheManager):
             suffix_parts.append(quantization)
         if suffix_parts:
             suffix = "-".join(suffix_parts)
-            self._cache_dir = f"{self._cache_dir}-{suffix}"
+            return f"{cache_dir}-{suffix}"
+        return cache_dir
 
     def get_cache_status(self):
         if self._checkpoint_files:
@@ -45,6 +76,30 @@ class ImageCacheManager(CacheManager):
                 for filename in self._ocr_gguf_filenames()
             )
         return super().get_cache_status()
+
+    def cache_for_controlnet_launch(self) -> str:
+        if _is_builtin_canny(self._model_family) and not self.get_cache_status():
+            legacy_dir = CacheManager.get_cache_dir_for_family(self._model_family)
+            if os.path.isdir(legacy_dir):
+                logger.warning(
+                    "Ignoring legacy ControlNet cache %s shared by SD 1.5 and SDXL. "
+                    'To use a compatible checkpoint, set controlnet to {"canny": '
+                    '"/path/to/checkpoint"} at launch.',
+                    legacy_dir,
+                )
+        return self.cache()
+
+    def cache(self) -> str:
+        from .minimax_h3 import parse_native_cache_version
+
+        cache_name = getattr(self._model_family, "cache_name", None)
+        # Both native engines link the same hub snapshot, including on older
+        # Hugging Face Hub releases whose default path uses a local directory.
+        return self._cache(
+            use_shared_hf_snapshot=bool(
+                cache_name and parse_native_cache_version(cache_name)
+            )
+        )
 
     def _link_snapshot(self, download_dir: str, cache_dir: str) -> None:
         from ..utils import create_symlink, symlink_local_file

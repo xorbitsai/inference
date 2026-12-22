@@ -38,8 +38,10 @@ from typing import (
 from packaging.version import InvalidVersion, Version
 from xoscar.utils import get_next_port
 
+from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.replica_load import BacklogTimer, EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
     ChatCompletion,
@@ -54,8 +56,10 @@ from ....utils import dependency_import_guard, dependency_import_message
 from ...utils import check_dependency_available
 from .. import LLMFamilyV2, LLMSpecV1
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
+from ..llm_family import MINICPM5_MOE_ARCHITECTURE
 from ..media import materialize_messages_media, media_workspace
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
+from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
@@ -193,8 +197,10 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     "HYV3ForCausalLM",
     "Spark2_5ForCausalLM",
     "BailingMoeV3ForCausalLM",
+    MINICPM5_MOE_ARCHITECTURE,
 ]
 SGLANG_SUPPORTED_VISION_MODEL_LIST = [
+    "KimiK31ForConditionalGeneration",
     QWEN4_MOE_ARCHITECTURE,
     "Qwen4ExpForConditionalGeneration",
     "Qwen2_5_VLForConditionalGeneration",
@@ -212,13 +218,13 @@ SGLANG_SUPPORTED_VISION_MODEL_LIST = [
 ]
 
 LING3_FLASH_SGLANG_LAUNCH_TIMEOUT = 900.0
-# Loading the 552B DeepSeek-V4.1-Flash checkpoint takes far longer than the
-# generic five-minute server wait, especially for replicas loading together.
-DEEPSEEK_V41_SGLANG_LAUNCH_TIMEOUT = 3600.0
+# Large checkpoints can exceed the default five-minute server wait.
+LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT = 3600.0
 MINICPMV47_MIN_SGLANG_VERSION = Version("0.5.23")
 HY_MT3_MOE_MIN_SGLANG_VERSION = Version("0.5.12")
 # deepseek-recipe rendering (sglang.srt.parser.deepseek_recipe_renderer).
 DEEPSEEK_V41_MIN_SGLANG_VERSION = Version("0.5.23")
+KIMI_K31_MIN_SGLANG_VERSION = Version("1.0.0")
 
 
 def _prompt_payload(prompt: Union[str, List[int]], input_ids=None) -> Dict[str, Any]:
@@ -263,6 +269,33 @@ def _get_sglang_version() -> Optional[Version]:
         return None
 
 
+def _kimi_k31_runtime_error(family: "LLMFamilyV2") -> Optional[str]:
+    if not family.has_architecture("KimiK31ForConditionalGeneration"):
+        return None
+    installed = _get_sglang_version()
+    if installed is None or installed < KIMI_K31_MIN_SGLANG_VERSION:
+        return (
+            f"{family.model_name} requires SGLang >= "
+            f"{KIMI_K31_MIN_SGLANG_VERSION}; found {installed or 'not installed'}"
+        )
+    return None
+
+
+def _minicpm5_moe_runtime_error(*, allow_virtual_env: bool = True) -> Optional[str]:
+    if sys.version_info < (3, 11):
+        return "MiniCPM5 MoE requires Python 3.11 or newer for SGLang."
+    if allow_virtual_env and _virtual_env_allows_missing_sglang():
+        return None
+    try:
+        from sglang.srt.configs.minicpm5 import MiniCPM5Config
+
+        if MiniCPM5Config.model_type == "minicpm5_moe":
+            return None
+    except ImportError:
+        pass
+    return "MiniCPM5 MoE requires a SGLang build with native MiniCPM5 MoE support."
+
+
 def _minicpmv47_compatibility_error(
     llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1"
 ) -> Optional[str]:
@@ -282,6 +315,7 @@ def _minicpmv47_compatibility_error(
 
 
 class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
+    replica_autoscaling = "native"
     supports_native_request_priority = True
     supports_cache_salt = True
     _weight_cache_engine = "sglang"
@@ -325,6 +359,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         self._loading_thread = None
         self._loading_error = None
         self._init_weight_cache(model_config or {})
+        if getattr(
+            self, "_weight_cache_option", False
+        ) is None and model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            # On GB10, CUDA IPC weights can fail during the first prefill.
+            self._weight_cache_option = False
         self._xavier_handoff = None
         self._nixl_handoff = None
         self._active_request_ids: set[str] = set()
@@ -334,6 +373,62 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
     def driver_info(self) -> Optional[dict]:
         return self._driver_info
 
+    def enable_engine_load_reporting(self) -> None:
+        config = cast(Dict[str, Any], self._model_config or {})
+        if (
+            self._n_worker != 1
+            or config.get("dp_size", 1) != 1
+            or config.get("pp_size", 1) != 1
+            or config.get("_xavier_cache_config")
+            or config.get("_nixl_config")
+        ):
+            raise ValueError(
+                "SGLang replica autoscaling requires ordinary replicas with DP=PP=1"
+            )
+        self._replica_load_backlog = BacklogTimer()
+        self._replica_load_session: Optional[Any] = None
+
+    async def get_engine_load(self) -> Optional[EngineLoad]:
+        import aiohttp
+        from prometheus_client.parser import text_string_to_metric_families
+
+        if self._engine is None:
+            return None
+        names = (
+            "sglang:num_queue_reqs",
+            "sglang:num_running_reqs",
+            "sglang:num_grammar_queue_reqs",
+        )
+        counts: Dict[str, int] = {}
+        if "_replica_load_session" not in self.__dict__:
+            return None
+        session = self._replica_load_session
+        if session is None:
+            session = self._replica_load_session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=0.2)
+            )
+        async with session.get(self._engine.url + "/metrics") as response:
+            response.raise_for_status()
+            for family in text_string_to_metric_families(await response.text()):
+                for sample in family.samples:
+                    if sample.name in names:
+                        counts[sample.name] = counts.get(sample.name, 0) + int(
+                            sample.value
+                        )
+        if names[0] not in counts or names[1] not in counts:
+            return None
+        waiting = counts[names[0]] + counts.get(names[2], 0)
+        now = time.monotonic()
+        self._replica_load_backlog.update(waiting, now)
+        return EngineLoad(
+            waiting, self._replica_load_backlog.age(now), counts[names[1]]
+        )
+
+    async def close_engine_load_reporting(self) -> None:
+        session = self.__dict__.pop("_replica_load_session", None)
+        if session is not None:
+            await session.close()
+
     def load(self):
         if self._model_config.get("enable_lmcache") and (
             self._model_config.get("_xavier_cache_config") is not None
@@ -342,6 +437,12 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             raise ValueError(
                 "SGLang native LMCache requires a replica without Xavier or P/D"
             )
+
+        is_minicpm5_moe = self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
+        if is_minicpm5_moe:
+            error = _minicpm5_moe_runtime_error(allow_virtual_env=False)
+            if error:
+                raise ValueError(error)
 
         with dependency_import_guard(
             "sglang", install_hint="Install with `pip install 'sglang[all]'`."
@@ -358,6 +459,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         cache_config = self._model_config.pop("_xavier_cache_config", None)  # type: ignore[typeddict-item]
         nixl_config = self._model_config.pop("_nixl_config", None)  # type: ignore[typeddict-item]
         self._model_config = self._sanitize_model_config(self._model_config)
+        if hasattr(self, "_replica_load_backlog"):
+            self._model_config["enable_metrics"] = True
         if nixl_config is not None:
             from .pd import configure_nixl
 
@@ -400,7 +503,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 register()
                 HookRegistry.apply_hooks()
         reasoning_content = self._model_config.pop("reasoning_content")
-        enable_thinking = self._model_config.pop("enable_thinking", False)
+        enable_thinking = self._model_config.pop("enable_thinking", is_minicpm5_moe)
         self.prepare_parse_reasoning_content(
             reasoning_content, enable_thinking=enable_thinking
         )
@@ -414,10 +517,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         )
 
         # Fix: GH#2169
-        if sgl.__version__ >= "0.2.14":
-            self._model_config.setdefault("triton_attention_reduce_in_fp32", False)
-        else:
-            self._model_config.setdefault("attention_reduce_in_fp32", False)
+        if not is_minicpm5_moe:
+            if sgl.__version__ >= "0.2.14":
+                self._model_config.setdefault("triton_attention_reduce_in_fp32", False)
+            else:
+                self._model_config.setdefault("attention_reduce_in_fp32", False)
 
         # gen port for sgl Runtime,
         # this is useful for sglang service on a same machine.
@@ -528,8 +632,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
     def _get_launch_timeout(self) -> float:
         if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
-        if self.model_family.has_architecture("DeepseekV41ForCausalLM"):
-            return DEEPSEEK_V41_SGLANG_LAUNCH_TIMEOUT
+        if self.model_family.has_architecture(
+            "DeepseekV41ForCausalLM", "KimiK31ForConditionalGeneration"
+        ):
+            return LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT
         return 300.0
 
     def wait_for_load(self):
@@ -1330,7 +1436,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         config = copy.deepcopy(config or {})
         messages = copy.deepcopy(messages)
         if is_forced_tool_choice(config):
-            messages, config = prepare_forced_tools(messages, config)
+            messages, config, _ = prepare_forced_tools(messages, config)
         prepare = getattr(self, "_prepare_chat_inputs", None)
         tokenizer = self._get_tokenizer()
         if prepare is None or tokenizer is None:
@@ -1412,11 +1518,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             **config,
             "chat_template_kwargs": {**context, "reasoning_content": True},
         }
-        messages, config = prepare_forced_tools(messages, config)
+        messages, config, validators = prepare_forced_tools(messages, config)
         config["_anthropic_request"] = True
         config["stream"] = False
         completion = await self.async_chat(messages, config, request_id=request_id)
-        completion = convert_forced_completion(completion)
+        completion = convert_forced_completion(completion, validators)
         if self.reasoning_parser and not expose_reasoning:
             for choice in completion["choices"]:
                 choice["message"].pop("reasoning_content", None)
@@ -1695,6 +1801,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     await release_handoff(pending_handoff, failed=True)
         else:
 
+            diagnostics = inference_diagnostics.current_chat.get()
+
             async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
                 prompt_tokens, completion_tokens, total_tokens = 0, 0, 0
                 usage = CompletionUsage(
@@ -1706,6 +1814,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 chunk = None
                 finish_reason = None
                 handoff_checked = False
+                saw_usage = False
                 async for meta_info, out in self._stream_generate(
                     prompt,
                     image_data,
@@ -1731,6 +1840,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     completion_tokens = meta_info["completion_tokens"]
                     total_tokens = prompt_tokens + completion_tokens
                     usage = new_chunk["usage"]
+                    saw_usage = True
                     if not out:
                         # Keep terminal metadata without replacing buffered tool text.
                         continue
@@ -1804,6 +1914,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     completion_tokens=completion_tokens,
                     total_tokens=total_tokens,
                 )
+                if diagnostics is not None and saw_usage:
+                    diagnostics.usage(usage)
                 final_chunk["usage"] = usage
                 yield final_chunk
 
@@ -1849,9 +1961,15 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
 
 
 class SGLANGChatModel(SGLANGModel):
+    replica_autoscaling = "native"
+
     @classmethod
     def validate_launch(cls, model_family: "LLMFamilyV2") -> None:
         super().validate_launch(model_family)
+        if model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            error = _minicpm5_moe_runtime_error()
+            if error:
+                raise ValueError(error)
         if (
             model_family.model_name == "Hy-MT3-30B-A3B"
             and not _virtual_env_allows_missing_sglang()
@@ -1891,6 +2009,10 @@ class SGLANGChatModel(SGLANGModel):
             )
         if "chat" not in llm_family.model_ability:
             return False, "SGLang chat engine requires chat ability"
+        if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            error = _minicpm5_moe_runtime_error()
+            if error:
+                return False, error
         if not SGLANG_INSTALLED and not _virtual_env_allows_missing_sglang():
             return False, _SGLANG_IMPORT_ERROR or "SGLang could not be loaded"
         return True
@@ -1955,6 +2077,8 @@ class SGLANGChatModel(SGLANGModel):
             in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
         ):
             full_context_kwargs["tools"] = tools
+        if self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            full_context_kwargs["tokenizer"] = self._get_tokenizer()
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs
         )
@@ -1963,6 +2087,7 @@ class SGLANGChatModel(SGLANGModel):
 
 
 class SGLANGVisionModel(SGLANGModel):
+    replica_autoscaling = "native"
     _deepseek_recipe: Any = None
 
     @classmethod
@@ -1978,6 +2103,13 @@ class SGLANGVisionModel(SGLANGModel):
                 raise ValueError(
                     "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
                 )
+
+    def load(self):
+        # Reused virtual environments may satisfy the shared SGLang requirement only.
+        error = _kimi_k31_runtime_error(self.model_family)
+        if error:
+            raise ValueError(error)
+        return super().load()
 
     async def _prepare_deepseek_v41_inputs(
         self, messages: List[Dict], generate_config: Dict
@@ -2076,6 +2208,10 @@ class SGLANGVisionModel(SGLANGModel):
                     False,
                     f"MiniCPM-V-4.7 requires SGLang >= {MINICPMV47_MIN_SGLANG_VERSION}; found {installed or 'not installed'}",
                 )
+        if not _virtual_env_allows_missing_sglang():
+            error = _kimi_k31_runtime_error(llm_family)
+            if error:
+                return False, error
         if (
             llm_family.has_architecture("DeepseekV41ForCausalLM")
             and not _virtual_env_allows_missing_sglang()
@@ -2183,7 +2319,7 @@ class SGLANGVisionModel(SGLANGModel):
             chat_template_kwargs = qwen4_chat_context(
                 self._get_chat_template_kwargs_from_generate_config(generate_config)
                 or {},
-                self.reasoning_parser.enable_thinking,
+                cast(ReasoningParser, self.reasoning_parser).enable_thinking,
             )
             prompt = await asyncio.to_thread(
                 qwen4_prompt_ids,
@@ -2200,9 +2336,15 @@ class SGLANGVisionModel(SGLANGModel):
                 if tokenizer is not None:
                     chat_template = getattr(tokenizer, "chat_template", None)
             if not chat_template:
-                raise ValueError(
-                    f"chat_template is required for model {self.model_uid}, but none was provided."
-                )
+                # Kimi renders XTML through its tokenizer without a Jinja template.
+                if (
+                    self.model_family.chat_tool_parser_group != "kimi-k3"
+                    or not callable(getattr(tokenizer, "apply_chat_template", None))
+                ):
+                    raise ValueError(
+                        f"chat_template is required for model {self.model_uid}, but none was provided."
+                    )
+                chat_template = None
             chat_template_kwargs = (
                 self._get_chat_template_kwargs_from_generate_config(
                     generate_config, self.reasoning_parser

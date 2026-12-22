@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Info, WandSparkles, Code } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -19,6 +20,7 @@ import { Select } from '@/components/ui/select';
 import { useI18n } from '@/contexts/i18n-context';
 import { ReloadDialog } from './components/reload-dialog';
 import { type ModelRuntime, RuntimeContext, useModelRuntime } from './components/runtime-context';
+import { RealtimeTranscription } from './components/realtime-transcription';
 import { TryApiDrawer } from './components/try-api-drawer';
 import { RouterStatusBadge } from '@/components/pages/token-router/router-status-badge';
 import {
@@ -189,7 +191,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
     setLoading(true);
     request
-      .get<RunningModelDetailType>(`/v1/models/${modelUid}`)
+      .get<RunningModelDetailType>(modelInstanceUrl(modelUid))
       .then((res) => {
         const newModelDetail = transformRunningModelDetail(res) as RunningModelDetailType;
         setSelectAbility(getDefaultModelAbility(newModelDetail.model_ability));
@@ -234,6 +236,10 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
           runtimeContextLength={runtime?.runtime_context_length}
         />
       );
+    }
+
+    if (selectAbility === ModelAbility.Audio2textStreamingOnly) {
+      return <RealtimeTranscription modelUid={modelUid} />;
     }
 
     if (!selectAbility || !CAPABILITY_CONFIGS[selectAbility]) {

@@ -21,6 +21,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from .... import vllm_load
 from ....llm.context_length import ContextLengthExceeded
 from ..core import VLLMEmbeddingModel
 
@@ -349,7 +350,11 @@ def test_vllm_without_v1_telemetry_rejects_autoscaling(
 
 
 @pytest.mark.asyncio
-async def test_native_scheduler_load_exposes_waiting_below_http_limit(make_model):
+async def test_native_scheduler_load_exposes_waiting_below_http_limit(
+    make_model, monkeypatch
+):
+    now = 10.0
+    monkeypatch.setattr(vllm_load, "time", SimpleNamespace(monotonic=lambda: now))
     model = make_model(report_load=True)
     args = sys.modules["vllm.v1.engine.async_llm"].AsyncLLM.from_engine_args.call_args
     (factory,) = args.kwargs["stat_loggers"]
@@ -371,16 +376,15 @@ async def test_native_scheduler_load_exposes_waiting_below_http_limit(make_model
             ),
             None,
         )
-        waiting, age, running = model.get_engine_load()
-        assert (waiting, running) == (5, 1)
-        assert age >= 0
-        started_at = metrics.waiting_since
+        assert model.get_engine_load() == (5, 0.0, 1)
+        now += 2
         metrics.record(SimpleNamespace(num_waiting_reqs=1, num_running_reqs=2), None)
-        assert metrics.waiting_since == started_at
-        assert model.get_engine_load()[::2] == (1, 2)
+        assert model.get_engine_load() == (1, 2.0, 2)
         metrics.record(SimpleNamespace(num_waiting_reqs=0, num_running_reqs=2), None)
         assert model.get_engine_load() == (0, 0.0, 2)
+        now += 2
         metrics.record(SimpleNamespace(num_waiting_reqs=2, num_running_reqs=1), None)
+        assert model.get_engine_load() == (2, 0.0, 1)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

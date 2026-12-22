@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 """TensorRT-LLM's Python LLM API, owned by a Xinference model process."""
 
+import asyncio
 import importlib.metadata
 import inspect
 import json
@@ -12,7 +13,9 @@ import uuid
 from copy import deepcopy
 from typing import Any, AsyncGenerator, Dict, Optional, Union, cast
 
+from .... import inference_diagnostics
 from ....constants import XINFERENCE_MAX_TOKENS
+from ....core.replica_load import EngineLoad
 from ....request_priority import (
     TRT_PRIORITY_DISABLED,
     TRT_PRIORITY_VERSION,
@@ -30,9 +33,70 @@ logger = logging.getLogger(__name__)
 
 
 class TRTLLMModel(LLM, ChatModelMixin):
+    replica_autoscaling = "native"
     allow_batch = True
     support_draft_model = True
     supports_request_priority_fallback = False
+
+    def enable_engine_load_reporting(self) -> None:
+        if self._model_config.get("_xavier_cache_config") or self._model_config.get(
+            "_nixl_config"
+        ):
+            raise ValueError("TRT-LLM replica autoscaling requires ordinary replicas")
+        self._retiring_requests: Dict[str, Any] = {}
+        self._retirement_tasks: set[asyncio.Task[None]] = set()
+
+    def get_engine_load(self) -> Optional[EngineLoad]:
+        retiring = self.__dict__.get("_retiring_requests")
+        if self._engine is None or retiring is None:
+            return None
+        for request_id, request in tuple(retiring.items()):
+            if request.finished:
+                retiring.pop(request_id, None)
+        # Request handles own both queued and executing work. The handle API
+        # does not expose a stable scheduler waiting/running split.
+        return EngineLoad(running=len(self._requests) + len(retiring))
+
+    def _has_native_request(self, request_id: str) -> bool:
+        if request_id in self._requests:
+            return True
+        retiring = self.__dict__.get("_retiring_requests", {})
+        request = retiring.get(request_id)
+        if request is None:
+            return False
+        if not request.finished:
+            return True
+        retiring.pop(request_id)
+        return False
+
+    async def _consume_retiring_request(self, request_id: str, request: Any) -> None:
+        try:
+            # TRT sets finished only when its terminal response is consumed.
+            await request
+        except Exception:
+            logger.warning(
+                "Could not consume TRT-LLM terminal response for %s",
+                request_id,
+                exc_info=True,
+            )
+        finally:
+            retiring = self.__dict__.get("_retiring_requests", {})
+            if request.finished and retiring.get(request_id) is request:
+                retiring.pop(request_id)
+
+    def _cancel_retirement_tasks(self) -> tuple[asyncio.Task[None], ...]:
+        self.__dict__.pop("_retiring_requests", None)
+        tasks = tuple(self.__dict__.get("_retirement_tasks", ()))
+        for task in tasks:
+            loop = task.get_loop()
+            if not task.done() and not loop.is_closed():
+                loop.call_soon_threadsafe(task.cancel)
+        return tasks
+
+    async def close_engine_load_reporting(self) -> None:
+        tasks = self._cancel_retirement_tasks()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def supports_chat_priority(self) -> bool:
         return (
@@ -107,7 +171,12 @@ class TRTLLMModel(LLM, ChatModelMixin):
 
             # Like vLLM, shard over every GPU allocated to this replica.
             if (devices := cuda_count()) > 1:
-                config["tensor_parallel_size"] = devices
+                pipeline = config.get("pipeline_parallel_size", 1)
+                if type(pipeline) is not int or pipeline < 1 or devices % pipeline:
+                    raise ValueError(
+                        "TRT-LLM pipeline stages must divide the allocated GPU count"
+                    )
+                config["tensor_parallel_size"] = devices // pipeline
         cache_config = config.pop("_xavier_cache_config", None)
         native_pd = config.pop("_nixl_config", None)
         if cache_config is not None and native_pd is not None:
@@ -241,6 +310,7 @@ class TRTLLMModel(LLM, ChatModelMixin):
             config.setdefault("disable_overlap_scheduler", True)
 
     def stop(self):
+        self._cancel_retirement_tasks()
         if self._pd is not None:
             try:
                 self._pd.close()
@@ -416,7 +486,7 @@ class TRTLLMModel(LLM, ChatModelMixin):
             raise ValueError("TRT-LLM remote prefill requires explicit P/D roles")
 
         def start():
-            if request_id in self._requests:
+            if self._has_native_request(request_id):
                 raise ValueError("A TRT-LLM request with this ID is already active")
             request = (
                 self._pd.submit(
@@ -439,6 +509,18 @@ class TRTLLMModel(LLM, ChatModelMixin):
                     "Could not abort TRT-LLM request during cleanup", exc_info=True
                 )
             finally:
+                retiring = self.__dict__.get("_retiring_requests")
+                if (
+                    self._engine is not None
+                    and retiring is not None
+                    and not request.finished
+                ):
+                    retiring[request_id] = request
+                    task = asyncio.create_task(
+                        self._consume_retiring_request(request_id, request)
+                    )
+                    self._retirement_tasks.add(task)
+                    task.add_done_callback(self._retirement_tasks.discard)
                 self._requests.pop(request_id, None)
                 if self._pd is not None and self._pd.backend == "xavier":
                     from .pd import forget_request
@@ -450,6 +532,8 @@ class TRTLLMModel(LLM, ChatModelMixin):
             and self._pd is not None
             and self._pd.backend == "xavier"
         )
+
+        diagnostics = inference_diagnostics.current_chat.get()
 
         async def stream():
             request = None
@@ -498,6 +582,11 @@ class TRTLLMModel(LLM, ChatModelMixin):
                         choices=[],
                         usage=self._usage(request),
                     )
+                elif diagnostics is not None:
+                    try:
+                        diagnostics.usage(self._usage(request))
+                    except Exception:
+                        logger.debug("Skipped TRT-LLM usage diagnostics")
             finally:
                 if request is not None:
                     finish(request)

@@ -54,28 +54,20 @@ msgid "Runtime requirements"
 msgstr "実行要件"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:17
-msgid "Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer shipped with the checkpoint."
-msgstr "チェックポイントに付属する Qwen4 のトークナイザーを読み込むには、ワーカーに ``XINFERENCE_TRUST_REMOTE_CODE=1`` を設定します。"
+msgid "Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default for built-in MLX checkpoints that ship the native Qwen4 tokenizer. For a custom MLX checkpoint that uses the native tokenizer, set it in the launch environment or on the worker. For vLLM and SGLang, set it on the worker."
+msgstr "Qwen4 のネイティブトークナイザーを同梱する組み込みの MLX チェックポイントでは、Xinference が既定で ``XINFERENCE_TRUST_REMOTE_CODE=1`` を設定します。ネイティブトークナイザーを使うカスタム MLX チェックポイントでは、起動時の環境変数またはワーカーに設定してください。vLLM と SGLang ではワーカーに設定してください。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:20
-msgid ""
-"For vLLM, run the Xinference worker in a Qwen4-enabled vLLM environment, such as "
-"``vllm/vllm-openai:qwen4``. Install ``qwen-omni-utils`` and ``tiktoken`` in that "
-"environment and add ``--disable-virtual-env`` when launching the model."
-msgstr ""
-"vLLM では、``vllm/vllm-openai:qwen4`` などの Qwen4 対応環境で Xinference ワーカーを起動します。その環境に ``qwen-"
-"omni-utils`` と ``tiktoken`` をインストールし、モデル起動時に ``--disable-virtual-env`` を指定します。"
+msgid "Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI). For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the vLLM wheel repository. This installation requires network access, Python 3.11 or newer, and Linux with an NVIDIA GPU and a driver compatible with CUDA 13.2."
+msgstr "モデルの仮想環境は有効にしてください（CLI では ``--enable-virtual-env``）。vLLM を選ぶと、Xinference は Qwen4 に対応する特定バージョンのナイトリーホイールを vLLM のホイールリポジトリからインストールします。インストールにはネットワーク接続、Python 3.11 以降、NVIDIA GPU と CUDA 13.2 対応ドライバーを備えた Linux が必要です。"
 
-#: models/builtin/llm/qwen4-35b-a3b.rst:24
-msgid ""
-"For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source "
-"build and requires Python 3.11 or newer. If the worker already runs in "
-"``lmsysorg/sglang:qwen4``, install ``qwen-vl-utils`` and ``tiktoken`` there and add "
-"``--disable-virtual-env``."
-msgstr ""
-"SGLang では、Xinference のモデル用仮想環境は SGLang の Qwen4 対応ソースビルドを使用します。Python 3.11 "
-"以降が必要です。ワーカーがすでに ``lmsysorg/sglang:qwen4`` で動いている場合は、その環境に ``qwen-vl-utils`` と "
-"``tiktoken`` をインストールし、``--disable-virtual-env`` を指定します。"
+#: models/builtin/llm/qwen4-35b-a3b.rst:25
+msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source build and requires Python 3.11 or newer."
+msgstr "SGLang の場合、Xinference のモデル用仮想環境は SGLang のソースからビルドした Qwen4 対応版を使用します。Python 3.11 以降が必要です。"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:28
+msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on Hugging Face or ModelScope, whichever download hub is selected. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs."
+msgstr "llama.cpp を選ぶと、Xinference は ``xllamacpp>=2026.12.13007`` をインストールし、選択したダウンロード元に応じて Hugging Face または ModelScope の ``ggml-org/Qwen4-35B-A3B-GGUF`` から分割された GGUF をダウンロードします。画像入力には ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` をマルチモーダルプロジェクターとして選択してください。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:29
 msgid ""
@@ -155,9 +147,9 @@ msgstr ""
 "**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
 "`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
 
-#: models/builtin/llm/qwen4-35b-a3b.rst:34
-msgid "On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the ``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint. If you disable the model virtual environment, install ``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken`` and ``xgrammar`` in the worker environment."
-msgstr "Apple Silicon で MLX は ``mlx-vlm>=0.8.3`` を使用し、``oQ4e`` チェックポイントでテキストと画像を処理します。チェックポイントをダウンロードするには、ワーカーに ``XINFERENCE_MODEL_SRC=modelscope`` を設定します。モデルの仮想環境を無効にする場合は、ワーカーの環境に ``mlx-lm``、``mlx-vlm>=0.8.3``、``tiktoken``、``xgrammar`` をインストールします。"
+#: models/builtin/llm/qwen4-35b-a3b.rst:33
+msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual environment. The ``-text`` checkpoints accept text only. The listed checkpoints are available on both Hugging Face and ModelScope. The oQh checkpoints require the oMLX runtime."
+msgstr "Apple Silicon では、Xinference がモデルの仮想環境に ``mlx-vlm>=0.8.5`` をインストールします。``-text`` チェックポイントはテキスト入力のみ受け付けます。一覧のチェックポイントは Hugging Face と ModelScope の両方から取得できます。oQh チェックポイントには oMLX ランタイムが必要です。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:76
 msgid "Model Spec 3 (mlx, 35 Billion)"
@@ -180,5 +172,85 @@ msgid "**Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 msgstr "**モデル ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:84
-msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
-msgstr "**モデルハブ**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:95
+msgid "Model Spec 3 (ggufv2, 35 Billion)"
+msgstr "モデル仕様 3 (ggufv2、350 億)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:97
+msgid "**Model Format:** ggufv2"
+msgstr "**モデル形式:** ggufv2"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:99
+msgid "**Quantizations:** Q2_K, Q4_K_M, Q8_0"
+msgstr "**量子化方式:** Q2_K, Q4_K_M, Q8_0"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:100
+msgid "**Engines**: llama.cpp"
+msgstr "**推論エンジン**: llama.cpp"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:101
+msgid "**Model ID:** ggml-org/Qwen4-35B-A3B-GGUF"
+msgstr "**モデル ID:** ggml-org/Qwen4-35B-A3B-GGUF"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:102
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF>`__, `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF>`__, `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:43
+msgid "Strata"
+msgstr "Strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:47
+msgid "Choose ``Compact`` or ``UD-Q4_K_XL``. Follow the :ref:`Strata launch example <strata_backend>`. Xinference creates the configuration file automatically."
+msgstr ":ref:`Strata の起動例 <strata_backend>` に従って ``Compact`` または ``UD-Q4_K_XL`` を選択します。設定ファイルは Xinference が自動で作成します。"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:49
+msgid "If you supply your own run config, use the filename listed below and set ``model_name`` to ``qwen4-35b-a3b-compact`` or ``qwen4-35b-a3b-ud-q4_k_xl`` to match the build. Stop any Strata server using the model before launch."
+msgstr "実行設定ファイルを自分で用意する場合は、以下に示すファイル名を使用し、ビルドに合わせて ``model_name`` を ``qwen4-35b-a3b-compact`` または ``qwen4-35b-a3b-ud-q4_k_xl`` に設定します。起動前に、このモデルを使用している Strata サーバーを停止してください。"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
+msgid "The run config controls the context window and image input. On Apple Silicon, Strata prepares a GGUF representation of the dense weights for the ``Compact`` package."
+msgstr "コンテキストウィンドウと画像入力は実行設定で制御します。Apple Silicon では、Strata は ``Compact`` パッケージの密な重みを GGUF 形式に変換します。"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:125
+msgid "Model Spec 4 (strata, 35 Billion)"
+msgstr "モデル仕様 4 (strata、350 億)"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:127
+msgid "**Model Format:** strata"
+msgstr "**モデル形式:** strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:129
+msgid "**Quantizations:** UD-Q4_K_XL"
+msgstr "**量子化:** UD-Q4_K_XL"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:130
+msgid "**Engines**: Strata"
+msgstr "**エンジン:** Strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:131
+msgid "**Strata run config:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
+msgstr "**Strata の実行設定:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:140
+msgid "Model Spec 5 (strata, 35 Billion)"
+msgstr "モデル仕様 5 (strata、350 億)"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:144
+msgid "**Quantizations:** Compact"
+msgstr "**量子化:** Compact"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:146
+msgid "**Strata run config:** ``strata-qwen4-35b-a3b-compact.json``"
+msgstr "**Strata の実行設定:** ``strata-qwen4-35b-a3b-compact.json``"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:49
+msgid "Quantization"
+msgstr "量子化"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:50
+msgid "Model hubs"
+msgstr "モデルハブ"

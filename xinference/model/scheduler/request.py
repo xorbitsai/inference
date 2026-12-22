@@ -68,6 +68,9 @@ class InferenceRequest:
         self.padding_len = 0
         # Use in stream mode
         self.last_output_length = 0
+        # Whether the stream opening marker was sent. Stop string prefixes can
+        # be held back, so no text may have been sent yet after it.
+        self.stream_started = False
         # Decodes the generated tokens step by step, set by the engine.
         self.decoder: Optional[Any] = None
         # For tool call
@@ -259,12 +262,17 @@ class InferenceRequest:
         stream_interval = self.sanitized_generate_config.get("stream_interval", 2)
         include_usage = self.include_usage
         stop_str = self.sanitized_generate_config.get("stop", None)
-        stop_token_ids = (
-            self.sanitized_generate_config.get("stop_token_ids", None) or []
-        )
-        stop_token_ids = set(stop_token_ids)
-        stop_token_ids.add(eos_token_id)
-        stop_token_ids.update(builtin_stop_token_ids or [])
+        requested_stop_ids = self.sanitized_generate_config.get("stop_token_ids", None)
+        if requested_stop_ids is None:
+            requested_stop_ids = []
+        elif isinstance(requested_stop_ids, int):
+            # The API accepts a single token id as well as a list.
+            requested_stop_ids = [requested_stop_ids]
+        stop_token_ids = set(requested_stop_ids)
+        # With ignore_eos only the requested stop ids end the generation.
+        if not self.sanitized_generate_config.get("ignore_eos", False):
+            stop_token_ids.add(eos_token_id)
+            stop_token_ids.update(builtin_stop_token_ids or [])
         temperature = float(self.sanitized_generate_config.get("temperature", 1.0))
         repetition_penalty = float(
             self.sanitized_generate_config.get("repetition_penalty", 1.0)

@@ -883,3 +883,15 @@ msgid ""
 "Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model "
 "when the assistant starts."
 msgstr "助手启动时，Xinference 会自动加载专用的 Qwen3.5 0.8B（Q4_K_M）模型。"
+
+#: ../../source/getting_started/installation.rst:223
+msgid "Strata Backend"
+msgstr "Strata 引擎"
+
+#: ../../source/getting_started/installation.rst:227
+msgid "On Linux (x86-64 or ARM64) and Apple Silicon, Xinference reuses ``strata`` on the worker's ``PATH``. If it is missing, the first launch downloads Strata Terminal, verifies its SHA-256 checksum and installs it in the model's virtual environment. See :ref:`strata_backend` for a launch example."
+msgstr "在 Linux（x86-64 或 ARM64）和 Apple 芯片的 Mac 上，Xinference 会优先使用 Worker 的 ``PATH`` 中已有的 ``strata`` 命令。如果找不到，Xinference 会在首次启动模型时下载 Strata Terminal，校验 SHA-256 后将其安装到模型虚拟环境中。启动示例见 :ref:`strata_backend`。"
+
+#: ../../source/getting_started/installation.rst:232
+msgid "If model virtual environments are disabled or the worker is offline, install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ in advance. Run these checks as the worker's service account."
+msgstr "如果禁用了模型虚拟环境，或 Worker 无法联网，请提前安装 `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_，并使用运行 Worker 的账号执行以下命令检查安装结果。"

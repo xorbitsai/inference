@@ -17,6 +17,25 @@ if TYPE_CHECKING:
     from .core import RerankModelFamilyV2
 
 
+DEFAULT_RERANK_INSTRUCTION = (
+    "Given a web search query, retrieve relevant passages that answer the query"
+)
+YUANBAO_V15_QUERY_TEMPLATE = ": {instruction}\n: {query}\n"
+YUANBAO_V15_DOCUMENT_TEMPLATE = ": {doc}"
+# The assistant header ends with one newline, followed by the four scoring newlines.
+YUANBAO_V15_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n\n\n\n\n"
+
+
+def is_yuanbao_v15_reranker(model_name: str) -> bool:
+    return model_name.startswith("Tencent-Yuanbao-Reranker-v1.5-")
+
+
+def is_yuanbao_reranker(model_name: str) -> bool:
+    return model_name.startswith("Yuanbao-Reranker-") or is_yuanbao_v15_reranker(
+        model_name
+    )
+
+
 def get_model_version(rerank_model: "RerankModelFamilyV2") -> str:
     return rerank_model.model_name
 

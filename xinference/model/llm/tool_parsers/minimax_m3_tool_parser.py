@@ -1,4 +1,3 @@
-import json
 import logging
 import re
 import xml.etree.ElementTree as ET
@@ -63,22 +62,21 @@ class MiniMaxM3ToolParser(ToolParser):
             re.DOTALL,
         )
 
-    def _parse_param_value(self, value: str, is_string: bool = False) -> Any:
+    def _parse_param_value(self, value: str, name: Optional[str], key: str) -> Any:
         # A string value sits inline between the tags, so its whitespace is data.
-        if is_string:
+        if self._is_string_parameter(name, key):
             return value
         value = value.strip()
         if not value:
             return value
-        try:
-            return json.loads(value)
-        except Exception:
-            return value
+        return self._decode_argument(name, key, value)
 
-    def _parse_xml_element(self, element: ET.Element) -> Any:
+    def _parse_xml_element(
+        self, element: ET.Element, name: Optional[str] = None, key: str = ""
+    ) -> Any:
         children = list(element)
         if not children:
-            return self._parse_param_value(element.text or "")
+            return self._parse_param_value(element.text or "", name, key)
 
         if all(child.tag == "item" for child in children):
             return [self._parse_xml_element(child) for child in children]
@@ -95,6 +93,31 @@ class MiniMaxM3ToolParser(ToolParser):
                 result[child.tag] = [result[child.tag], child_value]
                 duplicate_tags.add(child.tag)
         return result
+
+    @staticmethod
+    def _find_namespaced_block_end(text: str, start: int) -> int:
+        """Find the closing tag matching the namespaced block opening at start.
+
+        MiniMax-M3 renders argument keys directly as namespaced XML tags, so an
+        argument named ``tool_call`` introduces balanced nested ``NAMESPACED_START``
+        / ``NAMESPACED_END`` pairs inside the outer envelope.
+        """
+        depth = 1
+        cursor = start + len(NAMESPACED_START)
+        next_open = text.find(NAMESPACED_START, cursor)
+        next_close = text.find(NAMESPACED_END, cursor)
+        while next_close != -1:
+            if next_open != -1 and next_open < next_close:
+                depth += 1
+                next_open = text.find(
+                    NAMESPACED_START, next_open + len(NAMESPACED_START)
+                )
+            else:
+                depth -= 1
+                if depth == 0:
+                    return next_close
+                next_close = text.find(NAMESPACED_END, next_close + len(NAMESPACED_END))
+        return -1
 
     def _scan_blocks(self, text: str) -> Tuple[List[str], Optional[int]]:
         """Split text into plain text and blocks, left to right.
@@ -116,7 +139,10 @@ class MiniMaxM3ToolParser(ToolParser):
             if not found:
                 break
             index, tag = min(found)
-            end = text.find(pairs[tag], index + len(tag))
+            if tag == NAMESPACED_START:
+                end = self._find_namespaced_block_end(text, index)
+            else:
+                end = text.find(pairs[tag], index + len(tag))
             if end == -1 and tag == self.think_start_token:
                 # An unclosed think block is text; keep looking for tool calls.
                 search = index + len(tag)
@@ -169,9 +195,7 @@ class MiniMaxM3ToolParser(ToolParser):
             # Keep compatibility with the legacy MiniMax parameter format if
             # the model emits text that is not valid nested XML.
             return {
-                key: self._parse_param_value(
-                    value, self._is_string_parameter(name, key)
-                )
+                key: self._parse_param_value(value, name, key)
                 for key, value in self.param_regex.findall(body)
             }
 
@@ -182,10 +206,7 @@ class MiniMaxM3ToolParser(ToolParser):
                 key = element.attrib["name"]
             else:
                 key = element.tag
-            if len(element) == 0 and self._is_string_parameter(name, key):
-                value = self._parse_param_value(element.text or "", is_string=True)
-            else:
-                value = self._parse_xml_element(element)
+            value = self._parse_xml_element(element, name, key)
             if key not in args:
                 args[key] = value
             elif key in duplicate_keys:
@@ -284,6 +305,16 @@ class MiniMaxM3ToolParser(ToolParser):
                 e,
             )
             return [(model_output, None, None)]
+
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        # Streaming holds back an ending that may start a tool call. When the
+        # stream ends there, it was plain text.
+        held = self._partial_marker_length(
+            text, (NAMESPACED_START, self.tool_call_start_token)
+        )
+        if held and self._scan_blocks(text)[1] is None:
+            return text[-held:]
+        return None
 
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str

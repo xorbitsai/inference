@@ -23,7 +23,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from packaging import version
 
+from .... import inference_diagnostics
 from ....constants import XINFERENCE_MAX_TOKENS
+from ....core.replica_load import BacklogTimer, EngineLoad
 from ....types import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -36,20 +38,24 @@ from ..._llamacpp import configure_gpu_layers
 from ...utils import check_dependency_available, virtual_env_allows_missing_engine
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import LLMFamilyV2, LLMSpecV1
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE
 from ..utils import ChatModelMixin, normalize_response_format
 
 logger = logging.getLogger(__name__)
 
 MINICPMV47_MIN_XLLAMACPP_VERSION = "2026.10.11870"
 HY_MT3_MOE_MIN_XLLAMACPP_VERSION = "2026.10.11870"
+QWEN4_MIN_XLLAMACPP_VERSION = "2026.12.13007"
 
 
 def _runtime_version_error(
     model_family: LLMFamilyV2, *, allow_virtual_env: bool = False
 ) -> Optional[str]:
-    if "MiniCPMV4_7ForConditionalGeneration" in (
-        getattr(model_family, "architectures", None) or []
-    ):
+    architectures = getattr(model_family, "architectures", None) or []
+    if QWEN4_MOE_ARCHITECTURE in architectures:
+        model_name = "Qwen4"
+        minimum_version = QWEN4_MIN_XLLAMACPP_VERSION
+    elif "MiniCPMV4_7ForConditionalGeneration" in architectures:
         model_name = "MiniCPM-V-4.7"
         minimum_version = MINICPMV47_MIN_XLLAMACPP_VERSION
     elif getattr(model_family, "model_name", None) == "Hy-MT3-30B-A3B":
@@ -250,8 +256,37 @@ def _annotate_stop_sequence(
 
 
 class XllamaCppModel(LLM, ChatModelMixin):
+    replica_autoscaling = "native"
     allow_batch = True
     support_draft_model = True
+
+    def enable_engine_load_reporting(self) -> None:
+        self._native_jobs: set[concurrent.futures.Future] = set()
+        self._executor_backlog = BacklogTimer()
+
+    def _submit_generation(self, fn) -> concurrent.futures.Future:
+        assert self._executor is not None
+        task = self._executor.submit(fn)
+        jobs = getattr(self, "_native_jobs", None)
+        if jobs is not None:
+            jobs.add(task)
+            task.add_done_callback(jobs.discard)
+        return task
+
+    def get_engine_load(self) -> Optional[EngineLoad]:
+        if self._llm is None:
+            return None
+        # Executor-queued requests have not reached llama.cpp. Running
+        # callbacks can still be queued in the server's native scheduler.
+        waiting = running = 0
+        for job in self._native_jobs.copy():
+            if job.running():
+                running += 1
+            elif not job.done():
+                waiting += 1
+        now = time.monotonic()
+        self._executor_backlog.update(waiting, now)
+        return EngineLoad(waiting, self._executor_backlog.age(now), running)
 
     def get_request_priority_capacity(
         self, generate_config: Optional[Dict] = None
@@ -592,8 +627,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 q.put(_Error(str(ex)))
             q.put(_Done)
 
-        assert self._executor
-        native_task = self._executor.submit(_handle_completion)
+        native_task = self._submit_generation(_handle_completion)
 
         if stream:
             matched_stop_sequence = None
@@ -737,8 +771,8 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 q.put(_Error(str(ex)))
             q.put(_Done)
 
-        assert self._executor
-        native_task = self._executor.submit(_handle_chat_completion)
+        diagnostics = inference_diagnostics.current_chat.get()
+        native_task = self._submit_generation(_handle_chat_completion)
 
         if stream:
             matched_stop_sequence = None
@@ -765,6 +799,8 @@ class XllamaCppModel(LLM, ChatModelMixin):
                         raise Exception(_error_message(r.msg))
                     last_chunk = r
                     if isinstance(r, dict):
+                        if diagnostics is not None:
+                            diagnostics.llama_output(r)
                         matched_stop_sequence = _annotate_stop_sequence(
                             r, stop_sequences, matched_stop_sequence
                         )
@@ -780,6 +816,8 @@ class XllamaCppModel(LLM, ChatModelMixin):
             if type(r) is _Error:
                 raise Exception(_error_message(r.msg))
             if isinstance(r, dict):
+                if diagnostics is not None:
+                    diagnostics.llama_output(r)
                 _annotate_stop_sequence(r, stop_sequences)
             r = self._normalize_disabled_thinking_reasoning_content(r, tools)
             return self._to_chat_completion(r, self.reasoning_parser)

@@ -15,6 +15,7 @@ from xinference.api.protocols.openai_responses import (
     parse_responses_request,
     responses_stream_events,
 )
+from xinference.api.responses import JSONResponse
 from xinference.api.restful_api import RESTfulAPI
 from xinference.core.exceptions import ModelNotReadyError
 from xinference.model.llm import BUILTIN_LLM_FAMILIES
@@ -771,6 +772,130 @@ async def test_stream_parallel_calls_sharing_index_zero():
     ]
 
 
+def _call_fragment(cid, arguments, name=None, index=0):
+    function = {"arguments": arguments}
+    if name is not None:
+        function["name"] = name
+    fragment = {"index": index, "function": function}
+    if cid is not None:
+        fragment["id"] = cid
+    return fragment
+
+
+def _tool_chunk(*fragments):
+    return {"choices": [{"delta": {"tool_calls": list(fragments)}}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_index", [True, False])
+async def test_interleaved_calls_keep_their_output_items(shared_index):
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    second = 0 if shared_index else 1
+    chunks = [
+        {"choices": [{"delta": {"content": "Checking"}}]},
+        _tool_chunk(
+            _call_fragment("a", '{"q":', "lookup"),
+            _call_fragment("b", '{"q":', "lookup", second),
+        ),
+        _tool_chunk(_call_fragment("a", '{"city":"東京"')),
+        _tool_chunk(_call_fragment("", "}}")),
+        _tool_chunk(_call_fragment("b", '"Rome"', index=second)),
+        _tool_chunk(_call_fragment(None, "}", index=second)),
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+    events = await _collect(chunks, req)
+    added = [
+        e
+        for e in events
+        if e["type"] == "response.output_item.added"
+        and e["item"]["type"] == "function_call"
+    ]
+    assert [(e["output_index"], e["item"]["call_id"]) for e in added] == [
+        (1, "a"),
+        (2, "b"),
+    ]
+    first_id, second_id = [e["item"]["id"] for e in added]
+    deltas = [
+        (e["output_index"], e["item_id"], e["delta"])
+        for e in events
+        if e["type"] == "response.function_call_arguments.delta"
+    ]
+    assert deltas == [
+        (1, first_id, '{"q":'),
+        (2, second_id, '{"q":'),
+        (1, first_id, '{"city":"東京"'),
+        (1, first_id, "}}"),
+        (2, second_id, '"Rome"'),
+        (2, second_id, "}"),
+    ]
+    done = [
+        (e["output_index"], e["item_id"], e["arguments"])
+        for e in events
+        if e["type"] == "response.function_call_arguments.done"
+    ]
+    assert done == [
+        (1, first_id, '{"q":{"city":"東京"}}'),
+        (2, second_id, '{"q":"Rome"}'),
+    ]
+    output = events[-1]["response"]["output"]
+    assert [
+        e["item"] for e in events if e["type"] == "response.output_item.done"
+    ] == output
+    assert [(i["call_id"], i["id"], i["arguments"]) for i in output[1:]] == [
+        ("a", first_id, '{"q":{"city":"東京"}}'),
+        ("b", second_id, '{"q":"Rome"}'),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_interleaved_custom_call_keeps_its_type_and_input():
+    req = parse_responses_request(
+        {"model": "m", "input": "x", "stream": True, "tools": CODEX_TOOLS}
+    )
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment("a", '{"input":"one', "apply_patch")),
+            _tool_chunk(_call_fragment("b", '{"command":[', "shell")),
+            _tool_chunk(_call_fragment("a", r'\ntwo"}')),
+            _tool_chunk(_call_fragment("b", '"ls"]}')),
+        ],
+        req,
+    )
+    custom, function = events[-1]["response"]["output"]
+    assert custom["type"] == "custom_tool_call"
+    assert custom["call_id"] == "a"
+    assert custom["input"] == "one\ntwo"
+    assert function["call_id"] == "b"
+    assert function["arguments"] == '{"command":["ls"]}'
+    assert [
+        e["delta"]
+        for e in events
+        if e["type"] == "response.function_call_arguments.delta"
+    ] == ['{"command":[', '"ls"]}']
+
+
+@pytest.mark.asyncio
+async def test_interleaved_calls_with_late_first_id():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment(None, '{"x":', "f")),
+            _tool_chunk(_call_fragment("a", "1")),
+            _tool_chunk(_call_fragment("b", "{}", "g")),
+            _tool_chunk(_call_fragment("a", "}")),
+        ],
+        req,
+    )
+    # The client already received a generated ID before the upstream ID arrived.
+    first = next(e["item"] for e in events if e["type"] == "response.output_item.added")
+    a, b = events[-1]["response"]["output"]
+    assert a["call_id"] == first["call_id"]
+    assert a["id"] == first["id"]
+    assert a["arguments"] == '{"x":1}'
+    assert b["call_id"] == "b"
+    assert b["arguments"] == "{}"
+
+
 @pytest.mark.asyncio
 async def test_stream_closes_upstream_on_error():
     req = parse_responses_request({"model": "m", "input": "x", "stream": True})
@@ -1262,3 +1387,57 @@ def test_parallel_tool_calls_is_forwarded_with_tools():
     assert "parallel_tool_calls" not in body(
         tools=[{"type": "web_search"}], parallel_tool_calls=False
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_responses_echoes_integers_outside_64bit_range(responses_effort, stream):
+    post, _, _ = responses_effort
+    upper = 2**64
+    lower = -(2**63) - 1
+    tools = [
+        {
+            "type": "function",
+            "name": "lookup",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "exclusiveMaximum": upper,
+                        "exclusiveMinimum": lower,
+                    }
+                },
+            },
+        }
+    ]
+
+    response = await post(tools=tools, stream=stream)
+    assert response.status_code == 200, response.text
+
+    if stream:
+        events = [
+            json.loads(line[6:])
+            for line in response.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        payload = events[-1]["response"]
+    else:
+        payload = response.json()
+
+    id_schema = payload["tools"][0]["parameters"]["properties"]["id"]
+    assert id_schema["exclusiveMaximum"] == upper
+    assert id_schema["exclusiveMinimum"] == lower
+
+
+def test_json_response_large_int_fallback():
+    upper = 2**64
+    lower = -(2**63) - 1
+    rendered = JSONResponse({"object": "response", "bounds": [upper, lower]}).body
+    assert json.loads(rendered) == {"object": "response", "bounds": [upper, lower]}
+
+    with pytest.raises(TypeError):
+        JSONResponse({"object": "other", "n": upper})
+
+    with pytest.raises(TypeError):
+        JSONResponse({"object": "response", "bad": object()})

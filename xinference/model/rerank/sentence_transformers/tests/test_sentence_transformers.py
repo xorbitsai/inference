@@ -2,13 +2,12 @@
 
 import asyncio
 import contextlib
-import shutil
 from unittest.mock import MagicMock
 
 import pytest
 
 from ....batch import BatchMixin
-from ...cache_manager import RerankCacheManager
+from ....utils import retry_download, symlink_local_file
 from ...core import RerankModelFamilyV2, TransformersRerankSpecV1
 from ...rerank_family import BUILTIN_RERANK_MODELS
 from ..core import SentenceTransformerRerankModel
@@ -41,40 +40,54 @@ def test_multimodal_model_abilities_are_exposed():
         assert family.to_description()["model_ability"] == ["rerank", *abilities]
 
 
-async def test_model():
-    model_path = None
-    try:
-        model_path = RerankCacheManager(TEST_MODEL_SPEC).cache()
-        model = SentenceTransformerRerankModel(
-            "mock", model_path, TEST_MODEL_SPEC, "none"
+async def test_model(tmp_path):
+    from huggingface_hub import hf_hub_download
+
+    # Fetch the pinned CrossEncoder files directly. Listing the entire repo
+    # hits the Hub API rate limit and downloads a second copy of the weights.
+    spec = TEST_MODEL_SPEC.model_specs[0]
+    for filename in (
+        "config.json",
+        "model.safetensors",
+        "sentencepiece.bpe.model",
+        "special_tokens_map.json",
+        "tokenizer_config.json",
+    ):
+        path = retry_download(
+            hf_hub_download,
+            TEST_MODEL_SPEC.model_name,
+            None,
+            repo_id=spec.model_id,
+            revision=spec.model_revision,
+            filename=filename,
         )
+        symlink_local_file(path, str(tmp_path), filename)
+    model = SentenceTransformerRerankModel(
+        "mock", str(tmp_path), TEST_MODEL_SPEC, "none"
+    )
 
-        query = "A man is eating pasta."
-        # With all sentences in the corpus
-        corpus = [
-            "A man is eating food.",
-            "A man is eating a piece of bread.",
-            "The girl is carrying a baby.",
-            "A man is riding a horse.",
-            "A woman is playing violin.",
-            "Two men pushed carts through the woods.",
-            "A man is riding a white horse on an enclosed ground.",
-            "A monkey is playing drums.",
-            "A cheetah is running behind its prey.",
-        ]
-        model.load()
-        scores = await model.rerank(corpus, query, None, None, True, True)
-        assert scores["results"][0]["index"] == 0
-        assert scores["results"][0]["document"]["text"] == corpus[0]
+    query = "A man is eating pasta."
+    # With all sentences in the corpus
+    corpus = [
+        "A man is eating food.",
+        "A man is eating a piece of bread.",
+        "The girl is carrying a baby.",
+        "A man is riding a horse.",
+        "A woman is playing violin.",
+        "Two men pushed carts through the woods.",
+        "A man is riding a white horse on an enclosed ground.",
+        "A monkey is playing drums.",
+        "A cheetah is running behind its prey.",
+    ]
+    model.load()
+    scores = await model.rerank(corpus, query, None, None, True, True)
+    assert scores["results"][0]["index"] == 0
+    assert scores["results"][0]["document"]["text"] == corpus[0]
 
-        n_tokens = scores["meta"]["tokens"]["input_tokens"]
-        tokenizer = model._model.tokenizer
-        expect_n_tokens = sum(len(tokenizer.tokenize([query, d])) for d in corpus)
-        assert n_tokens >= expect_n_tokens
-
-    finally:
-        if model_path is not None:
-            shutil.rmtree(model_path, ignore_errors=True)
+    n_tokens = scores["meta"]["tokens"]["input_tokens"]
+    tokenizer = model._model.tokenizer
+    expect_n_tokens = sum(len(tokenizer.tokenize([query, d])) for d in corpus)
+    assert n_tokens >= expect_n_tokens
 
 
 def test_jina_reranker_v35_batch_isolation():

@@ -404,6 +404,7 @@ def test_vision_model_rejects_xavier_before_loading(role):
     family = SimpleNamespace(
         model_specs=[SimpleNamespace(quantization="bf16", model_revision=None)],
         model_ability=["chat", "vision"],
+        has_architecture=lambda _: False,
     )
     with pytest.raises(ValueError, match="does not support vision"):
         MLXVisionModel(

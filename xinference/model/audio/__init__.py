@@ -18,11 +18,17 @@ import os
 import platform
 import sys
 import warnings
-from typing import Dict, List
+from typing import Dict, Iterable, Iterator, List
 
 from ..._model_catalog import read_model_records
 from ...constants import XINFERENCE_MODEL_DIR
-from ..utils import flatten_model_src
+from ..utils import (
+    _extract_engine_markers_from_packages,
+    flatten_model_src,
+    flatten_quantizations,
+    is_valid_model_name,
+)
+from .ace_music_cache import FAMILY as ACE_MUSIC_FAMILY
 from .core import (
     AUDIO_MODEL_DESCRIPTIONS,
     LEGACY_AUDIO_MODEL_ALIASES,
@@ -59,6 +65,9 @@ def register_custom_model():
                         json.load(fd)
                     )
                     register_audio(user_defined_audio_family, persist=False)
+                    AUDIO_MODEL_DESCRIPTIONS.update(
+                        generate_audio_description(user_defined_audio_family)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_audio_dir}/{f} has error, {e}")
 
@@ -104,7 +113,7 @@ def _normalize_legacy_audio_model(
     model.cache_name = model.cache_name or default_model.cache_name
 
 
-def _install():
+def _install(*, restore_custom: bool = True):
     # Install models with intelligent merging based on timestamps
     from ..utils import install_models_with_merge
     from .engine import register_builtin_audio_engines
@@ -130,7 +139,7 @@ def _install():
     # Register one cache/version entry per engine variant. Hugging Face is the
     # preferred representative when the same variant has multiple hubs.
     for model_name, model_specs in BUILTIN_AUDIO_MODELS.items():
-        variants = {}
+        variants: Dict[str, AudioModelFamilyV2] = {}
         for model_spec in model_specs:
             version = model_spec.cache_name or model_spec.model_name
             current = variants.get(version)
@@ -145,7 +154,8 @@ def _install():
         for model_spec in model_specs:
             generate_engine_config_by_model_name(model_spec)
 
-    register_custom_model()
+    if restore_custom:
+        register_custom_model()
 
     # register model description
     for ud_audio in get_user_defined_audios():
@@ -180,10 +190,64 @@ def load_downloaded_models():
         load_model_family_from_json("models", BUILTIN_AUDIO_MODELS)
 
 
+def iter_audio_engine_specs(records: Iterable[dict]) -> Iterator[dict]:
+    """Resolve shared audio records for both registration and documentation."""
+    for spec in records:
+        packages = (spec.get("virtualenv") or {}).get("packages", [])
+        if (
+            spec.get("model_family") != ACE_MUSIC_FAMILY
+            or "quantization" in spec
+            or spec.get("engine") != "PyTorch"
+            or "vllm" not in _extract_engine_markers_from_packages(packages)
+        ):
+            yield spec
+            continue
+
+        # The native Transformers LM only loads BF16. vLLM also supports
+        # the quantized checkpoints and the optional DSpark drafter.
+        sources = {
+            hub: {**source, "quantizations": ["bf16"]}
+            for hub, source in spec["model_src"].items()
+            if "bf16" in source["quantizations"]
+        }
+        if sources:
+            defaults = dict(spec.get("default_model_config") or {})
+            defaults.pop("use_drafter", None)
+            yield {**spec, "model_src": sources, "default_model_config": defaults}
+        yield {**spec, "engine": "vLLM"}
+
+
 def load_model_family_from_json(json_filename, target_families):
     flattened_model_specs = []
-    for spec in read_model_records(json_filename, __file__):
-        flattened_model_specs.extend(flatten_model_src(spec))
+    records = read_model_records(json_filename, __file__)
+    for spec in iter_audio_engine_specs(records):
+        if spec.get("model_family") == ACE_MUSIC_FAMILY and "quantization" not in spec:
+            for variant in flatten_quantizations(spec):
+                if not is_valid_model_name(variant["quantization"]):
+                    raise ValueError(
+                        f"Invalid ACE-Music quantization: {variant['quantization']}"
+                    )
+                variant["cache_name"] = (
+                    f"{variant['model_name']}-{variant['quantization']}"
+                )
+                flattened_model_specs.append(variant)
+            continue
+        if spec.get("model_format") != "ggufv2" or "quantization" in spec:
+            flattened_model_specs.extend(flatten_model_src(spec))
+            continue
+        for variant in flatten_quantizations(spec):
+            filename = variant.pop("model_file_name_template")
+            if not is_valid_model_name(filename) or not is_valid_model_name(
+                variant["quantization"]
+            ):
+                raise ValueError(f"Invalid audio GGUF filename: {filename}")
+            variant["model_file_name"] = filename
+            hub = variant["model_hub"]
+            suffix = "" if hub == "huggingface" else f"-{hub}"
+            variant["cache_name"] = (
+                f"{variant['model_name']}-{variant['quantization']}{suffix}"
+            )
+            flattened_model_specs.append(variant)
 
     for spec in flattened_model_specs:
         legacy_name = spec["model_name"]

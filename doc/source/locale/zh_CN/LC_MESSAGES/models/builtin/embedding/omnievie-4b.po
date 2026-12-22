@@ -1,0 +1,157 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-13 20:54+0800\n"
+"PO-Revision-Date: 2026-12-13 20:54+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_CN\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:5
+msgid "OmniEVIE-4B"
+msgstr "OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:7
+msgid "**Model Name:** OmniEVIE-4B"
+msgstr "**模型名称:** OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**语言:** 多语言"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video"
+msgstr "**能力:** embed, embed_vision, embed_video"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:12
+msgid "Specifications"
+msgstr "规格"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:14
+msgid "**Dimensions:** 2048"
+msgstr "**维度:** 2048"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:15
+msgid "**Max Tokens:** 262144"
+msgstr "**最大 Token 数:** 262144"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:16
+msgid "**Model ID:** tencent/OmniEVIE-4B"
+msgstr "**模型 ID:** tencent/OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face "
+"<https://huggingface.co/tencent/OmniEVIE-4B>`__, `ModelScope "
+"<https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+msgstr ""
+"**模型仓库**: `Hugging Face <https://huggingface.co/tencent/OmniEVIE-4B>`__, "
+"`ModelScope <https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "执行以下命令启动模型::"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:26
+msgid "Multi-vector retrieval"
+msgstr "多向量检索"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:28
+msgid ""
+"Both engines use the BF16 checkpoint from ModelScope (``master``) or Hugging"
+" Face (``main``). The default ``sentence_transformers`` engine uses "
+"``MultiVectorEncoder`` and supports only ``mode=\"full\"``."
+msgstr ""
+"两个引擎均使用 ModelScope（``master``）或 Hugging Face（``main``）的 BF16 权重。默认引擎 "
+"``sentence_transformers`` 使用 ``MultiVectorEncoder``，仅支持 ``mode=\"full\"``。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:32
+msgid ""
+"Send text, an image (including a scanned page), a video or a list of video "
+"frames to ``POST /v1/embeddings``. A query can combine an image and text. "
+"The server encodes each item separately to avoid padding effects. Each "
+"``data[i].embedding`` is a float matrix in input order with one row per "
+"token or cluster. Row counts can differ within a batch."
+msgstr ""
+"向 ``POST /v1/embeddings`` "
+"发送文本、图片（包括扫描页）、视频或视频帧列表。查询可同时包含图片和文本。服务端逐条编码，避免填充影响结果。``data[i].embedding`` "
+"按输入顺序返回浮点矩阵，每行对应一个 Token 或一个聚类。同一批次中各矩阵的行数可以不同。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:50
+msgid ""
+"Use ``input_type=\"query\"`` or ``input_type=\"document\"`` (default). For "
+"queries, set ``target_modality`` to ``text``, ``image`` (default) or "
+"``video``. Use ``video`` for text-to-video retrieval. To override the query "
+"instruction, pass ``prompt``."
+msgstr ""
+"通过 ``input_type=\"query\"`` 或 ``input_type=\"document\"`` （默认）选择查询或文档。查询的 "
+"``target_modality`` 可设为 ``text``、``image`` （默认）或 ``video``。用文本检索视频时请选择 "
+"``video``。通过 ``prompt`` 可自定义查询指令。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:55
+msgid ""
+"In full mode, choose ``dimensions`` or ``truncate_dim`` from 64, 128, 256, "
+"512, 1024 and 2048 (default). Prefix-MRL renormalizes each truncated row. "
+"Use the same width for queries and documents when scoring with MaxSim."
+msgstr ""
+"完整模式下，``dimensions`` 或 ``truncate_dim`` 可选 64、128、256、512、1024 或 "
+"2048（默认）。Prefix-MRL 截断后会逐行重新归一化。使用 MaxSim 评分时，查询与文档的向量维度必须相同。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:77
+msgid "Compressed retrieval"
+msgstr "压缩检索"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:79
+msgid ""
+"Xinference bundles Tencent's official `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ implementation for the "
+"``transformers`` engine. No separate installation from GitHub is needed. Use"
+" a CUDA GPU with BF16 support, PyTorch 2.6 or later, Transformers 5.13.1, "
+"scikit-learn 1.5 or later and a compatible FlashAttention 2 build (2.7 or "
+"later). Install ``ffmpeg`` and ``ffprobe`` for video files. Set ``protocol``"
+" to ``deploy`` (default) or ``mmeb`` for video sampling."
+msgstr ""
+"Xinference 已为 ``transformers`` 引擎内置腾讯官方 `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ 实现，无需从 GitHub 单独安装。运行时需要支持 BF16 的 "
+"CUDA GPU、PyTorch 2.6 或更高版本、Transformers 5.13.1、scikit-learn 1.5 或更高版本，以及兼容的 "
+"FlashAttention 2（2.7 或更高版本）。处理视频文件需安装 ``ffmpeg`` 和 ``ffprobe``。视频采样参数 "
+"``protocol`` 可选 ``deploy`` （默认）或 ``mmeb``。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:92
+msgid ""
+"This engine also supports ``mode=\"full\"``. Its default "
+"``mode=\"compressed\"`` uses ST-HAC to produce up to 128 floating-point "
+"vectors of 64 dimensions per document. QueryGate supplies one ``weights`` "
+"entry per query token. Only ``ThreeStageIndex.add`` quantizes document "
+"vectors to INT8."
+msgstr ""
+"该引擎也支持 ``mode=\"full\"``。默认的 ``mode=\"compressed\"`` 通过 ST-HAC 将每篇文档压缩为最多 "
+"128 个 64 维浮点向量。QueryGate 为每个查询 Token 返回一个权重，位于 ``weights`` 数组中。只有 "
+"``ThreeStageIndex.add`` 会将文档向量量化为 INT8。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:97
+msgid ""
+"The native encoder keeps the first 32768 tokens of compressed text documents"
+" and the first 512 characters of query text by default. Send "
+"``max_chars=null`` to keep the entire query."
+msgstr ""
+"原生编码器默认保留压缩模式下文本文档的前 32768 个 Token，以及查询文本的前 512 个字符。发送 ``max_chars=null`` "
+"可保留完整查询。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:101
+msgid ""
+"With the default ``deploy`` protocol, the ``transformers`` engine selects up"
+" to 16 frames across the entire video file before decoding them for a query."
+" This limit does not apply to pre-sampled frames. The engine processes video"
+" documents one 60-second segment at a time."
+msgstr ""
+"在默认的 ``deploy`` 协议下，``transformers`` 引擎处理视频文件查询时，会在解码前从整个视频中选取最多 16 "
+"帧。此限制不适用于预采样帧。视频文档仍按 60 秒分段，逐段处理。"

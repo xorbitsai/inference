@@ -25,7 +25,7 @@ def test_reload_client_keeps_auth_and_encodes_uid():
         "operation_id": "one"
     }
     client.session.post.assert_called_once_with(
-        "http://localhost:9997/v1/models/model%2Fname/reload",
+        "http://localhost:9997/v1/model-instances/reload?model_uid=model%2Fname",
         json={"model_config": {"max_num_seqs": 8}, "drain_timeout": 300},
         headers=client._headers,
     )
@@ -56,9 +56,14 @@ async def test_async_reload_client_releases_responses():
     response.json = AsyncMock(return_value={"operation_id": "one"})
     client.session.post = AsyncMock(return_value=response)
     client.session.get = AsyncMock(return_value=response)
-    assert await client.reload_model("test", {"max_num_seqs": 8}) == {
+    assert await client.reload_model("model/name", {"max_num_seqs": 8}) == {
         "operation_id": "one"
     }
+    client.session.post.assert_awaited_once_with(
+        "http://localhost:9997/v1/model-instances/reload?model_uid=model%2Fname",
+        json={"model_config": {"max_num_seqs": 8}, "drain_timeout": 300},
+        headers=client._headers,
+    )
     assert response.release.called
     response.status = 200
     await client.get_model_reload_status("test")
@@ -141,6 +146,12 @@ def test_runtime_client_keeps_auth_and_reports_unknown():
     client.session.get.assert_called_once_with(
         "http://localhost:9997/v1/models/model%2Fname/runtime", headers=client._headers
     )
+    client.session.get.reset_mock()
+    response.json.return_value = {"progress": 0.5}
+    assert client.get_launch_model_progress("model/name") == {"progress": 0.5}
+    client.session.get.assert_called_once_with(
+        "http://localhost:9997/v1/models/model%2Fname/progress", headers=client._headers
+    )
     response.status_code = 404
     response.json.return_value = {"detail": "Model not found"}
     with pytest.raises(RuntimeError, match="Model not found"):
@@ -159,12 +170,20 @@ async def test_async_runtime_client_releases_success_and_error_responses():
     response.wait_for_close = AsyncMock()
     response.json = AsyncMock(return_value={"runtime_context_length": 4096})
     client.session.get = AsyncMock(return_value=response)
-    assert (await client.get_model_runtime_info("demo"))[
+    assert (await client.get_model_runtime_info("model/name"))[
         "runtime_context_length"
     ] == 4096
+    client.session.get.assert_awaited_once_with(
+        "http://localhost:9997/v1/models/model%2Fname/runtime", headers=client._headers
+    )
     response.release.assert_called_once()
+    response.json.return_value = {"progress": 0.5}
+    assert await client.get_launch_model_progress("model/name") == {"progress": 0.5}
+    client.session.get.assert_awaited_with(
+        "http://localhost:9997/v1/models/model%2Fname/progress", headers=client._headers
+    )
     response.status = 404
     response.json.return_value = {"detail": "Model not found"}
     with pytest.raises(RuntimeError, match="Model not found"):
         await client.get_model_runtime_info("missing")
-    assert response.release.call_count == 2
+    assert response.release.call_count == 3

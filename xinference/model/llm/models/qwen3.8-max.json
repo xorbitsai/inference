@@ -906,11 +906,10 @@
         "#llama_cpp_dependencies# ; #engine# == \"llama.cpp\"",
         "xllamacpp>=2026.8.10229 ; #engine# == \"llama.cpp\"",
         "#system_numpy# ; #engine# == \"vllm\"",
-        "vllm==0.27.1 ; #engine# == \"vllm\"",
+        "vllm>=0.31,<0.33 ; #engine# == \"vllm\"",
         "transformers>=5.8.0 ; #engine# == \"vllm\""
       ],
       "extra_index_url": [
-        "https://wheels.vllm.ai/0.27.1/cu130",
         "https://download.pytorch.org/whl/cu130"
       ],
       "index_strategy": "unsafe-best-match"

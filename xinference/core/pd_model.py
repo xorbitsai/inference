@@ -18,7 +18,10 @@ import json
 import logging
 import time
 import uuid
+import weakref
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from functools import wraps
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -31,7 +34,9 @@ from typing import (
 )
 
 import xoscar as xo
+from xoscar.api import IteratorWrapper
 
+from ..constants import XINFERENCE_PD_LOAD_ROUTING
 from ..model.llm.tool_controls import is_forced_tool_choice
 from ..model.llm.xavier.constants import CROSS_ENGINE_TRANSFER_ACTOR_UID
 from .exceptions import InvalidModelRequestError, RequestIdConflictError
@@ -49,11 +54,37 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def _own_stream(stream: AsyncIterator[Any]) -> AsyncIterator[Any]:
+@dataclass(eq=False)
+class _PDRequest:
+    # Xoscar may drop a running generator and let it close after the next yield.
+    stream_ref: Optional[weakref.ReferenceType[AsyncIterator[Any]]] = None
+
+
+_RELEASING = _PDRequest()
+
+
+def _pd_generator(func: Callable) -> Callable:
+    generate = xo.generator(func)
+
+    @wraps(func)
+    async def wrapped(self, *args, **kwargs):
+        result = await generate(self, *args, **kwargs)
+        if isinstance(result, IteratorWrapper):
+            # The SSE controller can then target this exact stream on disconnect.
+            result._xinference_stream_uid = result._uid
+        return result
+
+    return wrapped
+
+
+async def _own_stream(
+    stream: AsyncIterator[Any], owner: _PDRequest
+) -> AsyncIterator[Any]:
     # Enter the stream's finally under its RPC context before handing it off.
     # Closing an unstarted async generator would otherwise skip its cleanup.
     owned_stream = wrap_async_iterator(stream, get_current_rpc_metadata())
     await anext(owned_stream)
+    owner.stream_ref = weakref.ref(owned_stream)
     return owned_stream
 
 
@@ -114,8 +145,10 @@ class PDModelActor(xo.StatelessActor):
         mlx_prefill: bool = False,
     ):
         super().__init__()
-        # Prefill request map, used to skip the timeout task for specific request id.
+        # A public ID may be reused after abort while its old stream still exists.
         self._request_set: Set[str] = set()
+        self._request_owners: Dict[str, _PDRequest] = {}
+        self._pd_load: dict[str, tuple[Any, Any, int]] = {}
         self._direct_transfers: dict[str, dict] = {}
         self._trt_prefill_requests: dict[str, xo.ActorRef] = {}
 
@@ -160,7 +193,7 @@ class PDModelActor(xo.StatelessActor):
     async def __pre_destroy__(self):
         await asyncio.gather(
             *[
-                self.free_prefill_model_cache(request_id)
+                self._finish_request(request_id, self._request_owners.get(request_id))
                 for request_id in list(self._request_set)
             ],
             return_exceptions=True,
@@ -295,19 +328,63 @@ class PDModelActor(xo.StatelessActor):
         # API callers still invoke this compatibility method on the router.
         pass
 
+    def _start_request(self, request_id: str) -> _PDRequest:
+        owner = _PDRequest()
+        self._request_set.add(request_id)
+        self._request_owners[request_id] = owner
+        return owner
+
+    def _claim_cleanup(self, request_id: str, owner: Optional[_PDRequest]) -> bool:
+        current = self._request_owners.get(request_id)
+        # None matches only a legacy request without an owner.
+        if current is _RELEASING or current is not owner:
+            return False
+        # Keep the ID reserved until all backend calls addressed by ID have drained.
+        self._request_set.add(request_id)
+        self._request_owners[request_id] = _RELEASING
+        return True
+
     @log_async(logger=logger)
     async def free_prefill_model_cache(self, request_id: str):
-        """释放prefill模型缓存"""
-        logger.debug(
-            f"[PDModelActor] Free prefill model cache for request {request_id}"
-        )
+        """Handle legacy ID-only unpin callbacks.
+
+        This router never registers an unpin handler. A delayed callback
+        cannot identify the owner of a new request that reused the ID.
+        """
+        if request_id in self._request_set:
+            await self._finish_request(request_id, None)
+
+    def _complete_handoff(self, request_id: str, owner: _PDRequest) -> None:
+        # Mark success before awaiting stream teardown, which can race with abort.
+        if self._request_owners.get(request_id) is owner:
+            self._direct_transfers.pop(request_id, None)
+
+    async def _finish_request(
+        self, request_id: str, owner: Optional[_PDRequest]
+    ) -> None:
+        if self._claim_cleanup(request_id, owner):
+            await self._release_request(request_id)
+
+    async def _release_request(self, request_id: str) -> None:
+        self._pd_load.pop(request_id, None)
         trt_prefill = self._trt_prefill_requests.pop(request_id, None)
-        if trt_prefill is not None:
-            try:
-                await actor_call(trt_prefill, "release_trt_pd_request", request_id)
-            except Exception:
-                logger.warning("Failed to release TRT-LLM P/D source", exc_info=True)
         handoff = self._direct_transfers.pop(request_id, None)
+        try:
+            if trt_prefill is not None:
+                try:
+                    await actor_call(trt_prefill, "release_trt_pd_request", request_id)
+                except Exception:
+                    logger.warning(
+                        "Failed to release TRT-LLM P/D source", exc_info=True
+                    )
+        finally:
+            try:
+                await self._abandon_handoff(handoff)
+            finally:
+                self._request_owners.pop(request_id, None)
+                self._request_set.discard(request_id)
+
+    async def _abandon_handoff(self, handoff: Optional[dict]) -> None:
         if handoff:
             try:
                 if handoff.get("engine") in ("sglang", "mlx"):
@@ -334,13 +411,6 @@ class PDModelActor(xo.StatelessActor):
                     await self._abandon_vllm_handoff(handoff)
             except Exception:
                 logger.warning("Failed to abandon Xavier handoff", exc_info=True)
-        if request_id in self._request_set:
-            self._request_set.remove(request_id)
-        else:
-            logger.warning(
-                f"[request {request_id}] Prefill model cache has been freed already"
-            )
-            return
 
     @staticmethod
     async def _abandon_vllm_handoff(handoff):
@@ -607,6 +677,39 @@ class PDModelActor(xo.StatelessActor):
         replica = next(iter(self._decode_replicas.values()))
         return await actor_call(replica, "count_tokens", messages, generate_config)
 
+    def _select_pair(self):
+        """Use round robin for ties. No RPC between the ID check and claim."""
+        assert self._prefill_policy is not None and self._decode_policy is not None
+        prefill = self._prefill_policy.schedule()
+        decode = self._decode_policy.schedule()
+        if (
+            not XINFERENCE_PD_LOAD_ROUTING
+            or self._scheduling_policy is not RoundRobinSchedulingPolicy
+        ):
+            return prefill, decode
+        work = list(self._pd_load.values())
+        return (
+            min(
+                (prefill, *self._prefill_replicas.values()),
+                key=lambda actor: sum(size for p, _, size in work if p == actor),
+            ),
+            min(
+                (decode, *self._decode_replicas.values()),
+                key=lambda actor: sum(d == actor for _, d, _ in work),
+            ),
+        )
+
+    def _record_pair(self, request_id, prefill, decode):
+        if not XINFERENCE_PD_LOAD_ROUTING:
+            return
+        # This router has no per-replica cache probe. Raw prompt characters
+        # do not measure prefill work. Count unfinished phases independently.
+        self._pd_load[request_id] = (prefill, decode, 1)
+
+    def _prefill_done(self, request_id, prefill, decode):
+        if request_id in self._pd_load:
+            self._pd_load[request_id] = (prefill, decode, 0)
+
     async def _infer(self, method, inputs, *args, **kwargs):
         if not self._prefill_policy or not self._decode_policy:
             from .model import ModelNotReadyError
@@ -671,8 +774,7 @@ class PDModelActor(xo.StatelessActor):
                 )
         if self._model_engine in ("sglang", "heterogeneous"):
             return await self._infer_sglang(method, inputs, args, kwargs, request_id)
-        prefill = self._prefill_policy.schedule()
-        decode = self._decode_policy.schedule()
+        prefill, decode = self._select_pair()
         logger.debug(
             "PD route: request=%s prefill=%s decode=%s backend=%s",
             request_id,
@@ -693,7 +795,8 @@ class PDModelActor(xo.StatelessActor):
         prefill_kwargs = copy.deepcopy(kwargs)
         if isinstance(prefill_kwargs.get("raw_params"), dict):
             prefill_kwargs["raw_params"].update(max_tokens=1, stream=False)
-        self._request_set.add(request_id)
+        owner = self._start_request(request_id)
+        self._record_pair(request_id, prefill, decode)
         if self._model_engine == "trt-llm":
             self._trt_prefill_requests[request_id] = prefill
         prefill_start = time.perf_counter()
@@ -716,35 +819,36 @@ class PDModelActor(xo.StatelessActor):
                 if isinstance(payload, dict)
                 else None
             )
+            handoff = None
             if self._direct_handoff and isinstance(transfer, dict):
                 handoff = (
                     transfer.get("xavier_direct")
                     or transfer.get("sglang_xavier")
                     or transfer.get("mlx_xavier")
                 )
-                if handoff:
-                    self._direct_transfers[request_id] = handoff
+            if (
+                self._request_owners.get(request_id) is not owner
+                or request_id not in self._request_set
+            ):
+                # A cancelled prefill can still return its own unclaimed ticket.
+                await self._abandon_handoff(handoff)
+                raise asyncio.CancelledError(f"PD request {request_id} was aborted")
+            self._prefill_done(request_id, prefill, decode)
+            if handoff:
+                self._direct_transfers[request_id] = handoff
             if not isinstance(transfer, dict) or not transfer.get("do_remote_prefill"):
                 raise RuntimeError("PD prefill did not return KV transfer metadata")
             if self._direct_handoff:
                 from ..model.llm.xavier.pd_contract import validate_handoff_scope
 
-                handoff = (
-                    transfer.get("xavier_direct")
-                    or transfer.get("mlx_xavier")
-                    or transfer.get("sglang_xavier")
-                    or {}
-                )
                 validate_handoff_scope(
-                    handoff, (prefill_args[0] or {}).get("cache_salt")
+                    handoff or {}, (prefill_args[0] or {}).get("cache_salt")
                 )
             decode_args = list(copy.deepcopy(args))
             if not decode_args or decode_args[0] is None:
                 decode_args = [{}] + decode_args[1:]
             decode_args[0]["_pd_kv_transfer_params"] = transfer
             args = tuple(decode_args)
-            if request_id not in self._request_set:
-                raise asyncio.CancelledError(f"PD request {request_id} was aborted")
             result = await actor_call(
                 decode,
                 method,
@@ -754,12 +858,12 @@ class PDModelActor(xo.StatelessActor):
                 **kwargs,
             )
         except BaseException:
-            await self.free_prefill_model_cache(request_id)
+            await self._finish_request(request_id, owner)
             raise
         if not hasattr(result, "__aiter__"):
             # A successful D response has already completed its handoff.
-            self._direct_transfers.pop(request_id, None)
-            await self.free_prefill_model_cache(request_id)
+            self._complete_handoff(request_id, owner)
+            await self._finish_request(request_id, owner)
             return result
 
         async def stream():
@@ -767,7 +871,7 @@ class PDModelActor(xo.StatelessActor):
                 yield None
                 async for chunk in result:
                     yield chunk
-                self._direct_transfers.pop(request_id, None)
+                self._complete_handoff(request_id, owner)
             finally:
                 try:
                     if hasattr(result, "aclose"):
@@ -782,14 +886,13 @@ class PDModelActor(xo.StatelessActor):
                             _rpc_operation_request_id=request_id,
                         )
                     finally:
-                        await self.free_prefill_model_cache(request_id)
+                        await self._finish_request(request_id, owner)
 
-        return await _own_stream(stream())
+        return await _own_stream(stream(), owner)
 
     async def _infer_sglang(self, method, inputs, args, kwargs, request_id):
         """Native SGLang owns live P/D slots until the selected transport drains."""
-        prefill = self._prefill_policy.schedule()
-        decode = self._decode_policy.schedule()
+        prefill, decode = self._select_pair()
         native = self._transport_backend == "nixl"
         bootstrap = (
             self._sglang_bootstrap[
@@ -814,9 +917,6 @@ class PDModelActor(xo.StatelessActor):
         if self._model_engine == "heterogeneous":
             handoff["heterogeneous"] = True
         transfer_key = "sglang_nixl" if native else "sglang_xavier"
-        self._request_set.add(request_id)
-        if not native:
-            self._direct_transfers[request_id] = handoff
         prefill_args = list(copy.deepcopy(args)) or [{}]
         prefill_args[0] = dict(prefill_args[0] or {})
         prefill_args[0].update(
@@ -834,14 +934,26 @@ class PDModelActor(xo.StatelessActor):
         prefill_kwargs = copy.deepcopy(kwargs)
         if isinstance(prefill_kwargs.get("raw_params"), dict):
             prefill_kwargs["raw_params"].update(max_tokens=1, stream=False)
+        owner = self._start_request(request_id)
+        if not native:
+            self._direct_transfers[request_id] = handoff
         if any(
             self._prefill_replicas.get(uid) == prefill
             for uid in self._trt_prefill_replicas
         ):
             self._trt_prefill_requests[request_id] = prefill
-        p_task = asyncio.create_task(
-            actor_call(prefill, method, inputs, *prefill_args, **prefill_kwargs)
-        )
+        self._record_pair(request_id, prefill, decode)
+
+        async def run_prefill():
+            try:
+                return await actor_call(
+                    prefill, method, inputs, *prefill_args, **prefill_kwargs
+                )
+            finally:
+                if self._request_owners.get(request_id) is owner:
+                    self._prefill_done(request_id, prefill, decode)
+
+        p_task = asyncio.create_task(run_prefill())
         d_task = asyncio.create_task(
             actor_call(
                 decode,
@@ -868,25 +980,31 @@ class PDModelActor(xo.StatelessActor):
                 )
 
         async def stop():
-            # Abort both native requests before cancellation so their schedulers
-            # drain GPU work before reclaiming source or destination slots.
-            await asyncio.gather(
-                *(
-                    actor_call(
-                        replica,
-                        "abort_request",
-                        request_id,
-                        30,
-                        _rpc_operation_request_id=request_id,
+            claimed = self._claim_cleanup(request_id, owner)
+            try:
+                if claimed:
+                    # Drain GPU work before reclaiming source or destination slots.
+                    await asyncio.gather(
+                        *(
+                            actor_call(
+                                replica,
+                                "abort_request",
+                                request_id,
+                                30,
+                                _rpc_operation_request_id=request_id,
+                            )
+                            for replica in (prefill, decode)
+                        ),
+                        return_exceptions=True,
                     )
-                    for replica in (prefill, decode)
-                ),
-                return_exceptions=True,
-            )
-            p_task.cancel()
-            d_task.cancel()
-            await asyncio.gather(p_task, d_task, return_exceptions=True)
-            await self.free_prefill_model_cache(request_id)
+            finally:
+                p_task.cancel()
+                d_task.cancel()
+                try:
+                    await asyncio.gather(p_task, d_task, return_exceptions=True)
+                finally:
+                    if claimed:
+                        await self._release_request(request_id)
 
         try:
             await asyncio.wait({p_task, d_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -895,8 +1013,8 @@ class PDModelActor(xo.StatelessActor):
             result = await d_task
             if not hasattr(result, "__aiter__"):
                 await p_task
-                self._direct_transfers.pop(request_id, None)
-                await self.free_prefill_model_cache(request_id)
+                self._complete_handoff(request_id, owner)
+                await self._finish_request(request_id, owner)
                 return result
         except BaseException:
             await stop()
@@ -936,7 +1054,7 @@ class PDModelActor(xo.StatelessActor):
                     yield chunk
                 await p_task
                 completed = True
-                self._direct_transfers.pop(request_id, None)
+                self._complete_handoff(request_id, owner)
             finally:
                 if next_chunk is not None:
                     next_chunk.cancel()
@@ -945,20 +1063,20 @@ class PDModelActor(xo.StatelessActor):
                     await close_decode_stream()
                 finally:
                     if completed:
-                        await self.free_prefill_model_cache(request_id)
+                        await self._finish_request(request_id, owner)
                     else:
                         await stop()
 
-        return await _own_stream(stream())
+        return await _own_stream(stream(), owner)
 
-    @xo.generator
+    @_pd_generator
     # _infer enters the stream's RPC-context wrapper before handing it off.
     # A second, unstarted wrapper would hide its cleanup from destroy().
     @log_async(logger=logger, wrap_result=False)
     async def generate(self, prompt: str, *args, **kwargs):
         return await self._infer("generate", prompt, *args, **kwargs)
 
-    @xo.generator
+    @_pd_generator
     @log_async(logger=logger, wrap_result=False)
     async def chat(self, messages, *args, **kwargs):
         return await self._infer("chat", messages, *args, **kwargs)
@@ -969,7 +1087,19 @@ class PDModelActor(xo.StatelessActor):
         )
 
     @log_async(logger=logger)
-    async def abort_request(self, request_id, block_duration=30):
+    async def abort_request(self, request_id, block_duration=30, stream_uid=None):
+        owner = self._request_owners.get(request_id)
+        if stream_uid is not None:
+            stream = self._generators.get(stream_uid)
+            if (
+                owner is None
+                or owner.stream_ref is None
+                or stream is None
+                or owner.stream_ref() is not stream
+            ):
+                return "NO_OP"
+        if not self._claim_cleanup(request_id, owner):
+            return "NOT_FOUND"
         try:
             results = await asyncio.gather(
                 *[
@@ -992,7 +1122,7 @@ class PDModelActor(xo.StatelessActor):
                     raise result
             return "DONE" if "DONE" in results else "NOT_FOUND"
         finally:
-            await self.free_prefill_model_cache(request_id)
+            await self._release_request(request_id)
 
     async def get_pd_info(self):
         """获取PD分离信息"""

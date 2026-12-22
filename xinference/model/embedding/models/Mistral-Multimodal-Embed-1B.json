@@ -1,0 +1,49 @@
+[
+  {
+    "version": 2,
+    "model_name": "Mistral-Multimodal-Embed-1B",
+    "dimensions": 1024,
+    "max_tokens": 32768,
+    "model_ability": [
+      "embed_vision",
+      "embed_video"
+    ],
+    "language": [
+      "multilingual"
+    ],
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "mistralai/Mistral-Multimodal-Embed-1B",
+            "model_revision": "main",
+            "quantizations": [
+              "none"
+            ]
+          },
+          "modelscope": {
+            "model_id": "mistralai/Mistral-Multimodal-Embed-1B",
+            "model_revision": "master",
+            "quantizations": [
+              "none"
+            ]
+          }
+        }
+      }
+    ],
+    "virtualenv": {
+      "packages": [
+        "sentence-transformers==6.3.0 ; #engine# == \"sentence_transformers\"",
+        "transformers==5.23.0 ; #engine# == \"sentence_transformers\"",
+        "transformers==5.23.0 ; #engine# == \"transformers\"",
+        "opencv-python-headless>=4.10,<5",
+        "Pillow",
+        "#system_torch#",
+        "#system_torchvision#",
+        "#system_torchcodec# ; #engine# == \"sentence_transformers\""
+      ]
+    },
+    "updated_at": 1797072263
+  }
+]

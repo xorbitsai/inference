@@ -1,0 +1,109 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-12 18:45+0800\n"
+"PO-Revision-Date: 2026-12-12 18:48+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_TW\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:5
+msgid "Mistral-Multimodal-Embed-1B"
+msgstr "Mistral-Multimodal-Embed-1B"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:7
+msgid "**Model Name:** Mistral-Multimodal-Embed-1B"
+msgstr "**模型名稱:** Mistral-Multimodal-Embed-1B"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**語言:** 多語言"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video"
+msgstr "**能力:** embed, embed_vision, embed_video"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:12
+msgid "Specifications"
+msgstr "規格"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:14
+msgid "**Dimensions:** 1024"
+msgstr "**維度:** 1024"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:15
+msgid "**Truncation budget (tokens):** 32768"
+msgstr "**截斷時的 Token 上限:** 32768"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:16
+msgid "**Model ID:** mistralai/Mistral-Multimodal-Embed-1B"
+msgstr "**模型 ID:** mistralai/Mistral-Multimodal-Embed-1B"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face <https://huggingface.co/mistralai/Mistral-"
+"Multimodal-Embed-1B>`__, `ModelScope "
+"<https://modelscope.cn/models/mistralai/Mistral-Multimodal-Embed-1B>`__"
+msgstr ""
+"**模型儲存庫**: `Hugging Face <https://huggingface.co/mistralai/Mistral-"
+"Multimodal-Embed-1B>`__, `ModelScope "
+"<https://modelscope.cn/models/mistralai/Mistral-Multimodal-Embed-1B>`__"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "執行下列命令來啟動模型::"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:26
+msgid "Multimodal retrieval"
+msgstr "多模態檢索"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:28
+msgid ""
+"Use ``--model-engine`` to select ``sentence_transformers`` or "
+"``transformers``. Both engines run the model's custom code and require "
+"Python 3.11 or later. Use ``--download_hub modelscope`` for the ``master`` "
+"revision or ``--download_hub huggingface`` for ``main``."
+msgstr ""
+"使用 ``--model-engine`` 選擇 ``sentence_transformers`` 或 "
+"``transformers``。兩個引擎都會執行模型隨附的程式碼，需要 Python 3.11 或更新版本。使用 ``--download_hub "
+"modelscope`` 下載 ``master`` 版本，或使用 ``--download_hub huggingface`` 下載 ``main``"
+" 版本。"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:33
+msgid ""
+"Send one text, image, or video per item to ``POST /v1/embeddings``. You can "
+"mix modalities in a batch. Combining text and an image in one item raises an"
+" error. The SDK returns one L2-normalized float32 vector per item in input "
+"order. The dot product gives the cosine similarity between any two vectors."
+msgstr ""
+"向 ``POST /v1/embeddings`` "
+"傳送請求時，每個項目只能是一段文字、一張圖片或一部影片。同一批次可包含不同模態的樣本。在同一項目中放入文字和圖片會發生錯誤。SDK "
+"會依輸入順序為每個項目傳回一個經過 L2 正規化的 float32 向量。任兩個向量的內積就是兩者的餘弦相似度。"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:53
+msgid ""
+"Images retain their aspect ratio with ``keep_ratio`` at 448 px. The video "
+"encoder processes 16 evenly spaced frames in chronological order at 224 px. "
+"You can also pass an image as a base64 data URL."
+msgstr ""
+"圖片以 ``keep_ratio`` 方式縮放至 448 px，保留原始長寬比。影片編碼器會依時間順序處理等距取樣的 16 個影格，每個影格以 224 "
+"px 處理。也可以使用 Base64 資料 URL 傳入圖片。"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:57
+msgid ""
+"The model has no fixed text limit. By default, Xinference keeps the entire "
+"text. A positive ``truncate_prompt_tokens`` value must be at least ``2`` to "
+"include both BOS and EOS. Xinference rejects ``1``. Use ``0`` for empty text"
+" or ``-1`` for the Xinference budget of 32768 tokens."
+msgstr ""
+"模型沒有固定的文字長度上限。Xinference 預設保留全文。將 ``truncate_prompt_tokens`` 設為正數時，最小值為 "
+"``2``，因為需要保留 BOS 和 EOS。Xinference 不接受 ``1``。設為 ``0`` 表示空白文字，設為 ``-1`` 則套用 "
+"Xinference 的 32768 Token 截斷上限。"

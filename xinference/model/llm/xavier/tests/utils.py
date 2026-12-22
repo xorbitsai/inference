@@ -24,14 +24,19 @@ class MemoryStorage:
         self.pages[key] = page.clone()
         return True
 
-    def store_pages(self, pages):
+    def store_pages(self, pages, *, page_bytes=None):
         for key, parts in pages:
             self.pages[key] = torch.cat(
-                [torch.as_tensor(part).reshape(-1).view(torch.uint8) for part in parts]
+                [
+                    (part if isinstance(part, torch.Tensor) else torch.tensor(part))
+                    .reshape(-1)
+                    .view(torch.uint8)
+                    for part in parts
+                ]
             )
         return [key for key, _ in pages]
 
-    def load(self, keys):
+    def load(self, keys, *, page_bytes=None):
         pages = {key: self.pages[key].clone() for key in keys if key in self.pages}
         return pages, set(keys) - pages.keys(), 0, len(pages)
 
@@ -66,11 +71,12 @@ def mock_lmcache_backend(monkeypatch, namespace="deployment", cpu_bytes=8192):
 class DiskCacheActor(XavierCacheActor):
     async def force_disk_reads(self):
         """Drain filesystem writes and remove L1 objects before the consumer runs."""
-        storage = self._store._storage
+        store = self._pools or self._store
+        storage = store._storage
         deadline = asyncio.get_running_loop().time() + 30
         while True:
             controllers = storage.manager.report_status()["store_controllers"].values()
-            if len(list(storage._disk_path.rglob("*.data"))) >= self._store.get_stats()[
+            if len(list(storage._disk_path.rglob("*.data"))) >= store.get_stats()[
                 "pages"
             ] and all(
                 state["pending_keys_count"] == 0 and state["in_flight_task_count"] == 0

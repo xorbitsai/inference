@@ -112,7 +112,7 @@ for faster inference:
 * GLM-Image (SGLang only)
 * Krea-2-Raw (SGLang only)
 * Krea-2-Turbo (SGLang only)
-* MiniMax-H3-Image (vLLM only)
+* MiniMax-H3-Image
 * Qwen-Image
 * Qwen-Image-2.1
 * Qwen-Image-2.1-Turbo
@@ -121,8 +121,9 @@ for faster inference:
 * Z-Image-Turbo
 * sd3.5-medium (vLLM only)
 
-The SGLang and vLLM engines support text-to-image only. Use ``diffusers`` for
-image-to-image generation.
+These engines support text-to-image generation. The ``SGLang`` engine also
+supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with
+the other models where supported.
 
 On the vLLM engine, models whose vllm-omni pipeline supports request-level
 batching (e.g. sd3.5-medium, Qwen-Image, FLUX.1-dev) can additionally batch
@@ -136,15 +137,31 @@ continuous batching. Batching is opt-in, requires compatible requests and model
 support, and increases GPU memory usage. Send independent API requests
 concurrently. The ``n`` parameter controls the number of outputs within one request.
 
-MiniMax-H3-Image supports text-to-image generation with the ``vLLM`` engine using
-the paired ``vllm-omni==0.34.*`` and ``vllm==0.34.*`` releases. Its virtual environment
-uses the engine's PyTorch dependencies and a separate native-checkpoint cache.
-Generation uses six distilled steps and guidance scale 1. Multiple outputs are
-submitted as separate engine requests. Reference-image editing remains available
-through the ``diffusers`` engine.
+Text-to-image models on the ``diffusers`` engine also support Xinference-managed
+continuous batching. It is enabled by default; pass ``--enable_image_batching 0``
+to disable it, and optionally tune ``batching_max_size``, ``batching_max_images``,
+``batching_max_pixels`` and ``batching_delay_ms``. The REST and
+OpenAI-compatible image APIs stay the same, and requests that cannot be batched
+safely keep using the serial path. See :ref:`user_guide_continuous_batching` for
+the batching behavior and launch examples.
+
+:ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image
+generation and editing with up to 16 ordered reference images on ``SGLang``.
+This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0
+Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion
+extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM``
+engine supports text-to-image generation with ``vllm-omni==0.34.*`` and
+``vllm==0.34.*``.
+
+Both engines use the native checkpoint from Hugging Face (``main``) or
+ModelScope (``master``). Generation uses six distilled steps with guidance
+scale 1. The SGLang sampler does not accept negative prompts. Each output
+in a multi-image response is generated in a separate engine request.
 
 .. code-block:: bash
 
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub huggingface
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub modelscope
    xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine vLLM
 
 By default, Xinference installs the engine dependencies in a per-model virtual
@@ -819,7 +836,7 @@ path's. When a render finds no text *anywhere in the document*, DeepDoc
 re-renders the whole thing at three times the zoom, repeatedly, until the scale
 reaches 9 — so a request at ``zoomin=3`` may end up rendering at 9.
 
-With ``deepdoc-lib`` 0.2.2 that re-render is in practice unreachable for any
+With ``deepdoc-lib`` 0.2.2 through 0.2.6 that re-render is in practice unreachable for any
 document that renders at all — DeepDoc appends to its box list on every page,
 including an empty list for a page that yields nothing, so the
 ``len(boxes) == 0`` condition it guards on only holds when there were no pages

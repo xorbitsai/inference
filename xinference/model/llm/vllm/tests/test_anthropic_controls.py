@@ -10,6 +10,7 @@ import jsonschema
 import pytest
 
 from ...tool_controls import (
+    StrictToolArgumentsError,
     convert_forced_completion,
     prepare_forced_tools,
     single_tool_stream,
@@ -224,13 +225,14 @@ def test_forced_named_tool_schema_restricts_name_arguments_and_count():
     }
     original = copy.deepcopy(config)
     messages = [{"role": "user", "content": "Delete the file"}]
-    prepared, generated = prepare_forced_tools(messages, config)
+    prepared, generated, _ = prepare_forced_tools(messages, config)
     schema = generated["response_format"]["json_schema"]["schema"]
     valid = [{"name": "Read", "arguments": {"file_path": "/tmp/a"}}]
     jsonschema.validate(valid, schema)
     for bad in (
         [{"name": "Delete", "arguments": {"file_path": "/tmp/a"}}],
-        [{"name": "Read", "arguments": {"file_path": 7}}],
+        [{"name": "Read", "arguments": '{"file_path": "/tmp/a"}'}],
+        [{"name": "Read"}],
         valid * 2,
         [],
     ):
@@ -248,7 +250,7 @@ def test_forced_named_tool_schema_restricts_name_arguments_and_count():
 def test_forced_tools_accept_one_shot_tool_iterables(choice):
     # pydantic yields OpenAI ``Iterable[...]`` tools as a list_iterator; it used
     # to be exhausted by enumerate() before json.dumps() raised TypeError.
-    prepared, generated = prepare_forced_tools(
+    prepared, generated, _ = prepare_forced_tools(
         [], {"tools": iter(tools()), "tool_choice": choice}
     )
     expected = tools() if choice == "required" else tools()[:1]
@@ -287,7 +289,7 @@ def test_native_forced_choice_validation_keeps_tools_for_rendering(choice):
 
 
 def test_required_choice_preserves_alternatives_and_rejects_unknown_names():
-    _, generated = prepare_forced_tools(
+    _, generated, _ = prepare_forced_tools(
         [], {"tools": tools(), "tool_choice": "required"}
     )
     schema = generated["response_format"]["json_schema"]["schema"]
@@ -304,12 +306,48 @@ def test_required_choice_preserves_alternatives_and_rejects_unknown_names():
         )
 
 
+@pytest.mark.parametrize("additional", [None, False])
+def test_forced_tool_arguments_keep_names_in_any_order(additional):
+    # Grammar backends emit object properties in schema order. Embedding the
+    # parameter schema renamed (confirm -> confirm_true) or dropped optional
+    # arguments that the model wrote after a later required one.
+    parameters = {
+        "type": "object",
+        "properties": {
+            "confirm": {"type": "boolean"},
+            "note": {"type": "string"},
+            "title": {"type": "string"},
+        },
+        "required": ["title"],
+    }
+    if additional is not None:
+        parameters["additionalProperties"] = additional
+    declared = [
+        {
+            "type": "function",
+            "function": {"name": "create_item", "parameters": parameters},
+        }
+    ]
+    prepared, generated, _ = prepare_forced_tools(
+        [], {"tools": declared, "tool_choice": "required"}
+    )
+    schema = generated["response_format"]["json_schema"]["schema"]
+    (variant,) = schema["items"]["oneOf"]
+    assert variant["properties"]["arguments"] == {"type": "object"}
+    assert "$defs" not in schema
+    arguments = {"title": "Weekly report", "note": "draft", "confirm": True}
+    jsonschema.validate([{"name": "create_item", "arguments": arguments}], schema)
+    # The model still sees the full parameter schema in the instruction.
+    assert prepared[0]["content"].endswith(json.dumps(declared, ensure_ascii=False))
+    assert declared[0]["function"]["parameters"] == parameters
+
+
 @pytest.mark.parametrize(
     "function", [{"name": "now"}, {"name": "now", "parameters": None}]
 )
 def test_forced_tool_without_parameters_takes_empty_arguments(function):
     # OpenAI allows omitting ``parameters`` for a function with no arguments.
-    _, generated = prepare_forced_tools(
+    _, generated, _ = prepare_forced_tools(
         [],
         {
             "tools": [{"type": "function", "function": function}],
@@ -321,12 +359,47 @@ def test_forced_tool_without_parameters_takes_empty_arguments(function):
 
 
 def test_truncated_arguments_never_become_executable_calls():
-    result = convert_forced_completion(completion('[{"name":', "length"))
+    result = convert_forced_completion(completion('[{"name":', "length"), {})
     assert result["choices"][0]["finish_reason"] == "length"
     assert not result["choices"][0]["message"].get("tool_calls")
     assert result["choices"][0]["message"]["content"] is None
     with pytest.raises(RuntimeError, match="invalid JSON"):
-        convert_forced_completion(completion("not JSON"))
+        convert_forced_completion(completion("not JSON"), {})
+
+
+def test_required_tool_calls_use_each_tools_strict_setting():
+    declared = tools()
+    declared[0]["function"]["strict"] = True
+    _, _, validators = prepare_forced_tools(
+        [], {"tools": declared, "tool_choice": "required"}
+    )
+    calls = [
+        {"name": "Delete", "arguments": {"file_path": 1}},
+        {"name": "Read", "arguments": {"file_path": "/tmp/a"}},
+    ]
+    result = convert_forced_completion(completion(json.dumps(calls)), validators)
+    returned = result["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in returned] == [
+        call["arguments"] for call in calls
+    ]
+    calls[1]["arguments"]["file_path"] = 1
+    with pytest.raises(StrictToolArgumentsError):
+        convert_forced_completion(completion(json.dumps(calls)), validators)
+
+
+def test_strict_tool_schema_does_not_retrieve_external_references():
+    declared = tools()[:1]
+    function = declared[0]["function"]
+    function["strict"] = True
+    function["parameters"]["properties"]["file_path"] = {
+        "$ref": "https://example.invalid/schema"
+    }
+    _, _, validators = prepare_forced_tools(
+        [], {"tools": declared, "tool_choice": "required"}
+    )
+    generated = completion('[{"name":"Read","arguments":{"file_path":"/tmp/a"}}]')
+    with pytest.raises(StrictToolArgumentsError, match="Could not resolve"):
+        convert_forced_completion(generated, validators)
 
 
 @pytest.mark.asyncio
@@ -509,6 +582,57 @@ def test_forced_choice_requires_engine_constraints_and_disallows_thinking(monkey
         )
 
 
+@pytest.mark.parametrize(
+    "model_name",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+)
+@pytest.mark.parametrize(
+    "controls,launch,expected",
+    [
+        ({"thinking": True}, False, True),
+        ({"enable_thinking": True}, False, True),
+        ({"reasoning_effort": "high"}, True, True),
+        ({"reasoning_effort": "high"}, False, False),
+        ({"reasoning_effort": "none", "thinking": True}, True, False),
+        ({"reasoning_content": True}, True, False),
+    ],
+)
+def test_deepseek_v41_forced_tool_thinking_controls(
+    monkeypatch, model_name, controls, launch, expected
+):
+    from ...reasoning_parser import ReasoningParser
+
+    model = object.__new__(core.VLLMMultiModel)
+    model.model_family = next(
+        family
+        for family in core.BUILTIN_LLM_FAMILIES
+        if family.model_name == model_name
+    )
+    model.reasoning_parser = ReasoningParser(
+        True, "<think>", "</think>", enable_thinking=launch
+    )
+    monkeypatch.setattr(core, "StructuredOutputsParams", object)
+    structured = SimpleNamespace(
+        reasoning_parser="xinference_auto", enable_in_reasoning=False
+    )
+    model._structured_outputs_config = lambda: structured
+    config = {
+        "tools": tools(),
+        "tool_choice": "required",
+        "chat_template_kwargs": controls,
+    }
+    prepared = model.prepare_reasoning_request(config)
+    context = prepared["chat_template_kwargs"]
+    assert context["enable_thinking"] is context["thinking"] is expected
+    assert model.reasoning_parser.enable_thinking is launch
+    # Generation revalidates the configuration returned by REST preflight.
+    assert model._prepare_openai_forced_tool_config(prepared) == prepared
+    if expected:
+        structured.enable_in_reasoning = True
+        with pytest.raises(NotImplementedError, match="reasoning boundary"):
+            model.prepare_reasoning_request(config)
+
+
 def test_non_reasoning_model_can_force_tools_without_reasoning_plugin(monkeypatch):
     from ...reasoning_parser import ReasoningParser
 
@@ -524,8 +648,11 @@ def test_non_reasoning_model_can_force_tools_without_reasoning_plugin(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "required_flag", ["_require_structured_output", "_structured_reasoning"]
+)
 async def test_required_constraint_cannot_fall_back_to_unconstrained_generation(
-    monkeypatch,
+    monkeypatch, required_flag
 ):
     from packaging import version
 
@@ -555,7 +682,7 @@ async def test_required_constraint_cannot_fall_back_to_unconstrained_generation(
     ):
         await model.async_generate(
             "prompt",
-            {"_require_structured_output": True, "guided_json": {"type": "object"}},
+            {required_flag: True, "guided_json": {"type": "object"}},
         )
 
 
@@ -724,6 +851,217 @@ async def test_openai_json_schema_starts_after_closed_prompt_reasoning(
         assert content.startswith("<think>\n")
     else:
         assert content == output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cls, native_ids",
+    [
+        (core.VLLMChatModel, False),
+        (core.VLLMMultiModel, False),
+        (core.VLLMMultiModel, True),
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("show_reasoning", [False, True])
+@pytest.mark.parametrize(
+    "controls",
+    [{"enable_thinking": True}, {"thinking": True}, {"reasoning_effort": 75}],
+)
+async def test_openai_json_schema_preserves_explicit_thinking(
+    monkeypatch, cls, native_ids, stream, controls, show_reasoning
+):
+    from ...core import chat_context_var
+    from ...reasoning_parser import ReasoningParser
+
+    schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "integer"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    }
+
+    def sampling_params(*, n, max_tokens, skip_special_tokens, structured_outputs):
+        assert skip_special_tokens is False
+        assert structured_outputs.json == schema
+        return SimpleNamespace(max_tokens=max_tokens)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.sampling_params",
+        SimpleNamespace(SamplingParams=sampling_params),
+    )
+    monkeypatch.setattr(core, "VLLM_INSTALLED", True)
+    monkeypatch.setattr(
+        core, "VLLM_VERSION", core.version.parse("0.35.0" if native_ids else "0.30.0")
+    )
+    monkeypatch.setattr(core, "GuidedDecodingParams", None)
+    monkeypatch.setattr(core, "StructuredOutputsParams", SimpleNamespace)
+
+    model = object.__new__(cls)
+    model.model_uid = "deepseek-v41-test"
+    model_name = "DeepSeek-V4.1-Flash-1214" if native_ids else "DeepSeek-V4.1-Flash"
+    model.model_family = next(
+        family
+        for family in core.BUILTIN_LLM_FAMILIES
+        if family.model_name == model_name
+    )
+    model.reasoning_parser = ReasoningParser(
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        reasoning_content=show_reasoning,
+        enable_thinking="reasoning_effort" in controls,
+    )
+    model.lora_requests = []
+    model._nixl_config = None
+    model._xavier_config = None
+    model._track_engine_request = lambda _, outputs: outputs
+    model._log_pd_request_metrics = lambda _: None
+    image = object()
+    if cls is core.VLLMMultiModel:
+        prompt = (
+            {"prompt_token_ids": [128804, 128821]}  # <｜Assistant｜><think>
+            if native_ids
+            else {"prompt": "assistant<think>"}
+        )
+        prompt["multi_modal_data"] = {"image": [image]}
+    else:
+        prompt = "assistant"
+
+    async def prepare(messages, config):
+        context = model._get_chat_template_kwargs_from_generate_config(
+            config, model.reasoning_parser
+        )
+        assert context["enable_thinking"] is True
+        chat_context_var.set(context)
+        return prompt, [], context, config
+
+    async def produce(engine_prompt, sampling, request_id, **kwargs):
+        if cls is core.VLLMMultiModel:
+            if native_ids:
+                assert "prompt" not in engine_prompt
+                assert engine_prompt["prompt_token_ids"] == [128804, 128821]
+            else:
+                assert engine_prompt["prompt"] == "assistant<think>"
+            assert engine_prompt["multi_modal_data"] is prompt["multi_modal_data"]
+        else:
+            assert engine_prompt == "assistant<think>\n"
+        for text, finished in (
+            ("I see the number.", False),
+            ('I see the number.</think>{"answer":42}', True),
+        ):
+            yield SimpleNamespace(
+                prompt_token_ids=[1],
+                finished=finished,
+                outputs=[
+                    SimpleNamespace(
+                        index=0,
+                        text=text,
+                        token_ids=[2],
+                        finish_reason="stop" if finished else None,
+                    )
+                ],
+            )
+
+    model._prepare_chat_inputs = prepare
+    model._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            structured_outputs_config=SimpleNamespace(
+                reasoning_parser="xinference_auto",
+                enable_in_reasoning=False,
+            ),
+        ),
+        generate=produce,
+    )
+    token = chat_context_var.set({})
+    try:
+        result = await cls.async_chat(
+            model,
+            [],
+            {
+                "stream": stream,
+                "max_tokens": 128,
+                "chat_template_kwargs": controls,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "answer",
+                        "schema_": schema,
+                        "strict": True,
+                    },
+                },
+            },
+        )
+        if stream:
+            messages = [
+                choice["delta"] async for chunk in result for choice in chunk["choices"]
+            ]
+        else:
+            messages = [result["choices"][0]["message"]]
+        content = "".join(message.get("content") or "" for message in messages)
+        if show_reasoning:
+            thinking = "".join(
+                message.get("reasoning_content") or "" for message in messages
+            )
+            assert thinking.strip() == "I see the number."
+        else:
+            assert all("reasoning_content" not in message for message in messages)
+        jsonschema.validate(json.loads(content), schema)
+        assert json.loads(content) == {"answer": 42}
+    finally:
+        chat_context_var.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ids, expected",
+    [
+        ([128804, 128821], [128804, 128821, 128822]),
+        ([128804, 128822], [128804, 128822]),
+    ],
+)
+async def test_deepseek_v41_json_schema_closes_native_thinking_once(ids, expected):
+    from ...reasoning_parser import ReasoningParser
+
+    model = object.__new__(core.VLLMMultiModel)
+    model.model_family = next(
+        family
+        for family in core.BUILTIN_LLM_FAMILIES
+        if family.model_name == "DeepSeek-V4.1-Flash-1214"
+    )
+    model.reasoning_parser = ReasoningParser(
+        reasoning_start_tag="<think>", reasoning_end_tag="</think>"
+    )
+    model._structured_outputs_config = lambda: SimpleNamespace(
+        reasoning_parser="xinference_auto"
+    )
+
+    def token_id(tag):
+        assert tag == "</think>"
+        return 128822
+
+    model._get_tokenizer = AsyncMock(
+        return_value=SimpleNamespace(convert_tokens_to_ids=token_id)
+    )
+    media = {"image": [object()]}
+    prompt = {"prompt_token_ids": ids.copy(), "multi_modal_data": media}
+    config = {"response_format": {"type": "json_schema"}}
+    model._prepare_chat_inputs = AsyncMock(return_value=(prompt, [], {}, config))
+    model.async_generate = AsyncMock(
+        return_value={
+            "id": "test",
+            "model": "test",
+            "created": 1,
+            "choices": [],
+            "usage": {},
+        }
+    )
+
+    await core.VLLMMultiModel.async_chat.__wrapped__(model, [], config)
+    rendered = model.async_generate.call_args.args[0]
+    assert rendered["prompt_token_ids"] == expected
+    assert rendered["multi_modal_data"] is media
+    assert prompt["prompt_token_ids"] == ids
 
 
 @pytest.mark.asyncio

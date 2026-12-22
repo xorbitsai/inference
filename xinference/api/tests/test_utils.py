@@ -14,10 +14,18 @@
 
 # CI: linux
 
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Tuple
+from unittest.mock import AsyncMock
+
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException
 
 from ..utils import _MODEL_NOT_FOUND_CACHE, require_model
+
+if TYPE_CHECKING:
+    from ...core.supervisor import SupervisorActor
 
 
 @pytest.fixture(autouse=True)
@@ -192,6 +200,83 @@ async def test_launch_model_by_version_clears_negative_cache():
     assert (await require_model(get_supervisor_ref, "my-model")).uid == "my-model"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_version", [None, 7], ids=["missing", "not-a-string"])
+async def test_launch_model_by_version_requires_model_version(model_version):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import APIRouter, FastAPI
+
+    from ...core.supervisor import SupervisorActor
+    from ..restful_api import RESTfulAPI
+    from ..routers import models
+
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor.launch_builtin_model = AsyncMock(return_value="my-model")
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    api._supervisor_ref = supervisor
+    api._advanced_auth_service = api._auth_service = None
+    api._router = APIRouter()
+    models.register_routes(api)
+    app = FastAPI()
+    app.include_router(api._router)
+
+    body = {"model_type": "LLM"}
+    if model_version is not None:
+        body["model_version"] = model_version
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/v1/models/instance", json=body)
+
+    assert response.status_code == 400, response.text
+    assert "model_version" in response.json()["detail"]
+    supervisor.launch_builtin_model.assert_not_awaited()
+
+
+@pytest.fixture
+def image_version_api(
+    monkeypatch: pytest.MonkeyPatch, model_name: str
+) -> Tuple[FastAPI, "SupervisorActor"]:
+    from ...core.cache_metadata import get_model_version_infos
+    from ...core.cache_tracker import CacheTrackerActor
+    from ...core.supervisor import SupervisorActor
+    from ..restful_api import RESTfulAPI
+    from ..routers import models
+
+    tracker = CacheTrackerActor()
+    versions = get_model_version_infos()[model_name]
+    tracker.record_model_version({model_name: versions}, "worker")
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._cache_tracker_ref = SimpleNamespace(
+        get_model_versions=AsyncMock(side_effect=tracker.get_model_versions)
+    )
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    monkeypatch.setattr(api, "_supervisor_ref", supervisor, raising=False)
+    api._advanced_auth_service = api._auth_service = None
+    api._router = APIRouter()
+    models.register_routes(api)
+    app = FastAPI()
+    app.include_router(api._router)
+    return app, supervisor
+
+
+@pytest.mark.parametrize("model_name", ["DeepDoc", "cogview4"])
+@pytest.mark.asyncio
+async def test_image_versions_omit_unavailable_controlnet(
+    model_name: str, image_version_api: Tuple[FastAPI, "SupervisorActor"]
+) -> None:
+    app, _ = image_version_api
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(f"/v1/models/image/{model_name}/versions")
+    [version] = response.raise_for_status().json()
+    assert version["model_version"] == model_name
+    assert "controlnet" not in version
+
+
 @pytest.mark.parametrize(
     "model_name,model_engine,version_suffix,checkpoint",
     [
@@ -213,30 +298,19 @@ async def test_launch_model_by_version_clears_negative_cache():
 )
 @pytest.mark.asyncio
 async def test_launch_advertised_image_version(
-    monkeypatch, tmp_path, model_name, model_engine, version_suffix, checkpoint
+    monkeypatch,
+    tmp_path,
+    model_name,
+    model_engine,
+    version_suffix,
+    checkpoint,
+    image_version_api,
 ):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    import httpx
-    from fastapi import APIRouter, FastAPI
-
-    from ...core.cache_metadata import get_model_version_infos
-    from ...core.cache_tracker import CacheTrackerActor
-    from ...core.supervisor import SupervisorActor
     from ...model.core import create_model_instance
     from ...model.image.cache_manager import ImageCacheManager
     from ...model.image.sensenova_u1 import get_sensenova_checkpoint_files
-    from ..restful_api import RESTfulAPI
-    from ..routers import models
 
-    tracker = CacheTrackerActor()
-    versions = get_model_version_infos()[model_name]
-    tracker.record_model_version({model_name: versions}, "worker")
-    supervisor = SupervisorActor.__new__(SupervisorActor)
-    supervisor._cache_tracker_ref = SimpleNamespace(
-        get_model_versions=AsyncMock(side_effect=tracker.get_model_versions)
-    )
+    app, supervisor = image_version_api
 
     def cache_locally(manager):
         return str(tmp_path / manager._model_family.model_name)
@@ -252,13 +326,6 @@ async def test_launch_advertised_image_version(
         return model_uid
 
     supervisor.launch_builtin_model = launch_in_process
-    api = RESTfulAPI.__new__(RESTfulAPI)
-    api._supervisor_ref = supervisor
-    api._advanced_auth_service = api._auth_service = None
-    api._router = APIRouter()
-    models.register_routes(api)
-    app = FastAPI()
-    app.include_router(api._router)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"

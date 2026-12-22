@@ -1,3 +1,5 @@
+{% set is_mistral = model_name == 'Mistral-Multimodal-Embed-1B' -%}
+{% set is_omnievie = model_name == 'OmniEVIE-4B' -%}
 .. _models_builtin_{{ model_name|lower }}:
 
 {{ "=" * model_name|length }}
@@ -6,13 +8,13 @@
 
 - **Model Name:** {{ model_name }}
 - **Languages:** {{ ', '.join(language) }}
-- **Abilities:** embed
+- **Abilities:** embed{% if is_mistral or is_omnievie %}, {{ ', '.join(model_ability) }}{% endif %}
 
 Specifications
 ^^^^^^^^^^^^^^
 
 - **Dimensions:** {{ dimensions }}
-- **Max Tokens:** {{ max_tokens }}
+- **{{ 'Truncation budget (tokens)' if is_mistral else 'Max Tokens' }}:** {{ max_tokens }}
 - **Model ID:** {{ model_id }}
 - **Model Hubs**: {% for hub in model_hubs -%}`{{ hub.name }} <{{ hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
 
@@ -59,8 +61,184 @@ By default, mean-pooled vectors are L2-normalized after truncating dimensions.
 Set ``normalize_embeddings=false`` to return the unnormalized vectors.
 The 32,768-token context includes image tokens. Audio and video are not supported.
 
+{% if model_name == 'Nemotron-3.5-Embed-8B-NVFP4' -%}
+The vLLM environment uses vLLM 0.34.0 or later with
+``transformers>=5.17.0,<5.20.0``. NVIDIA tested with Transformers 5.19.0.
+{%- else -%}
 The Transformers and Sentence Transformers engines require Transformers 5.20.0
 or later and a matching PyTorch and torchvision pair (PyTorch 2.8 and
 torchvision 0.23 or later). The vLLM environment uses
 vLLM 0.32.0 or later with ``transformers>=5.17.0,<5.20.0``; use a separate
-environment from the Transformers and Sentence Transformers engines.{% endif %}
+environment from the Transformers and Sentence Transformers engines.{% endif %}{% elif model_name.startswith('WeMM-Embedding-Omni-') %} --model-engine sentence_transformers --model-format pytorch --quantization none
+
+- **FP8:** `Hugging Face <https://huggingface.co/tencent/{{ model_name }}-FP8>`__
+- **GGUF:** `Hugging Face <https://huggingface.co/tencent/{{ model_name }}-GGUF>`__
+
+See :ref:`wemm_embedding_omni` for FP8 and GGUF setup, audio and video inputs, and Matryoshka dimensions.
+{% elif model_name.startswith('OpenEmbed-') %} --model-engine sentence_transformers
+
+Multimodal embeddings
+^^^^^^^^^^^^^^^^^^^^^
+
+Use ``--model-engine`` to select ``sentence_transformers`` (default) or ``vllm``.
+Both engines embed text, images, and combined text and images through
+``POST /v1/embeddings``. Send a list to embed multiple inputs in one request.
+
+This request body embeds one input of each type.
+
+.. code-block:: json
+
+   {
+     "model": "<MODEL_UID>",
+     "input": [
+       "A text document",
+       {"image": "https://example.com/page.png"},
+       {"text": "A page caption", "image": "https://example.com/page.png"}
+     ]
+   }
+
+Both engines return the L2-normalized vector of the final ``<embedding>`` token.
+The vLLM pooling engine defaults to ``max_model_len=16384``. Override this limit
+with ``--max_model_len`` at launch.
+{% elif is_omnievie %} \
+     --model-engine sentence_transformers --model-uid omnievie-full \
+     --download_hub modelscope
+
+Multi-vector retrieval
+^^^^^^^^^^^^^^^^^^^^^^
+
+Both engines use the BF16 checkpoint from ModelScope (``master``) or
+Hugging Face (``main``). The default ``sentence_transformers`` engine uses
+``MultiVectorEncoder`` and supports only ``mode="full"``.
+
+Send text, an image (including a scanned page), a video or a list of video
+frames to ``POST /v1/embeddings``. A query can combine an image and text.
+The server encodes each item separately to avoid padding effects. Each
+``data[i].embedding`` is a float matrix in input order with one row per
+token or cluster. Row counts can differ within a batch.
+
+.. code-block:: json
+
+   {
+     "model": "omnievie-full",
+     "input_type": "query",
+     "input": {
+       "image": "https://modelscope.cn/models/tencent-community/OmniEVIE-4B/resolve/master/assets/mmeb_leaderboard.png",
+       "text": "Which model ranks first?"
+     },
+     "target_modality": "image"
+   }
+
+Use ``input_type="query"`` or ``input_type="document"`` (default).
+For queries, set ``target_modality`` to ``text``, ``image`` (default) or
+``video``. Use ``video`` for text-to-video retrieval. To override the query
+instruction, pass ``prompt``.
+
+In full mode, choose ``dimensions`` or ``truncate_dim`` from 64, 128, 256,
+512, 1024 and 2048 (default). Prefix-MRL renormalizes each truncated row.
+Use the same width for queries and documents when scoring with MaxSim.
+
+.. code-block:: python
+
+   import torch
+   from sentence_transformers.util import maxsim
+   from xinference.client import Client
+
+   client = Client("http://localhost:9997")
+   model = client.get_model("omnievie-full")
+   texts = ["Paris is the capital of France.", "Tokyo is the capital of Japan."]
+   question = "What is the capital of France?"
+   q = model.create_embedding(
+       question, input_type="query", target_modality="text", dimensions=128
+   )["data"][0]
+   docs = model.create_embedding(texts, dimensions=128)["data"]
+   candidates = [torch.tensor(d["embedding"]) for d in docs]
+   print(maxsim(torch.tensor(q["embedding"]), candidates))
+
+Compressed retrieval
+^^^^^^^^^^^^^^^^^^^^
+
+Xinference bundles Tencent's official `omnievie <https://github.com/Tencent/OmniEVIE>`__
+implementation for the ``transformers`` engine. No separate installation from
+GitHub is needed. Use a CUDA GPU with BF16 support, PyTorch 2.6 or later,
+Transformers 5.13.1, scikit-learn 1.5 or later and a compatible FlashAttention 2
+build (2.7 or later). Install ``ffmpeg`` and ``ffprobe`` for video files.
+Set ``protocol`` to ``deploy`` (default) or ``mmeb`` for video sampling.
+
+.. code-block:: bash
+
+   xinference launch --model-name {{ model_name }} --model-type embedding \
+     --model-engine transformers --model-uid omnievie-native \
+     --download_hub modelscope
+
+This engine also supports ``mode="full"``. Its default ``mode="compressed"``
+uses ST-HAC to produce up to 128 floating-point vectors of 64 dimensions
+per document. QueryGate supplies one ``weights`` entry per query token.
+Only ``ThreeStageIndex.add`` quantizes document vectors to INT8.
+
+The native encoder keeps the first 32768 tokens of compressed text documents
+and the first 512 characters of query text by default. Send ``max_chars=null``
+to keep the entire query.
+
+With the default ``deploy`` protocol, the ``transformers`` engine selects up to
+16 frames across the entire video file before decoding them for a query.
+This limit does not apply to pre-sampled frames. The engine processes video
+documents one 60-second segment at a time.
+
+.. code-block:: python
+
+   import torch
+   from xinference.thirdparty.omnievie import ThreeStageIndex
+   from xinference.client import Client
+
+   model = Client("http://localhost:9997").get_model("omnievie-native")
+   texts = ["Paris is the capital of France.", "Tokyo is the capital of Japan."]
+   question = "What is the capital of France?"
+   index = ThreeStageIndex()
+   for item in model.create_embedding(texts)["data"]:
+       index.add(str(item["index"]), torch.tensor(item["embedding"]), "text")
+   q = model.create_embedding(
+       question, input_type="query", target_modality="text"
+   )["data"][0]
+   print(index.search(torch.tensor(q["embedding"]), weights=torch.tensor(q["weights"])))
+{% elif is_mistral %} \
+     --model-engine sentence_transformers --model-uid mistral-embed \
+     --download_hub modelscope
+
+Multimodal retrieval
+^^^^^^^^^^^^^^^^^^^^
+
+Use ``--model-engine`` to select ``sentence_transformers`` or ``transformers``.
+Both engines run the model's custom code and require Python 3.11 or later.
+Use ``--download_hub modelscope`` for the ``master`` revision or
+``--download_hub huggingface`` for ``main``.
+
+Send one text, image, or video per item to ``POST /v1/embeddings``. You can mix
+modalities in a batch. Combining text and an image in one item raises an error.
+The SDK returns one L2-normalized float32 vector per item in input order.
+The dot product gives the cosine similarity between any two vectors.
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   model = Client("http://localhost:9997").get_model("mistral-embed")
+   assets = "https://raw.githubusercontent.com/mistral/mistral-multimodal-embed/main/assets"
+   result = model.create_embedding([
+       "a windmill",
+       {"image": f"{assets}/images/image_00.jpg"},
+       {"video": f"{assets}/videos/video_02.mp4"},
+   ])
+   text, image, video = [item["embedding"] for item in result["data"]]
+   for candidate in (image, video):
+       print(sum(a * b for a, b in zip(text, candidate)))
+
+Images retain their aspect ratio with ``keep_ratio`` at 448 px. The video
+encoder processes 16 evenly spaced frames in chronological order at 224 px.
+You can also pass an image as a base64 data URL.
+
+The model has no fixed text limit. By default, Xinference keeps the entire
+text. A positive ``truncate_prompt_tokens`` value must be at least ``2`` to
+include both BOS and EOS. Xinference rejects ``1``. Use ``0`` for empty text
+or ``-1`` for the Xinference budget of {{ max_tokens }} tokens.
+{% endif %}

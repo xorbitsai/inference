@@ -162,7 +162,8 @@ async def _parse_payload(request: Request, payload_model: Type[BaseModel]) -> Ba
         return payload_model.parse_obj(body)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
+        # A body nested past the decoder's depth limit raises RecursionError.
         raise HTTPException(
             status_code=422, detail="Request body must be valid JSON"
         ) from exc

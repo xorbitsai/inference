@@ -121,16 +121,28 @@ async def prepare_pd_request(
     directory = await xo.actor_ref(
         address=cache_config["address"], uid=cache_config["uid"]
     )
-    await asyncio.wait_for(
-        directory.prepare(
-            handoff["room"],
-            KVCacheContract.from_dict(cache_config["contract"]).fingerprint,
-            digest,
-            cache_config["role"],
-            rank=cache_config["rank"],
+    from .parallel import ParallelKV
+
+    plan = ParallelKV(*cache_config.get("parallel_contract", (1, 1)))
+    contract = KVCacheContract.from_dict(cache_config["contract"])
+    arguments = (
+        handoff["room"],
+        plan.namespace(contract),
+        digest,
+        cache_config["role"],
+        cache_config["rank"],
+    )
+    call = (
+        directory.prepare_parallel(
+            *arguments,
+            (plan.tp, plan.pp),
             timeout=transfer_timeout(),
             prompt_tokens=len(tokens),
-        ),
-        timeout=transfer_timeout(),
+        )
+        if plan.size > 1
+        else directory.prepare(
+            *arguments, timeout=transfer_timeout(), prompt_tokens=len(tokens)
+        )
     )
+    await asyncio.wait_for(call, timeout=transfer_timeout())
     params["xavier_prompt_digest"] = digest

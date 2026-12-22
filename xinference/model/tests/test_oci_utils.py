@@ -92,6 +92,32 @@ def test_hands_the_reference_to_the_daemon_with_progress_wired():
     assert acquire.call_args[1]["progress"] is not None
 
 
+def test_warm_oci_entry_reuses_canonical_path_without_resolving(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from ... import constants
+    from ...core.tests.test_cache_removal import make_cache_link
+    from ..cache_manager import CacheManager
+    from ..llm.cache_manager import LLMCacheManager
+
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(constants, "XINFERENCE_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(CacheManager, "is_initialized", False)
+    manager = LLMCacheManager(_oci_llm_family())
+    source = tmp_path / "store"
+    source.mkdir()
+    entry = Path(manager.get_cache_dir())
+    make_cache_link(entry, source)
+    with (
+        mock.patch.object(llmman, "resolve") as resolve,
+        mock.patch.object(llmman, "pull_and_resolve") as pull,
+    ):
+        assert manager.get_cache_status()
+        assert manager.cache() == str(entry)
+        resolve.assert_not_called()
+        pull.assert_not_called()
+
+
 def _oci_llm_family():
     from ..llm.llm_family import LLMFamilyV2, PytorchLLMSpecV2
 

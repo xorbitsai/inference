@@ -142,6 +142,15 @@ async def get_supervisor_info(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _relaunch_body(raw: bytes) -> Any:
+    try:
+        return json.loads(raw) if raw else {}
+    except RecursionError:
+        # A body nested past the decoder's depth limit raises RecursionError,
+        # a RuntimeError, which the relaunch routes answer as a conflict.
+        raise ValueError("Request body must be valid JSON") from None
+
+
 async def _relaunch_service(
     request: Request, command: str, tracker: Optional[ReplicaDrainRequests] = None
 ) -> JSONResponse:
@@ -149,7 +158,7 @@ async def _relaunch_service(
 
     try:
         raw = await request.body()
-        body = json.loads(raw) if raw else {}
+        body = _relaunch_body(raw)
         if not isinstance(body, dict) or set(body) - {
             "python_executable",
             "request_id",
@@ -283,7 +292,7 @@ async def relaunch_worker(
 ) -> JSONResponse:
     try:
         raw = await request.body()
-        body = json.loads(raw) if raw else {}
+        body = _relaunch_body(raw)
         if not isinstance(body, dict) or set(body) - {
             "python_executable",
             "request_id",
@@ -414,7 +423,14 @@ async def cache_model(
 ) -> JSONResponse:
     """Download model artifacts into one worker cache without deployment."""
     try:
-        payload = await request.json()
+        try:
+            payload = await request.json()
+        except RecursionError:
+            # A body nested past the decoder's depth limit. RecursionError is a
+            # RuntimeError, so the handler below would report it as a 503.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         if not isinstance(payload, dict):
             raise ValueError("Invalid input. Expected a JSON object.")
         internal_keys = sorted(key for key in payload if key.startswith("_"))
@@ -484,6 +500,14 @@ async def cache_model(
             for key, value in payload.items()
             if key not in explicit_keys and key not in deployment_only_keys
         }
+        # For Decision, a CPU launch can select a different checkpoint. Retain
+        # that choice without sending GPU allocation settings to the downloader.
+        if (
+            model_type == "decision"
+            and payload.get("n_gpu", "auto") is None
+            and payload.get("gpu_idx") is None
+        ):
+            kwargs.setdefault("device", "cpu")
 
         supervisor_ref = await api._get_supervisor_ref()
         result = await supervisor_ref.cache_builtin_model(
@@ -1780,10 +1804,12 @@ def _parse_relative_time(
             return None
     # ISO 8601 timestamp (e.g. "2026-05-28T03:00:00.000Z")
     try:
-        return datetime.fromisoformat(expr.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(expr.replace("Z", "+00:00"))
     except (ValueError, TypeError):
-        pass
-    return None
+        return None
+    # Without an offset the time is read as UTC, like the stored log times, so
+    # it can be compared with them.
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def _freeze_es_time_bounds(
@@ -2045,16 +2071,8 @@ async def _search_audit_from_file(
                 if not isinstance(entry, dict):
                     continue
 
-                ts_str = entry.get("@timestamp", "")
-                if t_from or t_to:
-                    try:
-                        ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    except (ValueError, TypeError):
-                        continue
-                    if t_from and ts < t_from:
-                        continue
-                    if t_to and ts > t_to:
-                        continue
+                if not _audit_entry_in_time_range(entry, t_from, t_to):
+                    continue
 
                 if not all(
                     _match_substring(entry.get(field), needle)

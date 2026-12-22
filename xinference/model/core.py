@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import Any, List, Literal, Optional, Union, cast
+from typing import Any, Dict, List, Literal, Optional, Union, cast
 
 from .._compat import BaseModel
 from ..types import PeftModelConfig
@@ -179,6 +179,11 @@ class CacheableModelSpec(BaseModel):
     cache_config: Optional[dict]
 
 
+class OnlineVirtualEnvRecipe(BaseModel):
+    reason: str
+    find_links: Optional[List[str]] = None
+
+
 class VirtualEnvSettings(BaseModel):
     packages: List[str]
     inherit_pip_config: bool = True
@@ -188,3 +193,4 @@ class VirtualEnvSettings(BaseModel):
     trusted_host: Optional[Union[str, List[str]]] = None
     index_strategy: Optional[str] = None
     no_build_isolation: Optional[bool] = None
+    online_only_engines: Optional[Dict[str, OnlineVirtualEnvRecipe]] = None

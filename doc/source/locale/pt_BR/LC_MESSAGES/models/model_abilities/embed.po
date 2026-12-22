@@ -264,3 +264,6 @@ msgstr ""
 "erro existente do mecanismo. Os mecanismos ainda podem truncar entradas "
 "conforme suas configurações padrão."
 
+#: ../../source/models/model_abilities/embed.rst:59
+msgid "Qwen3-VL-Embedding uses the official Sentence Transformers modules. Use Sentence Transformers 6.3 and Transformers 5.13.1 or compatible newer versions. A local model directory must contain the updated snapshot's ``modules.json``."
+msgstr "O Qwen3-VL-Embedding usa os módulos oficiais do Sentence Transformers. Use o Sentence Transformers 6.3 ou uma versão posterior compatível e o Transformers 5.13.1 ou uma versão posterior compatível. O diretório local do modelo deve conter o arquivo ``modules.json`` do snapshot atualizado."

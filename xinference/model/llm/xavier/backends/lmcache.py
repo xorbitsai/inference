@@ -16,11 +16,11 @@ import shutil
 import sys
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import torch
 from packaging.version import Version
@@ -65,8 +65,112 @@ def check_lmcache_available() -> None:
         ) from error
 
 
+def check_lmcache_scale_in_available() -> None:
+    check_lmcache_available()
+    from lmcache.v1.distributed.storage_manager import StorageManager
+
+    if not all(
+        hasattr(StorageManager, attr) for attr in ("l1_managers", "l2_adapters")
+    ):
+        raise RuntimeError("Replica cache handoff requires LMCache 0.5.9 or newer")
+
+
+class ScaleInReservation(NamedTuple):
+    renew: Callable[[], None]
+    release: Callable[[], None]
+
+
+class _FilesystemHandoffGuard:
+    """Fence filesystem deletes for objects reserved by a scale-in handoff."""
+
+    def __init__(self, adapter):
+        from lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter import (
+            _object_key_to_string,
+        )
+
+        self._key_string = _object_key_to_string
+        self._delete = adapter.delete
+        self._client = adapter._client
+        self._lock = threading.Lock()
+        self._holds: Counter[str] = Counter()
+        self._deleting: Counter[str] = Counter()
+        self._pending: dict[int, list[str]] = {}
+        adapter.delete = self.delete
+        adapter._client = self
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def protect_eviction_selection(self, policy):
+        get_actions = policy.get_eviction_actions
+
+        def actions(ratio, key_eligible_filter=None, cache_salt=None):
+            def eligible(key):
+                with self._lock:
+                    pinned = self._key_string(key) in self._holds
+                return not pinned and (
+                    key_eligible_filter is None or key_eligible_filter(key)
+                )
+
+            return get_actions(
+                ratio, key_eligible_filter=eligible, cache_salt=cache_salt
+            )
+
+        policy.get_eviction_actions = actions
+
+    @staticmethod
+    def _drop(counts, keys):
+        for key in keys:
+            counts[key] -= 1
+            if not counts[key]:
+                del counts[key]
+
+    def hold(self, objects):
+        keys = [self._key_string(key) for key in objects]
+        with self._lock:
+            if any(key in self._deleting for key in keys):
+                return None
+            self._holds.update(keys)
+
+        def release():
+            with self._lock:
+                self._drop(self._holds, keys)
+
+        return release
+
+    def delete(self, objects):
+        with self._lock:
+            selected = [(obj, self._key_string(obj)) for obj in objects]
+            allowed = [(obj, key) for obj, key in selected if key not in self._holds]
+            keys = [key for _, key in allowed]
+            self._deleting.update(keys)
+        try:
+            self._delete([obj for obj, _ in allowed])
+        finally:
+            with self._lock:
+                self._drop(self._deleting, keys)
+
+    def submit_batch_delete(self, keys):
+        # The adapter's synchronous delete may time out while the native
+        # request is still queued. Hold its fence through actual completion.
+        with self._lock:
+            future = self._client.submit_batch_delete(keys)
+            self._pending[int(future)] = keys
+            self._deleting.update(keys)
+            return future
+
+    def drain_completions(self):
+        with self._lock:
+            completions = self._client.drain_completions()
+            for future, *_ in completions:
+                self._drop(self._deleting, self._pending.pop(int(future), ()))
+            return completions
+
+
 class _LMCacheStorage:
     """The version-specific LMCache API is confined to this adapter."""
+
+    read_headroom_bytes = 0
 
     def __init__(
         self, config: dict, namespace: str, page_bytes: int, alignment: int = 1
@@ -96,6 +200,7 @@ class _LMCacheStorage:
         self._key_type = ObjectKey
         self._group_type = GroupedObjectKeys
         self._spec_type = PrefetchTaskSpec
+        self._layout_type = MemoryLayoutDesc
         self._namespace = namespace
         self._layout = MemoryLayoutDesc([torch.Size([page_bytes])], [torch.uint8])
         self._page_bytes = page_bytes
@@ -104,11 +209,14 @@ class _LMCacheStorage:
         self._alignment = alignment
         self._closed = threading.Event()
         self._disk_path = None
+        self._filesystem_guard: Optional[_FilesystemHandoffGuard] = None
         self._remote_keys: Optional[OrderedDict[int, None]] = None
+        self._remote_scale_in: Counter[int] = Counter()
         self._remote_lock = threading.Lock()
         self._delete_future: Optional[Future] = None
         self._delete_executor: Optional[ThreadPoolExecutor] = None
         self._copy_executor: Optional[ThreadPoolExecutor] = None
+        self._pending_scale_in_lookup: Optional[asyncio.Task] = None
         self._evicting_remote: Optional[int] = None
         self._read_timeout = config["read_timeout"]
         if config.get("l2_backend", "filesystem") == "filesystem":
@@ -148,6 +256,20 @@ class _LMCacheStorage:
             self._remote_capacity = (
                 config["cpu_bytes"] + config["storage_bytes"]
             ) // allocation
+        prefetch_policy = "default"
+        if not config.get("_retain_prefetched_pages", True):
+            # Tensor-parallel imports keep their own pinned copies. Reclaim
+            # L2 read buffers as each batch finishes so later shards have room.
+            # Before skip_l1 was added, default already released those buffers.
+            try:
+                from lmcache.v1.distributed.storage_controllers.prefetch_policy import (
+                    get_registered_prefetch_policies,
+                )
+            except ImportError:
+                pass
+            else:
+                if "skip_l1" in get_registered_prefetch_policies():
+                    prefetch_policy = "skip_l1"
         self.manager = StorageManager(
             StorageManagerConfig(
                 l1_manager_config=L1ManagerConfig(
@@ -159,12 +281,16 @@ class _LMCacheStorage:
                 ),
                 eviction_config=EvictionConfig("LRU"),
                 l2_adapter_config=L2AdaptersConfig([adapter]),
-                # Disk read buffers must be released after their owned copy is
-                # returned. Retaining each batch can fill L1 halfway through a
-                # long-prefix restore, before LMCache's eviction loop runs.
-                prefetch_policy="default",
+                prefetch_policy=prefetch_policy,
             )
         )
+        if self._disk_path is not None and config.get("_protect_scale_in"):
+            ((_, filesystem),) = self.manager.l2_adapters()
+            self._filesystem_guard = _FilesystemHandoffGuard(filesystem)
+            eviction = self.manager._l2_eviction_controller
+            with eviction._states_lock:
+                (state,) = eviction._adapter_states
+                self._filesystem_guard.protect_eviction_selection(state.eviction_policy)
         if self._remote_keys is not None:
             self._delete_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="xavier-mooncake-evict"
@@ -206,7 +332,16 @@ class _LMCacheStorage:
                             logger.warning(
                                 "Mooncake cache eviction failed", exc_info=True
                             )
-                    victim = next(iter(self._remote_keys))
+                    victim = next(
+                        (
+                            candidate
+                            for candidate in self._remote_keys
+                            if candidate not in self._remote_scale_in
+                        ),
+                        None,
+                    )
+                    if victim is None:
+                        return False, False
                     self._evicting_remote = victim
                     assert self._delete_executor is not None
                     self._delete_future = self._delete_executor.submit(
@@ -227,6 +362,115 @@ class _LMCacheStorage:
     def _key(self, key: int):
         digest = hashlib.sha256(str(key).encode("ascii")).digest()
         return self._key_type(chunk_hash=digest, model_name=self._namespace, kv_rank=0)
+
+    async def lock_scale_in_pages(
+        self, keys: List[int], *, probe_only: bool = False
+    ) -> Optional[Tuple[Set[int], ScaleInReservation]]:
+        """Lock the resident subset using only filesystem and CPU metadata."""
+        from lmcache.v1.distributed.error import L1Error
+
+        if self._pending_scale_in_lookup and not self._pending_scale_in_lookup.done():
+            raise RuntimeError("An earlier LMCache lookup is still being released")
+        l1s = getattr(self.manager, "l1_managers", None)
+        l2s = getattr(self.manager, "l2_adapters", None)
+        if l1s is None or l2s is None:
+            raise RuntimeError("Replica cache handoff requires LMCache 0.5.9 or newer")
+        (l1,) = l1s()
+        ((_, l2),) = l2s()
+        objects = [self._key(key) for key in keys]
+        release_filesystem = None
+        if self._disk_path is not None:
+            if self._filesystem_guard is None:
+                raise RuntimeError("LMCache filesystem handoff retention is disabled")
+            release_filesystem = self._filesystem_guard.hold(objects)
+            if release_filesystem is None:
+                return None
+        if self._remote_keys is not None:
+            with self._remote_lock:
+                if self._evicting_remote in keys:
+                    return None
+                self._remote_scale_in.update(keys)
+        held_l1: list[Any] = []
+        held_l2: list[Any] = []
+
+        def renew():
+            if not held_l1:
+                return
+            # Each native read acquisition refreshes the L1 TTL. Acquire
+            # before releasing so eviction never sees a zero reader count.
+            refreshed = [
+                key
+                for key, (status, _) in l1.reserve_read(held_l1).items()
+                if status == L1Error.SUCCESS
+            ]
+            if refreshed:
+                l1.finish_read(refreshed)
+            if len(refreshed) != len(held_l1):
+                raise RuntimeError("LMCache lost a reserved CPU page during scale-in")
+
+        def release():
+            try:
+                if held_l2:
+                    l2.submit_unlock(held_l2)
+            finally:
+                try:
+                    if held_l1:
+                        l1.finish_read(held_l1)
+                finally:
+                    if release_filesystem is not None:
+                        release_filesystem()
+                    if self._remote_keys is not None:
+                        with self._remote_lock:
+                            self._remote_scale_in.subtract(keys)
+                            for key in keys:
+                                if self._remote_scale_in[key] == 0:
+                                    del self._remote_scale_in[key]
+
+        async def poll(task_id):
+            while not self._closed.is_set():
+                result = l2.query_lookup_and_lock_result(task_id)
+                if result is not None:
+                    return [objects[index] for index in result.get_indices_list()]
+                await asyncio.sleep(0.01)
+            return []
+
+        async def release_late(lookup):
+            locked = await lookup
+            if locked and not self._closed.is_set():
+                l2.submit_unlock(locked)
+
+        try:
+            # Prefer the protected disk copy. Pinning duplicate L1 pages can
+            # leave survivors no staging space to read disk-only prefixes.
+            task_id = l2.submit_lookup_and_lock_task(objects, {0: self._layout})
+            lookup = asyncio.create_task(poll(task_id))
+            try:
+                held_l2 = await asyncio.wait_for(asyncio.shield(lookup), timeout=4)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                self._pending_scale_in_lookup = asyncio.create_task(
+                    release_late(lookup)
+                )
+                raise
+            disk = set(held_l2)
+            missing = [key for key in objects if key not in disk]
+            if probe_only:
+                # Releasing a read lock can consume a temporary CPU page.
+                # Inspect only committed metadata until final reservation.
+                present = disk.union(
+                    key for key in missing if l1.get_object_state(key) is not None
+                )
+            else:
+                held_l1 = [
+                    key
+                    for key, (status, _) in l1.reserve_read(missing).items()
+                    if status == L1Error.SUCCESS
+                ]
+                present = disk.union(held_l1)
+            found = {key for key, obj in zip(keys, objects) if obj in present}
+        except BaseException:
+            release()
+            raise
+        return found, ScaleInReservation(renew, release)
 
     def finish_write(self, reserved: Dict) -> None:
         """Admit objects returned by ``reserve_write`` on every supported LMCache."""
@@ -271,7 +515,17 @@ class _LMCacheStorage:
     def store(self, key: int, page: torch.Tensor) -> bool:
         return bool(self.store_pages([(key, [page])]))
 
-    def store_pages(self, pages: List[Tuple[int, List[HostBytes]]]) -> List[int]:
+    def _page_layout(self, page_bytes: int):
+        if page_bytes == self._page_bytes:
+            return self._layout
+        return self._layout_type([torch.Size([page_bytes])], [torch.uint8])
+
+    def store_pages(
+        self,
+        pages: List[Tuple[int, List[HostBytes]]],
+        *,
+        page_bytes: Optional[int] = None,
+    ) -> List[int]:
         """Write pages, each given as host parts that fill it back to back.
 
         Returns the keys LMCache admitted. All pages are reserved and finished
@@ -279,10 +533,11 @@ class _LMCacheStorage:
         GIL: a reservation, torch copy and finish per page held long-prefix
         stores to about 100 MB/s in the busy actor process.
         """
+        size = self._page_bytes if page_bytes is None else page_bytes
         for _, parts in pages:
             # Validate before reserving: a page must never be admitted with
             # bytes that were not written.
-            if sum(host_bytes_address(part)[1] for part in parts) != self._page_bytes:
+            if sum(host_bytes_address(part)[1] for part in parts) != size:
                 raise ValueError("Xavier LMCache page differs from its KV schema")
         admitted = []
         for key, parts in pages:
@@ -292,7 +547,7 @@ class _LMCacheStorage:
         if not admitted:
             return []
         reserved = self.manager.reserve_write(
-            [object_key for _, object_key, _, _ in admitted], self._layout
+            [object_key for _, object_key, _, _ in admitted], self._page_layout(size)
         )
         stored: List[int] = []
         written = {}
@@ -301,7 +556,7 @@ class _LMCacheStorage:
                 obj = reserved.get(object_key)
                 if obj is None:
                     continue
-                self._write_page(obj, parts)
+                self._write_page(obj, parts, size)
                 written[object_key] = obj
                 stored.append(key)
         finally:
@@ -332,12 +587,12 @@ class _LMCacheStorage:
                             self._remote_keys.pop(key, None)
         return stored
 
-    def _write_page(self, obj, parts: List[HostBytes]) -> None:
+    def _write_page(self, obj, parts: List[HostBytes], page_bytes: int) -> None:
         try:
             address, size = obj.data_ptr, obj.get_size()
         except (AttributeError, NotImplementedError):
             address = None
-        if address is not None and size == self._page_bytes:
+        if address is not None and size == page_bytes:
             write_host_bytes(address, size, parts)
             return
         # Objects without a host address are filled through their tensor.
@@ -347,11 +602,13 @@ class _LMCacheStorage:
         obj.tensor.view(torch.uint8).reshape(-1).copy_(page)
 
     def load(
-        self, keys: List[int]
+        self, keys: List[int], *, page_bytes: Optional[int] = None
     ) -> Tuple[Dict[int, torch.Tensor], Set[int], int, int]:
         object_keys = [self._key(key) for key in keys]
+        size = self._page_bytes if page_bytes is None else page_bytes
         spec = self._spec_type(
-            [self._group_type(object_keys, 0, self._layout)], fetching_policy="full"
+            [self._group_type(object_keys, 0, self._page_layout(size))],
+            fetching_policy="full",
         )
         handle = self.manager.submit_prefetch_task(spec)
         result = None
@@ -373,10 +630,26 @@ class _LMCacheStorage:
                 with self.manager.read_prefetched_results(hits) as objects:
                     if objects is not None:
                         with profile_stage("lmcache_copy_out", pages=len(hits)):
-                            copies = self._copy_out(objects)
+                            copies = self._copy_out(objects, size)
                         pages = {keys[i]: page for i, page in zip(indices, copies)}
                 if objects is not None:
                     self.manager.finish_read_prefetched(hits)
+                    if result.l2_hit_count and self.read_headroom_bytes:
+                        # LMCache can retain L2 loads until its next eviction
+                        # tick. Leave room for the next page batch, releasing
+                        # only our disk hits after copy-out. Never force locks.
+                        try:
+                            used, total = self.manager.get_l1_usage()
+                            if total - used < self.read_headroom_bytes:
+                                indices = result.l2_hit_cells[0].get_indices_list()
+                                self.manager.delete_l1_keys(
+                                    [object_keys[i] for i in indices]
+                                )
+                        except Exception:
+                            logger.debug(
+                                "Failed to release LMCache L1 pages after copy-out",
+                                exc_info=True,
+                            )
         found = result.found_cells
         absent = (
             set(keys) - {keys[i] for i in found[0].get_indices_list()}
@@ -392,7 +665,9 @@ class _LMCacheStorage:
                         self._remote_keys.move_to_end(key)
         return pages, absent, result.l1_hit_count, result.l2_hit_count
 
-    def _copy_out(self, objects) -> List[torch.Tensor]:
+    def _copy_out(
+        self, objects, page_bytes: Optional[int] = None
+    ) -> List[torch.Tensor]:
         """Owned copies of LMCache pages, in order.
 
         Chunks of pages are gathered from the locked objects' addresses in
@@ -401,7 +676,7 @@ class _LMCacheStorage:
         made long restores take tens of seconds in the busy actor process
         (see ``gather_host_rows``).
         """
-        size = self._page_bytes
+        size = self._page_bytes if page_bytes is None else page_bytes
         try:
             addresses = [obj.data_ptr for obj in objects]
             exact = all(obj.get_size() == size for obj in objects)
@@ -510,6 +785,7 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         super().__init__(min(capacity, config["cpu_bytes"] // allocation_bytes))
         self._config = dict(config)
         self._known: OrderedDict[int, object] = OrderedDict()
+        self._scale_in_protected: Counter[int] = Counter()
         self._directory_capacity = (
             config["cpu_bytes"] + storage_bytes
         ) // allocation_bytes
@@ -528,6 +804,14 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 namespace + "-" + identity[:16],
                 self._page_bytes,
                 max(dtype.itemsize for _, dtype in self._schema.values()),
+            )
+        if (
+            self._schema.keys() == {"page"}
+            and config.get("l2_backend", "filesystem") == "filesystem"
+        ):
+            # Match read_page_snapshots' bounded batch size.
+            self._storage.read_headroom_bytes = (
+                max(1, self.capacity // 8) * allocation_bytes
             )
         self._pending: Optional[asyncio.Task] = None
         self._prefetch_idle = asyncio.Event()
@@ -603,6 +887,45 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 self._known.move_to_end(key)
         return ready
 
+    async def scale_in_presence(self, keys: List[int]) -> List[bool]:
+        publications = {key: self._known[key] for key in keys if key in self._known}
+        if not publications:
+            return [False] * len(keys)
+        locked = await self._storage.lock_scale_in_pages(
+            list(publications), probe_only=True
+        )
+        if locked is None:
+            raise RuntimeError("LMCache eviction is still in progress")
+        found, reservation = locked
+        reservation.release()
+        for key in publications.keys() - found:
+            # An eviction must not invalidate a concurrent republication.
+            if self._known.get(key) is publications[key]:
+                del self._known[key]
+                self.evicted.add(key)
+        return [key in self._known for key in keys]
+
+    async def reserve_scale_in(self, keys: List[int]) -> Optional[ScaleInReservation]:
+        locked = await self._storage.lock_scale_in_pages(keys)
+        if locked is None:
+            return None
+        found, reservation = locked
+        if len(found) != len(keys) or any(key not in self._known for key in keys):
+            reservation.release()
+            return None
+        self._scale_in_protected.update(keys)
+
+        def release_pages():
+            try:
+                reservation.release()
+            finally:
+                self._scale_in_protected.subtract(keys)
+                for key in keys:
+                    if not self._scale_in_protected[key]:
+                        del self._scale_in_protected[key]
+
+        return ScaleInReservation(reservation.renew, release_pages)
+
     def stage_packed_blocks(self, keys, packed, layers, *, retain_storage=False):
         # A transient page must release its allocation independently on publish.
         super().stage_packed_blocks(keys, packed, layers, retain_storage=False)
@@ -663,7 +986,8 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 (
                     k
                     for k in self._known
-                    if not any(k in v for v in self.leases.values())
+                    if k not in self._scale_in_protected
+                    and not any(k in v for v in self.leases.values())
                 ),
                 None,
             )
@@ -672,6 +996,16 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             del self._known[victim]
             self.evicted.add(victim)
         return [key for key in accepted if key in self._known]
+
+    def can_warm_prefix(self) -> bool:
+        """Skip speculative reads when demand reads own staging or bypass L1."""
+        return (
+            self._config.get("_retain_prefetched_pages", True)
+            and not self._closing
+            and not self.leases
+            and self._pending is None
+            and self._prefetch_idle.is_set()
+        )
 
     async def prefetch(self, keys: List[int]) -> bool:
         if self._closing:

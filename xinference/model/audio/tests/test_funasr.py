@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import os.path
 
 import requests
@@ -174,6 +176,77 @@ def test_funasr_converts_timestamps_without_sentence_info():
     )
 
 
+def test_funasr_converts_sentences_of_speaker_model():
+    model = _new_funasr_model()
+
+    response = model.convert_to_openai_format(
+        {
+            "text": "hello. world.",
+            "timestamp": [[1000, 1500], [1500, 2500]],
+            "sentence_info": [
+                {"text": "hello.", "start": 1000, "end": 1500, "spk": 0},
+                {"text": "world.", "start": 1500, "end": 2500, "spk": 1},
+            ],
+        }
+    )
+
+    assert response["segments"] == [
+        {"id": 0, "start": 1.0, "end": 1.5, "text": "hello.", "speaker": 0},
+        {"id": 1, "start": 1.5, "end": 2.5, "text": "world.", "speaker": 1},
+    ]
+
+
+def test_funasr_converts_sentences_without_speaker(monkeypatch):
+    """``sentence_timestamp=True`` on a model without a speaker model, such as
+    paraformer-zh, returns sentences that have no ``spk``."""
+    _install_fake_funasr(monkeypatch)
+    result = {
+        "key": "audio",
+        "text": "hello. world.",
+        "timestamp": [[1000, 1500], [1500, 2500]],
+        "sentence_info": [
+            {"text": "hello.", "start": 1000, "end": 1500, "timestamp": [[1000, 1500]]},
+            {"text": "world.", "start": 1500, "end": 2500, "timestamp": [[1500, 2500]]},
+        ],
+    }
+
+    response = _new_funasr_model([result]).transcriptions(
+        b"audio", response_format="verbose_json", sentence_timestamp=True
+    )
+
+    assert response["segments"] == [
+        {"id": 0, "start": 1.0, "end": 1.5, "text": "hello."},
+        {"id": 1, "start": 1.5, "end": 2.5, "text": "world."},
+    ]
+    assert len(response["words"]) == 2
+
+
+def test_funasr_converts_vad_segment_sentences():
+    """With ``spk_mode="vad_segment"`` FunASR 1.2.7 puts the text of a
+    sentence under ``sentence`` and sets no ``text``."""
+    model = _new_funasr_model()
+
+    response = model.convert_to_openai_format(
+        {
+            "text": "hello world",
+            "timestamp": [[1000, 1500], [1500, 2500]],
+            "sentence_info": [
+                {
+                    "sentence": "hello world",
+                    "start": 900,
+                    "end": 2600,
+                    "timestamp": [[1000, 1500], [1500, 2500]],
+                    "spk": 0,
+                }
+            ],
+        }
+    )
+
+    assert response["segments"] == [
+        {"id": 0, "start": 0.9, "end": 2.6, "text": "hello world", "speaker": 0}
+    ]
+
+
 def test_funasr_rejects_empty_audio():
     import pytest
 
@@ -214,3 +287,38 @@ def test_funasr_rejects_invalid_result(monkeypatch):
 
     with pytest.raises(RuntimeError, match="returned invalid result"):
         _new_funasr_model(None).transcriptions(b"audio")
+
+
+def test_funasr_rejects_unsupported_request_options(monkeypatch):
+    import pytest
+
+    from ....core.exceptions import InvalidModelRequestError
+
+    _install_fake_funasr(monkeypatch)
+    model = _new_funasr_model([{"text": "hello"}])
+
+    with pytest.raises(InvalidModelRequestError, match="Unsupported response format"):
+        model.transcriptions(b"audio", response_format="srt")
+    with pytest.raises(InvalidModelRequestError, match="temperature"):
+        model.transcriptions(b"audio", temperature=0.5)
+    with pytest.raises(InvalidModelRequestError, match="timestamp_granularities"):
+        model.transcriptions(
+            b"audio",
+            response_format="verbose_json",
+            timestamp_granularities=["word"],
+        )
+
+
+def test_funasr_rejects_unsupported_options_before_importing_funasr(monkeypatch):
+    import sys
+
+    import pytest
+
+    from ....core.exceptions import InvalidModelRequestError
+
+    # A bad request is rejected without needing FunASR's post-processing.
+    monkeypatch.setitem(sys.modules, "funasr", None)
+    model = _new_funasr_model([{"text": "hello"}])
+
+    with pytest.raises(InvalidModelRequestError, match="temperature"):
+        model.transcriptions(b"audio", temperature=0.5)

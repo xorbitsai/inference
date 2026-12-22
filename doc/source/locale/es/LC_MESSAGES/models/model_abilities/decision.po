@@ -51,8 +51,8 @@ msgstr "SGLang 0.5.23 o posterior en Linux con una GPU"
 msgid "BF16 weights"
 msgstr "Pesos BF16"
 
-msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
-msgstr "Transformers 5.10.2 y PyTorch 2.11 o posteriores"
+msgid "Transformers 5.17.0 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.17.0 y PyTorch 2.11 o posteriores"
 
 msgid "xllamacpp 2026.11.12815 or newer"
 msgstr "xllamacpp 2026.11.12815 o posterior"
@@ -125,11 +125,12 @@ msgid "Size"
 msgstr "Tamaño"
 
 #: ../../source/models/model_abilities/decision.rst:44
-msgid ""
-"Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per "
-"replica."
-msgstr ""
-"Clef Omni y la familia D3 usan vLLM 0.34.x en Linux con una GPU por réplica."
+msgid "For CPU inference, select Transformers, ``pytorch``, ``none``, and CPU in the Web UI. Enable the model virtual environment to install the required packages. Start with ``d3-edge`` if memory is limited."
+msgstr "Para ejecutar la inferencia en CPU, seleccione Transformers, ``pytorch``, ``none`` y CPU en la interfaz web. Active el entorno virtual del modelo para instalar los paquetes necesarios. Si dispone de poca memoria, empiece con ``d3-edge``."
+
+#: ../../source/models/model_abilities/decision.rst:46
+msgid "For GPU inference on Linux, Clef Omni and the D3 family support vLLM 0.34.x with one GPU per replica."
+msgstr "Para la inferencia con GPU en Linux, Clef Omni y la familia D3 admiten vLLM 0.34.x con una GPU por réplica."
 
 #: ../../source/models/model_abilities/decision.rst:119
 msgid ""
@@ -145,6 +146,10 @@ msgstr ""
 msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
 msgstr "En Apple Silicon, D3 utiliza ``mlx-decision`` 1.4.0 o posterior y Python 3.12 o posterior. Selecciona MLX con el formato ``pytorch`` y la cuantización ``none`` para cargar el punto de control BF16 original. Xinference instala ``mlx-decision`` en el entorno virtual del modelo si está habilitado."
 
-#: ../../source/models/model_abilities/decision.rst:122
-msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
-msgstr "Cada réplica procesa una solicitud de decisión a la vez. Las extensiones de políticas de réplicas pueden consultar la carga del motor y trasladar las solicitudes en espera a una réplica libre."
+#: ../../source/models/model_abilities/decision.rst:125
+msgid "Transformers dynamically batches text requests for D3 and Clef Flash. Set ``batch_size`` to limit requests per batch and ``batch_interval`` to control the wait for the next request in seconds. Set ``batch_size=1`` to disable cross-request batching. Image requests run individually."
+msgstr "Transformers agrupa dinámicamente las solicitudes de texto de D3 y Clef Flash. Use ``batch_size`` para limitar las solicitudes por lote y ``batch_interval`` para ajustar la espera en segundos hasta la siguiente solicitud. Con ``batch_size=1`` se desactiva la agrupación de solicitudes. Las solicitudes con imágenes se procesan por separado."
+
+#: ../../source/models/model_abilities/decision.rst:127
+msgid "Xinference forwards concurrent requests to vLLM and SGLang for native scheduling. MLX, llama.cpp and Clef Omni on Transformers process one request per replica at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "Xinference envía solicitudes concurrentes a vLLM y SGLang para que cada motor las programe. MLX, llama.cpp y Clef Omni con Transformers procesan una solicitud a la vez por réplica. Las extensiones de políticas de réplicas pueden consultar la carga del motor y trasladar las solicitudes en espera a una réplica libre."

@@ -42,12 +42,12 @@ def canonical_trt_views(cache, contract):
 
 
 class TRTCrossEngineGPUActor(_AbortedRooms, CrossEngineGPUActor):
-    def __init__(self, descriptor, device, contract, directory, rank):
+    def __init__(self, descriptor, device, contract, directory, rank, namespace=None):
         super().__init__(
             SimpleNamespace(gpu_id=device, aux_item_lens=[]),
             contract,
             directory,
-            contract.fingerprint,
+            namespace or contract.fingerprint,
             rank,
         )
         self.descriptor, self.device = descriptor, device

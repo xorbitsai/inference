@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import sys
 import types
 from types import SimpleNamespace
@@ -81,7 +83,8 @@ def test_wemm_vllm_builds_prompt_and_multimodal_data(monkeypatch, tmp_path):
     model._model = MagicMock()
     model._tokenizer = MagicMock()
     model._tokenizer.apply_chat_template.return_value = "rendered"
-    model._chat_template = "template"
+    model.model_family = SimpleNamespace(model_name="WeMM-Embedding-2B")
+    model._adapter._chat_template = "template"
     pool_params = object()
     input_value = {
         "role": "user",
@@ -89,10 +92,11 @@ def test_wemm_vllm_builds_prompt_and_multimodal_data(monkeypatch, tmp_path):
             {"type": "image", "image": str(image_path)},
             {"type": "text", "text": "caption"},
             {"type": "video", "video": str(video_path)},
+            {"type": "image", "image": "https://example.invalid/two.png"},
         ],
     }
 
-    model._embed_wemm(input_value, pool_params)
+    model._adapter.encode(input_value, pool_params)
 
     model._tokenizer.apply_chat_template.assert_called_once_with(
         [input_value],
@@ -103,7 +107,10 @@ def test_wemm_vllm_builds_prompt_and_multimodal_data(monkeypatch, tmp_path):
     embed_input = model._model.embed.call_args.args[0][0]
     assert embed_input["prompt"] == "rendered"
     assert embed_input["multi_modal_data"] == {
-        "image": f"image:file://{image_path}",
+        "image": [
+            f"image:file://{image_path}",
+            "image:https://example.invalid/two.png",
+        ],
         "video": f"video:file://{video_path}",
     }
     assert model._model.embed.call_args.kwargs == {
