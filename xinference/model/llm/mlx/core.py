@@ -1863,15 +1863,30 @@ class MLXModel(LLM, ChatModelMixin):
             repetition_context_size=kwargs.pop("repetition_context_size"),
         )
         logits_processors.extend(kwargs.pop("logits_processors", []))
+        first_tokens = []
         try:
-            yield from stream_generate(
+            for response in stream_generate(
                 self._model,
                 self._tokenizer,
                 prompt_token_ids,
                 sampler=sampler,
                 logits_processors=logits_processors,
                 **kwargs,
-            )
+            ):
+                if first_tokens is not None:
+                    # mlx-lm flushes buffered text on EOS without decoding EOS.
+                    reason = getattr(response, "finish_reason", None)
+                    if reason != "stop":
+                        first_tokens.append(response.token)
+                    if first_tokens and (response.text or reason is not None):
+                        # mlx-lm's BPE detokenizer drops the output's leading space.
+                        decoded = self._tokenizer.decode(
+                            first_tokens, clean_up_tokenization_spaces=False
+                        )
+                        if decoded == " " + response.text:
+                            response.text = decoded
+                        first_tokens = None
+                yield response
         finally:
             # after completing the inference, clear the memory.
             self._cleanup_memory()
