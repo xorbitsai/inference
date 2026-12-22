@@ -660,12 +660,14 @@ class VLLMModel(WeightCachedModel, LLM):
     supports_native_request_priority = True
     supports_cache_salt = True
     _weight_cache_engine = "vllm"
-    _weight_cache_option: Optional[bool]
-    _enable_weight_cache: bool
     allow_batch = True
     support_draft_model = True
     support_split_gguf = False
     supports_tool_controls = True
+
+    if TYPE_CHECKING:
+        _enable_weight_cache: bool
+        _weight_cache_option: Optional[bool]
 
     def _model_family_name(self) -> Optional[str]:
         family = getattr(self, "model_family", None)
