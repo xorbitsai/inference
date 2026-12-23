@@ -83,9 +83,6 @@ def test_minicpm5_sglang_uses_native_config_for_compatibility(monkeypatch):
     monkeypatch.setattr(core, "_virtual_env_allows_missing_sglang", lambda: True)
     module = "sglang.srt.configs.minicpm5"
     monkeypatch.setitem(sys.modules, module, None)
-    if sys.version_info < (3, 11):
-        assert "Python 3.11" in core._minicpm5_moe_runtime_error()
-        return
 
     assert core._minicpm5_moe_runtime_error() is None
     assert "native MiniCPM5 MoE" in core._minicpm5_moe_runtime_error(

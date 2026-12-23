@@ -2902,8 +2902,6 @@ def test_minicpm5_moe_sglang_engine_discovery(monkeypatch):
         "sglang @ https://github.com/sgl-project/sglang/archive/"
         "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python"
     ]
-    if sys.version_info < (3, 11):
-        pytest.skip("MiniCPM5 MoE requires Python 3.11 or newer for SGLang")
 
     monkeypatch.setattr(constants, "XINFERENCE_ENABLE_VIRTUAL_ENV", False)
     monkeypatch.setattr(sglang_core, "SGLANG_INSTALLED", True)
@@ -2950,8 +2948,6 @@ def test_minicpm5_moe_vllm_engine_discovery(monkeypatch):
     assert family.virtualenv is not None
     requirement = 'vllm==0.35.0 ; #engine# == "vllm"'
     assert requirement in family.virtualenv.packages
-    if sys.version_info < (3, 11):
-        pytest.skip("MiniCPM5 MoE requires Python 3.11 or newer for vLLM")
 
     monkeypatch.setattr(constants, "XINFERENCE_ENABLE_VIRTUAL_ENV", False)
     monkeypatch.setattr(vllm_core, "VLLM_INSTALLED", True)

@@ -51,6 +51,8 @@ Upgrading an installation
 
 Run the same one-command installer again to update to the latest stable release. Set ``XINFERENCE_VERSION`` each time to select a specific release, including a downgrade. Without this variable, a previously pinned installation also updates to the latest stable release. If the selected version, Python, extras, and PyTorch backend are unchanged and no new Xagent environment is needed, the installer keeps the existing environment without restarting a running service.
 
+If your installation uses Python 3.10, set ``XINFERENCE_PYTHON=3.12`` or ``XINFERENCE_PYTHON=3.11`` in your environment before rerunning the installer. After a successful upgrade, the installer reuses the selected Python version for future upgrades.
+
 With the default ``XINFERENCE_START=1``, the installer restarts a running managed service to activate a replacement Xagent environment. For example, rerunning the installer with the new default ``xagent-ai>=0.9.1`` replaces an environment recorded under the old ``xagent-ai`` default, even if the installed Xagent version already meets the new requirement.
 
 The default ``XINFERENCE_SERVICE=auto`` detects an existing managed service for this tool environment. Upgrades preserve its service account, address, port, data directory, and registration. Python, extras, and the PyTorch backend are also retained unless explicitly overridden. Run as the original installation account and reuse any custom ``XINFERENCE_TOOL_DIR`` and ``UV_TOOL_BIN_DIR``. Stop a foreground server before updating it.

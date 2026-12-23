@@ -1041,3 +1041,7 @@ msgstr "Si les environnements virtuels des modèles sont désactivés ou si le w
 #: ../../source/getting_started/installation.rst:7
 msgid "Xinference requires Python 3.11 or later."
 msgstr "Xinference nécessite Python 3.11 ou une version ultérieure."
+
+#: ../../source/getting_started/installation.rst:54
+msgid "If your installation uses Python 3.10, set ``XINFERENCE_PYTHON=3.12`` or ``XINFERENCE_PYTHON=3.11`` in your environment before rerunning the installer. After a successful upgrade, the installer reuses the selected Python version for future upgrades."
+msgstr "Si votre installation utilise Python 3.10, définissez ``XINFERENCE_PYTHON=3.12`` ou ``XINFERENCE_PYTHON=3.11`` dans votre environnement avant de relancer le programme d’installation. Une fois la mise à niveau réussie, le programme réutilisera la version de Python choisie pour les mises à niveau suivantes."

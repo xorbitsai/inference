@@ -28,6 +28,17 @@ SAMPLE = np.array([0.5, -0.5], dtype=np.float32)
 WAVEFORM = {"audio_waveform": SAMPLE.tobytes(), "sample_rate": 44100}
 
 
+@pytest.mark.parametrize("platform,version", [("linux", (3, 13)), ("darwin", (3, 12))])
+def test_sglang_rejects_unsupported_runtime(monkeypatch, tmp_path, platform, version):
+    monkeypatch.setattr(
+        "xinference.model.audio.zonos3_mini_sglang.sys",
+        SimpleNamespace(platform=platform, version_info=version),
+    )
+    model = SGLangOmniZonos3MiniModel("uid", str(tmp_path), SimpleNamespace())
+    with pytest.raises(ValueError, match="requires Linux and Python 3.11 or 3.12"):
+        model.load()
+
+
 @pytest.fixture
 def sglang_model(monkeypatch, tmp_path):
     events = []

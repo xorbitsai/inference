@@ -893,3 +893,7 @@ msgstr "若已停用模型虛擬環境，或 Worker 無法連上網路，請事�
 #: ../../source/getting_started/installation.rst:7
 msgid "Xinference requires Python 3.11 or later."
 msgstr "Xinference 需要 Python 3.11 或更新版本。"
+
+#: ../../source/getting_started/installation.rst:54
+msgid "If your installation uses Python 3.10, set ``XINFERENCE_PYTHON=3.12`` or ``XINFERENCE_PYTHON=3.11`` in your environment before rerunning the installer. After a successful upgrade, the installer reuses the selected Python version for future upgrades."
+msgstr "如果目前的安裝環境使用 Python 3.10，請先設定環境變數 ``XINFERENCE_PYTHON=3.12`` 或 ``XINFERENCE_PYTHON=3.11``，再重新執行安裝程式。升級成功後，後續升級會沿用所選的 Python 版本。"

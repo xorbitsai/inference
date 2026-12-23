@@ -591,6 +591,8 @@ jobs:
             conda install -c conda-forge "ffmpeg<7"
             pip install "mlx>=0.22.0"
             pip install mlx-lm
+            # Keep the minimum supported mlx-lm isolated from the host stack.
+            pip install --no-deps --target "$RUNNER_TEMP/mlx-lm-min" "mlx-lm==0.31.3"
             pip install "mlx-vlm>=0.3.4"
             pip install mlx-whisper
             # F5-TTS owns a model-specific MLX pin in its virtualenv recipe.
@@ -866,6 +868,13 @@ jobs:
               run_pytest --junitxml="test-results/$group.xml" "$test_file" || status=1
               echo "::endgroup::"
             done
+            echo "::group::Metal tests: minimum mlx-lm"
+            PYTHONPATH="$RUNNER_TEMP/mlx-lm-min${PYTHONPATH:+:$PYTHONPATH}" \
+              run_pytest --junitxml=test-results/metal-mlx-lm-min.xml \
+                xinference/model/llm/mlx/tests/test_mlx.py::test_prompt_cache_counts_retained_kv_buffers \
+                xinference/model/llm/mlx/tests/test_xavier.py \
+                xinference/model/llm/mlx/tests/test_distributed_model.py || status=1
+            echo "::endgroup::"
             [ "$status" -eq 0 ]
           elif [ "$SUITE" == "platform" ]; then
             read -r -a platform_tests <<< "$PLATFORM_TEST_PATHS"
