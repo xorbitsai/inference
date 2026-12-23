@@ -150,13 +150,33 @@ def _is_backend(model: Any, module_name: str, class_name: str) -> bool:
     return cls is not None and isinstance(model, cls)
 
 
+class _StreamRead(asyncio.Task):
+    """Report a cancelled read before the engine sees the cancellation."""
+
+    def __init__(self, coro, on_cancel: Callable[[float], None]):
+        super().__init__(coro)
+        self._on_cancel = on_cancel
+
+    def cancel(self, msg=None) -> bool:
+        # A chunk may be ready before its caller resumes. Queue cancellation
+        # behind any terminal outcome the generator has already submitted.
+        self.get_loop().call_soon(self._on_cancel, time.monotonic())
+        return super().cancel(msg)
+
+
 async def _await_owned_task(
-    task: asyncio.Future, *, close_sync=None, cancel_on_cancel: bool = False
+    task: asyncio.Future,
+    *,
+    close_sync=None,
+    cancel_on_cancel: bool = False,
+    on_cancel: Optional[Callable[[], None]] = None,
 ):
     """Cancellation cannot abandon native work that still owns model resources."""
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
+        if on_cancel is not None:
+            on_cancel()
         if cancel_on_cancel:
             # Signal once, then shield acknowledgement from repeated cancellation.
             task.cancel()
@@ -331,6 +351,49 @@ async def _forward_kv_request(anchor, target, method, args, kwargs, keep, reques
         anchor.release_generation_slot(target.uid, pending)
 
 
+async def _finalize_stream(stream: Any, finalize: Callable[[bool], None]):
+    """Report whether the stream failed, once, when it ends or is closed."""
+
+    async def async_stream():
+        failed = False
+        try:
+            yield None
+            async for item in stream:
+                yield item
+        except Exception:
+            failed = True
+            raise
+        finally:
+            try:
+                await stream.aclose()
+            finally:
+                finalize(failed)
+
+    def sync_stream():
+        failed = False
+        try:
+            yield None
+            for item in stream:
+                yield item
+        except Exception:
+            failed = True
+            raise
+        finally:
+            try:
+                stream.close()
+            finally:
+                finalize(failed)
+
+    # Prime cleanup without advancing generation, so unread streams settle too.
+    if _is_async_stream(stream):
+        wrapped = async_stream()
+        await anext(wrapped)
+        return wrapped
+    wrapped_sync = sync_stream()
+    next(wrapped_sync)
+    return wrapped_sync
+
+
 def request_limit(fn=None, *, keep_chat_reservation=False):
     """
     Used by ModelActor.
@@ -358,12 +421,16 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
             self, kwargs, keep_chat_reservation
         )
         self._serve_count += 1
-        start_time = time.time()
+        start_time = time.monotonic()
         ret = None
         _error = False
         redirected = False
         released = False
         stream_transferred = False
+        stream_state = None
+        stream_uid = ""
+        stream_finishes = self.__dict__.setdefault("_stream_finishes", {})
+        loop = asyncio.get_running_loop()
         serial = self.__dict__.get("_serialized_replica_admission")
 
         def release_slot():
@@ -372,6 +439,35 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
             self._serve_count = max(0, self._serve_count - 1)
             if "_replica_idle_since" in self.__dict__:
                 self._replica_idle_since = time.monotonic()
+
+        async def record_outcome(duration: float, error: bool):
+            metrics = [("model_request_duration_seconds", "observe", duration)]
+            if error:
+                metrics.append(("model_request_errors_total", "add", 1))
+            for name, op, value in metrics:
+                try:
+                    await self.record_metrics(
+                        name, op, {"labels": self._metrics_labels, "value": value}
+                    )
+                except Exception:
+                    logger.debug("Failed to record %s", name, exc_info=True)
+
+        def finish_stream(failed: bool, end_time: float):
+            # The first of end, failure, cancellation and destroy counts.
+            if stream_finishes.pop(stream_uid, None) is None:
+                return
+            # An aborted engine may raise on its way out.
+            aborted = stream_state is not None and stream_state.cancelled
+            # A slow metrics export must not hold back the end of a stream.
+            loop.create_task(
+                record_outcome(end_time - start_time, failed and not aborted)
+            )
+
+        def stream_ended(failed: bool):
+            # Sync streams end in a worker thread. The actor loop decides, so an
+            # earlier cancellation wins.
+            with suppress(RuntimeError):  # The actor loop is closed.
+                loop.call_soon_threadsafe(finish_stream, failed, time.monotonic())
 
         try:
             try:
@@ -396,10 +492,17 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                         ):
                             self._running_tasks.pop(request_id, None)
                 if isinstance(ret, IteratorWrapper):
+                    stream_uid = ret._uid
+                    if stream_uid in self._generators:
+                        self._generators[stream_uid] = await _finalize_stream(
+                            self._generators[stream_uid], stream_ended
+                        )
+                        stream_finishes[stream_uid] = finish_stream
                     for state in tuple(
                         self.__dict__.get("_request_streams", {}).values()
                     ):
                         if state.entry_task is asyncio.current_task():
+                            stream_state = state
                             state.stream = self._generators[ret._uid]
                             state.entry_task = None
                             ret._xinference_stream_uid = ret._uid
@@ -410,7 +513,7 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                 _error = True
                 raise
             finally:
-                duration = time.time() - start_time
+                duration = time.monotonic() - start_time
                 _is_stream = ret is not None and (
                     _is_async_stream(ret)
                     or _is_sync_stream(ret)
@@ -438,18 +541,8 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                     logger.debug(
                         f"After request {fn.__name__}, current serve request count: {self._serve_count} for the model {self.model_uid()}"
                     )
-                if not redirected:
-                    await self.record_metrics(
-                        "model_request_duration_seconds",
-                        "observe",
-                        {"labels": self._metrics_labels, "value": duration},
-                    )
-                if _error:
-                    await self.record_metrics(
-                        "model_request_errors_total",
-                        "add",
-                        {"labels": self._metrics_labels, "value": 1},
-                    )
+                if not _is_stream and not redirected:
+                    await record_outcome(duration, _error)
             stream_transferred = _is_stream
             if isinstance(ret, IteratorWrapper) and getattr(
                 self.__dict__.get("_model"), "_kv_handoff", False
@@ -837,6 +930,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return stream
         return None
 
+    def _stop_stream_metrics(
+        self, generator_uid: str, end_time: Optional[float] = None
+    ):
+        """Record when the reader gives up a stream."""
+        finish = self.__dict__.get("_stream_finishes", {}).get(generator_uid)
+        if finish is not None:
+            finish(False, time.monotonic() if end_time is None else end_time)
+
     async def __xoscar_next__(self, generator_uid: str):
         stream = self._get_request_stream(generator_uid)
         if (
@@ -844,15 +945,24 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             and self.__dict__.get("_request_priority_scheduler") is None
             and stream is None
         ):
-            return await super().__xoscar_next__(generator_uid)
+            try:
+                return await super().__xoscar_next__(generator_uid)
+            except asyncio.CancelledError:
+                self._stop_stream_metrics(generator_uid)
+                raise
         if generator_uid in self._native_stream_next:
             raise RuntimeError("Concurrent reads of one model stream")
-        task = asyncio.create_task(super().__xoscar_next__(generator_uid))
+
+        sync = stream is not None and inspect.isgenerator(stream.stream)
+        on_cancel = functools.partial(self._stop_stream_metrics, generator_uid)
+        advance = super().__xoscar_next__(generator_uid)
+        task = asyncio.create_task(advance) if sync else _StreamRead(advance, on_cancel)
         self._native_stream_next[generator_uid] = task
         try:
-            if stream is not None and inspect.isgenerator(stream.stream):
+            if sync:
+                # This waiter is already queued in order with thread results.
                 try:
-                    return await _await_owned_task(task)
+                    return await _await_owned_task(task, on_cancel=on_cancel)
                 except asyncio.CancelledError:
                     await _await_owned_task(
                         asyncio.create_task(asyncio.to_thread(stream.stream.close))
@@ -866,6 +976,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         # A concurrent destroy may already be awaiting native close.
         if generator_uid not in self._generators:
             return
+        # A concurrent read may have already queued a failure.
+        asyncio.get_running_loop().call_soon(
+            self._stop_stream_metrics, generator_uid, time.monotonic()
+        )
         stream = self._get_request_stream(generator_uid)
         if (
             not getattr(self._model, "realtime_native_async", False)
