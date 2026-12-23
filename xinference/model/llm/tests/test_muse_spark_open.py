@@ -2657,12 +2657,10 @@ def _check_muse_parameters(root, values, expected, *, incremental=False):
         )
         parser = MuseToolParser()
         assert parser.extract_tool_calls(text) == [(None, "a", expected)]
-        assert parser.extract_tool_calls_streaming([], text, text) == (
-            None,
-            "a",
-            expected,
-            0,
-        )
+        event = parser.extract_tool_calls_streaming([], text, text)
+        events = [event] if event else []
+        events.extend(parser.flush_streaming_tool_calls(text, "stop"))
+        assert events == [(None, "a", expected, 0)]
         if incremental:
             events = []
             for i, char in enumerate(text):
@@ -2671,6 +2669,7 @@ def _check_muse_parameters(root, values, expected, *, incremental=False):
                 )
                 if event:
                     events.append(event)
+            events.extend(parser.flush_streaming_tool_calls(text, "stop"))
             assert events == [(None, "a", expected, 0)]
     finally:
         request_tools_var.reset(token)
@@ -2837,3 +2836,141 @@ def test_muse_constrained_thinking_preflight(engine, forced):
     config["chat_template_kwargs"] = {"thinking": True, "enable_thinking": True}
     with pytest.raises(InvalidModelRequestError, match="cannot combine thinking"):
         asyncio.run(model.async_prepare_anthropic_request([], config))
+
+
+@pytest.mark.parametrize("count", [6, 10, 16, 32])
+@pytest.mark.parametrize("operator", ["anyOf", "oneOf", "not", "allOf", "$ref"])
+def test_muse_mixed_condition(operator, count):
+    numeric = {"properties": {"mode": {"const": "numeric"}}}
+    text = {"properties": {"mode": {"const": "text"}}}
+    condition = {
+        "not": {"not": text},
+        "$ref": {"$ref": "#/$defs/numeric"},
+        "allOf": {"allOf": [numeric]},
+    }.get(operator, {operator: [numeric, text]})
+    keys = [f"x{i}" for i in range(count)]
+    root = {
+        "$defs": {"numeric": numeric},
+        "if": condition,
+        "properties": {k: {"type": ["string", "integer"]} for k in keys},
+        "then": {
+            "properties": {
+                k: {"type": "string" if k == "x0" else "integer"} for k in keys
+            }
+        },
+    }
+    values = {**dict.fromkeys(keys, "42"), "mode": "numeric"}
+    expected = {**dict.fromkeys(keys, 42), "x0": "42", "mode": "numeric"}
+    _check_muse_parameters(root, values, expected, incremental=True)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a</atem:parameter></atem:invoke></atem:function_calls>b",
+        'a</atem:parameter><atem:parameter name="y">zzz',
+    ],
+)
+@pytest.mark.parametrize("shape", ["direct", "allOf", "ref", "nested"])
+def test_muse_closed_string_boundary(value, shape):
+    root = {"properties": {"x": {"type": "string"}}, "additionalProperties": False}
+    if shape == "allOf":
+        root = {"allOf": [root, {"properties": {"y": {"type": "string"}}}]}
+    elif shape in ("ref", "nested"):
+        ref = {"$ref": "#/$defs/base"}
+        root = {
+            "$defs": {"base": root},
+            **(ref if shape == "ref" else {"allOf": [ref]}),
+        }
+    _check_muse_parameters(root, {"x": value}, {"x": value}, incremental=True)
+
+
+def test_muse_closed_real_sibling():
+    root = {
+        "properties": {"x": {"type": "string"}, "y": {"type": "integer"}},
+        "additionalProperties": False,
+    }
+    _check_muse_parameters(
+        root, {"x": "hello", "y": "42"}, {"x": "hello", "y": 42}, incremental=True
+    )
+
+
+def test_muse_recover_json_sibling():
+    from ..tool_parsers.muse_tool_parser import _recover_siblings
+
+    param = '<atem:parameter name="x">{"text":"</atem:parameter>"}</atem:parameter>'
+    body = f'<atem:invoke name="a">{param}</atem:invoke></atem:function_calls>'
+    assert _recover_siblings(body, 0) == [("a", param)]
+
+
+@pytest.mark.parametrize("count", [6, 8, 16, 32])
+@pytest.mark.parametrize(
+    "branch", ["else", "then", "partial", "annotated", "exclude_strings"]
+)
+def test_muse_many_condition_inputs(count, branch):
+    values = dict.fromkeys([f"x{i}" for i in range(count)], "42")
+    integers = {"properties": {k: {"type": "integer"} for k in values}}
+    root = {"properties": {k: {"type": ["string", "integer"]} for k in values}}
+    if branch == "else":
+        root.update({"if": integers, "else": False})
+    elif branch in ("then", "annotated"):
+        predicate: dict = {"not": integers}
+        if branch == "annotated":
+            predicate["description"] = "Reject non-numeric arguments"
+        root.update({"if": predicate, "then": False})
+    elif branch == "exclude_strings":
+        strings = [{"properties": {k: {"type": "string"}}} for k in values]
+        root.update({"if": {"anyOf": strings}, "then": False})
+    else:
+        values["mode"] = "text"
+        condition = {
+            "properties": {**integers["properties"], "mode": {"const": "number"}}
+        }
+        root.update({"if": condition, "then": True, "else": integers})
+    expected = dict.fromkeys(integers["properties"], 42)
+    if branch == "partial":
+        expected["mode"] = "text"
+    _check_muse_parameters(root, values, expected, incremental=True)
+
+
+def test_muse_closed_pattern_sibling():
+    root = {
+        "allOf": [
+            {
+                "properties": {"x": {"type": "string"}},
+                "patternProperties": {"^n[0-9]+$": {"type": "integer"}},
+                "additionalProperties": False,
+            }
+        ]
+    }
+    _check_muse_parameters(
+        root, {"x": "hello", "n1": "42"}, {"x": "hello", "n1": 42}, incremental=True
+    )
+
+
+def test_muse_argument_search_limit(monkeypatch):
+    from ..tool_parsers import muse_tool_parser as parser
+
+    monkeypatch.setattr(parser, "_MAX_ARGUMENT_STATES", 1)
+    raw = {"x": "42", "y": "42"}
+    root = {"not": {"not": {"const": {"x": 42, "y": "42"}}}}
+    with pytest.raises(RuntimeError, match="argument search limit"):
+        parser._resolve_object_arguments(root, raw, raw)
+    # A proven contradiction does not exhaust the search budget.
+    assert parser._resolve_object_arguments({"anyOf": [False]}, raw, raw) is None
+
+
+@pytest.mark.parametrize("identifier", ["x0", "x15"])
+def test_muse_mixed_exclusions(identifier):
+    values = dict.fromkeys([f"x{i}" for i in range(16)], "42")
+    excluded = [
+        {"properties": {k: {"type": "integer" if k == identifier else "string"}}}
+        for k in values
+    ]
+    root = {
+        "properties": {k: {"type": ["integer", "string"]} for k in values},
+        "if": {"description": "Invalid types", "anyOf": excluded},
+        "then": False,
+    }
+    expected = {**dict.fromkeys(values, 42), identifier: "42"}
+    _check_muse_parameters(root, values, expected, incremental=True)

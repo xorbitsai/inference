@@ -235,7 +235,10 @@ def _recover_siblings(body: str, offset: int):
             param = _PARAMETER.match(body, offset)
             if not param or _SIBLING.search(param[2]):
                 return []
-            offset = param.end()
+            end = _json_parameter_end(body, param.start(2), param.end(2))
+            if end < 0:
+                return []
+            offset = end + len(_PARAMETER_CLOSE)
         calls.append((html.unescape(opening[1]), body[opening.end() : offset]))
         offset += len(_INVOKE_CLOSE)
         while offset < len(body) and body[offset].isspace():
@@ -424,6 +427,56 @@ def _json_parameter_end(body: str, start: int, end: int) -> int:
     return end
 
 
+_NEXT_PARAMETER = re.compile(r'\s*<atem:parameter name="([^"]+)">')
+_WRAPPER_END = re.compile(r"\s*</atem:invoke>\s*</atem:function_calls>")
+
+
+def _string_end(body: str, end: int, name: str, *, streaming: bool = False) -> int:
+    """Skip apparent separators that cannot introduce a legal sibling."""
+    for tool in request_tools_var.get() or ():
+        if not isinstance(tool, dict):
+            continue
+        fn = tool.get("function", tool)
+        if not isinstance(fn, dict) or fn.get("name") != name:
+            continue
+        root = fn.get("parameters")
+        if not isinstance(root, dict):
+            break
+        # Each closed layer must independently allow a real sibling.
+        closed = [
+            layer
+            for layer in _object_constraints(root)
+            if layer is not None and layer.get("additionalProperties") is False
+        ]
+        if not closed:
+            return end
+        while end >= 0:
+            pos = end + len(_PARAMETER_CLOSE)
+            wrapper = _WRAPPER_END.match(body, pos)
+            if wrapper:
+                tail = body[wrapper.end() :].lstrip()
+                if not tail:
+                    # A later chunk may still continue this literal.
+                    return -1 if streaming else end
+                if tail.startswith(("<atem:function_calls>", "<atem:invoke ")):
+                    return end
+                if _PARAMETER_CLOSE not in tail:
+                    return -1 if streaming else end
+            else:
+                sibling = _NEXT_PARAMETER.match(body, pos)
+                if not sibling:
+                    return end
+                key = html.unescape(sibling[1])
+                if all(
+                    any(True for _ in _property_constraints(layer, key))
+                    for layer in closed
+                ):
+                    return end
+            end = body.find(_PARAMETER_CLOSE, pos)
+        break
+    return end
+
+
 def _literal_end(
     body: str, start: int, end: int, name: str, *, allow_fallback: bool
 ) -> int:
@@ -489,6 +542,27 @@ def _invocations(
             if json_end != end:
                 offset = json_end + len(_PARAMETER_CLOSE)
                 continue
+            if (
+                end >= 0
+                and (
+                    _NEXT_PARAMETER.match(body, end + len(_PARAMETER_CLOSE))
+                    or _WRAPPER_END.match(body, end + len(_PARAMETER_CLOSE))
+                )
+                and not _QUOTED_INVOKE.search(body, start, end)
+            ):
+                param = _PARAMETER.match(body, boundary.start())
+                name = html.unescape(opening[1])
+                if param and parser._is_string_parameter(name, html.unescape(param[1])):
+                    end = _string_end(
+                        body, end, name, streaming=streaming and not settled
+                    )
+                    if end < 0:
+                        return
+                    if end != json_end:
+                        offset = end + len(_PARAMETER_CLOSE)
+                        if not _AFTER_PARAMETER.match(body, offset):
+                            return
+                        continue
             # Direct examples belong to the string even for the generic
             # tool recipient. Preserve sibling recovery for malformed calls.
             limit = end if end >= 0 else len(body)
@@ -573,63 +647,74 @@ def _object_readings(root, values, validator, fixed=None):
     constrained = set()
     discriminators = set()
 
-    seen_conditions = set()
-
-    def track_condition(condition):
-        # Conditional constraints guide search order but cannot prune values
-        # until we know which branch applies.
+    def condition_keys(condition):
+        # Collect dependencies only. Let jsonschema evaluate the actual
+        # predicate, including nested alternatives and local references.
+        keys = set()
         pending = [condition]
+        seen = set()
         while pending:
             for part in _object_constraints(root, pending.pop()):
-                if part is None or id(part) in seen_conditions:
+                if part is None or id(part) in seen:
                     continue
-                seen_conditions.add(id(part))
+                seen.add(id(part))
+                if any(
+                    k in part
+                    for k in (
+                        "const",
+                        "enum",
+                        "dependentSchemas",
+                        "unevaluatedProperties",
+                        "$dynamicRef",
+                    )
+                ):
+                    return set(values)
                 for key in values:
                     if any(True for _ in _property_constraints(part, key)):
-                        constrained.add(key)
+                        keys.add(key)
                 for keyword in ("if", "then", "else", "not", "anyOf", "oneOf"):
                     children = part.get(keyword)
                     if not isinstance(children, list):
                         children = [children]
                     pending.extend(c for c in children if isinstance(c, dict))
+        return keys
+
+    def predicate_keys(condition):
+        # Annotations do not change which instances satisfy a predicate.
+        return set(condition) - {
+            "title",
+            "description",
+            "$comment",
+            "examples",
+            "default",
+        }
 
     def condition_result(condition, allowed):
-        # Property checks are independent. If all possible readings agree,
-        # apply the selected branch without enumerating their product.
         if isinstance(condition, bool):
             return condition
         if not isinstance(condition, dict):
             return None
-        uncertain = False
-        for part in _object_constraints(root, condition):
-            if part is None or set(part) - {
-                "title",
-                "description",
-                "$comment",
-                "properties",
-                "required",
-                "type",
-                "allOf",
-                "$ref",
-            }:
-                return None
-            if False in part.get("allOf", []):
+        unresolved = {k for k in condition_keys(condition) if len(allowed[k]) > 1}
+        if unresolved:
+            # One satisfied disjunct settles the whole predicate, even if
+            # other branches still depend on ambiguous arguments.
+            if predicate_keys(condition) == {"anyOf"} and any(
+                condition_result(child, allowed) is True for child in condition["anyOf"]
+            ):
+                return True
+            # A predicate cannot hold if even one field has no compatible
+            # reading. Overlapping domains alone do not prove it true.
+            possible = resolve(condition)
+            if possible is None or any(
+                allowed[k].isdisjoint(possible[k]) for k in allowed
+            ):
                 return False
-            if part.get("type", "object") != "object":
-                return None
-            if any(k not in values for k in part.get("required", [])):
-                return False
-            for key, schema in part.get("properties", {}).items():
-                if key not in values:
-                    continue
-                check = validator.evolve(schema=schema)
-                results = {check.is_valid(values[key][i]) for i in allowed[key]}
-                if True not in results:
-                    return False
-                if False in results:
-                    discriminators.add(key)
-                    uncertain = True
-        return None if uncertain else True
+            discriminators.update(unresolved)
+            return None
+        # Preserve every key for required/property-count checks. Values
+        # outside the predicate cannot affect the result.
+        candidate = {k: values[k][min(indices)] for k, indices in allowed.items()}
+        return validator.evolve(schema=condition).is_valid(candidate)
 
     def visit(branch):
         # A recursive edge adds no new information. The full validator
@@ -645,7 +730,7 @@ def _object_readings(root, values, validator, fixed=None):
             for keyword in ("if", "then", "else", "not"):
                 condition = layer.get(keyword)
                 if isinstance(condition, dict):
-                    track_condition(condition)
+                    constrained.update(condition_keys(condition))
             for key, options in values.items():
                 for constraint in _property_constraints(layer, key):
                     if not isinstance(constraint, (dict, bool)):
@@ -658,9 +743,25 @@ def _object_readings(root, values, validator, fixed=None):
                     if not allowed[key]:
                         return None
             if "if" in layer:
-                result = condition_result(layer["if"], allowed)
-                if result is not None:
-                    selected = layer.get("then" if result else "else", True)
+                condition = layer["if"]
+                required = []
+                if layer.get("else") is False:
+                    # Only the positive branch can succeed.
+                    required = [condition, layer.get("then", True)]
+                elif layer.get("then") is False:
+                    # Negate the whole predicate, never individual fields.
+                    required = [layer.get("else", True)]
+                    if isinstance(condition, dict) and predicate_keys(condition) == {
+                        "not"
+                    }:
+                        required.append(condition["not"])
+                    elif condition_result(condition, allowed) is True:
+                        return None
+                else:
+                    result = condition_result(condition, allowed)
+                    if result is not None:
+                        required = [layer.get("then" if result else "else", True)]
+                for selected in required:
                     if selected is False:
                         return None
                     if isinstance(selected, dict):
@@ -701,6 +802,9 @@ def _object_readings(root, values, validator, fixed=None):
     return resolve(root), constrained, discriminators
 
 
+_MAX_ARGUMENT_STATES = 64
+
+
 def _resolve_object_arguments(
     root: Dict[str, Any], args: Dict[str, Any], raw: Dict[str, str]
 ) -> Optional[Dict[str, Any]]:
@@ -727,7 +831,7 @@ def _resolve_object_arguments(
         # propagates its constraints to siblings before the next choice.
         pending: List[Dict[str, set]] = [{}]
         deferred: List[Dict[str, set]] = []
-        for _ in range(64):
+        for _ in range(_MAX_ARGUMENT_STATES):
             if not pending and not deferred:
                 break
             fixed = (pending or deferred).pop()
@@ -756,6 +860,15 @@ def _resolve_object_arguments(
                     candidate[key] = options[0 if literal else 1]
             if validator.is_valid(candidate):
                 return candidate
+            if not fixed and (ambiguous or fallback):
+                # Check common readings before branching. Keep fixed and
+                # unconstrained fields intact, including string identifiers.
+                for index in (1, 0):
+                    alternative = candidate.copy()
+                    for key in ambiguous + fallback:
+                        alternative[key] = values[key][index]
+                    if alternative != candidate and validator.is_valid(alternative):
+                        return alternative
             if ambiguous or fallback:
                 key = (ambiguous or fallback)[0]
                 first = 0 if ambiguous or candidate[key] != values[key][0] else 1
@@ -764,6 +877,10 @@ def _resolve_object_arguments(
                 queue = pending if ambiguous else deferred
                 queue.append({**fixed, key: {1 - first}})
                 queue.append({**fixed, key: {first}})
+        if pending or deferred:
+            raise RuntimeError(
+                "Muse tool argument search limit reached before resolving the schema"
+            )
         # Never publish a candidate already rejected by the complete schema.
         return None
     except (
@@ -848,6 +965,10 @@ class MuseToolParser(ToolParser):
             if end < 0:
                 # _invocations confirmed a final literal JSON fragment.
                 end = param.end(2)
+            if end == param.end(2) and is_string and not _QUOTED_INVOKE.search(value):
+                end = _string_end(body, end, name)
+                if end < 0:
+                    return None
             if end != param.end(2):
                 value = body[param.start(2) : end]
                 is_string = self._is_string_parameter(name, key, value)
@@ -875,7 +996,7 @@ class MuseToolParser(ToolParser):
             if not is_string:
                 try:
                     value = json.loads(value)
-                except ValueError:
+                except (ValueError, RecursionError):
                     if re.search(r"<atem:parameter(?:\s|>)", value):
                         return None
             args[key] = value
