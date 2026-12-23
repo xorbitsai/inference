@@ -408,9 +408,13 @@ class MLXBatchModel:
         prompt_cache_prefix_len: Optional[int],
         external_cache=None,
         cache_salt: Optional[str] = None,
+        logits_processors: Optional[List[Any]] = None,
     ) -> Tuple[int, int, Optional[int]]:
         if not self._is_new_mlx_lm():
-            request_ids = batch_generator.insert([prompt_tokens], max_tokens=max_tokens)
+            old_kwargs: Dict[str, Any] = {"max_tokens": max_tokens}
+            if logits_processors:
+                old_kwargs["logits_processors"] = [logits_processors]
+            request_ids = batch_generator.insert([prompt_tokens], **old_kwargs)
             return request_ids[0], 0, None
 
         if external_cache is not None and external_cache[0] is not None:
@@ -422,6 +426,10 @@ class MLXBatchModel:
                 **({"cache_salt": cache_salt} if cache_salt is not None else {}),
             )
         insert_kwargs: Dict[str, Any] = {"max_tokens": [max_tokens]}
+        if logits_processors:
+            # The generator is shared by every request with the same sampler,
+            # so penalties are per-request processors of this sequence only.
+            insert_kwargs["logits_processors"] = [logits_processors]
         if cache is not None:
             insert_kwargs.update(
                 caches=[cache],
@@ -587,6 +595,9 @@ class MLXBatchModel:
         prompt_token_ids: Optional[List[int]] = None,
         cache_salt: Optional[str] = None,
         stop: Optional[Union[str, List[str]]] = None,
+        repetition_penalty: Optional[float] = None,
+        repetition_context_size: Optional[int] = 20,
+        stop_token_ids: Optional[Union[int, List[int]]] = None,
     ) -> AsyncGenerator[CompletionChunk, None]:
         """Async stream generate method using BatchGenerator."""
         # Get or create generator for this sampling configuration
@@ -622,6 +633,16 @@ class MLXBatchModel:
             insert_options["external_cache"] = external_cache
         if cache_salt is not None:
             insert_options["cache_salt"] = cache_salt
+        if repetition_penalty:
+            from mlx_lm.sample_utils import make_logits_processors
+
+            insert_options["logits_processors"] = make_logits_processors(
+                repetition_penalty=repetition_penalty,
+                repetition_context_size=repetition_context_size or 20,
+            )
+        if isinstance(stop_token_ids, int):
+            stop_token_ids = [stop_token_ids]
+        request_stop_ids = set(stop_token_ids or [])
         # Acquire before native insertion: cancellation while waiting must not
         # leave an unregistered native UID outside the cleanup owner.
         async with MLXBatchModel._get_lock():
@@ -675,6 +696,7 @@ class MLXBatchModel:
             stop_buffer = _StopStringBuffer(stop)
             finished = False
             removed = False
+            stop_token_hit = False
             detokenizer = _BatchDetokenizer(tokenizer, skip_special_tokens)
 
             # Wait for results from background worker
@@ -687,13 +709,18 @@ class MLXBatchModel:
                     token_text = ""
                     if result.token is not None:
                         token_count += 1
-                        token_text = detokenizer.append(result.token)
-                    if finished:
+                        if result.token in request_stop_ids:
+                            # A request stop token ends the output without
+                            # being part of it, as on the non-batched path.
+                            stop_token_hit = True
+                        else:
+                            token_text = detokenizer.append(result.token)
+                    if finished or stop_token_hit:
                         token_text += detokenizer.finalize()
 
                     if result.token is not None or token_text:
                         token_text = stop_buffer.append(token_text)
-                        if stop_buffer.stopped and not finished:
+                        if (stop_buffer.stopped or stop_token_hit) and not finished:
                             async with MLXBatchModel._get_lock():
                                 batch_generator.remove([inserted_uid])
                                 gen_dict["active"].discard(inserted_uid)
@@ -715,11 +742,12 @@ class MLXBatchModel:
                         yield completion_chunk
 
                     # Check if generation is finished
-                    if finished or stop_buffer.stopped:
+                    if finished or stop_buffer.stopped or stop_token_hit:
                         # Generate final chunk with finish reason
                         finish_reason = (
                             "length"
                             if not stop_buffer.stopped
+                            and not stop_token_hit
                             and result.finish_reason == "length"
                             else "stop"
                         )
@@ -818,6 +846,9 @@ class MLXBatchModel:
         prompt_token_ids: Optional[List[int]] = None,
         cache_salt: Optional[str] = None,
         stop: Optional[Union[str, List[str]]] = None,
+        repetition_penalty: Optional[float] = None,
+        repetition_context_size: Optional[int] = 20,
+        stop_token_ids: Optional[Union[int, List[int]]] = None,
     ) -> Tuple[str, CompletionUsage, str]:
         """Async generate method using BatchGenerator."""
         # Non-streaming: collect all tokens
@@ -841,6 +872,9 @@ class MLXBatchModel:
             prepared_cache=prepared_cache,
             prompt_token_ids=prompt_token_ids,
             stop=stop,
+            repetition_penalty=repetition_penalty,
+            repetition_context_size=repetition_context_size,
+            stop_token_ids=stop_token_ids,
             **({"cache_salt": cache_salt} if cache_salt is not None else {}),
         ):
             if chunk.get("usage") is not None:
@@ -2379,6 +2413,13 @@ class MLXModel(LLM, ChatModelMixin):
                                 "prompt_cache_prefix_len"
                             ),
                             stop=generate_config.get("stop"),
+                            repetition_penalty=generate_config.get(
+                                "repetition_penalty"
+                            ),
+                            repetition_context_size=generate_config.get(
+                                "repetition_context_size", 20
+                            ),
+                            stop_token_ids=generate_config.get("stop_token_ids"),
                             **xavier_inputs,
                         )
                     ) as chunks:
@@ -2425,6 +2466,11 @@ class MLXModel(LLM, ChatModelMixin):
                         "prompt_cache_prefix_len"
                     ),
                     stop=generate_config.get("stop"),
+                    repetition_penalty=generate_config.get("repetition_penalty"),
+                    repetition_context_size=generate_config.get(
+                        "repetition_context_size", 20
+                    ),
+                    stop_token_ids=generate_config.get("stop_token_ids"),
                     **xavier_inputs,
                 )
 

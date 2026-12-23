@@ -561,3 +561,84 @@ async def test_batch_byte_fallback_detokenizer_is_request_local(monkeypatch):
         await stopped.aclose()
         await uninterrupted.aclose()
         model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["serial", "batch"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_request_stop_token_ids(monkeypatch, engine, stream):
+    # Token 11 ("world ") is a request stop token: the continuous batching
+    # path must stop on it like the serial path instead of running on.
+    parts = ["Hello ", "world ", "more ", "unread"]
+    model, _, _, _, generator, state = make_model(monkeypatch, parts, engine)
+    config = {"stream": stream, "stop_token_ids": [11], "max_tokens": 100}
+    try:
+        result = await model.async_generate("prompt", config)
+        if stream:
+            chunks = [chunk async for chunk in result]
+            text = "".join(c["choices"][0]["text"] for c in chunks if c["choices"])
+            finish = [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]]
+            usage = chunks[-1]["usage"]
+            assert finish[-1] == "stop"
+        else:
+            text = result["choices"][0]["text"]
+            usage = result["usage"]
+            assert result["choices"][0]["finish_reason"] == "stop"
+        assert text == "Hello "
+        assert usage["completion_tokens"] == 2
+        if engine == "batch":
+            generator.remove.assert_called_once_with([7])
+            assert state["active"] == {99}
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_batch_request_repetition_penalty(monkeypatch, stream):
+    mx = pytest.importorskip("mlx.core")
+    model, _, _, _, _, _ = make_model(monkeypatch, ["Hello ", "world"], "batch")
+    original = model._batch_model._insert_request
+    inserted = []
+
+    def insert(*args, **kwargs):
+        inserted.append(kwargs)
+        return original(*args, **kwargs)
+
+    model._batch_model._insert_request = insert
+    try:
+        for config in (
+            {"repetition_penalty": 2.0, "repetition_context_size": 4},
+            {},
+        ):
+            result = await model.async_generate(
+                "prompt", {"stream": stream, "max_tokens": 100, **config}
+            )
+            if stream:
+                [chunk async for chunk in result]
+        with_penalty, without_penalty = inserted
+        assert "logits_processors" not in without_penalty
+        (processor,) = with_penalty["logits_processors"]
+        logits = mx.array([[1.0, 1.0, -1.0]])
+        penalized = processor(mx.array([0, 2]), logits).tolist()[0]
+        assert penalized == [0.5, 1.0, -2.0]
+    finally:
+        model.stop()
+
+
+@pytest.mark.parametrize("new_api", [True, False])
+def test_batch_insert_passes_request_logits_processors(monkeypatch, new_api):
+    monkeypatch.setattr(
+        core.MLXBatchModel, "_is_new_mlx_lm", staticmethod(lambda: new_api)
+    )
+    batch = object.__new__(core.MLXBatchModel)
+    batch._prompt_cache = None
+    generator = SimpleNamespace(insert=Mock(return_value=[5]))
+    processor = object()
+
+    batch._insert_request(generator, [1, 2, 3], 8, None, logits_processors=[processor])
+    assert generator.insert.call_args.kwargs["logits_processors"] == [[processor]]
+
+    generator.insert.reset_mock()
+    batch._insert_request(generator, [1, 2, 3], 8, None)
+    assert "logits_processors" not in generator.insert.call_args.kwargs
