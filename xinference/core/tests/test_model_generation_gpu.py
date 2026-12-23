@@ -323,6 +323,8 @@ async def _exercise_generation(
         name: json.loads(
             subprocess.check_output(
                 [python, "-c", probe],
+                # Probe the installed target independently of the Worker's cwd.
+                cwd=folder if name == "target" and target_python else None,
                 env={
                     key: value
                     for key, value in os.environ.items()

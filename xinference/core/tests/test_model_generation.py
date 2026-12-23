@@ -339,6 +339,20 @@ def test_prepared_environment_is_isolated_on_upgrade_and_recovery():
     assert original["PYTHONPATH"] == "/old/source"
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="PYTHONSAFEPATH requires 3.11")
+@pytest.mark.parametrize("args", [["-c", "import json"], ["-m", "json.tool", "--help"]])
+def test_prepared_python_ignores_worker_checkout(tmp_path, args):
+    import os
+
+    from ..utils import build_subpool_envs_for_python
+
+    # Model environment probes use -c and Xoscar starts a subpool with -m.
+    (tmp_path / "json.py").write_text("raise RuntimeError('loaded worker checkout')")
+    parent = dict(os.environ, PYTHONPATH=str(tmp_path), PYTHONSAFEPATH="")
+    env = build_subpool_envs_for_python(parent, sys.executable)
+    subprocess.run([sys.executable, *args], cwd=tmp_path, env=env, check=True)
+
+
 @pytest.mark.asyncio
 async def test_abort_reaches_new_generation_while_old_stream_is_still_serving():
     from ..model import ModelActor
@@ -1298,9 +1312,10 @@ async def test_snapshot_preserves_replica_uid_interpreter_and_assistant_owner(
     assert snapshot["model_engine"] == "vLLM"
     assert snapshot["assistant_setup_id"] == setup_id
     actor._generation_python_executable = "/explicit/python"
-    assert (await actor.export_model_generation({}))[
-        "model_python_executable"
-    ] == "/explicit/python"
+    monkeypatch.setenv("PYTHONSAFEPATH", "1")
+    explicit = await actor.export_model_generation({})
+    assert explicit["model_python_executable"] == "/explicit/python"
+    assert explicit["runtime_env"]["PYTHONSAFEPATH"] == "1"
     from .. import model_generation
     from ..model import ModelGenerationActor
 

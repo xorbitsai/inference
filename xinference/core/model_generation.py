@@ -681,6 +681,7 @@ class ModelGenerationMixin:
                     "CONDA_DEFAULT_ENV",
                     "PYTHONPATH",
                     "PYTHONHOME",
+                    "PYTHONSAFEPATH",
                 )
                 if key in os.environ
             },
