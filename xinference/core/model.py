@@ -3568,6 +3568,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 or sequence <= self.__dict__.get("_scale_in_fenced", 0)
             ):
                 return False
+            # Even a refused attempt is consumed. A delayed retry cannot
+            # start draining once the replica happens to become idle.
             self._scale_in_sequence = sequence
         if not self._replica_is_idle(idle_seconds):
             streams = self.__dict__.get("_request_streams", {})
@@ -3631,20 +3633,22 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._scale_in_export = None
             settled.set()
 
-    async def settle_scale_in_drain(self, ticket: Tuple[str, int]) -> None:
-        """Fence delayed begin/export calls and wait for an admitted export."""
+    async def settle_scale_in_drain(self, ticket: Tuple[str, int]) -> bool:
+        """Confirm rollback only for this registration and drain attempt."""
         registration, sequence = ticket
         if registration != await self.scale_in_registration():
-            return
+            return False
+        # Fence delayed begin/export calls even when begin has not arrived.
+        # Only the active ticket can release its retained cache lease.
         self._scale_in_fenced = max(self.__dict__.get("_scale_in_fenced", 0), sequence)
         current = self.__dict__.get("_scale_in_ticket")
-        if current is None or current[1] > sequence:
-            return
+        if current != ticket:
+            return current is None
         settled = self.__dict__.get("_scale_in_export")
         if settled is not None:
             await settled.wait()
         if self._scale_in_ticket != current:
-            return
+            return self._scale_in_ticket is None
         # The export has settled. Reopen admission before the best-effort
         # cache RPC so a lost or cancelled reply cannot leave us draining.
         retained = self.__dict__.pop("_scale_in_lease", None)
@@ -3659,6 +3663,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 logger.warning(
                     "Could not release the old KV handoff lease", exc_info=True
                 )
+        return True
 
     def _replica_is_idle(self, idle_seconds: float) -> bool:
         return (

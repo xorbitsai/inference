@@ -232,26 +232,41 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         worker.get_drain_replica_tokens({uid: actor}, drain_ticket=old)
     with pytest.raises(RuntimeError, match="draining"):
         await actor.preserve_replica_prefix_cache("late", old)
-    await actor.settle_scale_in_drain(old)
+    assert not await actor.settle_scale_in_drain(old)
     assert not actor._can_accept_chat_request()
-    await actor.settle_scale_in_drain(new)
-    assert actor._can_accept_chat_request()
     context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
+    if phase == "exported":
+        await worker.prepare_scale_in_handoff(uid, actor, new, cache, "next", **context)
+        await actor.preserve_replica_prefix_cache("next", new, cache)
     await worker.release_scale_in_drain(uid, actor, old, **context)
     await worker.release_scale_in_drain(uid, object(), new, **context)
     assert uid in worker._scale_in_drains
+    assert not actor._can_accept_chat_request()
+    # Release must work both with and without an earlier actor settlement.
+    if phase == "admitted":
+        assert await actor.settle_scale_in_drain(new)
     await worker.release_scale_in_drain(uid, actor, new, **context)
+    assert actor._can_accept_chat_request()
+    if phase == "exported":
+        cache.release_scale_in.assert_awaited_with("next")
+        assert cache.release_scale_in.await_count == 2
+        assert "_scale_in_lease" not in actor.__dict__
     assert uid not in worker._scale_in_drains
     assert worker._model_uid_to_model_status[uid].scale_in_owner is None
     later = await reserve()
     assert later[1] > new[1]
-    assert not await actor.begin_replica_drain(9999999999, later)
+    actor._serve_count = 1
+    assert not await actor.begin_replica_drain(0, later)
+    actor._serve_count = 0
+    assert actor._replica_is_idle(0)
+    assert not await actor.begin_replica_drain(0, later)
     await worker.release_scale_in_drain(uid, actor, later, **context)
     assert not worker.controller_session_status().get("scale_in_reserved")
     authority.owner = session(3)
     await worker.install_controller_session(authority.owner.to_dict())
     assert not worker._exited_scale_in_replicas
     replacement = ModelActor.__new__(ModelActor)
+    assert not await replacement.settle_scale_in_drain(new)
     assert not await replacement.begin_replica_drain(0, new)
 
 
@@ -517,6 +532,16 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         assert not worker._pending_control_faults
         return
     if outcome == "rolled_back":
+        with pytest.raises(asyncio.TimeoutError):
+            await worker.release_scale_in_drain(uid, actor, ticket, **context)
+        assert worker._model_uid_to_model_status[uid].scale_in_ticket == ticket
+        assert not renewal.done()
+        with pytest.raises(DrainReplicaChanged):
+            worker._check_drain_replica_tokens({uid: token})
+        with pytest.raises(DrainReplicaChanged):
+            worker.get_drain_replica_tokens({uid: actor}, drain_ticket=ticket)
+        actor.settle_scale_in_drain.side_effect = None
+        actor.settle_scale_in_drain.return_value = True
         await worker.release_scale_in_drain(uid, actor, ticket, **context)
         worker._retry_control_faults = AsyncMock()
     monitor = None
@@ -684,6 +709,18 @@ async def test_scale_in_settlement_cancellation_cannot_strand_admission():
         await asyncio.gather(task, return_exceptions=True)
     await actor.settle_scale_in_drain(ticket)
     assert actor._can_accept_chat_request()
+
+
+def test_scale_in_donor_exits_during_child_capture(monkeypatch):
+    import psutil
+
+    from ..exceptions import DrainReplicaChanged
+
+    parent = MagicMock()
+    parent.children.side_effect = psutil.NoSuchProcess(1234)
+    monkeypatch.setattr(psutil, "Process", MagicMock(return_value=parent))
+    with pytest.raises(DrainReplicaChanged):
+        worker_module._scale_in_children(SimpleNamespace(pid=1234, returncode=None))
 
 
 def test_inaccessible_engine_child_is_not_exit_evidence():

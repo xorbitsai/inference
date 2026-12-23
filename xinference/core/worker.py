@@ -1039,7 +1039,10 @@ def _scale_in_children(process) -> List[Any]:
 
     if process.returncode is not None or process.pid is None:
         raise DrainReplicaChanged()
-    return psutil.Process(process.pid).children(recursive=True)
+    try:
+        return psutil.Process(process.pid).children(recursive=True)
+    except psutil.NoSuchProcess as exc:
+        raise DrainReplicaChanged() from exc
 
 
 def _stop_reload_children(processes: List[Any]) -> bool:
@@ -1752,7 +1755,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         check_registration()
         try:
             if process is None or process.returncode is None:
-                await xo.wait_for(model.settle_scale_in_drain(ticket), 130)
+                if not await xo.wait_for(model.settle_scale_in_drain(ticket), 130):
+                    raise DrainReplicaChanged()
         except Exception as exc:
             # A closed actor connection can precede process reaping.
             # Neither a timeout nor an absent pool is exit evidence.
@@ -1852,8 +1856,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if fence is None:
             return {"version": 1, "configured": False}
         result = {"configured": True, **fence.status()}
-        # A retained ticket precedes an export and survives the idle interval
-        # before settlement. It is independent of the install's current phase.
+        # Reservation tracks unsettled ownership even before export or after
+        # lease expiry. A stopped renewer does not prove donor or rank exit.
         if getattr(self, "_scale_in_drains", None):
             result["scale_in_reserved"] = True
         if getattr(self, "_settling_scale_in", False):
@@ -8479,16 +8483,32 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     async def release_scale_in_drain(
         self, model_uid: str, model, ticket: Tuple[str, int]
     ) -> None:
-        """Retire only the reservation whose actor has settled or refused."""
+        """Fence delayed teardown and settle the donor before retiring its ticket."""
         status = self._model_uid_to_model_status.get(model_uid)
-        if (
-            status is not None
-            and status.scale_in_ticket is not None
-            and status.scale_in_ticket == ticket
-            and self._model_uid_to_model.get(model_uid) == model
-            and model_uid not in self._drained_model_terminations
-            and not self._is_model_recovering(model_uid)
-        ):
+        donor = self._model_uid_to_model.get(model_uid)
+        if status is None or donor is None or donor != model or ticket is None:
+            return
+
+        def owns_ticket() -> bool:
+            return (
+                self._model_uid_to_model_status.get(model_uid) is status
+                and self._model_uid_to_model.get(model_uid) is donor
+                and status.scale_in_ticket == ticket
+                and status.model_state == "ready"
+                and model_uid not in self._drained_model_terminations
+                and not self._is_model_recovering(model_uid)
+            )
+
+        if not owns_ticket():
+            return
+        # Invalidate the teardown token before the actor reopens admission.
+        # A lost reply leaves the ticket and its renewer available for retry.
+        if status.drain_instance:
+            status.cancelled_scale_in_token = status.drain_instance
+            status.drain_instance = ""
+        if not await xo.wait_for(donor.settle_scale_in_drain(ticket), 130):
+            raise DrainReplicaChanged()
+        if owns_ticket():
             self._finish_scale_in_reservation(model_uid, status)
 
     async def prepare_scale_in_handoff(
@@ -8551,6 +8571,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 # recognizable on the next reconciliation attempt.
                 continue
             if not status.drain_instance:
+                if status.scale_in_ticket is not None:
+                    # Rollback already fenced this ticket's teardown.
+                    raise DrainReplicaChanged()
                 status.drain_instance = uuid.uuid4().hex
             tokens[uid] = status.drain_instance
         return tokens
