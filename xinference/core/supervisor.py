@@ -11544,17 +11544,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         info = self._model_uid_to_replica_info.get(model_uid)
         if info is None:
             return False
-        if model_uid in self._model_reload_tasks:
-            # A rolling reload can serve different generations under the same UIDs.
-            info.cache_lifecycle = None
-            return await self._probe_agent_cache_lifecycle(model_uid, tracker)
+        reload_task = self._model_reload_tasks.get(model_uid)
 
         def current(probe: _CacheLifecycleProbe) -> bool:
             return (
                 self._model_uid_to_replica_info.get(model_uid) is info
                 and info.cache_lifecycle is probe
                 and model_uid not in self._pd_model_mapping
-                and model_uid not in self._model_reload_tasks
+                and self._model_reload_tasks.get(model_uid) is reload_task
                 and self._block_tracker_mapping.get(model_uid) is probe.block_tracker
                 and self._xavier_cache_mapping.get(model_uid) is probe.storage
                 and self._model_reload_status.get(model_uid, {}).get("operation_id")
@@ -11568,6 +11565,21 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 storage,
                 self._model_reload_status.get(model_uid, {}).get("operation_id"),
             )
+        if reload_task is not None:
+            # Share only the invalidation marker. A worker can be replaced
+            # under the same replica UID and address while we await the tracker.
+            try:
+                targets = dict(self._get_reload_targets(model_uid))
+                supported = await self._probe_agent_cache_lifecycle(model_uid, tracker)
+                if not supported or not current(state):
+                    return False
+                routes = self._get_reload_targets(model_uid)
+                return len(routes) == len(targets) and all(
+                    targets.get(uid) is worker for uid, worker in routes
+                )
+            except ValueError:
+                # A temporarily missing route cannot establish support.
+                return False
         if time.monotonic() < state.valid_until:
             return True
 

@@ -140,11 +140,16 @@ async def test_rolling_reload_does_not_cache_mixed_generations(cache_group):
     owner, tracker, _, probe = cache_group
     owner._model_reload_status["model"] = {"operation_id": "new"}
     owner._model_reload_tasks["model"] = asyncio.current_task()
-    assert await owner._supports_agent_cache_lifecycle("model")
+    # Concurrent probes must neither reuse results nor invalidate one another.
+    assert await asyncio.gather(
+        owner._supports_agent_cache_lifecycle("model"),
+        owner._supports_agent_cache_lifecycle("model"),
+    ) == [True, True]
+    assert tracker.get_cache_sessions.await_count == 2
     owner._model_reload_tasks.clear()
     probe.return_value = False
     assert not await owner._supports_agent_cache_lifecycle("model")
-    assert tracker.get_cache_sessions.await_count == 2
+    assert tracker.get_cache_sessions.await_count == 3
 
 
 @pytest.mark.asyncio
@@ -190,6 +195,64 @@ def _pause_tracker_probe(tracker):
 
     tracker.get_cache_sessions.side_effect = delayed
     return started, release
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    ["replay", "route", "removed", "tracker", "storage", "operation", "finished"],
+)
+async def test_rolling_reload_rejects_stale_probe(cache_group, change):
+    owner, tracker, _, probe = cache_group
+    owner._model_reload_status["model"] = {"operation_id": "initial"}
+    owner._model_reload_tasks["model"] = asyncio.current_task()
+    started, release = _pause_tracker_probe(tracker)
+    replicas_checked = asyncio.Event()
+    check_replicas = owner._all_replicas_support
+
+    async def observe_replicas(*args, **kwargs):
+        result = await check_replicas(*args, **kwargs)
+        if result:
+            replicas_checked.set()
+        return result
+
+    owner._all_replicas_support = observe_replicas
+    replacement = SimpleNamespace(
+        get_cache_sessions=AsyncMock(return_value={}),
+        update_cache_session=AsyncMock(return_value=True),
+    )
+    old = asyncio.create_task(owner.update_cache_session("model", {"id": "old"}))
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(started.wait(), replicas_checked.wait()), 1
+        )
+        if change == "replay":
+            owner._rebuild_worker_replica_state(
+                SimpleNamespace(address="new"), [{"replica_model_uid": "model-rep0"}]
+            )
+        elif change == "route":
+            # Rebinding to an equal address can still replace the worker ref.
+            owner._replica_model_uid_to_worker["model-rep0"] = SimpleNamespace(
+                address="worker0"
+            )
+        elif change == "removed":
+            del owner._replica_model_uid_to_worker["model-rep0"]
+        elif change == "tracker":
+            owner._block_tracker_mapping["model"] = replacement
+        elif change == "storage":
+            owner._xavier_cache_mapping["model"] = replacement
+        elif change == "operation":
+            owner._model_reload_status["model"]["operation_id"] = "next"
+        elif change == "finished":
+            owner._model_reload_tasks.clear()
+        probe.return_value = False
+    finally:
+        release.set()
+    with pytest.raises(ValueError, match="does not support"):
+        await old
+    tracker.update_cache_session.assert_not_awaited()
+    replacement.update_cache_session.assert_not_awaited()
+    assert not await owner._supports_agent_cache_lifecycle("model")
 
 
 @pytest.mark.asyncio
