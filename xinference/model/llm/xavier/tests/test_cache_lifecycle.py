@@ -210,25 +210,25 @@ def test_wait_window_includes_grace_until_session_expiry(delay):
         assert registry.get(["a"]) == {"a": "waiting"}
 
 
-def test_wait_deadlines_follow_revisions_expiry_and_scope_eviction():
+def test_wait_windows_follow_revisions_expiry_and_scope_eviction():
     now = [0.0]
     registry = CacheSessionRegistry(ttl=5, clock=lambda: now[0], scope_capacity=1)
     wait = {"id": "a", "revision": 1, "phase": "waiting", "expected_wait_ms": 2000}
     assert registry.update(wait)
     now[0] = 1.0
     assert registry.update(dict(wait, expected_wait_ms=10))
-    assert registry.wait_deadlines == {"a": 2.0}
+    assert registry.wait_windows == {"a": (1.5, 3.0)}
     assert registry.get(["a"]) == {"a": "waiting"}
     assert registry.update(dict(wait, revision=2))
-    assert registry.wait_deadlines == {"a": 3.0}
+    assert registry.wait_windows == {"a": (2.5, 4.0)}
     assert not registry.update(wait)
     assert registry.update(dict(wait, id="b"))
-    assert registry.wait_deadlines == {"b": 3.0}
+    assert registry.wait_windows == {"b": (2.5, 4.0)}
     now[0] = 7.0
     assert registry.update(wait)
-    assert registry.wait_deadlines == {"a": 9.0}
+    assert registry.wait_windows == {"a": (8.5, 10.0)}
     assert registry.update({"id": "a", "revision": 2, "phase": "active"})
-    assert not registry.wait_deadlines
+    assert not registry.wait_windows
 
 
 def test_one_scope_cannot_churn_another_scopes_hints():
@@ -277,4 +277,50 @@ def test_chat_metadata_cannot_set_control_phase():
     with pytest.raises(ValueError):
         validate_cache_session(
             {"id": "a", "revision": 0, "phase": "unknown"}, control=True
+        )
+
+
+def test_dynamic_window_revisions_and_expiry():
+    from ..cache_lifecycle import CacheSessionTag
+
+    now = [2.0]
+    reg = CacheSessionRegistry(clock=lambda: now[0], scope_capacity=1)
+    raw = dict(
+        id="a",
+        phase="waiting",
+        revision=1,
+        expected_wait_ms=5000,
+        wait_window_ms=[1000, 8000],
+    )
+    data = CacheSessionTag(**validate_cache_session(raw, control=True)).to_dict()
+    assert data["wait_window_ms"] == [1000, 8000]
+    assert "wait_window_ms" not in validate_cache_session(raw)
+    assert reg.update(data)
+    for at, expected in [
+        (2.99, "deferred"),
+        (3, "waiting"),
+        (10, "waiting"),
+        (10.1, "deferred"),
+    ]:
+        now[0] = at
+        assert reg.update(data)
+        assert reg.get(["a"], for_retention=True)["a"] == expected
+    assert reg.update(dict(data, revision=2, wait_window_ms=[0, 5000]))
+    assert reg.get(["a"], for_retention=True)["a"] == "waiting"
+    assert reg.update(dict(data, id="b"))
+    assert set(reg.wait_windows) == {"b"}
+    assert reg.update(dict(id="b", revision=2, phase="active"))
+    assert not reg.wait_windows
+
+
+@pytest.mark.parametrize(
+    "window", [[True, 23], [0, 300001], [11, 25], [1, 9], [0], {}, "10"]
+)
+def test_invalid_window(window):
+    data = dict(id="a", phase="waiting", revision=1, expected_wait_ms=10)
+    with pytest.raises(ValueError, match="wait_window_ms"):
+        validate_cache_session(dict(data, wait_window_ms=window), control=True)
+    with pytest.raises(ValueError, match="wait_window_ms"):
+        validate_cache_session(
+            dict(data, expected_wait_ms=None, wait_window_ms=[1, 2]), control=True
         )

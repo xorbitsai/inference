@@ -1032,6 +1032,38 @@ async def test_conflicting_vllm_pd_block_sizes_fail_before_launch(
 
 
 @pytest.mark.asyncio
+async def test_mixed_prefill_recovery_with_older_supervisor():
+    from ..worker import WorkerActor
+
+    worker = MagicMock(_control_fence=None)
+    supervisor = AsyncMock()
+    worker.get_supervisor_ref = AsyncMock(return_value=supervisor)
+    worker.launch_builtin_model = AsyncMock(return_value="new:1234")
+    worker.wait_for_load = AsyncMock()
+    replacement = MagicMock()
+    worker._model_uid_to_model = {"pd-rep0": replacement}
+    launch = dict(
+        model_uid="pd-rep0",
+        model_engine="TRT-LLM",
+        _xavier_cache_config=dict(role="prefill", heterogeneous=True),
+    )
+
+    async def legacy_register(model_uid, replica_uid, model_ref):
+        assert (model_uid, replica_uid, model_ref) == ("pd", "pd-rep0", replacement)
+
+    register = supervisor.register_pd_replica
+    register.side_effect = legacy_register
+    await WorkerActor.recover_model(worker, launch)
+    register.assert_awaited_with("pd", "pd-rep0", replacement)
+
+    register.reset_mock()
+    register.side_effect = TypeError("invalid replica")
+    with pytest.raises(TypeError, match="invalid replica"):
+        await WorkerActor.recover_model(worker, launch)
+    register.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_nixl_worker_recovery_refreshes_route_without_collectives():
     from ..worker import WorkerActor
 
@@ -2076,6 +2108,101 @@ async def test_pd_history_rolls_back_actors_when_prefill_launch_fails(launch_run
     destroyed = [call.args[0] for call in destroy.await_args_list]
     assert actors["XavierHistoryProxy"] in destroyed
     assert actors["XavierHistoryCacheActor"] in destroyed
+
+
+@pytest.mark.asyncio
+async def test_xavier_handoff_rejects_controller_failover_before_launch(
+    launch_runtime, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from ..supervisor_control import SupervisorControl
+    from .test_control_session import session
+
+    supervisor, workers, _, _ = launch_runtime
+    authority = SimpleNamespace(session=session(), validate=AsyncMock())
+    control = supervisor._controller_control = SupervisorControl(supervisor, authority)
+    control.fence.ready = control.has_served = True
+    kwargs = launch_kwargs()
+    for replica in kwargs["replica_config"]:
+        replica.role = None
+    provider = MagicMock(SUPPORTS_XAVIER_SCALE_IN=True)
+    provider.prepare_launch = AsyncMock(
+        return_value=(object(), kwargs["replica_config"])
+    )
+    monkeypatch.setattr(
+        "xinference.core.supervisor.resolve_replica_policy_provider", lambda: provider
+    )
+    with pytest.raises(ValueError, match="without controller failover"):
+        await supervisor.launch_builtin_model(
+            **kwargs,
+            enable_xavier=True,
+            xavier_gpu_cache_bytes=0,
+            xavier_cache_backend="lmcache",
+            xavier_cache_backend_config=dict(
+                cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+            ),
+            autoscaling={},
+        )
+    assert not supervisor._xavier_cache_mapping
+    for worker in workers:
+        worker.launch_builtin_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scale_in", [False, True])
+async def test_vllm_lmcache_on_previous_service_host(
+    launch_runtime, monkeypatch, scale_in
+):
+    import xoscar as xo
+
+    supervisor, workers, actors, destroy = launch_runtime
+    create_actor = xo.create_actor
+    kwargs = launch_kwargs()
+    for replica in kwargs["replica_config"]:
+        replica.role = None
+    kwargs.update(
+        enable_xavier=True,
+        xavier_gpu_cache_bytes=0,
+        xavier_cache_backend="lmcache",
+        xavier_cache_backend_config=dict(
+            cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+        ),
+    )
+
+    class LegacyHistory:
+        def __init__(self, cache_backend: dict):
+            self.backend = cache_backend
+
+    async def create(cls, *args, address, uid, **options):
+        if cls.__name__ != "XavierHistoryCacheActor":
+            return await create_actor(cls, *args, address=address, uid=uid, **options)
+        actor = LegacyHistory(*args, **options)
+        actor.address, actor.uid = address, uid.encode()
+        actors[uid] = actor
+        return actor
+
+    monkeypatch.setattr(xo, "create_actor", create)
+    if scale_in:
+        provider = MagicMock(SUPPORTS_XAVIER_SCALE_IN=True)
+        provider.prepare_launch = AsyncMock(
+            return_value=(object(), kwargs["replica_config"])
+        )
+        monkeypatch.setattr(
+            "xinference.core.supervisor.resolve_replica_policy_provider",
+            lambda: provider,
+        )
+        with pytest.raises(RuntimeError, match="Upgrade the Xavier cache service host"):
+            await supervisor.launch_builtin_model(**kwargs, autoscaling={})
+        for worker in workers:
+            worker.launch_builtin_model.assert_not_awaited()
+        assert not supervisor._xavier_cache_mapping
+        destroy.assert_awaited_once_with(actors["xavier-cache-pd"])
+    else:
+        await supervisor.launch_builtin_model(**kwargs)
+        assert actors["xavier-cache-pd"].backend["name"] == "lmcache"
+        for worker in workers:
+            worker.launch_builtin_model.assert_awaited_once()
 
 
 @pytest.mark.asyncio

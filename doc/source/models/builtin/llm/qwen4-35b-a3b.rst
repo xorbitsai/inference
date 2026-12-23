@@ -11,11 +11,14 @@ qwen4-35b-a3b
 - **Description:** Qwen4-35B-A3B is a multimodal mixture-of-experts model with 35B main-model parameters, 3B active per token, a 20B n-gram embedding table, and a 2B multi-token prediction module. It supports tool calling and configurable reasoning.
 
 
+
 Runtime requirements
 ^^^^^^^^^^^^^^^^^^^^
 
-Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer
-shipped with the checkpoint.
+Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default for built-in
+MLX checkpoints that ship the native Qwen4 tokenizer. For a custom MLX
+checkpoint that uses the native tokenizer, set it in the launch environment
+or on the worker. For vLLM and SGLang, set it on the worker.
 
 Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI).
 For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the
@@ -26,18 +29,57 @@ For SGLang, Xinference's model virtual environment uses the upstream Qwen4
 source build and requires Python 3.11 or newer.
 
 For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads
-the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select
+the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on Hugging Face or
+ModelScope, whichever download hub is selected. Select
 ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs.
-Set the download hub to ``modelscope`` when launching the model.
 
 Through Xinference, vLLM accepts text, images and video, and SGLang accepts
 text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 ``high`` and ``xhigh``. The model defaults to ``high`` with thinking enabled.
 Use ``--enable-thinking`` when launching from the CLI.
 
-On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual
-environment for text and image inputs with the ``oQ4e`` checkpoint. Set
-``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint.
+On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.5`` in the model virtual
+environment. The ``-text`` checkpoints accept text only. The listed
+checkpoints are available on both Hugging Face and ModelScope. The oQh
+checkpoints require the oMLX runtime.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Quantization
+     - Model hubs
+   * - ``oQ4e``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__
+   * - ``oQ3e``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ3e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ3e-mtp>`__
+   * - ``oQ5e``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ5e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ5e-mtp>`__
+   * - ``oQ6e``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ6e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ6e-mtp>`__
+   * - ``oQ8e``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ8e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ8e-mtp>`__
+   * - ``affine8``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-affine8-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-affine8-mtp>`__
+   * - ``3bit``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-3bit>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-3bit>`__
+   * - ``4bit``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-4bit>`__
+   * - ``6bit``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-6bit>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-6bit>`__
+   * - ``8bit``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-8bit>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-8bit>`__
+   * - ``3bit-text``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-3bit-text>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-3bit-text>`__
+   * - ``4bit-text``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-4bit-text>`__
+   * - ``6bit-text``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-6bit-text>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-6bit-text>`__
+   * - ``oQ2.5e``
+     - `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ2.5e-mtp>`__
+
+.. code-block:: bash
+
+   xinference launch --model-engine MLX --model-name qwen4-35b-a3b --size-in-billions 35 --model-format mlx --quantization 4bit
 
 Strata
 ^^^^^^
@@ -93,23 +135,7 @@ chosen quantization method from the options listed above::
    xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format fp8 --quantization ${quantization}
 
 
-Model Spec 3 (mlx, 35 Billion)
-++++++++++++++++++++++++++++++++++++++++
-
-- **Model Format:** mlx
-- **Model Size (in billions):** 35
-- **Quantizations:** oQ4e
-- **Engines**: MLX
-- **Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp
-- **Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__
-
-Execute the following command to launch the model, remember to replace ``${quantization}`` with your
-chosen quantization method from the options listed above::
-
-   xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format mlx --quantization ${quantization}
-
-
-Model Spec 4 (ggufv2, 35 Billion)
+Model Spec 3 (ggufv2, 35 Billion)
 ++++++++++++++++++++++++++++++++++++++++
 
 - **Model Format:** ggufv2
@@ -117,15 +143,15 @@ Model Spec 4 (ggufv2, 35 Billion)
 - **Quantizations:** Q2_K, Q4_K_M, Q8_0
 - **Engines**: llama.cpp
 - **Model ID:** ggml-org/Qwen4-35B-A3B-GGUF
-- **Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__
+- **Model Hubs**:  `Hugging Face <https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF>`__, `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__
 
 Execute the following command to launch the model, remember to replace ``${quantization}`` with your
 chosen quantization method from the options listed above::
 
-   xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format ggufv2 --quantization ${quantization} --download_hub modelscope
+   xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format ggufv2 --quantization ${quantization}
 
 
-Model Spec 5 (strata, 35 Billion)
+Model Spec 4 (strata, 35 Billion)
 ++++++++++++++++++++++++++++++++++++++++
 
 - **Model Format:** strata
@@ -140,7 +166,7 @@ Model Spec 5 (strata, 35 Billion)
 
 
 
-Model Spec 6 (strata, 35 Billion)
+Model Spec 5 (strata, 35 Billion)
 ++++++++++++++++++++++++++++++++++++++++
 
 - **Model Format:** strata

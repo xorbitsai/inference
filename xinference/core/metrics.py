@@ -114,6 +114,17 @@ PREFILL_GAUGES = {
         "pending_prefill_tokens": "Estimated uncached input tokens queued or awaiting first output.",
         "active_long_prefill_tokens": "Estimated cold tokens admitted before first output.",
         "prefill_budget_tokens": "Current long prefill budget, -1 when unrestricted.",
+        "prefill_budget_backlog_cuts": "Budget reductions due to engine backlog since replica start.",
+        "prefill_budget_kv_cuts": "Budget reductions due to high KV use since replica start.",
+        "prefill_budget_short_cuts": "Budget reductions for short prompts since replica start.",
+        "prefill_budget_recoveries": "Budget recovery steps since replica start, excluding idle resets.",
+        "prefill_budget_fast_recoveries": "Recovery steps above one long threshold since replica start.",
+        "long_prefill_admissions": "Admitted large prefills since replica start.",
+        "long_prefill_admission_wait_seconds": "Cumulative admission delay for admitted large prefills.",
+        "long_prefill_queue_timeouts": "Requests that timed out waiting for long prefill admission since replica start.",
+        "long_prefill_reclassified_short": "Admitted long prefills where vLLM cache hits reduced uncached input below the threshold since replica start.",
+        "long_prefill_engine_queue_samples": "Admitted large prefills with vLLM queue timing since replica start.",
+        "long_prefill_engine_queue_seconds": "Cumulative vLLM queue delay for sampled large prefills.",
         "active_long_prefills": "Admitted large uncached prefills awaiting first token.",
         "waiting_long_prefills": "Large uncached prefills waiting for admission.",
         "oldest_prefill_wait_seconds": "Age of the oldest prompt awaiting admission.",
@@ -524,11 +535,14 @@ def set_vllm_scheduler_gauges(labels: Dict[str, str], values: Dict[str, Any]) ->
             collector.set(labels, value)
 
 
-def clear_vllm_scheduler_gauges(
-    model_uid: str, replica_index: int, worker_address: str
+def _drop_replica_series(
+    collectors: Iterable[Gauge],
+    model_uid: str,
+    replica_index: int,
+    worker_address: str,
 ) -> None:
     replica_label = str(replica_index)
-    for collector in _VLLM_SCHEDULER_GAUGES.values():
+    for collector in collectors:
         for labels, _ in collector.get_all():
             if (
                 labels.get("model_uid") == model_uid
@@ -536,6 +550,26 @@ def clear_vllm_scheduler_gauges(
                 and labels.get("worker_address") == worker_address
             ):
                 _drop_series(collector, labels)
+
+
+def clear_vllm_scheduler_gauges(
+    model_uid: str, replica_index: int, worker_address: str
+) -> None:
+    _drop_replica_series(
+        _VLLM_SCHEDULER_GAUGES.values(), model_uid, replica_index, worker_address
+    )
+
+
+def clear_replica_request_gauges(
+    model_uid: str, replica_index: int, worker_address: str
+) -> None:
+    """Drop the request gauges of a replica that has left this worker."""
+    _drop_replica_series(
+        (model_serve_count, model_request_limit_gauge),
+        model_uid,
+        replica_index,
+        worker_address,
+    )
 
 
 def _sync_gauge_series(

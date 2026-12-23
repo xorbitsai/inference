@@ -21,7 +21,7 @@
 [![Telegram 社群](https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white&style=flat-square)](https://t.me/+nCNpwmySwk9iYmI1)
 [![在 X 追蹤 Xinference](https://img.shields.io/badge/X-follow-171717?logo=x&logoColor=white&style=flat-square)](https://x.com/Xinference_ai)
 
-**閱讀語言** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · **繁體中文** · [简体中文](./README_zh_CN.md)
+**閱讀語言** · [English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · [العربية](./README_ar.md) · **繁體中文** · [简体中文](./README_zh_CN.md)
 
 ## 快速入門
 
@@ -70,11 +70,11 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 類別 | Xinference 支援的功能 |
 | --- | --- |
 | 模型目錄 | 內建 400 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片、決策模型（Decision，實驗性）、3D 生成（實驗性）與世界生成（實驗性）。支援註冊自訂模型，包括透過 Flexible 類型執行的傳統機器學習模型。 [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
-| 引擎與硬體 | 大型語言模型可依支援情況使用 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp 或 MLX。CPU、GPU、Apple Silicon 與部分 MLU 組態的支援範圍依引擎而異。 [推論後端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 支援](https://github.com/xorbitsai/inference/pull/3693) |
+| 引擎與硬體 | 大型語言模型可依支援情況使用 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp、MLX 或 [Strata](https://inference.readthedocs.io/en/latest/user_guide/backends.html#strata)。CPU、GPU、Apple Silicon 與部分 MLU 組態的支援範圍依引擎而異。 Strata 可將 Qwen4-35B-A3B 的部分專家權重放到系統記憶體中，降低顯示記憶體需求。 [推論後端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 支援](https://github.com/xorbitsai/inference/pull/3693) |
 | 分散式推論 | 可從單機開始，加入 Worker 和模型副本，或讓大型模型透過支援的引擎跨 Worker 執行。相容的部署可在異質硬體上分離 Prefill 和 Decode。 [分散式推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 分離](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API 與工具 | 提供相容 OpenAI 和 Anthropic 的端點，依模型支援串流和工具呼叫。透過 Web UI、CLI 或 Python SDK 部署和管理模型。 [用戶端指南](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [工具呼叫](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
 | 效能與維運 | 在 Web UI 測試執行中聊天模型的效能。相容的部署可透過 Xavier 共用前綴快取、調整部分執行階段設定，並逐一重新載入副本。 [效能測試](https://inference.readthedocs.io/en/latest/user_guide/benchmarks.html) · [執行階段設定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-without-reloading-weights) |
-| 多語言 | Web UI 支援英語、簡體中文、繁體中文、日語和韓語。README 提供十種語言版本。 |
+| 多語言 | Web UI 支援英語、簡體中文、繁體中文、日語和韓語。README 提供十一種語言版本。 |
 
 ## 平台比較
 
@@ -117,11 +117,28 @@ Xinference 支援不同引擎的副本在同一模型 ID 下同時提供服務�
 
 ## 近期更新
 
-[閱讀 v5.0.0 版本說明](https://github.com/xorbitsai/inference/releases/tag/v5.0.0)
+[閱讀 v5.1.0 版本說明](https://github.com/xorbitsai/inference/releases/tag/v5.1.0)
 
 <details>
-<summary>最近兩個版本新增的內建模型（v4.3、v5.0）</summary>
+<summary>最近兩個版本新增的內建模型（v5.0、v5.1）</summary>
 
+- [Kimi-K3.1-Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) · [#6531](https://github.com/xorbitsai/inference/pull/6531)
+- [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) · [#6499](https://github.com/xorbitsai/inference/pull/6499)
+- [MinerU2.5 Pro 2605](https://huggingface.co/opendatalab/MinerU2.5-Pro-2605-1.2B) · [#6493](https://github.com/xorbitsai/inference/pull/6493)
+- [ACE-Music-V1-Flash](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash) · [#6483](https://github.com/xorbitsai/inference/pull/6483)
+- [OmniEVIE-4B](https://huggingface.co/tencent/OmniEVIE-4B) · [#6468](https://github.com/xorbitsai/inference/pull/6468)
+- [Mistral-Multimodal-Embed-1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) · [#6446](https://github.com/xorbitsai/inference/pull/6446)
+- Confucius4-R2T2（[Safetensors](https://huggingface.co/netease-youdao/Confucius4-R2T2)、[GGUF](https://huggingface.co/netease-youdao/Confucius4-R2T2-GGUF)） · [#6437](https://github.com/xorbitsai/inference/pull/6437)
+- VibeVoice-ASR-Streaming（[1.5B](https://huggingface.co/microsoft/VibeVoice-ASR-Streaming-1.5B)、[7B](https://huggingface.co/microsoft/VibeVoice-ASR-Streaming-7B)） · [#6435](https://github.com/xorbitsai/inference/pull/6435)
+- WeMM-Embedding-Omni（[0.9B](https://huggingface.co/tencent/WeMM-Embedding-Omni-0.9B)、[3B](https://huggingface.co/tencent/WeMM-Embedding-Omni-3B)、[5B](https://huggingface.co/tencent/WeMM-Embedding-Omni-5B)、[9B](https://huggingface.co/tencent/WeMM-Embedding-Omni-9B)、[35B-A3B](https://huggingface.co/tencent/WeMM-Embedding-Omni-35B-A3B)） · [#6432](https://github.com/xorbitsai/inference/pull/6432)
+- [Ideogram-4.6-dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev) · [#6429](https://github.com/xorbitsai/inference/pull/6429)
+- Cohere Transcribe 2（[2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)、[2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)） · [#6411](https://github.com/xorbitsai/inference/pull/6411)
+- ZooWork Instinct Reranker（[0.8B](https://huggingface.co/srpone/zoowork-instinct-reranker-0.8b)、[2B](https://huggingface.co/srpone/zoowork-instinct-reranker-2b)、[4B](https://huggingface.co/srpone/zoowork-instinct-reranker-4b)） · [#6373](https://github.com/xorbitsai/inference/pull/6373)
+- Tencent Yuanbao Reranker v1.5（[0.4B](https://huggingface.co/tencent/Tencent-Yuanbao-Reranker-v1.5-0.4B)、[2B](https://huggingface.co/tencent/Tencent-Yuanbao-Reranker-v1.5-2B)） · [#6372](https://github.com/xorbitsai/inference/pull/6372)
+- Ovis Embedding（[Omni 3B](https://huggingface.co/ATH-MaaS/Ovis-Omni-Embedding-3B)、[VL 2B](https://huggingface.co/ATH-MaaS/Ovis-VL-Embedding-2B)、[VL 9B](https://huggingface.co/ATH-MaaS/Ovis-VL-Embedding-9B)） · [#6371](https://github.com/xorbitsai/inference/pull/6371)
+- Nemotron 3.5 Rerank（[1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-1B-BF16)、[1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-1B-NVFP4)、[8B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-NVFP4)） · [#6369](https://github.com/xorbitsai/inference/pull/6369)
+- OpenEmbed（[0.8B](https://huggingface.co/UCSC-VLAA/OpenEmbed-0.8B)、[2B](https://huggingface.co/UCSC-VLAA/OpenEmbed-2B)、[4B](https://huggingface.co/UCSC-VLAA/OpenEmbed-4B)、[9B](https://huggingface.co/UCSC-VLAA/OpenEmbed-9B)） · [#6362](https://github.com/xorbitsai/inference/pull/6362)
+- [MiniCPM5-15B-A2.5B](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) · [#6344](https://github.com/xorbitsai/inference/pull/6344)
 - [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [#6323](https://github.com/xorbitsai/inference/pull/6323)
 - [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) · [#6306](https://github.com/xorbitsai/inference/pull/6306)
 - [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) · [#6288](https://github.com/xorbitsai/inference/pull/6288)
@@ -141,12 +158,7 @@ Xinference 支援不同引擎的副本在同一模型 ID 下同時提供服務�
 - SenseNova-U1.6-8B-MoT（[Base](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT)、[Native](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-Native)、[GGUF](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-GGUF)） · [#6209](https://github.com/xorbitsai/inference/pull/6209)
 - LTX-2.5（[Distilled](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)、[Dev](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)） · [#6202](https://github.com/xorbitsai/inference/pull/6202)
 - [Oruk-Fourier-2B](https://huggingface.co/oruk/oruk-fourier-2b) · [#6177](https://github.com/xorbitsai/inference/pull/6177)
-- Nemotron 3.5 Embed（[1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16)、[1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4)、[8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)） · [#6148](https://github.com/xorbitsai/inference/pull/6148)
-- [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) · [#6172](https://github.com/xorbitsai/inference/pull/6172)
-- [Nemotron-3.5-Rerank-8B](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16) · [#6143](https://github.com/xorbitsai/inference/pull/6143)
-- Yuanbao-Reranker（[0.6B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-0.6B)、[4B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-4B)、[8B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-8B)） · [#6137](https://github.com/xorbitsai/inference/pull/6137)
-- [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) · [#6125](https://github.com/xorbitsai/inference/pull/6125)
-- [dots.tts.edit-v1.1](https://huggingface.co/dots-studio/dots.tts.edit) · [#6117](https://github.com/xorbitsai/inference/pull/6117)
+- Nemotron 3.5 Embed（[1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16)、[1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4)、[8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)、[8B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-NVFP4)） · [#6148](https://github.com/xorbitsai/inference/pull/6148), [#6368](https://github.com/xorbitsai/inference/pull/6368)
 
 </details>
 

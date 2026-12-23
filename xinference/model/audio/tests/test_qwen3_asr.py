@@ -219,3 +219,100 @@ async def test_qwen3_asr_rejects_unknown_language_as_invalid_input():
     finally:
         await _shutdown_batch_processor(model)
     assert model._model.calls == []
+
+
+class _DecodeFailingQwenASR(_FakeQwenASR):
+    """Like qwen_asr, decode every upload of a batch before inference."""
+
+    def transcribe(self, audio, language, **kwargs):
+        for path in audio:
+            if Path(path).read_bytes() == b"corrupt":
+                raise RuntimeError("Error opening audio file")
+        return super().transcribe(audio, language, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_qwen3_asr_bad_upload_does_not_fail_batched_requests():
+    model = _new_model()
+    model._model = _DecodeFailingQwenASR()
+    try:
+        results = await asyncio.gather(
+            model.transcriptions(b"first"),
+            model.transcriptions(b"corrupt"),
+            model.transcriptions(b"third", response_format="verbose_json"),
+            return_exceptions=True,
+        )
+    finally:
+        await _shutdown_batch_processor(model)
+
+    assert results[0] == {"text": "first"}
+    assert isinstance(results[1], RuntimeError)
+    assert "Error opening audio file" in str(results[1])
+    assert results[2] == {
+        "task": "transcribe",
+        "language": "Detected",
+        "text": "third",
+    }
+
+
+@pytest.mark.asyncio
+async def test_qwen3_asr_failed_group_does_not_fail_other_groups():
+    model = _new_model()
+    model._model = _DecodeFailingQwenASR()
+    try:
+        results = await asyncio.gather(
+            model.transcriptions(b"corrupt", beam_size=1),
+            model.transcriptions(b"other", beam_size=2),
+            return_exceptions=True,
+        )
+    finally:
+        await _shutdown_batch_processor(model)
+
+    assert isinstance(results[0], RuntimeError)
+    assert results[1] == {"text": "other"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,match",
+    [
+        ({"response_format": "srt"}, "Unsupported response format"),
+        ({"response_format": "text"}, "Unsupported response format"),
+        (
+            {"response_format": "verbose_json", "timestamp_granularities": ["word"]},
+            "timestamp_granularities",
+        ),
+    ],
+    ids=["srt", "text", "word-timestamps"],
+)
+async def test_qwen3_asr_rejects_unsupported_options_as_invalid_request(options, match):
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = _new_model()
+    try:
+        with pytest.raises(InvalidModelRequestError, match=match):
+            await model.transcriptions(b"audio", **options)
+        assert model._model.calls == []
+    finally:
+        await _shutdown_batch_processor(model)
+
+
+@pytest.mark.asyncio
+async def test_qwen3_asr_does_not_retry_cuda_oom():
+    from unittest.mock import Mock
+
+    from torch.cuda import OutOfMemoryError
+
+    model = _new_model()
+    model._model.transcribe = Mock(side_effect=OutOfMemoryError("out of memory"))
+    try:
+        results = await asyncio.gather(
+            *(model.transcriptions(b"audio") for _ in range(8)),
+            return_exceptions=True,
+        )
+    finally:
+        await _shutdown_batch_processor(model)
+
+    model._model.transcribe.assert_called_once()
+    assert len(model._model.transcribe.call_args.kwargs["audio"]) == 8
+    assert all(isinstance(error, OutOfMemoryError) for error in results)

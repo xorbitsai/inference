@@ -1,5 +1,7 @@
+import ast
 import functools
 import hashlib
+import json
 import re
 import threading
 from collections import OrderedDict, deque
@@ -15,6 +17,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
 )
 
@@ -41,6 +44,16 @@ request_tool_state_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
 # content. Set by the flush that reads the complete output; a caller that does
 # not know why the output ended reads it as stopped.
 output_truncated_var: ContextVar[bool] = ContextVar("output_truncated", default=False)
+
+
+# Whether the rendered generation prompt ends inside an open reasoning block
+# (for example, ``<think>\n`` on MiniMax-M2.7 or ``<mm:think>`` on MiniMax-M3
+# with ``thinking_mode="enabled"``), so output can start inside reasoning
+# without repeating the opening tag. Cleared when a reasoning parser already
+# strips reasoning before the tool parser runs.
+prompt_opens_reasoning_var: ContextVar[bool] = ContextVar(
+    "prompt_opens_reasoning", default=False
+)
 
 
 def flush_with_finish_reason(flush: Callable[..., Any]) -> Callable[..., Any]:
@@ -310,19 +323,181 @@ class ToolParser:
         ``404`` from the number ``404``. Their parsers keep such values as text
         and decode the others as JSON.
         """
+        schema = ToolParser._parameter_schema(function_name, parameter_name)
+        return isinstance(schema, dict) and schema.get("type") == "string"
+
+    @staticmethod
+    def _parameter_schema(function_name: Optional[str], parameter_name: str) -> Any:
+        """Return the request's schema for the parameter, or None."""
+        parameters = ToolParser._parameters_schema(function_name)
+        properties = (
+            parameters.get("properties") if isinstance(parameters, dict) else None
+        )
+        return properties.get(parameter_name) if isinstance(properties, dict) else None
+
+    @staticmethod
+    def _parameters_schema(function_name: Optional[str]) -> Any:
         for tool in request_tools_var.get() or ():
             function = tool.get("function", tool) if isinstance(tool, dict) else None
             if not isinstance(function, dict) or function.get("name") != function_name:
                 continue
-            parameters = function.get("parameters")
-            properties = (
-                parameters.get("properties") if isinstance(parameters, dict) else None
+            return function.get("parameters")
+        return None
+
+    @staticmethod
+    def _json_types(value: Any) -> Tuple[str, ...]:
+        """Return the JSON Schema types that describe a decoded JSON value."""
+        if value is None:
+            return ("null",)
+        if isinstance(value, bool):
+            return ("boolean",)
+        if isinstance(value, int):
+            return ("integer", "number")
+        if isinstance(value, float):
+            # JSON Schema counts a number with no fractional part as an integer.
+            return ("integer", "number") if value.is_integer() else ("number",)
+        if isinstance(value, str):
+            return ("string",)
+        if isinstance(value, list):
+            return ("array",)
+        return ("object",)
+
+    @staticmethod
+    def _schema_types(schema: Any) -> Optional[Set[str]]:
+        """
+        Return the JSON types a schema accepts, or None when it does not limit
+        them.
+
+        Type lists, ``const`` and ``enum`` give types directly. ``anyOf`` and
+        ``oneOf`` accept the types of any of their branches, and ``allOf`` and
+        keywords used together accept only the types they share.
+        """
+        if not isinstance(schema, dict):
+            return None
+        parts: List[Set[str]] = []
+        kind = schema.get("type")
+        if isinstance(kind, str):
+            parts.append({kind})
+        elif isinstance(kind, list):
+            parts.append({item for item in kind if isinstance(item, str)})
+        for key in ("anyOf", "oneOf"):
+            options = schema.get(key)
+            if isinstance(options, list) and options:
+                union: Optional[Set[str]] = set()
+                for option in options:
+                    branch = ToolParser._schema_types(option)
+                    # A branch without a type limit accepts any value.
+                    union = None if union is None or branch is None else union | branch
+                if union is not None:
+                    parts.append(union)
+        options = schema.get("allOf")
+        for option in options if isinstance(options, list) else ():
+            branch = ToolParser._schema_types(option)
+            if branch is not None:
+                parts.append(branch)
+        values = [schema["const"]] if "const" in schema else schema.get("enum")
+        if isinstance(values, list) and values:
+            parts.append(
+                {kind for value in values for kind in ToolParser._json_types(value)}
             )
-            schema = (
-                properties.get(parameter_name) if isinstance(properties, dict) else None
-            )
-            return isinstance(schema, dict) and schema.get("type") == "string"
-        return False
+        if not parts:
+            return None
+        # An integer is also a number, so "number" accepts what "integer" does.
+        return set.intersection(
+            *(part | {"integer"} if "number" in part else part for part in parts)
+        )
+
+    @staticmethod
+    def _schema_accepts(schema: Any, value: Any, root: Any = None) -> bool:
+        """
+        Return whether a value is valid against the schema. A schema that
+        cannot be checked, such as one with an unresolvable ``$ref``, accepts
+        any value.
+        """
+        if not isinstance(schema, dict):
+            return True
+        from jsonschema import Draft202012Validator
+        from jsonschema.validators import validator_for
+        from referencing import Registry
+
+        try:
+            root = root if isinstance(root, dict) else schema
+            validator_cls = validator_for(root, default=Draft202012Validator)
+            # Resolve local references without retrieving external schemas.
+            validator = validator_cls(root, registry=Registry())
+            return validator.evolve(schema=schema).is_valid(value)
+        except Exception:
+            return True
+
+    @staticmethod
+    def _decode_python_literal(value: str) -> Any:
+        """
+        Decode a Python literal, or return the text itself if it is not one.
+
+        Chat templates that print values with Jinja's ``string`` filter, such
+        as Qwen3-Coder's and Seed-OSS's, write ``True``, ``None`` or
+        ``{'a': False}``. Python strings stay text, as do values that JSON
+        cannot hold unchanged, such as tuples or non-string keys.
+        """
+        try:
+            decoded = ast.literal_eval(value)
+            if decoded is None or isinstance(decoded, (bool, dict, list)):
+                if json.loads(json.dumps(decoded)) == decoded:
+                    return decoded
+        except Exception:
+            pass
+        return value
+
+    @staticmethod
+    def _decode_argument(
+        function_name: Optional[str], parameter_name: str, value: str
+    ) -> Any:
+        """
+        Decode a raw-text argument as JSON or as a Python literal, unless the
+        request's schema says the text is a string.
+
+        When the schema accepts strings as well as other types, such as
+        ``Optional[str]`` or ``str | list[str]``, the decoded value is kept only
+        if it matches one of the other types. ``404`` then stays text for
+        ``Optional[str]`` while ``null`` becomes None. When the schema allows
+        only one of the text and the decoded value, such as through ``enum`` or
+        ``pattern``, that one is kept, so ``"foo"`` decodes for
+        ``{"enum": ["foo", null]}``.
+
+        A Python literal such as ``True`` is also plain text, so it is decoded
+        only with a schema, and never when the schema allows only the text.
+
+        Callers pass the text as they decode it. Parsers that strip the
+        whitespace around a value before decoding keep the stripped text, so
+        only ``"type": "string"`` parameters, which skip decoding, keep it.
+        """
+        root = ToolParser._parameters_schema(function_name)
+        properties = root.get("properties") if isinstance(root, dict) else None
+        schema = (
+            properties.get(parameter_name) if isinstance(properties, dict) else None
+        )
+        python_literal = False
+        try:
+            decoded = json.loads(value)
+        except Exception:
+            if not isinstance(schema, dict):
+                return value
+            decoded = ToolParser._decode_python_literal(value)
+            if decoded is value:
+                return value
+            python_literal = True
+        types = ToolParser._schema_types(schema)
+        accepts_strings = types is not None and "string" in types
+        if python_literal or accepts_strings:
+            text_allowed = ToolParser._schema_accepts(schema, value, root)
+            if text_allowed != ToolParser._schema_accepts(schema, decoded, root):
+                return value if text_allowed else decoded
+        if types is None or "string" not in types:
+            return decoded
+        others = types - {"string"}
+        if any(kind in others for kind in ToolParser._json_types(decoded)):
+            return decoded
+        return value
 
     @staticmethod
     def _partial_marker_length(text: str, markers: Iterable[str]) -> int:
@@ -568,6 +743,44 @@ def find_block_start(
             break
         found = text.find(start, found + 1)
     return found
+
+
+def find_outside_tagged_values(
+    text: str,
+    marker: str,
+    position: int,
+    value_start: str,
+    value_end: str,
+    restart: str,
+    final: bool = False,
+) -> int:
+    """
+    Return the index of the first ``marker`` at or after ``position`` that is
+    not inside a ``value_start`` ... ``value_end`` pair, or -1 when there is
+    none yet.
+
+    A value that is still open hides the marker. When the start of the next call
+    (``restart``) and then another ``value_start`` follow the marker first, the
+    open value lost its ``value_end`` and the marker counts. It also counts with
+    ``final`` when the value never ends, except when the output was cut off at
+    the token limit (``output_truncated_var``).
+    """
+    while True:
+        found = text.find(marker, position)
+        if found == -1:
+            return -1
+        opening = text.find(value_start, position, found)
+        if opening == -1:
+            return found
+        end = text.find(value_end, opening)
+        if end == -1 or end > found:
+            limit = len(text) if end == -1 else end
+            following = text.find(value_start, found, limit)
+            if following != -1 and text.find(restart, found, following) != -1:
+                return found
+            if end == -1:
+                return found if final and not output_truncated_var.get() else -1
+        position = end + len(value_end)
 
 
 # The available body of a JSON string, including its closing quote if present.

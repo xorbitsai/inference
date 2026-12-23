@@ -17,6 +17,23 @@ MAX_REQUEST_BLOCKS = 64
 
 
 @dataclass
+class PackedRead:
+    """Whole snapshot rows. Only exchanged with a capable local actor."""
+
+    keys: List[int]
+    layout: Tuple[Tuple[str, Tuple[int, ...], torch.dtype], ...]
+    read_id: Optional[bytes] = None
+
+    @property
+    def row_bytes(self) -> int:
+        return sum(math.prod(shape) * dtype.itemsize for _, shape, dtype in self.layout)
+
+    @property
+    def nbytes(self) -> int:
+        return len(self.keys) * self.row_bytes
+
+
+@dataclass
 class LayerRead:
     layer: str
     keys: List[int]

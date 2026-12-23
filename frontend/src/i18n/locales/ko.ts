@@ -815,6 +815,7 @@ const ko = {
     virtualEnvFindLinks: '로컬 Wheel 디렉터리',
     envVariable: '환경 변수',
     envVariableConfig: '환경 변수 설정',
+    modelEnvironmentDefaults: '모델 기본 환경 변수',
     additionalQuantizationParametersForInferenceEngine: '추론 엔진에 전달되는 추가 양자화 매개변수',
     additionalParametersForInferenceEngine: '추론 엔진에 전달되는 추가 매개변수',
     enterIntegerGreaterThanZero: '0보다 큰 정수를 입력하세요.',
@@ -903,6 +904,12 @@ const ko = {
       title: '모델 재설정 / 업그레이드',
       description:
         '새 구성을 준비하는 동안 모델은 계속 서비스합니다. 복제본은 하나씩 업데이트됩니다.',
+      vllmWorkerIncompatible:
+        '먼저 각 복제본의 Worker 버전을 확인하세요. 호환되는 버전으로 업그레이드하거나 복원한 후 다시 확인하세요. GPU에 가중치가 유지되지 않거나 호환되는 공유 KV 풀이 없는 경우에만 모델을 다시 시작하세요.',
+      vllmDisabled:
+        'vLLM 엔진을 교체하려면 GPU에 유지된 가중치와 호환되는 공유 KV 풀이 필요합니다. Worker를 업그레이드해도 실행 중인 모델에 풀이 추가되지 않습니다. 지원되는 구성에서 모델을 한 번 다시 시작하여 풀을 생성하세요.',
+      handoffDescription:
+        '변경 사항을 적용하기 위해 엔진을 교체해야 하는 경우 새 엔진을 시작하는 동안 기존 엔진이 계속 요청을 처리합니다. 준비가 끝나면 새 요청은 새 엔진에서 처리하고 진행 중인 요청은 기존 엔진에서 완료합니다. 두 엔진을 동시에 실행하려면 추가 GPU 메모리가 필요합니다.',
       replicaProgress: '업데이트된 복제본: {{completed}} / {{total}}',
       mixed: '복제본마다 값이 다릅니다',
       partial:
@@ -919,12 +926,15 @@ const ko = {
       reapply: '표시된 설정 다시 적용',
       queued: '재로드 대기 중',
       draining: '현재 요청이 끝날 때까지 대기 중',
+      exporting: 'KV 캐시 메타데이터 내보내는 중',
       loading: '엔진 재구성 중',
       restoring: '이전 설정 복원 중',
       restored: '이전 설정이 복원되었습니다.',
       python: 'Python 실행 파일 (선택 사항)',
       environmentHint:
         '대상 환경에 Xinference와 모델 엔진이 미리 설치되어 있어야 합니다. 엔진 버전을 변경하면 추가 GPU 메모리가 필요할 수 있습니다.',
+      handoffEnvironmentHint:
+        '대상 환경에 Xinference를 설치하세요. 동일한 KV 캐시 인계 프로토콜을 지원하면 Xinference 버전은 달라도 됩니다. vLLM과 PyTorch 버전은 현재 환경과 같아야 합니다.',
       weightsRetained: 'GPU 가중치 유지',
       engineSettings: '엔진 설정',
       responseSettings: '응답 옵션',

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
 import PIL.Image
 
+from ...core.exceptions import InvalidModelRequestError
 from .sdapi import SDAPIDiffusionModelMixin
 from .utils import handle_image_result, parse_image_size, resolve_image_seed_list
 
@@ -241,11 +242,13 @@ class HiDreamO1Model(SDAPIDiffusionModelMixin):
 
         if self._model is None or self._processor is None:
             raise RuntimeError("HiDream-O1-Image is not loaded")
-        if n < 1:
-            raise ValueError("n must be greater than 0")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be a positive integer")
         if isinstance(prompt, list):
             if len(prompt) != 1:
-                raise ValueError("HiDream-O1-Image supports one prompt per request")
+                raise InvalidModelRequestError(
+                    "HiDream-O1-Image supports one prompt per request"
+                )
             prompt = prompt[0]
 
         references = ref_images or []

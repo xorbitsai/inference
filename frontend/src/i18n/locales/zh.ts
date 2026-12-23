@@ -792,6 +792,7 @@ const zh = {
     virtualEnvFindLinks: '本地 Wheel 目录',
     envVariable: '环境变量',
     envVariableConfig: '环境变量配置',
+    modelEnvironmentDefaults: '模型默认环境变量',
     additionalQuantizationParametersForInferenceEngine: '传递给推理引擎的量化参数',
     additionalParametersForInferenceEngine: '传递给推理引擎的附加参数',
     enterIntegerGreaterThanZero: '请输入大于 0 的整数。',
@@ -878,6 +879,12 @@ const zh = {
     reload: {
       title: '重新配置 / 升级模型',
       description: '准备新配置期间模型继续服务，多个副本逐个更新。',
+      vllmWorkerIncompatible:
+        '请先检查各副本所在的 Worker 版本。升级或恢复到兼容版本后再检查。仅当模型未保留 GPU 权重或缺少兼容的共享 KV 缓存池时，才需要重新启动模型。',
+      vllmDisabled:
+        '原地替换 vLLM 引擎需要保留 GPU 权重，并使用兼容的共享 KV 缓存池。升级 Worker 无法为运行中的模型补建缓存池。请在支持的配置下重新启动一次模型以创建缓存池。',
+      handoffDescription:
+        '如果更改需要替换引擎，当前引擎会在新引擎启动期间继续服务。新引擎就绪后接收新请求，已有请求在旧引擎上完成。两套引擎同时运行需要额外显存。',
       replicaProgress: '副本更新进度：{{completed}} / {{total}}',
       mixed: '各副本的值不同',
       partial: '{{completed}}/{{total}} 个副本已完成并保留新配置。请检查失败的副本后重试。',
@@ -893,11 +900,14 @@ const zh = {
       reapply: '重新应用当前显示的配置',
       queued: '重载已排队',
       draining: '等待当前请求完成',
+      exporting: '正在导出 KV 缓存元数据',
       loading: '正在重建引擎',
       restoring: '正在恢复原配置',
       restored: '已恢复原配置。',
       python: 'Python 可执行文件（可选）',
       environmentHint: '目标环境需预先安装 Xinference 和模型引擎。切换引擎版本可能需要额外显存。',
+      handoffEnvironmentHint:
+        '目标环境需预装 Xinference，版本可以不同，但必须支持相同的 KV 缓存交接协议。vLLM 和 PyTorch 版本须与当前环境一致。',
       weightsRetained: 'GPU 权重已保留',
       engineSettings: '引擎参数',
       responseSettings: '响应选项',

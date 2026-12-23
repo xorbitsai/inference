@@ -17,12 +17,11 @@ import asyncio
 import logging
 import random
 import time
-import aiohttp
-from typing import List, Dict, Optional
-from datasets import load_dataset
-import numpy as np
-from benchmark_runner import ConcurrentBenchmarkRunner
+from typing import Dict, List, Optional
 
+import aiohttp
+import numpy as np
+from benchmark_runner import ConcurrentBenchmarkRunner, RequestOutput
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -40,6 +39,10 @@ class RerankBenchmarkRunner(ConcurrentBenchmarkRunner):
         api_key: Optional[str] = None,
         print_error: bool = False,
     ):
+        if concurrency < 1:
+            raise ValueError("concurrency must be at least 1")
+        if not input_requests:
+            raise ValueError("input_requests must not be empty")
         super().__init__(
             api_url,
             model_uid,
@@ -51,59 +54,86 @@ class RerankBenchmarkRunner(ConcurrentBenchmarkRunner):
         )
         self.top_n = top_n
 
-    async def _run(self):
-        tasks = []
-        for i in range(self.concurrency):
-            tasks.append(asyncio.create_task(self.worker(i)))
+    async def _run(self) -> None:
+        self.outputs.clear()
+        self.left = len(self.input_requests)
+        tasks = [
+            asyncio.create_task(self.worker())
+            for _ in range(min(self.concurrency, self.left))
+        ]
+        try:
+            await asyncio.gather(*(asyncio.shield(task) for task in tasks))
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        print()
 
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-
-    async def worker(self, i: int):
-        r = random.Random(i)
-        index = r.randint(0, len(self.input_requests) - 1)
+    async def worker(self) -> None:
         while self.left > 0:
-            request = self.input_requests[index]
-            index += 1
-            index = index % len(self.input_requests)
-            await self.send_request(request)
+            # Claim the next query before yielding control to another worker.
+            index = len(self.input_requests) - self.left
             self.left -= 1
-            # pring longer space to overwrite the previous when left decrease
-            print("\rdone_request, left %d    " % (self.left), end="")
-        # The last one
-        print("")
+            await self.send_request(self.input_requests[index])
+            remaining = len(self.input_requests) - len(self.outputs)
+            print("\rdone_request, left %d    " % remaining, end="")
 
-    async def send_request(self, request, warming_up: bool = False):
-        prompt, documents = request["query"], request["positive"]
-        request_start_time = time.time()
-
-        pload = {
+    async def send_request(self, request: Dict, warming_up: bool = False) -> None:
+        assert self._session is not None
+        payload = {
             "model": self.model_uid,
             "top_n": self.top_n,
-            "query": prompt,
-            "documents": documents,
+            "query": request["query"],
+            "documents": request["positive"],
         }
-
         headers = {"User-Agent": "Benchmark Client"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        timeout = aiohttp.ClientTimeout(total=3 * 3600)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                self.api_url, headers=headers, json=pload
+        output = RequestOutput()
+        start = time.perf_counter()
+        try:
+            async with self._session.post(
+                self.api_url, headers=headers, json=payload
             ) as response:
-                resp = await response.json()
-                if response.status == 200:
-                    request_end_time = time.time()
-                    request_latency = request_end_time - request_start_time
-                    if not warming_up:
-                        self.outputs.append(request_latency)
+                output.http_status = response.status
+                if response.status != 200:
+                    output.error = (
+                        f"HTTP {response.status}: {(await response.text())[:1000]}"
+                    )
                 else:
-                    logger.error(f"Failed to create chat completion: {resp}")
+                    data = await response.json()
+                    if not isinstance(data, dict) or not isinstance(
+                        data.get("results"), list
+                    ):
+                        output.error = f"Invalid rerank response: {str(data)[:1000]}"
+                    elif data.get("error"):
+                        output.error = str(data["error"])[:1000]
+                    else:
+                        output.success = True
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            output.error = str(exc)
+        output.latency = time.perf_counter() - start
+        if not output.success:
+            logger.error("Rerank request failed")
+            if self.print_error:
+                logger.error("%s", output.error)
+        if not warming_up:
+            self.outputs.append(output)
+
+    def print_stats(self) -> None:
+        successful = sum(output.success for output in self.outputs)
+        duration = self.benchmark_time or 0.0
+        throughput = successful / duration if duration > 0 else 0.0
+        print(f"Successful requests: {successful}")
+        print(f"Failed requests: {len(self.outputs) - successful}")
+        print(f"Total time: {duration:.2f} s")
+        print(f"Throughput: {throughput:.2f} requests/s")
 
 
 def main(args: argparse.Namespace):
-    print(args)
+    from datasets import load_dataset
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -116,8 +146,6 @@ def main(args: argparse.Namespace):
     input_requests = dataset["test"].remove_columns("negative").to_list()
     if args.num_query > 0:
         input_requests = input_requests[: args.num_query]
-    else:
-        args.num_query = len(input_requests)
 
     logger.info("Benchmark starts.")
 
@@ -133,10 +161,7 @@ def main(args: argparse.Namespace):
     )
     asyncio.run(benchmark.run())
 
-    # TODO: Print the results of request_latency in detail.
-    # benchmark.print_stats() needs to be overridden
-    print(f"Total time: {benchmark.benchmark_time:.2f} s")
-    print(f"Throughput: {args.num_query / benchmark.benchmark_time:.2f} requests/s")
+    benchmark.print_stats()
 
 
 if __name__ == "__main__":
@@ -183,12 +208,15 @@ if __name__ == "__main__":
         "--stream", action="store_true", help="Enable streaming responses."
     )
     parser.add_argument(
-        "--api-key", type=str, default=None, help="Authorization api key",
+        "--api-key",
+        type=str,
+        default=None,
+        help="Authorization api key",
     )
     parser.add_argument(
         "--print-error",
         action="store_true",
-        help="Print detailed error messages if any errors encountered."
+        help="Print detailed error messages if any errors encountered.",
     )
     args = parser.parse_args()
     main(args)

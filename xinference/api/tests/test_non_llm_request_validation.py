@@ -21,8 +21,9 @@ import base64
 import io
 import json
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
@@ -46,6 +47,9 @@ from ...model.audio.vllm_omni import VLLMOmniTTSModel
 from ...model.audio.whisper import WhisperModel
 from ...model.batch import BatchMixin
 from ...model.embedding.core import _EMBEDDING_TRUNCATE_CHAR_PER_TOKEN, EmbeddingModel
+from ...model.embedding.sentence_transformers.tests.test_wemm_omni import (
+    fake_pyav as fake_pyav,
+)
 from ...model.image import load_model_family_from_json
 from ...model.image.engine import Flux3ImageModel, MiniMaxH3DiffusersImageModel
 from ...model.image.sglang.core import SGLangDiffusionModel
@@ -220,6 +224,36 @@ async def test_unexpected_pdf_open_failure_on_ocr_remains_500(
         "test", "internal failure"
     )
     api_client.model.ocr.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options, detail",
+    [
+        ({"task": "nope"}, "Unsupported task for DeepDoc: nope"),
+        ({"task": "table", "threshold": "high"}, "Invalid threshold: 'high'"),
+    ],
+)
+async def test_deepdoc_image_request_validation(api_client, options, detail):
+    from ...model.image.ocr.deepdoc import DeepDocModel
+
+    model = DeepDocModel.__new__(DeepDocModel)
+    model._ocr = object()
+    model._layout_recognizer = None
+    model._table_recognizer = Mock()
+    model._pdf_parser = None
+    api_client.model.ocr.side_effect = model.ocr
+
+    async with api_client.client:
+        response = await api_client.client.post(
+            "/v1/images/ocr",
+            data={"model": "test", "kwargs": json.dumps(options)},
+            files=_uploads(("image",)),
+        )
+
+    assert response.status_code == 400, response.text
+    assert detail in response.json()["detail"]
+    model._table_recognizer.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -681,6 +715,113 @@ async def test_qwen3_vl_vllm_rerank_forwards_media_as_url_objects(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["bge-reranker-base", "nemotron"])
+async def test_sentence_transformers_rerank_rejects_max_chunks_per_doc(
+    api_client, model_name
+):
+    import torch
+
+    from ...model.rerank import _install
+    from ...model.rerank.nemotron import NEMOTRON_RERANK_MODEL_NAME
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.sentence_transformers.core import (
+        SentenceTransformerRerankModel,
+    )
+
+    _install()
+    if model_name == "nemotron":
+        model_name = NEMOTRON_RERANK_MODEL_NAME
+    family = BUILTIN_RERANK_MODELS[model_name][0]
+    model = SentenceTransformerRerankModel(
+        "test", "unused", family, "none", device="cpu"
+    )
+    model.batch_size = 4
+    model.batch_interval = 0
+    model._model = Mock()
+    model._model.predict.return_value = torch.tensor([-1.0])
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": ["text"],
+                "max_chunks_per_doc": 1,
+            },
+        )
+    assert response.status_code == 400, response.text
+    assert response.json() == {
+        "detail": "rerank hasn't support `max_chunks_per_doc` parameter."
+    }
+    model._model.predict.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("invalid", "detail"),
+    [
+        (
+            {"max_chunks_per_doc": 1},
+            "rerank hasn't support `max_chunks_per_doc` parameter.",
+        ),
+        *[
+            (
+                {"kwargs": json.dumps({"batch_size": size})},
+                "batch_size must be a positive integer",
+            )
+            for size in (0, -1, 1.0, True, "2", None)
+        ],
+    ],
+)
+async def test_sentence_transformers_rerank_invalid_option_fails_only_its_caller(
+    api_client, invalid, detail
+):
+    import torch
+
+    from ...model.rerank import _install
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.sentence_transformers.core import (
+        SentenceTransformerRerankModel,
+    )
+
+    _install()
+    family = BUILTIN_RERANK_MODELS["bge-reranker-base"][0]
+    model = SentenceTransformerRerankModel(
+        "test", "unused", family, "none", device="cpu"
+    )
+    model.batch_size = 4
+    # Long enough for both requests to land in the same batch round.
+    model.batch_interval = 0.3
+    model._model = Mock()
+    model._model.predict.return_value = torch.tensor([-1.0])
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+
+    request = {"model": "test", "query": "q", "documents": ["text"]}
+    # An explicit 1 would otherwise group with True or 1.0 before validation.
+    valid = {**request, "kwargs": json.dumps({"batch_size": 1})}
+    async with api_client.client as client:
+        bad, good = await asyncio.gather(
+            client.post("/v1/rerank", json={**request, **invalid}),
+            client.post("/v1/rerank", json=valid),
+        )
+    assert bad.status_code == 400, bad.text
+    assert bad.json() == {"detail": detail}
+    assert good.status_code == 200, good.text
+    assert [item["index"] for item in good.json()["results"]] == [0]
+    model._model.predict.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_nemotron_rerank_reports_only_backend_failure(
     api_client, nemotron_rerank_predict
 ):
@@ -733,6 +874,69 @@ async def test_nemotron_rerank_reports_only_backend_failure(
         assert failed.json() == {"detail": "encoder failed"}
         nemotron_rerank_predict.assert_called_once()
         report_error.assert_awaited_once_with("test", "encoder failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("top_n", [-1, -2, -100, -0.5, 1.5, True, "2"])
+async def test_rerank_rejects_negative_top_n_before_model_dispatch(api_client, top_n):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": ["a", "b", "c"],
+                "top_n": top_n,
+            },
+        )
+    _assert_client_error(response, api_client)
+    api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("top_n", [None, 0, 1])
+async def test_rerank_accepts_non_negative_top_n(api_client, top_n):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": ["a", "b", "c"],
+                "top_n": top_n,
+            },
+        )
+    assert response.status_code == 200, response.text
+    api_client.model.rerank.assert_awaited_once_with(
+        ["a", "b", "c"],
+        "q",
+        top_n=top_n,
+        max_chunks_per_doc=None,
+        return_documents=False,
+        return_len=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_rerank_accepts_omitted_top_n(api_client):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": ["a", "b", "c"],
+            },
+        )
+    assert response.status_code == 200, response.text
+    api_client.model.rerank.assert_awaited_once_with(
+        ["a", "b", "c"],
+        "q",
+        top_n=None,
+        max_chunks_per_doc=None,
+        return_documents=False,
+        return_len=False,
+    )
 
 
 @pytest.mark.asyncio
@@ -1270,7 +1474,7 @@ async def test_ideogram46_rejects_masked_edits_before_generation(
     api_client.model.inpainting.assert_not_awaited()
 
 
-def _stub_diffusers_model(api_client):
+def _stub_diffusers_model(api_client, defaults=None):
     """Route image calls through a real ModelActor and DiffusionModel."""
     import contextlib
 
@@ -1279,6 +1483,8 @@ def _stub_diffusers_model(api_client):
     families: dict = {}
     load_model_family_from_json("models/FLUX.1-schnell.json", families)
     model = DiffusionModel("test", model_spec=families["FLUX.1-schnell"][0])
+    if defaults is not None:
+        model._model_spec.default_generate_config = defaults
     model._model = Mock()
     model._get_model = Mock(return_value=model._model)
     model._get_latents = Mock(return_value=None)
@@ -1570,6 +1776,100 @@ async def _post_concurrently(api_client, engine, inputs, **options):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options", [{}, {"truncate_prompt_tokens": 0}], ids=["default", "zero-budget"]
+)
+@pytest.mark.parametrize(
+    "media_url_key,video",
+    [
+        pytest.param(None, [], id="legacy"),
+        pytest.param("image_url", [], id="image-url"),
+        pytest.param("video_url", [], id="video-url"),
+        pytest.param("image_url", None, id="null-video"),
+    ],
+)
+async def test_qwen3_vl_empty_video_only_fails_its_own_request(
+    api_client, monkeypatch, options, media_url_key, video
+):
+    import numpy as np
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.adapters.qwen3_vl import (
+        _qwen3_vl_version_error,
+    )
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    if error := _qwen3_vl_version_error():
+        pytest.skip(error)
+
+    name = "Qwen3-VL-Embedding-2B"
+    family = match_embedding(name, "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=4, batch_interval=1
+    )
+    engine._model = MagicMock()
+    processor = engine._model[0].processor.video_processor
+    processor.temporal_patch_size = 2
+    processor.frame_size.return_value = (64, 64)
+    engine._model.encode.side_effect = lambda inputs, **_: np.ones((len(inputs), 1))
+
+    frame = io.BytesIO()
+    Image.new("RGB", (64, 64)).save(frame, format="PNG")
+    monkeypatch.setenv("XINFERENCE_MEDIA_BLOCK_PRIVATE_ADDRESS", "false")
+    monkeypatch.setattr(
+        "xinference.model.llm.media.fetch_media", Mock(return_value=frame.getvalue())
+    )
+
+    good_input: dict[str, object] = {"video": ["https://example.com/frame.png"]}
+    flat_input: dict[str, object] = {"video": []}
+    if media_url_key is not None:
+        media_urls = {
+            "image_url": "data:image/png;base64,"
+            + base64.b64encode(frame.getvalue()).decode(),
+            "video_url": "data:video/mp4;base64,YQ==",
+        }
+        mixed_input = {
+            "text": "caption",
+            media_url_key: media_urls[media_url_key],
+            "video": video,
+        }
+        if video is None:
+            good_input = mixed_input
+        else:
+            flat_input = mixed_input
+
+    # Materialize the valid frame before the empty list triggers a batch retry.
+    inputs = [
+        good_input,
+        flat_input,
+        {"type": "video", "video": [], "text": "caption"},
+        {"content": [{"type": "video", "video": []}]},
+    ]
+    with patch.object(
+        engine,
+        "_create_embedding_with_truncation",
+        wraps=engine._create_embedding_with_truncation,
+    ) as create:
+        good, flat, tagged, typed = await _post_concurrently(
+            api_client, engine, inputs, **options
+        )
+
+    for bad in (flat, tagged, typed):
+        assert bad.status_code == 400, bad.text
+        assert bad.json()["detail"] == (
+            f"{name} could not process the input: "
+            "Qwen3-VL video frame lists must contain at least one frame."
+        )
+    assert good.status_code == 200, good.text
+    assert good.json()["data"][0]["embedding"] == [1.0]
+    assert create.call_args_list[0].args[0] == inputs
+    engine._model.encode.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_sentence_transformers_unknown_prompt_name_does_not_fail_concurrent_requests(
     api_client,
 ):
@@ -1618,6 +1918,196 @@ async def test_sentence_transformers_unknown_prompt_name_does_not_fail_concurren
     assert len(vector) == 32
     assert vector == pytest.approx(explicit.json()["data"][0]["embedding"])
     assert reduced.json()["data"][0]["embedding"] == [1.0] + [0.0] * 15
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("invalid_batch_size", "bad_request_count"), [(0, 1), (-1, 2)])
+async def test_sentence_transformers_invalid_batch_size_does_not_fail_concurrent_requests(
+    api_client, invalid_batch_size: int, bad_request_count: int
+) -> None:
+    import torch
+    from sentence_transformers import SentenceTransformer, models
+    from sentence_transformers.models.tokenizer import WhitespaceTokenizer
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = match_embedding("bge-small-en-v1.5", "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0",
+        "unused",
+        family,
+        batch_size=bad_request_count + 4,
+        batch_interval=1,
+    )
+    tokenizer = WhitespaceTokenizer(["hello", "document"])
+    words = models.WordEmbeddings(tokenizer, torch.eye(2, 32))
+    model = SentenceTransformer(modules=[words, models.Pooling(32)], device="cpu")
+    engine._model = model
+    bad_requests = [
+        {"input": "hello", "batch_size": invalid_batch_size}
+    ] * bad_request_count
+    with (
+        patch.object(engine._func, "batch", wraps=engine._func.batch) as batch,
+        patch.object(model, "tokenize", wraps=model.tokenize) as tokenize,
+    ):
+        responses = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                *bad_requests,
+                {"input": "hello"},
+                {"input": "document"},
+                {"input": ["hello", "document"], "batch_size": 1},
+            ],
+        )
+
+    batch.assert_called_once()
+    statuses = [response.status_code for response in responses]
+    assert statuses == [400] * bad_request_count + [200, 200, 200], [
+        response.text for response in responses
+    ]
+    for response in responses[:bad_request_count]:
+        assert response.json()["detail"] == "batch_size must be greater than 0"
+    hello, document, split = responses[bad_request_count:]
+    hello_vector = [1.0] + [0.0] * 31
+    document_vector = [0.0, 1.0] + [0.0] * 30
+    assert hello.json()["data"][0]["embedding"] == hello_vector
+    assert document.json()["data"][0]["embedding"] == document_vector
+    assert [item["embedding"] for item in split.json()["data"]] == [
+        hello_vector,
+        document_vector,
+    ]
+    assert sorted(len(call.args[0]) for call in tokenize.call_args_list) == [1, 1, 2]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["bge-small-en-v1.5", "Qwen3-VL-Embedding-2B"])
+async def test_sentence_transformers_unsupported_sparse_output_isolated(
+    api_client, model_name: str
+) -> None:
+    import torch
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = match_embedding(model_name, "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=4, batch_interval=1
+    )
+    vocabulary = ["hello", "query"]
+    vectors = torch.eye(2, 32)
+    if model_name == "Qwen3-VL-Embedding-2B":
+        # Use the native adapter and substitute the checkpoint's encode call.
+        def encode(
+            inputs: list[list[dict]], *, truncate_dim: int | None, **_kwargs
+        ) -> torch.Tensor:
+            indices = [
+                vocabulary.index(messages[0]["content"][0]["text"])
+                for messages in inputs
+            ]
+            return vectors[indices, :truncate_dim]
+
+        engine._model = SimpleNamespace(encode=encode)
+    else:
+        from sentence_transformers import SentenceTransformer, models
+        from sentence_transformers.models.tokenizer import WhitespaceTokenizer
+
+        words = models.WordEmbeddings(WhitespaceTokenizer(vocabulary), vectors)
+        engine._model = SentenceTransformer(
+            modules=[words, models.Pooling(32)], device="cpu"
+        )
+
+    with patch.object(engine._func, "batch", wraps=engine._func.batch) as batch:
+        responses = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                {"input": "hello", "return_sparse": True},
+                {"input": "hello", "return_sparse": False},
+                {"input": "query"},
+                {"input": "hello", "dimensions": 16},
+            ],
+        )
+
+    batch.assert_called_once()
+    assert [response.status_code for response in responses] == [400, 200, 200, 200], [
+        response.text for response in responses
+    ]
+    bad, hello, query, reduced = responses
+    assert bad.json()["detail"] == (
+        "`return_sparse` is not supported for `sentence_transformers` backend, "
+        "please use `flag` instead"
+    )
+    hello_vector, query_vector = vectors.tolist()
+    assert hello.json()["data"][0]["embedding"] == hello_vector
+    assert query.json()["data"][0]["embedding"] == query_vector
+    assert reduced.json()["data"][0]["embedding"] == hello_vector[:16]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model_name", "valid_task"),
+    [
+        ("jina-embeddings-v3", "query"),
+        ("jina-embeddings-v4", "text-matching"),
+        ("jina-embeddings-v5-text-nano", "classification"),
+    ],
+)
+async def test_sentence_transformers_invalid_jina_task_isolated(
+    api_client, model_name: str, valid_task: str
+) -> None:
+    import torch
+    from sentence_transformers import SentenceTransformer, models
+    from sentence_transformers.models.tokenizer import WhitespaceTokenizer
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = match_embedding(model_name, "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=4, batch_interval=1
+    )
+    vocabulary = ["hello", "query"]
+    vectors = torch.eye(2, 32)
+    words = models.WordEmbeddings(WhitespaceTokenizer(vocabulary), vectors)
+    engine._model = SentenceTransformer(
+        modules=[words, models.Pooling(32)],
+        prompts={"retrieval.query": "lookup "},
+        device="cpu",
+    )
+
+    with patch.object(engine._func, "batch", wraps=engine._func.batch) as batch:
+        responses = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                {"input": "hello", "task": "bogus"},
+                {"input": "hello", "task": valid_task},
+                {"input": "query"},
+                {"input": "hello", "task": valid_task, "dimensions": 16},
+            ],
+        )
+
+    batch.assert_called_once()
+    assert [response.status_code for response in responses] == [400, 200, 200, 200], [
+        response.text for response in responses
+    ]
+    bad, hello, query, reduced = responses
+    assert bad.json()["detail"].startswith("Invalid task: bogus. Must be one of ")
+    hello_vector, query_vector = vectors.tolist()
+    assert hello.json()["data"][0]["embedding"] == hello_vector
+    assert query.json()["data"][0]["embedding"] == query_vector
+    assert reduced.json()["data"][0]["embedding"] == hello_vector[:16]
     api_client.api._report_error_event.assert_not_awaited()
 
 
@@ -1948,6 +2438,124 @@ async def test_wemm_bad_input_does_not_fail_concurrent_request(
     assert detail in bad.json()["detail"]
     assert good.json()["data"][0]["embedding"] == [1.0, 0.0]
     api_client.api._report_error_event.assert_not_awaited()
+
+
+def _wemm_omni_engine(batch_size):
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = SimpleNamespace(
+        model_name="WeMM-Embedding-Omni-0.9B",
+        dimensions=1024,
+        max_tokens=8192,
+        model_specs=[None],
+        to_description=lambda: {},
+    )
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=batch_size, batch_interval=1
+    )
+    engine._model = MagicMock()
+    engine._model[0].config.matryoshka_dimensions = [64]
+    return engine
+
+
+def _wemm_omni_video(data):
+    return {"video": "data:video/mp4;base64," + base64.b64encode(data).decode()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("cat", "bad", "dog"),
+        ("clip", "bad", "cat"),
+    ],
+    ids=["beside-text", "beside-valid-video"],
+)
+async def test_wemm_omni_undecodable_video_does_not_fail_concurrent_request(
+    api_client, fake_pyav, names
+):
+    import numpy as np
+
+    inputs = {
+        "bad": _wemm_omni_video(b"x" * 400),
+        "clip": _wemm_omni_video(b"clip"),
+        "cat": "a cat on a sofa",
+        "dog": "a dog on a rug",
+    }
+    slots = {"cat": 0, "dog": 1, "clip": 2}
+    names_by_text = {
+        "a cat on a sofa": "cat",
+        "a dog on a rug": "dog",
+        "<video>": "clip",
+    }
+    engine = _wemm_omni_engine(batch_size=len(names))
+    batches = []
+
+    def encode(samples, *, dimension, **kwargs):
+        batches.append(len(samples))
+        rows = np.zeros((len(samples), dimension))
+        for row, sample in zip(rows, samples):
+            for item in sample["media"]:
+                if not Path(item["path"]).read_bytes().startswith(b"clip"):
+                    # The checkpoint's decoder chain ends here when PyAV rejects
+                    # the file and the optional TorchCodec is not installed.
+                    raise ModuleNotFoundError(
+                        "No module named 'torchcodec'", name="torchcodec"
+                    )
+            text = sample["conversations"][0]["value"]
+            row[slots[names_by_text[text]]] = 1
+        return rows
+
+    engine._model.encode.side_effect = encode
+    responses = await _post_embedding_requests(
+        api_client,
+        engine,
+        [{"input": inputs[name], "dimensions": 64} for name in names],
+    )
+
+    assert [response.status_code for response in responses] == [
+        400 if name == "bad" else 200 for name in names
+    ], [response.text for response in responses]
+    for name, response in zip(names, responses):
+        if name == "bad":
+            detail = response.json()["detail"]
+            assert detail.startswith(
+                "WeMM-Embedding-Omni could not process the input: video could not "
+                "be decoded: "
+            )
+            assert "torchcodec" not in detail
+        else:
+            vector = response.json()["data"][0]["embedding"]
+            assert len(vector) == 64 and vector.index(1.0) == slots[name]
+    # One merged attempt, then each caller alone to find the failing one.
+    assert batches == [len(names)] + [1] * len(names)
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_wemm_omni_missing_decoder_for_a_decodable_video_stays_a_server_error(
+    api_client, fake_pyav
+):
+    engine = _wemm_omni_engine(batch_size=2)
+    engine._model.encode.side_effect = ModuleNotFoundError(
+        "No module named 'torchcodec'", name="torchcodec"
+    )
+    responses = await _post_embedding_requests(
+        api_client,
+        engine,
+        [
+            {"input": _wemm_omni_video(b"clip"), "dimensions": 64},
+            {"input": "a cat on a sofa", "dimensions": 64},
+        ],
+    )
+
+    assert [response.status_code for response in responses] == [500, 500]
+    assert {response.json()["detail"] for response in responses} == {
+        "No module named 'torchcodec'"
+    }
+    assert api_client.api._report_error_event.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -3339,3 +3947,115 @@ async def test_translations_unsupported_by_model_returns_400(api_client, make_mo
     assert response.status_code == 400, response.text
     assert response.json() == {"detail": message}
     api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speed", [True, False, 0, -1, "nan", "inf", "bad", 10**400])
+async def test_invalid_speech_speed_before_lookup(api_client, speed):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech", json={"model": "test", "input": "hello", "speed": speed}
+        )
+    _assert_client_error(response, api_client)
+    assert "speed" in response.json()["detail"]
+    api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"speed": None}])
+async def test_speech_defaults_omitted_or_null_speed(api_client, options):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech", json={"model": "test", "input": "hello", **options}
+        )
+    assert response.status_code == 200, response.text
+    api_client.model.speech.assert_awaited_once()
+    assert api_client.model.speech.await_args.kwargs["speed"] == 1.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speed", ["0", "-1", "nan", "1e999", "true", "1.25"])
+async def test_multipart_speech_speed(api_client, speed):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech",
+            data={"model": "test", "input": "hello", "speed": speed},
+            files={"prompt_speech": ("reference.wav", b"audio")},
+        )
+    if speed == "1.25":
+        assert response.status_code == 200
+        assert api_client.model.speech.await_args.kwargs["speed"] == 1.25
+    else:
+        _assert_client_error(response, api_client)
+        assert "speed" in response.json()["detail"]
+        api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,files",
+    [
+        ("/v1/images/variations", ("image",)),
+        ("/v1/images/inpainting", ("image", "mask_image")),
+        ("/v1/images/edits", ("image",)),
+        ("/v1/video/generations/image", ("image",)),
+        ("/v1/video/generations/flf", ("first_frame", "last_frame")),
+    ],
+)
+@pytest.mark.parametrize("n", ["0", "-1"])
+async def test_invalid_multipart_media_count_before_lookup(api_client, path, files, n):
+    async with api_client.client as client:
+        response = await client.post(
+            path,
+            data={"model": "test", "prompt": "hello", "n": n},
+            files=_uploads(files),
+        )
+    _assert_client_error(response, api_client)
+    assert "n must" in response.json()["detail"]
+    api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["generations", "edits"])
+async def test_diffusers_request_seeds(api_client, operation):
+    call_model = _stub_diffusers_model(api_client)
+
+    async def post(seed):
+        body = {
+            "model": "test",
+            "prompt": "a fox",
+            "size": "512x512",
+            "kwargs": json.dumps({"seed": seed}),
+        }
+        path = f"/v1/images/{operation}"
+        if operation == "generations":
+            return await client.post(path, json=body)
+        return await client.post(path, data=body, files=_uploads(("image",)))
+
+    async with api_client.client as client:
+        for seed in ("bad", True, 1.5, 2**64, -(2**63) - 1, [-5], [1, 2]):
+            response = await post(seed)
+            assert response.status_code == 400, response.text
+            assert "seed" in response.json()["detail"].lower()
+        call_model.assert_not_called()
+        for seed in (-2, 2**64 - 1, [7]):
+            response = await post(seed)
+            assert response.status_code == 200, response.text
+            assert call_model.call_args.kwargs["seed"] == seed
+
+
+@pytest.mark.asyncio
+async def test_diffusers_invalid_default_seed_remains_500(api_client):
+    from ...model.image.utils import resolve_image_seed_list
+
+    call_model = _stub_diffusers_model(api_client, defaults={"seed": [-5]})
+    call_model.side_effect = lambda *args, **kwargs: resolve_image_seed_list(
+        kwargs["seed"], 1
+    )
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/generations", json={"model": "test", "prompt": "a fox"}
+        )
+    assert response.status_code == 500
+    call_model.assert_called_once()
+    api_client.api._report_error_event.assert_awaited_once()

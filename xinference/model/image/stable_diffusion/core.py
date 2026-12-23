@@ -172,6 +172,30 @@ def prepare_latents_with_noise(raw_prepare_latents: Callable, noise: torch.Tenso
 class DiffusionModel(SDAPIDiffusionModelMixin):
     _LIGHTNING_ADAPTER_NAME = "xinference_lightning"
 
+    @staticmethod
+    def _check_n(n: int) -> None:
+        """Reject a non-positive or non-integer ``n`` as a client error."""
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be a positive integer")
+
+    @staticmethod
+    def _check_scalar_seed(seed: Any) -> None:
+        # torch.Generator.manual_seed accepts signed and unsigned 64-bit seeds.
+        if seed is None or isinstance(seed, (list, tuple)):
+            return
+        if (
+            isinstance(seed, bool)
+            or not isinstance(seed, int)
+            or not -(2**63) <= seed < 2**64
+        ):
+            raise InvalidModelRequestError(
+                "seed must be an integer between -9223372036854775808 and 18446744073709551615"
+            )
+
+    @staticmethod
+    def preflight_batching(kwargs: Dict[str, Any]) -> None:
+        ImageBatchingConfig.from_launch_kwargs(kwargs.copy())
+
     def __init__(
         self,
         model_uid: str,
@@ -1202,6 +1226,8 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         response_format: str = "url",
         **kwargs,
     ):
+        self._check_n(n)
+        self._check_scalar_seed(kwargs.get("seed"))
         width, height = parse_image_size(size)
         generate_kwargs = self._model_spec.default_generate_config.copy()  # type: ignore
         generate_kwargs.update({k: v for k, v in kwargs.items() if v is not None})
@@ -1440,6 +1466,8 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         response_format: str = "url",
         **kwargs,
     ):
+        self._check_n(n)
+        self._check_scalar_seed(kwargs.get("seed"))
         generate_kwargs = (
             self._model_spec.default_generate_config or {}  # type: ignore
         ).copy()
@@ -1563,6 +1591,8 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         ability = "inpainting"
         if ability not in self._abilities:
             raise RuntimeError(f"{self._model_uid} does not support inpainting")
+        self._check_n(n)
+        self._check_scalar_seed(kwargs.get("seed"))
 
         generate_kwargs = (
             self._model_spec.default_generate_config or {}  # type: ignore

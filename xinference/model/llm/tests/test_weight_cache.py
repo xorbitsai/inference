@@ -172,6 +172,10 @@ def test_cached_memory_rocm_records(monkeypatch):
 def test_engine_budget_reserves_retained_memory_without_mutating_config(
     monkeypatch, requested
 ):
+    # Only pre-0.32 vLLM needs Xinference to subtract IPC weights.
+    monkeypatch.setattr(
+        "xinference.model.llm.weight_cache.package_version", lambda name: "0.31.0"
+    )
     daemon = WeightCacheDaemon("vllm", "/models/test", {})
     daemon.process = SimpleNamespace(pid=10)
     monkeypatch.setattr(
@@ -908,3 +912,329 @@ def test_daemon_gpus_without_nvml_fall_back_to_counting(monkeypatch):
         assert daemon._memory_fraction == 0.3
     finally:
         daemon.stop()
+
+
+def test_handoff_enables_pp_and_restricts_reload_parameters(auto_cache_model):
+    model, daemon = auto_cache_model
+    model._kv_handoff = True
+    model._model_config.update(tensor_parallel_size=2, pipeline_parallel_size=2)
+    model._init_weight_cache({"enable_weight_cache": True, **model._model_config})
+    model._prepare_weight_cache()
+    daemon.start.assert_called_once()
+    info = model.get_reload_config()
+    assert info["kv_cache_handoff"] is True
+    assert set(info["parameters"]) == {"max_num_seqs", "max_num_batched_tokens"}
+    for key, value in {
+        "gpu_memory_utilization": 0.5,
+        "enforce_eager": False,
+        "max_model_len": 512,
+    }.items():
+        with pytest.raises(ValueError, match="KV handoff"):
+            model.validate_reload({key: value})
+
+
+def test_legacy_worker_cannot_stop_the_engine_for_a_kv_upgrade():
+    model = FakeCachedModel()
+    model._kv_handoff = True
+    with pytest.raises(ValueError, match="Worker supporting KV handoff"):
+        model.reload({"max_num_seqs": 32}, lambda stage: None)
+    assert model.stops == 0
+
+
+def _vllm_cache_model(
+    monkeypatch,
+    tmp_path,
+    config,
+    *,
+    model_name="qwen3",
+    size="0_6",
+    model_format="pytorch",
+    quantization="none",
+):
+    from .. import weight_cache
+    from ..llm_family import match_llm
+    from ..vllm import core
+
+    family = match_llm(model_name, model_format, size, quantization, "huggingface")
+    monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
+    monkeypatch.setattr(
+        core, "vllm", SimpleNamespace(__version__="0.34.0"), raising=False
+    )
+    model = core.VLLMChatModel("test-rep0", family, str(tmp_path), config)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(weight_cache, "package_version", lambda engine: "0.34.0")
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(
+            cuda=SimpleNamespace(is_available=lambda: True),
+            version=SimpleNamespace(hip=None),
+        ),
+    )
+    return model
+
+
+@pytest.mark.parametrize("parallel", ["tensor_parallel_size", "pipeline_parallel_size"])
+def test_xavier_snapshot_handoff(monkeypatch, tmp_path, parallel):
+    config = {"tensor_parallel_size": 1, "pipeline_parallel_size": 1}
+    config[parallel] = 2
+    model = _vllm_cache_model(monkeypatch, tmp_path, config)
+    monkeypatch.setattr(model, "_is_vllm_v1", lambda: True)
+    xavier = dict(role="hybrid", rank=1, rank_address="127.0.0.1:1234")
+    for backend in ({}, {"name": "lmcache"}):
+        model.set_xavier_config(dict(xavier, cache_backend=backend))
+        model._resolve_weight_cache()
+        assert model._kv_handoff
+        assert model._native_mp_route()[0]
+
+    for overrides in (
+        dict(role="decode"),
+        dict(rank_address="nixl://127.0.0.1:1234"),
+        dict(gpu_cache_bytes=0),
+        dict(cpu_prefix_cache={"uid": "prefix"}),
+        dict(autoscaling_lmcache=True),
+        dict(shared_prefix=True),
+        dict(heterogeneous=True),
+    ):
+        model.set_xavier_config({**xavier, **overrides})
+        model._resolve_weight_cache()
+        assert not model._kv_handoff
+        assert not model._enable_weight_cache
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"architectures": ["Gemma3ForCausalLM"], "sliding_window": 512},
+        {"text_config": {"layer_types": ["full_attention", "sliding_attention"]}},
+    ],
+)
+def test_mixed_attention_enables_shared_kv(monkeypatch, tmp_path, metadata):
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    model = _vllm_cache_model(monkeypatch, tmp_path, {})
+    model._resolve_weight_cache()
+    assert model._kv_handoff and model.get_reload_config()["enabled"]
+    model._model_config["disable_hybrid_kv_cache_manager"] = True
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"layer_types": ["sliding_attention"]},
+        {"text_config": {"layer_types": ["full_attention", "linear_attention"]}},
+        {"kv_lora_rank": 512},
+        {"architectures": ["DeepseekV3ForCausalLM"]},
+    ],
+)
+def test_unsupported_kv_layout_preserves_native_defaults(
+    monkeypatch, tmp_path, metadata
+):
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    model = _vllm_cache_model(monkeypatch, tmp_path, {})
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+    config = model._sanitize_model_config(model._model_config)
+    assert "enforce_eager" not in config
+    assert "compilation_config" not in config
+    assert "async_scheduling" not in config
+    assert "distributed_executor_backend" not in config
+
+
+@pytest.mark.parametrize("arch", ["DeepseekV2ForCausalLM", "DeepseekV3ForCausalLM"])
+def test_dense_mla_excludes_sparse_indexers(monkeypatch, tmp_path, arch):
+    metadata = dict(architectures=[arch], kv_lora_rank=512)
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    model = _vllm_cache_model(monkeypatch, tmp_path, {})
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    model._model_config["hf_overrides"] = {"index_topk": 2048}
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+)
+def test_v41_handoff_requires_compression_sources(monkeypatch, tmp_path, name):
+    from ..vllm.core import VLLMMultiModel
+
+    text = dict(
+        compress_ratios=[0, 2, 1],
+        kv_source_layer_ids=[1, 2],
+        index_source_layer_ids=[1, 2],
+        index_topk=512,
+        sliding_window=128,
+    )
+    metadata = dict(architectures=["DeepseekV41ForCausalLM"], text_config=text)
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    base = _vllm_cache_model(
+        monkeypatch,
+        tmp_path,
+        {},
+        model_name=name,
+        size=552,
+        model_format="fp8",
+        quantization="fp8",
+    )
+    model = VLLMMultiModel(
+        "test-rep0", base.model_family, str(tmp_path), {"pipeline_parallel_size": 2}
+    )
+    model._resolve_weight_cache()
+    assert model.get_reload_config()["kv_cache_handoff"]
+    model.set_xavier_config(dict(role="hybrid", rank=1, rank_address="replica"))
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    model._model_config["hf_overrides"] = {"text_config": {"kv_source_layer_ids": []}}
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
+@pytest.mark.parametrize(
+    "model_format,quantization", [("pytorch", "none"), ("fp8", "FP8")]
+)
+def test_glm53_handoff_requires_indexed_mla(
+    monkeypatch, tmp_path, model_format, quantization
+):
+    metadata = dict(
+        architectures=["GlmMoeDsaForCausalLM"],
+        kv_lora_rank=512,
+        index_topk=2048,
+        index_head_dim=128,
+    )
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    model = _vllm_cache_model(
+        monkeypatch,
+        tmp_path,
+        {"tensor_parallel_size": 2},
+        model_name="glm-5.3",
+        size=753,
+        model_format=model_format,
+        quantization=quantization,
+    )
+    model._resolve_weight_cache()
+    assert model.get_reload_config()["kv_cache_handoff"]
+    model.set_xavier_config(dict(role="hybrid", rank=1, rank_address="replica"))
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    model._model_config["hf_overrides"] = {"index_topk": 0}
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
+def test_text_only_qwen35_gdn_handoff(monkeypatch, tmp_path):
+    from ..vllm.core import VLLMMultiModel
+
+    metadata = dict(
+        architectures=["Qwen3_5ForConditionalGeneration"],
+        text_config=dict(layer_types=["linear_attention", "full_attention"]),
+    )
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    base = _vllm_cache_model(
+        monkeypatch, tmp_path, {}, model_name="qwen3.5", size="0_8"
+    )
+    model = VLLMMultiModel("test-rep0", base.model_family, str(tmp_path), {})
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+    model._model_config["language_model_only"] = True
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    model._model_config["mamba_cache_mode"] = "none"
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
+@pytest.mark.parametrize("legacy", [None, True, False])
+def test_vllm_automatically_shares_kv_for_replacement(monkeypatch, tmp_path, legacy):
+    config = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2}
+    if legacy is not None:
+        config["enable_kv_cache_handoff"] = legacy
+    model = _vllm_cache_model(monkeypatch, tmp_path, config)
+    model._resolve_weight_cache()
+    assert model._enable_weight_cache and model._kv_handoff
+    assert "enable_kv_cache_handoff" not in model._reload_config
+    assert model.get_reload_config()["kv_cache_handoff"]
+    model._model_config.update(enable_prefix_caching=False, pipeline_parallel_size=1)
+    model._resolve_weight_cache()
+    assert not model._kv_handoff and not model.get_reload_config()["enabled"]
+    assert "max_num_seqs" not in model.get_reload_config()["parameters"]
+    assert model._model_config["enable_prefix_caching"] is False
+    with pytest.raises(ValueError, match="shared GPU KV pool"):
+        model.validate_reload({"max_num_seqs": 16})
+
+
+@pytest.mark.parametrize("eager", [True, False, None])
+@pytest.mark.parametrize("asynchronous", [True, False, None])
+def test_kv_handoff_preserves_execution_settings(
+    monkeypatch, tmp_path, eager, asynchronous
+):
+    config = {"tensor_parallel_size": 2, "pipeline_parallel_size": 2}
+    if eager is not None:
+        config["enforce_eager"] = eager
+    if asynchronous is not None:
+        config["async_scheduling"] = asynchronous
+    model = _vllm_cache_model(monkeypatch, tmp_path, config)
+    model._resolve_weight_cache()
+    assert model._kv_handoff
+    launch = model._sanitize_model_config(model._model_config)
+    for key in ("enforce_eager", "async_scheduling"):
+        assert (key in launch) == (key in config)
+        assert launch.get(key) is config.get(key)
+
+
+@pytest.mark.parametrize(
+    "config,hybrid,eligible",
+    [
+        ({"hf_overrides": {"use_sliding_window": False}}, False, False),
+        ({"disable_sliding_window": True}, False, True),
+        ({"disable_sliding_window": True}, True, False),
+    ],
+)
+def test_mistral_effective_window_selects_kv_layout(
+    monkeypatch, tmp_path, config, hybrid, eligible
+):
+    saved = {"model_type": "mistral", "sliding_window": 4096}
+    if hybrid:
+        saved["layer_types"] = ["full_attention", "sliding_attention"]
+    (tmp_path / "config.json").write_text(json.dumps(saved))
+    model = _vllm_cache_model(
+        monkeypatch, tmp_path, config, model_name="mistral-v0.1", size=7
+    )
+    model._resolve_weight_cache()
+    assert model._kv_handoff is eligible
+    assert model.get_reload_config()["enabled"] is eligible
+    launch = model._sanitize_model_config(model._model_config)
+    if eligible:
+        assert launch["disable_sliding_window"]
+    assert "enforce_eager" not in launch and "async_scheduling" not in launch
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_sliding_hf_override_preserves_native_defaults(monkeypatch, tmp_path, nested):
+    text = {"architectures": ["LlamaForCausalLM"], "layer_types": ["full_attention"]}
+    override = {"layer_types": ["sliding_attention"], "sliding_window": 4096}
+    saved = {"text_config": text} if nested else text
+    overrides = {"text_config": override} if nested else override
+    (tmp_path / "config.json").write_text(json.dumps(saved))
+    model = _vllm_cache_model(monkeypatch, tmp_path, {"hf_overrides": overrides})
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+    config = model._sanitize_model_config(model._model_config)
+    assert config["hf_overrides"] == overrides
+    assert "enforce_eager" not in config and "async_scheduling" not in config
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_unreadable_hf_override_preserves_native_defaults(monkeypatch, tmp_path, local):
+    override = tmp_path / "override"
+    override.mkdir()
+    (override / "params.json").write_text('{"sliding_window":4096}')
+    path = str(override) if local else "mistralai/Mistral-7B-v0.1"
+    model = _vllm_cache_model(monkeypatch, tmp_path, {"hf_config_path": path})
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+    config = model._sanitize_model_config(model._model_config)
+    assert config["hf_config_path"] == path
+    assert "enforce_eager" not in config and "async_scheduling" not in config

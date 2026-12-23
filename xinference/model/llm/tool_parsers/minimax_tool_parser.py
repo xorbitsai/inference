@@ -1,10 +1,9 @@
-import json
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser
+from .abstract_tool_parser import ToolParser, prompt_opens_reasoning_var
 from .argument_stream import ArgumentStart, open_block, tagged_string_start
 
 logger = logging.getLogger(__name__)
@@ -43,26 +42,21 @@ class MiniMaxToolParser(ToolParser):
             r"<parameter\s+name=\"([^\"]+)\">(.*?)</parameter>", re.DOTALL
         )
 
-    def _parse_param_value(self, value: str, is_string: bool = False) -> Any:
+    def _parse_param_value(self, value: str, name: Optional[str], key: str) -> Any:
         # A string value sits inline between the tags, so its whitespace is data.
-        if is_string:
+        if self._is_string_parameter(name, key):
             return value
         value = value.strip()
         if not value:
             return value
-        try:
-            return json.loads(value)
-        except Exception:
-            return value
+        return self._decode_argument(name, key, value)
 
     def _parse_invoke_calls(self, tool_block: str) -> List[Tuple[str, Dict[str, Any]]]:
         results = []
         for name, body in self.invoke_regex.findall(tool_block):
             args: Dict[str, Any] = {}
             for key, val in self.param_regex.findall(body):
-                args[key] = self._parse_param_value(
-                    val, self._is_string_parameter(name, key)
-                )
+                args[key] = self._parse_param_value(val, name, key)
             results.append((name, args))
         return results
 
@@ -101,8 +95,38 @@ class MiniMaxToolParser(ToolParser):
         )
 
     def _tool_markup(self, text: str) -> str:
-        """Return ``text``, at the same offsets, as tool tags should be read from it."""
-        return text
+        """Blank reasoning, which may still be open, so tags quoted in it stay text."""
+        parts = []
+        position = 0
+        if prompt_opens_reasoning_var.get():
+            close = text.find(self.think_end_token)
+            if close == -1:
+                return " " * len(text)
+            position = close + len(self.think_end_token)
+            parts.append(" " * position)
+        while True:
+            think = text.find(self.think_start_token, position)
+            if think == -1:
+                break
+            block = text.find(self.tool_call_start_token, position, think)
+            if block != -1:
+                # A tool call argument may quote the reasoning tag.
+                close = text.find(
+                    self.tool_call_end_token, block + len(self.tool_call_start_token)
+                )
+                if close == -1:
+                    break
+                end = close + len(self.tool_call_end_token)
+                parts.append(text[position:end])
+                position = end
+                continue
+            close = text.find(self.think_end_token, think + len(self.think_start_token))
+            end = len(text) if close == -1 else close + len(self.think_end_token)
+            parts.append(text[position:think])
+            parts.append(" " * (end - think))
+            position = end
+        parts.append(text[position:])
+        return "".join(parts)
 
     def _settled_events(
         self, text: str, markup: str, start: int, end: int
@@ -161,9 +185,7 @@ class MiniMaxToolParser(ToolParser):
 
         def parse_completed(completed: str) -> Dict[str, Any]:
             return {
-                key: self._parse_param_value(
-                    value, self._is_string_parameter(name, key)
-                )
+                key: self._parse_param_value(value, name, key)
                 for key, value in self.param_regex.findall(completed)
             }
 

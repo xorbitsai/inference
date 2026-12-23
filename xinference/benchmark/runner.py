@@ -205,13 +205,15 @@ class BenchmarkRunner:
                 if output.success:
                     actual_output_lens.append(output.completion_tokens)
                     total_input += output.prompt_len
-                    if output.completion_tokens > 1:
+                    if output.last_token_latency > 0:
+                        ttfts.append(output.ttft)
+                    # Usage and [DONE] can arrive well after the last token.
+                    if output.completion_tokens > 1 and output.itl:
                         tpots.append(
-                            (output.latency - output.ttft)
+                            (output.last_token_latency - output.ttft)
                             / (output.completion_tokens - 1)
                         )
                     itls += output.itl
-                    ttfts.append(output.ttft)
                     completed += 1
                 else:
                     actual_output_lens.append(0)
@@ -323,7 +325,7 @@ class BenchmarkRunner:
 
             # Calculate statistics
             total_output = sum(actual_output_lens)
-            request_throughput = len(self.outputs) / total_time if total_time > 0 else 0
+            request_throughput = completed / total_time if total_time > 0 else 0
             input_throughput = total_input / total_time if total_time > 0 else 0
             output_throughput = total_output / total_time if total_time > 0 else 0
 
@@ -373,7 +375,7 @@ class BenchmarkRunner:
             print("=" * 50)
 
             print(f"Total time: {total_time:.2f} s")
-            print(f"Throughput: {len(self.outputs) / total_time:.2f} requests/s")
+            print(f"Throughput: {request_throughput:.2f} requests/s")
 
         if completed < len(self.input_requests):
             if self.print_error:

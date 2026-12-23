@@ -1026,7 +1026,8 @@ def register_routes(api: RESTfulAPI) -> None:
             raise HTTPException(404, "The assistant is not configured.")
         try:
             message = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):
+            # A body nested past the decoder's depth limit raises RecursionError.
             message = None
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return JSONResponse(

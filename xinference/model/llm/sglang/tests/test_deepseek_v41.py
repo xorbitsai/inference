@@ -150,4 +150,4 @@ def test_vision_engine_requires_sglang_with_deepseek_v41(monkeypatch, installed,
 
 
 def test_large_checkpoint_gets_a_longer_server_wait(model):
-    assert model._get_launch_timeout() == core.DEEPSEEK_V41_SGLANG_LAUNCH_TIMEOUT
+    assert model._get_launch_timeout() == core.LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT

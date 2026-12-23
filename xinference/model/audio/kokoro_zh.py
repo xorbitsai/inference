@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Optional
 import numpy as np
 
 from ...device_utils import get_available_device, is_device_available
+from .kokoro import check_kokoro_speed
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -95,6 +96,8 @@ class KokoroZHModel:
         stream: bool = False,
         **kwargs,
     ):
+        speed = check_kokoro_speed(speed)
+
         import soundfile
 
         from .utils import apply_audio_seed

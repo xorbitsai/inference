@@ -35,6 +35,7 @@ def generation_clock(monkeypatch):
 def make_model(vision=False, override=4096):
     family = SimpleNamespace(
         model_specs=[SimpleNamespace(model_revision="test", quantization="4bit")],
+        has_architecture=lambda *_: False,
         stop=None,
         stop_token_ids=None,
     )
@@ -59,7 +60,7 @@ def set_batch_model(model):
         yield {"choices": [{"text": "ok"}], "usage": {}}
 
     model._batch_model = SimpleNamespace(
-        generate=AsyncMock(return_value=("ok", {})),
+        generate=AsyncMock(return_value=("ok", {}, "stop")),
         generate_stream=Mock(side_effect=chunks),
     )
 

@@ -439,7 +439,7 @@ jobs:
               [ -n "$file" ] || continue
               seen=true
               case "$file" in
-                README.md|README_*.md|README-*.md|doc/source/*.rst|doc/source/locale/*.po|doc/source/locale/*.pot) ;;
+                README.md|README_*.md|README-*.md|READMES/README_*.md|doc/source/*.rst|doc/source/locale/*.po|doc/source/locale/*.pot) ;;
                 doc/source/_static/*.png|doc/source/_static/*.jpg|doc/source/_static/*.jpeg|doc/source/_static/*.gif|doc/source/_static/*.svg|doc/source/_static/*.webp|doc/source/_static/*.ico|doc/source/_static/*.css) ;;
                 *) docs_only=false; break ;;
               esac
@@ -690,6 +690,7 @@ jobs:
             xinference/api/tests/test_model_favorites.py
             xinference/api/tests/test_launch_history.py
             xinference/api/tests/test_frontend_static.py
+            xinference/api/tests/test_media_count_validation.py
             xinference/api/tests/test_runtime_logs.py
             xinference/api/tests/test_realtime_api.py
             xinference/client/tests
@@ -734,9 +735,11 @@ jobs:
             xinference/client/tests/test_client.py::test_client_error_responses
             xinference/model/llm/tests/test_internvl_prompt.py
             xinference/model/llm/trt_llm/tests
+            benchmark/tests/test_benchmark_long.py
             benchmark/tests/test_benchmark_pd.py
             benchmark/tests/test_benchmark_sglang_pd.py
             benchmark/tests/test_analyze_pd_profile.py
+            benchmark/tests/test_xavier_local_handoff_probe.py
             xinference/model/audio/tests/test_ace_music.py
             xinference/model/audio/tests/test_ace_music_cache.py
             xinference/model/audio/tests/test_audio_batching.py
@@ -747,6 +750,7 @@ jobs:
             xinference/model/audio/tests/test_dots_tts.py
             xinference/model/audio/tests/test_fireredasr2.py
             xinference/model/audio/tests/test_kokoro.py::test_kokoro_dependencies_exclude_broken_preshed
+            xinference/model/audio/tests/test_confucius4_r2t2_runtime.py
             xinference/model/audio/tests/test_funasr_realtime.py
             xinference/model/audio/tests/test_funasr_realtime_probe.py
             xinference/model/audio/tests/test_funasr_realtime_sdk.py
@@ -756,7 +760,10 @@ jobs:
             xinference/model/audio/tests/test_moss_transcribe_diarize_sglang.py
             xinference/model/audio/tests/test_moss_transcribe_diarize_upload.py
             xinference/model/audio/tests/test_moss_transcribe_diarize_vllm.py
+            xinference/model/audio/tests/test_mlx_audio.py
             xinference/model/audio/tests/test_qwen3_asr.py
+            xinference/model/audio/tests/test_qwen3_tts.py
+            xinference/model/audio/tests/test_chattts_seed.py
             xinference/model/three_d/tests
             xinference/model/image/tests/test_image_continuous_batching.py
             xinference/model/llm/tests/test_audio_url.py

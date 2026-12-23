@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import copy
 import functools
 import inspect
 import itertools
@@ -101,8 +102,12 @@ from .download_task_store import (
     RESUMABLE_DOWNLOAD_STATUSES,
     DownloadTaskStore,
 )
-from .exceptions import DrainReplicaChanged, ModelNotReadyError
-from .launch_strategy import IdleFirstLaunchStrategy, unreserved_gpu_indices
+from .exceptions import DrainReplicaChanged, ModelNotReadyError, ScaleInNotStarted
+from .launch_strategy import (
+    IdleFirstLaunchStrategy,
+    reserve_free_gpu_slots,
+    unreserved_gpu_indices,
+)
 from .lifecycle import finish_before_cancelling
 from .metrics import record_metrics
 from .model_reload import ModelReloadMixin
@@ -405,6 +410,16 @@ MANUAL_DRAIN_DELETE_LEASE = 300.0
 # delete lease, so that peers cannot lease the target between drained and
 # its termination.
 MANUAL_DRAIN_CACHE_FENCE = MANUAL_DRAIN_DELETE_LEASE + MANUAL_DRAIN_POLL_LEASE
+_SCALE_IN_TERMINATION_TIMEOUT = 75.0
+
+
+@dataclass
+class ReplicaCacheHandoff:
+    cache: xo.ActorRefType
+    lease: str
+    worker: xo.ActorRefType["WorkerActor"]
+    token: str
+    termination_dispatched: bool = False
 
 
 @dataclass
@@ -604,6 +619,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # lookup reached, so a reply from a replaced one is not used.
         self._replica_instances: Dict[Tuple[str, int], int] = {}
         self._async_launch_tasks: Set[asyncio.Task] = set()
+        self._scale_in_terminations: Dict[asyncio.Future, str] = {}
         self._initial_model_launches: Dict[str, InitialModelLaunch] = {}
         # Active download-only operations, used only for dispatch cancellation.
         # Progress itself is retained by ProgressTrackerActor after completion.
@@ -4457,6 +4473,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 model_name, n_gpu, gpu_idx, kwargs.get("device")
             )
         policy = None
+        provider = None
         if autoscaling is not None:
             provider = resolve_replica_policy_provider()
             if provider is None:
@@ -4484,6 +4501,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         weight_cache_option = parse_weight_cache_option(
             kwargs.get("enable_weight_cache")
         )
+        # Ignore the former opt-in on restored deployments.
+        kwargs.pop("enable_kv_cache_handoff", None)
         if weight_cache_option is True:
             if (model_type or "LLM").lower() != "llm":
                 raise ValueError("enable_weight_cache requires an LLM model")
@@ -4855,6 +4874,31 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not heterogeneous_pd
             and not heterogeneous_cache
         )
+        autoscaling_lmcache = (
+            policy is not None
+            and enable_xavier
+            and not pd_enabled
+            and n_worker == 1
+            and cache_backend == "lmcache"
+        )
+        if policy is not None and enable_xavier and not autoscaling_lmcache:
+            raise ValueError(
+                "Xavier with replica autoscaling requires ordinary single-worker "
+                "vLLM replicas and the LMCache backend"
+            )
+        if autoscaling_lmcache:
+            if self._controller_control is not None:
+                raise ValueError(
+                    "Xavier LMCache scale-in requires a single active Supervisor "
+                    "without controller failover"
+                )
+            if cache_backend_config.get("l2_backend", "filesystem") != "filesystem":
+                raise ValueError("Autoscaled LMCache requires filesystem L2 storage")
+            if getattr(provider, "SUPPORTS_XAVIER_SCALE_IN", False) is not True:
+                raise ValueError(
+                    "Autoscaled LMCache requires a replica policy provider "
+                    "with Xavier scale-in handoff support"
+                )
         cache_bytes = kwargs.pop("xavier_cache_bytes", None)
         xavier_tp = kwargs.get("tensor_parallel_size")
         if xavier_tp is None:
@@ -4870,6 +4914,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             shared_cache_backend is not None
             and enable_xavier
             and not pd_enabled
+            and not autoscaling_lmcache
             and kwargs.get("xavier_gpu_cache_bytes") is None
             and (
                 int(xavier_tp) > 1
@@ -4883,10 +4928,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and enable_xavier
             and not pd_enabled
             and not vllm_sharded_lmcache
-            and (replica == 1 or kwargs.get("xavier_gpu_cache_bytes") == 0)
+            and (
+                autoscaling_lmcache
+                or replica == 1
+                or kwargs.get("xavier_gpu_cache_bytes") == 0
+            )
         ):
             cache_bytes = cache_backend_config["cpu_bytes"]
-            kwargs.setdefault("xavier_gpu_cache_bytes", 0)
+            if not autoscaling_lmcache:
+                kwargs.setdefault("xavier_gpu_cache_bytes", 0)
         vllm_cpu_prefix = enable_xavier and not pd_enabled and cache_bytes is not None
         mlx_prefill = host_handoff and pd_mlx_prefill
         if cache_bytes is not None and (
@@ -5002,11 +5052,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and replica <= 1
             and gpu_cache_bytes != 0
             and not vllm_sharded_lmcache
+            and not autoscaling_lmcache
         ):
             logger.warning("Disabling single-replica Xavier without GPU prefix mode.")
             enable_xavier = False
-        use_xavier_collective = enable_xavier and (
-            not vllm_cpu_prefix or gpu_cache_bytes == 0
+        use_xavier_collective = (
+            enable_xavier
+            and not autoscaling_lmcache
+            and (not vllm_cpu_prefix or gpu_cache_bytes == 0)
         )
         if use_xavier_collective:
             world_size = replica + 1
@@ -5092,8 +5145,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "uid": cache_ref.uid,
                     "capacity_bytes": cache_bytes,
                 }
+                if autoscaling_lmcache:
+                    xavier_config["autoscaling_lmcache"] = True
 
-            if xavier_config is not None and cache_backend != "native":
+            if (
+                xavier_config is not None
+                and cache_backend != "native"
+                and not autoscaling_lmcache
+            ):
                 xavier_config["cache_backend"] = {
                     "name": cache_backend,
                     "config": cache_backend_config,
@@ -5367,6 +5426,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         uid=f"xavier-cache-{model_uid}",
                     )
                     self._xavier_cache_mapping[model_uid] = cache_ref
+                    if autoscaling_lmcache:
+                        # A Supervisor upgrade can leave the service pool on
+                        # the previous actor class. Keep its constructor wire
+                        # compatible and require opt-in before launching workers.
+                        try:
+                            await xo.wait_for(cache_ref.enable_scale_in(), 30)
+                        except AttributeError as exc:
+                            raise RuntimeError(
+                                "Upgrade the Xavier cache service host to support "
+                                "LMCache scale-in"
+                            ) from exc
                 if heterogeneous_pd:
                     from ..model.llm.sglang.xavier.directory import XavierPDDirectory
 
@@ -5461,7 +5531,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         )
                     )
                 strategy = None
-                use_gpu = not (n_gpu is None or (isinstance(n_gpu, int) and n_gpu <= 0))
+                device = kwargs.get("device")
+                cpu_placement = cpu_only or (
+                    gpu_idx is None
+                    and isinstance(device, str)
+                    and device.lower().startswith("cpu")
+                )
+                use_gpu = not (
+                    cpu_placement
+                    or n_gpu is None
+                    or (isinstance(n_gpu, int) and n_gpu <= 0)
+                )
                 if gpu_idx is None and use_gpu:
                     strategy_name = (XINFERENCE_LAUNCH_STRATEGY or "").lower()
                     normalized = strategy_name.replace("-", "_")
@@ -5492,7 +5572,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     # Fetch per-worker GPU allocation snapshots for visibility/scheduling.
                     allocations = (
                         [None] * len(workers)
-                        if cpu_only
+                        if cpu_placement
                         else await asyncio.gather(
                             *[w.get_gpu_allocation_status() for w in workers],
                             return_exceptions=True,
@@ -5518,29 +5598,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                                 continue
                             alloc = None
                         worker_candidates.append(
-                            {"ref": w_ref, "count": count, "alloc": alloc}
+                            {
+                                "ref": w_ref,
+                                "count": count,
+                                "alloc": (
+                                    copy.deepcopy(alloc)
+                                    if isinstance(alloc, dict)
+                                    else alloc
+                                ),
+                            }
                         )
 
                     if not worker_candidates:
                         raise RuntimeError("No available worker found")
-
-                    if gpu_idx is None and use_gpu:
-                        # Keep the load-first fallback off workers whose
-                        # reservations leave no usable group of this size.
-                        requested_gpu = n_gpu if isinstance(n_gpu, int) else 1
-                        worker_candidates = [
-                            candidate
-                            for candidate in worker_candidates
-                            if not (alloc := candidate["alloc"])
-                            or not alloc.get("exclusive")
-                            or SupervisorActor._worker_has_gpu_capacity(
-                                alloc, requested_gpu
-                            )
-                        ]
-                        if not worker_candidates:
-                            raise RuntimeError(
-                                f"No worker has capacity for {requested_gpu} GPU(s)"
-                            )
 
                     logger.debug(
                         f"Worker candidates for {model_uid}: {[{'addr': c['ref'].address, 'count': c['count']} for c in worker_candidates]}"
@@ -5581,33 +5651,46 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             f"Replica {_idx} pinned by replica_config to "
                             f"{worker_ref.address} (gpu_idx: {target_gpu_idx})"
                         )
-                    elif strategy is not None:
-                        target_n_gpu = n_gpu
-                        requested_gpu = n_gpu if isinstance(n_gpu, int) else None
-                        worker_ref, target_gpu_idx = strategy.select_worker(
-                            worker_candidates, n_gpu=requested_gpu
-                        )
-                        current_count = None
-                        for candidate in worker_candidates:
-                            if candidate["ref"] == worker_ref:
-                                candidate["count"] += 1
-                                current_count = candidate["count"]
-                                break
-                        logger.debug(
-                            f"Replica {_idx} assigned to {worker_ref.address} (count: {current_count})"
-                        )
                     else:
-                        target_n_gpu = n_gpu
-                        worker_candidates.sort(
-                            key=lambda x: (x["count"], x["ref"].address)
+                        replica_candidates = (
+                            SupervisorActor._filter_gpu_worker_candidates(
+                                worker_candidates, n_gpu
+                            )
+                            if gpu_idx is None and use_gpu
+                            else worker_candidates
                         )
-                        best_candidate = worker_candidates[0]
-                        worker_ref = best_candidate["ref"]
-                        target_gpu_idx = None
-                        best_candidate["count"] += 1
-                        logger.debug(
-                            f"Replica {_idx} assigned to {worker_ref.address} (count: {best_candidate['count']})"
-                        )
+                        if strategy is not None:
+                            target_n_gpu = n_gpu
+                            requested_gpu = n_gpu if isinstance(n_gpu, int) else None
+                            worker_ref, target_gpu_idx = strategy.select_worker(
+                                replica_candidates, n_gpu=requested_gpu
+                            )
+                            current_count = None
+                            for candidate in replica_candidates:
+                                if candidate["ref"] == worker_ref:
+                                    candidate["count"] += 1
+                                    current_count = candidate["count"]
+                                    break
+                            logger.debug(
+                                f"Replica {_idx} assigned to {worker_ref.address} (count: {current_count})"
+                            )
+                        else:
+                            target_n_gpu = n_gpu
+                            replica_candidates.sort(
+                                key=lambda x: (x["count"], x["ref"].address)
+                            )
+                            best_candidate = replica_candidates[0]
+                            worker_ref = best_candidate["ref"]
+                            target_gpu_idx = None
+                            best_candidate["count"] += 1
+                            if gpu_idx is None and use_gpu and best_candidate["alloc"]:
+                                reserve_free_gpu_slots(
+                                    best_candidate["alloc"],
+                                    n_gpu if isinstance(n_gpu, int) else 1,
+                                )
+                            logger.debug(
+                                f"Replica {_idx} assigned to {worker_ref.address} (count: {best_candidate['count']})"
+                            )
                     self._model_uid_to_replica_info[model_uid].replica_to_worker_refs[
                         _idx
                     ].append(worker_ref)
@@ -7133,6 +7216,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 ):
                     return False
             SupervisorActor._check_manual_replica_drain_idle(self, model_uid)
+            # A timed-out observer can release this lock before the Worker
+            # finishes or the replica controller reconciles its routing.
+            # Reject the entire DELETE before disturbing any sibling.
+            controller = getattr(self, "_replica_autoscalers", {}).get(model_uid)
+            if model_uid in getattr(
+                self, "_scale_in_terminations", {}
+            ).values() or getattr(controller, "draining", None):
+                raise ValueError(
+                    "Replica scale-in is still settling. Retry model deletion later."
+                )
             if self._initial_model_launches.get(model_uid) is not operation:
                 raise ValueError(f"Model launch ownership changed, uid: {model_uid}")
             if (
@@ -7237,6 +7330,35 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         }
         return len(total - occupied) >= n_gpu
 
+    @classmethod
+    def _filter_gpu_worker_candidates(
+        cls,
+        candidates: List[Dict[str, Any]],
+        n_gpu: Optional[Union[int, str]],
+    ) -> List[Dict[str, Any]]:
+        requested_gpu = n_gpu if isinstance(n_gpu, int) else 1
+        feasible = [
+            candidate
+            for candidate in candidates
+            if candidate["alloc"]
+            and cls._worker_has_gpu_capacity(candidate["alloc"], requested_gpu)
+        ]
+        unknown = [candidate for candidate in candidates if not candidate["alloc"]]
+        gpu_workers = [
+            candidate
+            for candidate in candidates
+            if candidate["alloc"] and candidate["alloc"].get("total")
+        ]
+        if feasible:
+            return feasible
+        if unknown:
+            # Keep best-effort compatibility when a worker cannot report its
+            # allocation snapshot, but never prefer it over known capacity.
+            return unknown
+        if gpu_workers or isinstance(n_gpu, int):
+            raise RuntimeError(f"No worker has capacity for {requested_gpu} GPU(s)")
+        return candidates
+
     async def _select_worker_for_scale_up(
         self,
         n_gpu: Optional[Union[int, str]],
@@ -7296,29 +7418,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         use_gpu = not (n_gpu is None or (isinstance(n_gpu, int) and n_gpu <= 0))
         if use_gpu:
-            requested_gpu = n_gpu if isinstance(n_gpu, int) else 1
-            feasible = [
-                candidate
-                for candidate in candidates
-                if candidate["alloc"] is not None
-                and self._worker_has_gpu_capacity(candidate["alloc"], requested_gpu)
-            ]
-            unknown = [
-                candidate for candidate in candidates if candidate["alloc"] is None
-            ]
-            gpu_workers = [
-                candidate
-                for candidate in candidates
-                if candidate["alloc"] is not None and candidate["alloc"].get("total")
-            ]
-            if feasible:
-                candidates = feasible
-            elif unknown:
-                # Keep best-effort compatibility when a worker cannot report its
-                # allocation snapshot, but never prefer it over known capacity.
-                candidates = unknown
-            elif gpu_workers or isinstance(n_gpu, int):
-                raise RuntimeError(f"No worker has capacity for {requested_gpu} GPU(s)")
+            candidates = SupervisorActor._filter_gpu_worker_candidates(
+                candidates, n_gpu
+            )
 
             strategy_name = (XINFERENCE_LAUNCH_STRATEGY or "").lower()
             normalized = strategy_name.replace("-", "_")
@@ -7439,17 +7541,28 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(f"Model has no active replicas, uid: {model_uid}")
 
         # ---- 2. Generate new replica id -----------------------------------------
-        new_replica_id = max(replica_info.active_replica_ids) + 1
+        autoscaler = getattr(self, "_replica_autoscalers", {}).get(model_uid)
+        reserved = autoscaler.draining if autoscaler is not None else set()
+        new_replica_id = max(reserved.union(replica_info.active_replica_ids)) + 1
         new_replica_uid = build_replica_model_uid(model_uid, new_replica_id)
 
         # ---- 3. Idempotency check ------------------------------------------------
         if new_replica_uid in self._replica_model_uid_to_worker:
             raise ValueError(f"Replica already exists, uid: {new_replica_uid}")
 
-        # ---- 4. Retrieve original launch args from any existing replica ----------
-        any_replica_uid = build_replica_model_uid(
-            model_uid, replica_info.active_replica_ids[0]
+        # Keep retiring IDs reserved, but never depend on a retiring Worker
+        # for the launch arguments of a new replica.
+        source_id = next(
+            (
+                index
+                for index in replica_info.active_replica_ids
+                if not self._replica_is_draining(model_uid, index)
+            ),
+            None,
         )
+        if source_id is None:
+            raise RuntimeError(f"No serving replica for {model_uid}")
+        any_replica_uid = build_replica_model_uid(model_uid, source_id)
         existing_worker_ref = self._replica_model_uid_to_worker.get(any_replica_uid)
         if existing_worker_ref is None:
             raise ValueError(
@@ -7466,10 +7579,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         # ---- 5. Check scale-up eligibility ---------------------------------------
-        if launch_args.get("xavier_config"):
-            raise ValueError(
-                "Adding replicas to Xavier-distributed models is not supported."
-            )
+        xavier_config = launch_args.get("xavier_config")
+        if xavier_config:
+            if not xavier_config.get("autoscaling_lmcache"):
+                raise ValueError(
+                    "Adding replicas to Xavier-distributed models is not supported."
+                )
+            if (
+                model_engine or launch_args.get("model_engine") or ""
+            ).lower() != "vllm":
+                raise ValueError("Autoscaled LMCache requires the same vLLM engine")
+            cache_ref = self._xavier_cache_mapping.get(model_uid)
+            if cache_ref is None:
+                raise RuntimeError(f"LMCache storage is unavailable for {model_uid}")
+            xavier_config = {
+                "autoscaling_lmcache": True,
+                "cpu_prefix_cache": {
+                    **xavier_config["cpu_prefix_cache"],
+                    "address": cache_ref.address,
+                    "uid": cache_ref.uid,
+                },
+            }
         if launch_args.get("n_worker", 1) > 1:
             raise ValueError(
                 "Adding replicas to sharded models (n_worker > 1) is not supported."
@@ -7554,6 +7684,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # ---- 7. Prepare launch args for the new replica -------------------------
         modified_args: Dict[str, Any] = dict(launch_args)
+        if xavier_config:
+            modified_args["xavier_config"] = xavier_config
         modified_args["model_uid"] = new_replica_uid
         modified_args["n_gpu"] = target_n_gpu
         if model_engine is not None:
@@ -8467,6 +8599,86 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 replica_info.active_replica_ids.remove(replica_id)
             self._refresh_replica_scheduler(replica_info)
 
+    async def _prepare_replica_cache_for_scale_in(
+        self, model_uid: str, replica_uid: str, model
+    ) -> Optional[ReplicaCacheHandoff]:
+        cache = getattr(self, "_xavier_cache_mapping", {}).get(model_uid)
+        if cache is None:
+            return None
+        worker = self._replica_model_uid_to_worker.get(replica_uid)
+        if worker is None or isinstance(worker, (list, tuple)):
+            raise RuntimeError("The source replica changed during scale-in")
+        launch_args = await xo.wait_for(worker.get_launch_args(replica_uid), 5)
+        if not launch_args:
+            raise RuntimeError("The source replica changed during scale-in")
+        if not (launch_args.get("xavier_config") or {}).get("autoscaling_lmcache"):
+            return None
+        tokens = await xo.wait_for(
+            worker.get_drain_replica_tokens({replica_uid: model}), 5
+        )
+        lease = await xo.wait_for(cache.begin_scale_in(), 5)
+        handoff = ReplicaCacheHandoff(cache, lease, worker, tokens[replica_uid])
+        try:
+            await xo.wait_for(model.preserve_replica_prefix_cache(lease), 125)
+        except (Exception, asyncio.CancelledError):
+            await self._release_replica_cache_scale_in(handoff)
+            raise
+        return handoff
+
+    async def _release_replica_cache_scale_in(
+        self, handoff: ReplicaCacheHandoff
+    ) -> None:
+        if handoff.termination_dispatched:
+            # The Worker owns release even if its termination reply is lost.
+            return
+        try:
+            await xo.wait_for(handoff.cache.release_scale_in(handoff.lease), timeout=5)
+        except Exception:
+            logger.warning(
+                "Could not release the replica KV handoff lease", exc_info=True
+            )
+
+    async def _reconcile_replica_cache_scale_in(
+        self, model_uid: str, replica_id: int, model, handoff: ReplicaCacheHandoff
+    ) -> bool:
+        replica_uid = build_replica_model_uid(model_uid, replica_id)
+        info = self._model_uid_to_replica_info.get(model_uid)
+        instance = self._replica_instances.get((model_uid, replica_id))
+
+        def changed():
+            return (
+                self._replica_model_uid_to_worker.get(replica_uid) != handoff.worker
+                or self._xavier_cache_mapping.get(model_uid) != handoff.cache
+            )
+
+        if changed():
+            return True
+        state = await xo.wait_for(
+            handoff.worker.reconcile_scaled_in_model(replica_uid, handoff.token), 5
+        )
+        if changed():
+            return True
+        if (
+            self._model_uid_to_replica_info.get(model_uid) is not info
+            or self._replica_instances.get((model_uid, replica_id)) != instance
+        ):
+            # Inventory replay can replace the topology while retaining the
+            # drained actor. Recheck its token on the next stable snapshot.
+            return False
+        if state == "retiring":
+            return False
+        if state == "retired":
+            await self._finalize_replica_termination(model_uid, replica_id)
+        elif state in ("ready", "fenced"):
+            # Only the original, now fenced donor needs admission restored.
+            # A replacement cannot accept the old token or own its lease.
+            if state == "ready":
+                await xo.wait_for(model.cancel_replica_drain(), 5)
+            if handoff.termination_dispatched:
+                handoff.termination_dispatched = False
+                await self._release_replica_cache_scale_in(handoff)
+        return True
+
     async def _terminate_model_replica(
         self,
         model_uid: str,
@@ -8474,6 +8686,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         suppress_exception: bool = False,
         *,
         drain: Optional[ManualReplicaDrain] = None,
+        cache_handoff: Optional[ReplicaCacheHandoff] = None,
     ) -> int:
         self._check_model_reload_idle(model_uid)
         if model_uid in self._pd_model_mapping:
@@ -8519,12 +8732,41 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         topology = drain.topology if drain is not None else None
         try:
             for worker_ref in worker_refs:
-                if drain is not None and drain.worker_replica_tokens is not None:
+                if cache_handoff is not None:
+                    if (
+                        worker_ref != cache_handoff.worker
+                        or self._xavier_cache_mapping.get(model_uid)
+                        != cache_handoff.cache
+                    ):
+                        raise RuntimeError(
+                            "The source replica changed during KV handoff"
+                        )
+                    # A timeout must not cancel a donor teardown in progress.
+                    termination = asyncio.ensure_future(
+                        worker_ref.terminate_scaled_in_model(
+                            replica_model_uid,
+                            cache_handoff.token,
+                            cache_handoff.cache.address,
+                            cache_handoff.cache.uid,
+                            cache_handoff.lease,
+                        )
+                    )
+                    cache_handoff.termination_dispatched = True
+                    self._scale_in_terminations[termination] = model_uid
+                    termination.add_done_callback(self._scale_in_termination_done)
+                    await asyncio.wait_for(
+                        asyncio.shield(termination), _SCALE_IN_TERMINATION_TIMEOUT
+                    )
+                elif drain is not None and drain.worker_replica_tokens is not None:
                     await worker_ref.terminate_drained_model(
                         model_uid=replica_model_uid, tokens=drain.worker_replica_tokens
                     )
                 else:
                     await worker_ref.terminate_model(model_uid=replica_model_uid)
+        except ScaleInNotStarted:
+            if cache_handoff is not None:
+                cache_handoff.termination_dispatched = False
+            raise
         except Exception:
             if not suppress_exception:
                 raise
@@ -8550,6 +8792,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return await self._finalize_replica_termination(
             model_uid, replica_id, drain=drain
         )
+
+    def _scale_in_termination_done(self, task: asyncio.Future) -> None:
+        self._scale_in_terminations.pop(task, None)
+        if not task.cancelled():
+            # Observe late exceptions. The token-based reconciliation path
+            # independently checks whether the Worker accepted the claim.
+            task.exception()
 
     def _check_manual_replica_deletion(
         self, model_uid: str, drain: ManualReplicaDrain
@@ -9899,9 +10148,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             replica_model_uid = selected_replica_uid
         else:
             selected_replica_uid = None
-            # Use the first live replica to avoid consuming the scheduler.
-            replica_model_uid = build_replica_model_uid(
-                model_uid, replica_info.active_replica_ids[0]
+            # Use the first live replica to avoid consuming the scheduler. Skip
+            # replicas without a route yet (launching or relaunching), so one
+            # loading replica does not hide the others.
+            replica_uids = [
+                build_replica_model_uid(model_uid, replica_id)
+                for replica_id in replica_info.active_replica_ids
+            ]
+            replica_model_uid = next(
+                (
+                    uid
+                    for uid in replica_uids
+                    if uid in self._replica_model_uid_to_worker
+                ),
+                replica_uids[0],
             )
         worker_ref = self._replica_model_uid_to_worker.get(replica_model_uid, None)
         if worker_ref is None:
@@ -12700,13 +12960,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         collective_manager_ref = self._collective_manager_mapping[model_uid]
         await getattr(collective_manager_ref, func_name)(*args, **kwargs)
 
-    async def register_pd_replica(self, model_uid: str, replica_uid: str, model_ref):
+    async def register_pd_replica(
+        self,
+        model_uid: str,
+        replica_uid: str,
+        model_ref,
+        model_engine: Optional[str] = None,
+    ) -> None:
         """Refresh the router after a worker recreates a replica's actor."""
         pd_ref = self._pd_model_mapping.get(model_uid)
         _, replica_idx = parse_replica_model_uid(replica_uid)
         role = self._pd_roles.get(model_uid, {}).get(replica_idx)
         if pd_ref is not None and role in ("prefill", "decode"):
-            await getattr(pd_ref, f"add_{role}_actor")(replica_uid, model_ref)
+            kwargs = {}
+            if role == "prefill" and model_engine:
+                kwargs["model_engine"] = model_engine
+            await getattr(pd_ref, f"add_{role}_actor")(replica_uid, model_ref, **kwargs)
 
     async def unregister_pd_replica(self, model_uid: str, replica_uid: str):
         pd_ref = self._pd_model_mapping.get(model_uid)

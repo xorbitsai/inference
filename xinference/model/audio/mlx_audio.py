@@ -190,9 +190,11 @@ class MLXAudioSTTModel(MLXModelThreadMixin):
     ):
         assert self._model is not None
         if response_format not in ("json", "verbose_json"):
-            raise ValueError(f"Unsupported response format: {response_format}")
+            raise InvalidModelRequestError(
+                f"Unsupported response format: {response_format}"
+            )
         if timestamp_granularities is not None:
-            raise RuntimeError(
+            raise InvalidModelRequestError(
                 "`timestamp_granularities` is not supported by this mlx-audio model"
             )
 

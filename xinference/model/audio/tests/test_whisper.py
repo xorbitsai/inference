@@ -15,13 +15,176 @@
 # CI: linux
 
 import asyncio
+import io
+import json
 import os.path
+import sys
 import tempfile
 import uuid
+import wave
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
+
+def _wav_upload(frame_count):
+    # Use real PCM WAV data, including a nonzero sample pattern, so the
+    # decoder can verify that the entire upload was written to disk.
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x01\x02" * frame_count)
+    return buffer.getvalue()
+
+
+@pytest.fixture(params=[False, True], ids=["mlx_whisper", "lightning"])
+def mlx_whisper_decoder(monkeypatch, request):
+    from ..whisper_mlx import WhisperMLXModel
+
+    paths = []
+    uploads = []
+
+    def decode(filename, **kwargs):
+        path = Path(filename)
+        paths.append(path)
+        data = path.read_bytes()
+        uploads.append(data)
+        with wave.open(io.BytesIO(data), "rb") as wav:
+            assert wav.getframerate() == 16000
+            assert wav.getsampwidth() == 2
+            assert wav.readframes(wav.getnframes()) == b"\x01\x02" * wav.getnframes()
+        return {
+            "text": "hello",
+            "language": "en",
+            "segments": [{"start": 0.0, "end": 0.1, "text": "hello"}],
+        }
+
+    decoder = Mock(side_effect=decode)
+    if request.param:
+        lightning = SimpleNamespace(transcribe_audio=decoder)
+        monkeypatch.setitem(sys.modules, "lightning_whisper_mlx.transcribe", lightning)
+    else:
+        monkeypatch.setitem(
+            sys.modules, "mlx_whisper", SimpleNamespace(transcribe=decoder)
+        )
+
+    model = WhisperMLXModel(
+        "test", "/unused", SimpleNamespace(multilingual=True), batch_size=3
+    )
+    model._use_lighting = request.param
+    # Exercise the normal entry point without creating a Metal stream.
+    model._run_on_mlx_thread = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    return SimpleNamespace(
+        model=model,
+        decoder=decoder,
+        uploads=uploads,
+        paths=paths,
+        lightning=request.param,
+    )
+
+
+@pytest.mark.parametrize(
+    "method,task",
+    [
+        ("transcriptions", "transcribe"),
+        ("translations", "translate"),
+    ],
+)
+@pytest.mark.parametrize("frame_count", [1600, 16000], ids=["short", "long"])
+@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+def test_mlx_whisper_decodes_complete_upload(
+    mlx_whisper_decoder, method, task, frame_count, response_format
+):
+    state = mlx_whisper_decoder
+    audio = _wav_upload(frame_count)
+    result = getattr(state.model, method)(
+        audio,
+        response_format=response_format,
+        language="en",
+        prompt="hello",
+        temperature=0.2,
+    )
+    assert state.uploads == [audio]
+    assert result["text"] == "hello"
+    if response_format == "verbose_json":
+        assert result["task"] == task
+        assert result["language"] == "en"
+        assert result["segments"][0]["end"] == 0.1
+    else:
+        assert result == {"text": "hello"}
+    expected = {
+        "path_or_hf_repo": "/unused",
+        "language": "en",
+        "temperature": 0.2,
+        "initial_prompt": "hello",
+        "task": task,
+    }
+    if state.lightning:
+        expected["batch_size"] = 3
+    state.decoder.assert_called_once_with(str(state.paths[0]), **expected)
+    assert not state.paths[0].exists()
+
+
+def test_mlx_whisper_cleans_upload_on_decoder_failure(mlx_whisper_decoder):
+    state = mlx_whisper_decoder
+    audio = _wav_upload(1600)
+
+    def fail(filename, **kwargs):
+        path = Path(filename)
+        state.paths.append(path)
+        assert path.read_bytes() == audio
+        raise RuntimeError("decoder failed")
+
+    state.decoder.side_effect = fail
+    with pytest.raises(RuntimeError, match="decoder failed"):
+        state.model.transcriptions(audio)
+    assert len(state.paths) == 1
+    assert not state.paths[0].exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["transcriptions", "translations"])
+async def test_mlx_whisper_short_upload_through_audio_api(
+    mlx_whisper_decoder, monkeypatch, method
+):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import FastAPI
+
+    from ....api import restful_api
+
+    state = mlx_whisper_decoder
+    api = object.__new__(restful_api.RESTfulAPI)
+    api._set_trace_model = Mock()
+    api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._get_supervisor_ref = AsyncMock()
+    api._report_error_event = AsyncMock()
+    api._get_model_last_error = AsyncMock(side_effect=lambda uid, exc: exc)
+
+    async def infer(**kwargs):
+        return json.dumps(getattr(state.model, method)(**kwargs))
+
+    actor = SimpleNamespace(uid="whisper", **{method: AsyncMock(side_effect=infer)})
+    monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=actor))
+    app = FastAPI()
+    path = f"/v1/audio/{method}"
+    app.add_api_route(path, getattr(api, f"create_{method}"), methods=["POST"])
+    audio = _wav_upload(1600)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            path, data={"model": "whisper"}, files={"file": ("short.wav", audio)}
+        )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"text": "hello"}
+    assert state.uploads == [audio]
+    api._report_error_event.assert_not_awaited()
+    assert not state.paths[0].exists()
 
 
 @pytest.mark.parametrize(
@@ -65,6 +228,28 @@ def test_whisper_generation_kwargs(
         assert result["text"] == "hello"
         if timestamps is not None:
             assert result["words" if timestamps == "word" else "segments"]
+
+
+@pytest.mark.parametrize("method", ["transcriptions", "translations"])
+@pytest.mark.parametrize(
+    "response_format, granularities",
+    [("srt", None), ("verbose_json", ["word", "segment"])],
+)
+def test_invalid_whisper_options_do_not_reach_mlx(
+    method, response_format, granularities
+):
+    from ....core.exceptions import InvalidModelRequestError
+    from ..whisper_mlx import WhisperMLXModel
+
+    model = WhisperMLXModel("whisper", "/unused", SimpleNamespace(multilingual=True))
+    model._run_on_mlx_thread = Mock()
+    with pytest.raises(InvalidModelRequestError, match="Unsupported"):
+        getattr(model, method)(
+            b"audio",
+            response_format=response_format,
+            timestamp_granularities=granularities,
+        )
+    model._run_on_mlx_thread.assert_not_called()
 
 
 @pytest.mark.parametrize("batched", [False, True], ids=["sync", "batched"])

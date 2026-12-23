@@ -987,6 +987,10 @@ msgstr "FunASR-Transkriptionsmodelle geben HTTP 200 mit einer leeren Transkripti
 msgid "MegaTTS3 voice cloning requires decodable reference audio with samples and detectable sound. Empty, undecodable, or effectively silent ``prompt_speech`` input, and empty ``prompt_latent`` input, return HTTP 400 before inference."
 msgstr "Für das Klonen von Stimmen mit MegaTTS3 sind dekodierbare Referenz-Audiodaten mit Samples und erkennbarem Ton erforderlich. Leere, nicht dekodierbare oder praktisch stumme ``prompt_speech``-Eingaben sowie leere ``prompt_latent``-Eingaben geben vor der Inferenz HTTP 400 zurück."
 
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "Whisper on Transformers and MLX accepts ``json`` and ``verbose_json``. For ``verbose_json``, omit ``timestamp_granularities[]`` for segment timestamps or send it once with ``segment`` or ``word``. Unsupported formats and invalid ``verbose_json`` timestamp options return HTTP 400 before inference."
+msgstr "Whisper mit Transformers oder MLX unterstützt ``json`` und ``verbose_json``. Bei ``verbose_json`` erhalten Sie Zeitstempel pro Segment, wenn Sie ``timestamp_granularities[]`` weglassen. Alternativ können Sie den Parameter einmal mit ``segment`` oder ``word`` angeben. Nicht unterstützte Formate und ungültige Zeitstempeloptionen für ``verbose_json`` führen bereits vor der Inferenz zu HTTP 400."
+
 #: ../../source/models/model_abilities/audio.rst:1234
 msgid "dots.tts.edit V1.1"
 msgstr "dots.tts.edit V1.1"

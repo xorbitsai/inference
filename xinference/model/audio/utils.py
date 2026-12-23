@@ -24,17 +24,40 @@ import numpy as np
 import torch
 from packaging import version
 
-from ...core.exceptions import InvalidAudioInputError
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from ...utils import dependency_import_guard
 
 logger = logging.getLogger(__name__)
 
 
+def resolve_whisper_timestamps(
+    response_format: str, timestamp_granularities: typing.Optional[typing.List[str]]
+) -> typing.Optional[str]:
+    """Validate Whisper output options before inference on either backend."""
+    if response_format == "json":
+        return None
+    if response_format != "verbose_json":
+        raise InvalidModelRequestError(
+            f"Unsupported response format: {response_format}"
+        )
+    if not timestamp_granularities or timestamp_granularities == ["segment"]:
+        return "segment"
+    if timestamp_granularities == ["word"]:
+        return "word"
+    raise InvalidModelRequestError(
+        f"Unsupported timestamp_granularities: {timestamp_granularities}"
+    )
+
+
 def apply_audio_seed(kwargs: dict) -> typing.Optional[int]:
     """Consume a generic audio seed and seed Python, NumPy, and Torch RNGs."""
+    from ...core.exceptions import InvalidModelRequestError
     from ..utils import resolve_media_seed, set_all_random_seed
 
-    seed = resolve_media_seed(kwargs.pop("seed", None))
+    try:
+        seed = resolve_media_seed(kwargs.pop("seed", None))
+    except ValueError as exc:
+        raise InvalidModelRequestError(str(exc)) from exc
     if seed is not None:
         set_all_random_seed(seed)
     return seed

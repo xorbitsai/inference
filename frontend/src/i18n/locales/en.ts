@@ -830,6 +830,7 @@ const en = {
     virtualEnvFindLinks: 'Local Wheel Directories',
     envVariable: 'Environment Variables',
     envVariableConfig: 'Environment Variable Config',
+    modelEnvironmentDefaults: 'Model environment defaults',
     additionalQuantizationParametersForInferenceEngine:
       'Additional quantization parameters passed to the inference engine',
     additionalParametersForInferenceEngine: 'Additional parameters passed to the inference engine',
@@ -920,6 +921,12 @@ const en = {
       title: 'Reconfigure / upgrade model',
       description:
         'Your model keeps serving while the new configuration is prepared. Replicas update one at a time.',
+      vllmWorkerIncompatible:
+        'Check the Worker version for each replica first. Upgrade or restore a compatible Worker, then check again. Relaunch the model only if it lacks retained GPU weights or a compatible shared KV pool.',
+      vllmDisabled:
+        'Replacing a vLLM engine requires retained GPU weights and a compatible shared KV pool. A Worker upgrade cannot add the pool to a running model. Relaunch the model once on a supported configuration to create it.',
+      handoffDescription:
+        'If a change requires an engine replacement, the current engine keeps serving until the new one is ready. New requests then switch to the new engine, while active requests finish on the old one. Running both engines requires extra GPU memory.',
       replicaProgress: 'Replicas updated: {{completed}} / {{total}}',
       mixed: 'Values differ between replicas',
       partial:
@@ -936,12 +943,15 @@ const en = {
       reapply: 'Reapply displayed settings',
       queued: 'Reload queued',
       draining: 'Waiting for current requests to finish',
+      exporting: 'Exporting KV cache metadata',
       loading: 'Rebuilding engine',
       restoring: 'Restoring previous configuration',
       restored: 'Previous configuration restored.',
       python: 'Python executable (optional)',
       environmentHint:
         'Use a prepared environment with Xinference and the engine installed. Different engine versions may need extra GPU memory.',
+      handoffEnvironmentHint:
+        'Install Xinference in the target environment. Its version may differ if it supports the same KV handoff protocol. Match the current vLLM and PyTorch versions.',
       weightsRetained: 'GPU weights retained',
       engineSettings: 'Engine settings',
       responseSettings: 'Response options',

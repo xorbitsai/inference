@@ -772,6 +772,279 @@ async def test_stream_parallel_calls_sharing_index_zero():
     ]
 
 
+def _call_fragment(cid, arguments, name=None, index=0):
+    function = {"arguments": arguments}
+    if name is not None:
+        function["name"] = name
+    fragment = {"index": index, "function": function}
+    if cid is not None:
+        fragment["id"] = cid
+    return fragment
+
+
+def _tool_chunk(*fragments):
+    return {"choices": [{"delta": {"tool_calls": list(fragments)}}]}
+
+
+def _text_chunk(text: str) -> dict:
+    return {"choices": [{"delta": {"content": text}}]}
+
+
+def _assert_output_item_history(
+    events: list[dict], item_types: list[str]
+) -> list[dict]:
+    output = events[-1]["response"]["output"]
+    assert [item["type"] for item in output] == item_types
+    done = [event for event in events if event["type"] == "response.output_item.done"]
+    assert [event["output_index"] for event in done] == list(range(len(output)))
+    assert [event["item"] for event in done] == output
+    assert [event["sequence_number"] for event in events] == list(range(len(events)))
+    return output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "order,finish_reason,ready_before_eof",
+    [
+        pytest.param(("text",), "stop", [], id="text-only"),
+        pytest.param(("text", "first call"), "stop", [0], id="text-first"),
+        pytest.param(
+            ("reasoning", "text", "first call"), "stop", [0, 1], id="reasoning-first"
+        ),
+        pytest.param(("first call", "text"), "stop", [], id="call-text"),
+        pytest.param(("first call", "reasoning"), "stop", [], id="call-reasoning"),
+        pytest.param(
+            ("first call", "text", "second call"), "stop", [], id="call-text-call"
+        ),
+        pytest.param(
+            ("first call", "second call", "text"), "stop", [], id="call-call-text"
+        ),
+        # This order comes from the shipped DeepSeek V4.1 argument-stream fixture.
+        pytest.param(
+            ("first call", "text", "second call", "tail"),
+            "tool_calls",
+            [],
+            id="deepseek-interleaved",
+        ),
+        pytest.param(
+            ("first call", "text", "second call", "tail"), "length", [], id="truncated"
+        ),
+    ],
+)
+async def test_stream_output_item_done_matches_final_output(
+    order: tuple[str, ...], finish_reason: str, ready_before_eof: list[int]
+) -> None:
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    parts = {
+        "first call": (_tool_chunk(_call_fragment("a", "{}", "f")), "function_call"),
+        "second call": (
+            _tool_chunk(_call_fragment("b", "{}", "g", 1)),
+            "function_call",
+        ),
+        "text": (_text_chunk(" between "), "message"),
+        "tail": (_text_chunk(" tail"), "message"),
+        "reasoning": (
+            {"choices": [{"delta": {"reasoning_content": "r"}}]},
+            "reasoning",
+        ),
+    }
+    events: list[dict] = []
+
+    async def source():
+        for part in order:
+            yield parts[part][0]
+        assert [
+            event["output_index"]
+            for event in events
+            if event["type"] == "response.output_item.done"
+        ] == ready_before_eof
+        yield {"choices": [{"delta": {}, "finish_reason": finish_reason}]}
+
+    async for event in responses_stream_events(source(), req):
+        events.append(json.loads(event["data"]))
+
+    if finish_reason == "length":
+        assert events[-1]["type"] == "response.incomplete"
+        assert events[-1]["response"]["incomplete_details"] == {
+            "reason": "max_output_tokens"
+        }
+    else:
+        assert events[-1]["type"] == "response.completed"
+    _assert_output_item_history(events, [parts[part][1] for part in order])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_id", ["a", None], ids=["explicit-id", "late-id"])
+async def test_stream_resumed_call_keeps_its_place_after_text(first_id):
+    req = parse_responses_request(
+        {"model": "m", "input": "x", "stream": True, "tools": CODEX_TOOLS}
+    )
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment(first_id, '{"q":', "lookup")),
+            _tool_chunk(_call_fragment("a", "1")),
+            _text_chunk("Checking."),
+            _tool_chunk(_call_fragment("b", '{"input":"one', "apply_patch")),
+            _tool_chunk(_call_fragment("a", "}")),
+            _tool_chunk(_call_fragment("b", r'\ntwo"}')),
+        ],
+        req,
+    )
+    added = [event for event in events if event["type"] == "response.output_item.added"]
+    assert [event["output_index"] for event in added] == [0, 1, 2]
+    for event_type in ("response.output_text.done", "response.content_part.done"):
+        (text_done,) = (event for event in events if event["type"] == event_type)
+        assert text_done["sequence_number"] < added[2]["sequence_number"]
+
+    function, _, custom = _assert_output_item_history(
+        events, ["function_call", "message", "custom_tool_call"]
+    )
+    assert function["id"] == added[0]["item"]["id"]
+    assert function["call_id"] == added[0]["item"]["call_id"]
+    assert function["arguments"] == '{"q":1}'
+    assert custom["id"] == added[2]["item"]["id"]
+    assert custom["call_id"] == "b"
+    assert custom["input"] == "one\ntwo"
+    types = [event["type"] for event in events]
+    assert types.index("response.function_call_arguments.done") < types.index(
+        "response.output_item.done"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stream_error_emits_only_closed_items_once():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            _text_chunk("Before."),
+            _tool_chunk(_call_fragment("a", '{"q":', "f")),
+            _text_chunk("Checking."),
+            {"choices": [{"delta": {"reasoning_content": "r"}}]},
+            {"error": {"message": "boom"}},
+        ],
+        req,
+    )
+    types = [e["type"] for e in events]
+    assert types[-2:] == ["response.output_item.done", "response.failed"]
+    assert "response.function_call_arguments.done" not in types
+    assert [e["sequence_number"] for e in events] == list(range(len(events)))
+    output = events[-1]["response"]["output"]
+    assert [item["content"][0]["text"] for item in output] == ["Before.", "Checking."]
+    done = [e for e in events if e["type"] == "response.output_item.done"]
+    assert [e["output_index"] for e in done] == [0, 2]
+    assert [e["item"] for e in done] == output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_index", [True, False])
+async def test_interleaved_calls_keep_their_output_items(shared_index):
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    second = 0 if shared_index else 1
+    chunks = [
+        {"choices": [{"delta": {"content": "Checking"}}]},
+        _tool_chunk(
+            _call_fragment("a", '{"q":', "lookup"),
+            _call_fragment("b", '{"q":', "lookup", second),
+        ),
+        _tool_chunk(_call_fragment("a", '{"city":"東京"')),
+        _tool_chunk(_call_fragment("", "}}")),
+        _tool_chunk(_call_fragment("b", '"Rome"', index=second)),
+        _tool_chunk(_call_fragment(None, "}", index=second)),
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+    events = await _collect(chunks, req)
+    added = [
+        e
+        for e in events
+        if e["type"] == "response.output_item.added"
+        and e["item"]["type"] == "function_call"
+    ]
+    assert [(e["output_index"], e["item"]["call_id"]) for e in added] == [
+        (1, "a"),
+        (2, "b"),
+    ]
+    first_id, second_id = [e["item"]["id"] for e in added]
+    deltas = [
+        (e["output_index"], e["item_id"], e["delta"])
+        for e in events
+        if e["type"] == "response.function_call_arguments.delta"
+    ]
+    assert deltas == [
+        (1, first_id, '{"q":'),
+        (2, second_id, '{"q":'),
+        (1, first_id, '{"city":"東京"'),
+        (1, first_id, "}}"),
+        (2, second_id, '"Rome"'),
+        (2, second_id, "}"),
+    ]
+    done = [
+        (e["output_index"], e["item_id"], e["arguments"])
+        for e in events
+        if e["type"] == "response.function_call_arguments.done"
+    ]
+    assert done == [
+        (1, first_id, '{"q":{"city":"東京"}}'),
+        (2, second_id, '{"q":"Rome"}'),
+    ]
+    output = events[-1]["response"]["output"]
+    assert [
+        e["item"] for e in events if e["type"] == "response.output_item.done"
+    ] == output
+    assert [(i["call_id"], i["id"], i["arguments"]) for i in output[1:]] == [
+        ("a", first_id, '{"q":{"city":"東京"}}'),
+        ("b", second_id, '{"q":"Rome"}'),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_interleaved_custom_call_keeps_its_type_and_input():
+    req = parse_responses_request(
+        {"model": "m", "input": "x", "stream": True, "tools": CODEX_TOOLS}
+    )
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment("a", '{"input":"one', "apply_patch")),
+            _tool_chunk(_call_fragment("b", '{"command":[', "shell")),
+            _tool_chunk(_call_fragment("a", r'\ntwo"}')),
+            _tool_chunk(_call_fragment("b", '"ls"]}')),
+        ],
+        req,
+    )
+    custom, function = events[-1]["response"]["output"]
+    assert custom["type"] == "custom_tool_call"
+    assert custom["call_id"] == "a"
+    assert custom["input"] == "one\ntwo"
+    assert function["call_id"] == "b"
+    assert function["arguments"] == '{"command":["ls"]}'
+    assert [
+        e["delta"]
+        for e in events
+        if e["type"] == "response.function_call_arguments.delta"
+    ] == ['{"command":[', '"ls"]}']
+
+
+@pytest.mark.asyncio
+async def test_interleaved_calls_with_late_first_id():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment(None, '{"x":', "f")),
+            _tool_chunk(_call_fragment("a", "1")),
+            _tool_chunk(_call_fragment("b", "{}", "g")),
+            _tool_chunk(_call_fragment("a", "}")),
+        ],
+        req,
+    )
+    # The client already received a generated ID before the upstream ID arrived.
+    first = next(e["item"] for e in events if e["type"] == "response.output_item.added")
+    a, b = events[-1]["response"]["output"]
+    assert a["call_id"] == first["call_id"]
+    assert a["id"] == first["id"]
+    assert a["arguments"] == '{"x":1}'
+    assert b["call_id"] == "b"
+    assert b["arguments"] == "{}"
+
+
 @pytest.mark.asyncio
 async def test_stream_closes_upstream_on_error():
     req = parse_responses_request({"model": "m", "input": "x", "stream": True})

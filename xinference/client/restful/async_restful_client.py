@@ -46,6 +46,11 @@ if TYPE_CHECKING:
     )
 
 
+# aiohttp limits a line to twice the read buffer. Allow SSE events up to
+# 2 MiB for large tool arguments and completion chunks.
+_STREAM_READ_BUFSIZE = 1024 * 1024
+
+
 def _filter_params(params: Dict[Any, Any]) -> Dict[Any, Any]:
     filtered = {}
     for key, value in params.items():
@@ -1078,7 +1083,10 @@ class AsyncRESTfulGenerateModelHandle(_AsyncRESTfulDecisionMixin):
         stream = bool(generate_config and generate_config.get("stream"))
 
         response = await self.session.post(
-            url, json=request_body, headers=self.auth_headers
+            url,
+            json=request_body,
+            headers=self.auth_headers,
+            **({"read_bufsize": _STREAM_READ_BUFSIZE} if stream else {}),
         )
         if response.status != 200:
             raise RuntimeError(
@@ -1158,7 +1166,10 @@ class AsyncRESTfulChatModelHandle(AsyncRESTfulGenerateModelHandle):
 
         stream = bool(generate_config and generate_config.get("stream"))
         response = await self.session.post(
-            url, json=request_body, headers=self.auth_headers
+            url,
+            json=request_body,
+            headers=self.auth_headers,
+            **({"read_bufsize": _STREAM_READ_BUFSIZE} if stream else {}),
         )
 
         if response.status != 200:

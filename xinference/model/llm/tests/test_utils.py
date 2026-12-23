@@ -16,6 +16,7 @@
 
 import asyncio
 import json
+import re
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Optional
@@ -1808,6 +1809,7 @@ def test_qwen2_vl_forwards_chat_template_kwargs(monkeypatch, template_kwargs):
     model._processor = processor
     model._device = "cpu"
     model.reasoning_parser = None
+    model.model_family = SimpleNamespace(model_name="qwen3.5", chat_template=None)
     generate_config = (
         {"chat_template_kwargs": template_kwargs} if template_kwargs else {}
     )
@@ -3319,6 +3321,60 @@ def test_post_process_completion_preserves_deepseek_content():
     assert call["function"] == {"name": "weather", "arguments": '{"city": "上海"}'}
 
 
+def test_post_process_completion_keeps_every_choice():
+    # With n > 1 a tool request must return one parsed choice per sample.
+    mixin = ChatModelMixin()
+    mixin.tool_parser = QwenToolParser()
+    mixin.reasoning_parser = ReasoningParser(
+        reasoning_content=True,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        enable_thinking=True,
+    )
+    completion = {
+        "id": "n2",
+        "object": "text_completion",
+        "created": 0,
+        "model": "qwen3",
+        "choices": [
+            {
+                "index": 0,
+                "text": "<think>use the tool</think>"
+                '<tool_call>\n{"name": "get_current_weather", '
+                '"arguments": {"location": "上海"}}\n</tool_call>',
+                "logprobs": None,
+                "finish_reason": "stop",
+            },
+            {
+                "index": 1,
+                "text": "<think>answer directly</think>It is sunny.",
+                "logprobs": None,
+                "finish_reason": "length",
+                "stop_sequence": None,
+            },
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 30, "total_tokens": 40},
+    }
+
+    result = mixin._post_process_completion(None, "qwen3", completion)
+
+    choices = result["choices"]
+    assert [choice["index"] for choice in choices] == [0, 1]
+    first, second = (choice["message"] for choice in choices)
+    assert first["reasoning_content"] == "use the tool"
+    assert [call["function"] for call in first["tool_calls"]] == [
+        {"name": "get_current_weather", "arguments": '{"location": "上海"}'}
+    ]
+    assert choices[0]["finish_reason"] == "tool_calls"
+    assert second["reasoning_content"] == "answer directly"
+    assert second["content"] == "It is sunny."
+    assert second["tool_calls"] == []
+    assert choices[1]["finish_reason"] == "length"
+    assert choices[1]["stop_sequence"] is None
+    assert "stop_sequence" not in choices[0]
+    assert result["usage"] == completion["usage"]
+
+
 def test_post_process_completion_without_thinking():
     mixin = ChatModelMixin()
     mixin.tool_parser = QwenToolParser()
@@ -3526,15 +3582,25 @@ def test_post_process_completion_stopped_while_thinking():
         "usage": {"prompt_tokens": 159, "completion_tokens": 12, "total_tokens": 171},
     }
 
-    result = mixin._post_process_completion(None, model_uid="qwen3", c=test_case)
+    result = mixin._post_process_completion(
+        None, model_uid="qwen3", c=deepcopy(test_case)
+    )
 
     choice = result["choices"][0]
     assert choice["finish_reason"] == "length"
     assert choice["message"]["content"] == ""
     assert choice["message"]["tool_calls"] == []
+    # The restored start tag is followed by a newline, as without tools.
     assert (
         choice["message"]["reasoning_content"]
-        == "The user asks for the weather in Shanghai, so I should call"
+        == "\nThe user asks for the weather in Shanghai, so I should call"
+    )
+    without_tools = ChatModelMixin._to_chat_completion(
+        test_case, mixin.reasoning_parser
+    )
+    assert (
+        without_tools["choices"][0]["message"]["reasoning_content"]
+        == choice["message"]["reasoning_content"]
     )
 
 
@@ -3683,8 +3749,10 @@ def test_to_chat_completion_stopped_while_thinking(text):
             "\n\nHello",
         ),
         ("\n<think>\nThe user asks\n</think>", "\nThe user asks\n", ""),
-        ("a</think>Use the <think> tag", "a", "Use the <think> tag"),
-        ("a</think>b<think>c</think>d", "a", "b<think>c</think>d"),
+        # A start tag after the end tag is content, so the start tag is still
+        # restored in front of the reasoning, as when streaming.
+        ("a</think>Use the <think> tag", "\na", "Use the <think> tag"),
+        ("a</think>b<think>c</think>d", "\na", "b<think>c</think>d"),
     ],
 )
 def test_to_chat_completion_text_before_start_tag(text, reasoning, content):
@@ -4897,3 +4965,83 @@ def test_deepseek_templates_render_without_layout_whitespace(model_name, expecte
     )
 
     assert prompt == expected
+
+
+@pytest.mark.parametrize("reasoning_content", [False, True])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "The weather is sunny.",
+        '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n'
+        "</tool_call>",
+        # A literal start tag after the reasoning must stay as it is.
+        "Use the <think> tag.",
+        '<tool_call>\n{"name": "get_weather", "arguments": {"city": "<think>"}}\n'
+        "</tool_call>",
+    ],
+)
+def test_tool_response_restores_reasoning_start_tag_like_stream(
+    reasoning_content, answer
+):
+    # QwQ, DeepSeek-R1 and the Qwen3 thinking models open <think> in the
+    # prompt, so the model output starts inside the reasoning. A request with
+    # tools must get the same message whether it streams or not.
+    texts = [f"Sample {i} thinks.\n</think>\n\n{answer}" for i in range(2)]
+    mixin = ChatModelMixin()
+    mixin.tool_parser = QwenToolParser()
+    mixin.reasoning_parser = ReasoningParser(
+        reasoning_content, "<think>", "</think>", auto_insert_start_tag=True
+    )
+    mixin.model_family = None
+    mixin.model_uid = "qwq"
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+
+    def completion(text, index=0, finish_reason="stop"):
+        return {
+            "id": "1",
+            "object": "text_completion",
+            "created": 0,
+            "model": "qwq",
+            "choices": [{"index": index, "text": text, "finish_reason": finish_reason}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    def message(choice):
+        message = choice["message"]
+        calls = [c["function"]["name"] for c in message["tool_calls"]]
+        return message["content"], message.get("reasoning_content"), calls
+
+    async def stream():
+        async def chunks():
+            # Markers are single tokens, so they arrive whole.
+            for piece in re.split(r"(</think>|</?tool_call>)", texts[0]):
+                if piece:
+                    yield completion(piece, finish_reason=None)
+            yield completion("", finish_reason="stop")
+
+        content, reasoning, calls = "", None, []
+        async for chunk in mixin._async_to_tool_completion_chunks(chunks()):
+            for choice in chunk["choices"]:
+                delta = choice["delta"]
+                content += delta.get("content") or ""
+                if delta.get("reasoning_content") is not None:
+                    reasoning = (reasoning or "") + delta["reasoning_content"]
+                calls += [
+                    c["function"]["name"]
+                    for c in delta.get("tool_calls") or []
+                    if c["function"].get("name")
+                ]
+        return content, reasoning, calls
+
+    both = completion(texts[0])
+    both["choices"].append(completion(texts[1], index=1)["choices"][0])
+    result = mixin._post_process_completion(None, "qwq", both, tools)
+    first, second = (message(choice) for choice in result["choices"])
+
+    assert first == asyncio.run(stream())
+    if reasoning_content:
+        assert first[1] == "\nSample 0 thinks.\n"
+        assert second[1] == "\nSample 1 thinks.\n"
+    else:
+        assert first[0].startswith("<think>\nSample 0 thinks.\n</think>")
+        assert second[0].startswith("<think>\nSample 1 thinks.\n</think>")

@@ -43,6 +43,9 @@ CUDA IPC helpers and their tests do not implement an engine's scheduler policy.
 
 ## Hardware evidence
 
+To check local transfer latency and loopback traffic without loading a model,
+see [Diagnosing local Xavier GPU handoffs](../../../../benchmark/README.md#diagnosing-local-xavier-gpu-handoffs).
+
 Two RTX 3090 Ti cards, Qwen3-0.6B BF16 and TRT-LLM 1.4.0rc3 were used for loaded
 Xavier P/D correctness checks. TP=2/PP=1 and TP=1/PP=2 were tested separately:
 

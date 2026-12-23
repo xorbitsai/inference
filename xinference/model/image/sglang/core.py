@@ -412,6 +412,8 @@ class SGLangDiffusionModel:
         generate_config: Dict[str, Any] = (
             self._model_spec.default_generate_config or {}  # type: ignore
         ).copy()
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be a positive integer")
         generate_config.update({k: v for k, v in kwargs.items() if v is not None})
         seed = generate_config.get("seed")
         if self._is_minimax_h3:
@@ -421,8 +423,6 @@ class SGLangDiffusionModel:
                 )
             if not isinstance(prompt, str) or not prompt.strip():
                 raise InvalidModelRequestError("MiniMax-H3-Image requires a prompt")
-            if isinstance(n, bool) or not isinstance(n, int) or n < 1:
-                raise InvalidModelRequestError("n must be a positive integer")
             if width <= 0 or height <= 0:
                 raise InvalidModelRequestError("Image dimensions must be positive")
             if generate_config.get("negative_prompt") is not None:

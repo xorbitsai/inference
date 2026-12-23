@@ -311,3 +311,7 @@ msgstr ""
 "では、符号付き 16 ビットのリトルエンディアンサンプルが左右のチャンネルで交互に並びます。Python の例で生成した音声は ``ffplay "
 "-f s16le -ar 48000 -ch_layout stereo trio.pcm`` で再生できます。Web UI "
 "でリアルタイムに再生するには、PCM を選択してストリーミングを有効にします。"
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "Whisper on Transformers and MLX accepts ``json`` and ``verbose_json``. For ``verbose_json``, omit ``timestamp_granularities[]`` for segment timestamps or send it once with ``segment`` or ``word``. Unsupported formats and invalid ``verbose_json`` timestamp options return HTTP 400 before inference."
+msgstr "Transformers と MLX の Whisper は ``json`` と ``verbose_json`` に対応しています。``verbose_json`` では、``timestamp_granularities[]`` を省略するとセグメント単位のタイムスタンプが返ります。指定する場合は ``segment`` または ``word`` を 1 回だけ送信してください。未対応の形式や ``verbose_json`` の無効なタイムスタンプ指定には、推論前に HTTP 400 が返ります。"

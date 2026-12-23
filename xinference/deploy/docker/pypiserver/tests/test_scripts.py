@@ -34,6 +34,11 @@ SCRIPT_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SCRIPT_DIR.parents[3]
 
 
+@pytest.fixture(autouse=True)
+def _script_path(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT_DIR))
+
+
 def _write_runtime_constraints(path: Path) -> None:
     path.write_text(
         "torch==2.11.0\n"
@@ -178,6 +183,47 @@ def test_generate_package_lists_from_docker_sources(tmp_path, platform):
         gemma_source
         in next(pin for pin in pins if pin["spec"] == "vllm>=0.32.0")["sources"]
     )
+    # Each group should resolve from one shared vLLM requirement without
+    # retaining the old version-specific CUDA indexes.
+    by_spec = {pin["spec"]: pin for pin in pins}
+    for spec, models in (
+        # Preserve the vLLM stack used by the existing FlashInfer AOT hook.
+        ("vllm==0.21.0", {"qwen3.5", "qwen3.6", "Ornith-1.0-35B"}),
+        ("vllm>=0.23,<0.24", {"OvisOCR2", "OvisOCR3"}),
+        # vLLM 0.31 supports Python 3.10. The mirror on 3.12 can use 0.32.
+        (
+            "vllm>=0.31,<0.33",
+            {
+                "qwen3.8-max",
+                "Ling-3.0-tiny",
+                "Ling-3.0-flash",
+                "LightOnOCR-3-0.8B",
+                "LightOnOCR-3-1B",
+                "LightOnOCR-3-4B",
+            },
+        ),
+    ):
+        sources = by_spec[spec]["sources"]
+        for model in models:
+            assert any(s.endswith(f":{model} (vllm)") for s in sources)
+        assert {
+            "https://wheels.vllm.ai/0.22.1/cu130",
+            "https://wheels.vllm.ai/0.27.1/cu130",
+        }.isdisjoint(by_spec[spec].get("extra_index_urls", []))
+
+    matrix = {}
+    for pin in pins:
+        if any(s.endswith(":Matrix-Game-3.0-5B (pytorch)") for s in pin["sources"]):
+            req = Requirement(pin["spec"])
+            matrix[req.name] = req.specifier
+    # Matrix-Game's default PyPI stack must stay compatible with CUDA 12.8.
+    for name, version in (
+        ("torch", "2.10.0"),
+        ("torchvision", "0.25.0"),
+        ("torchaudio", "2.10.0"),
+    ):
+        assert str(matrix[name]) == f"=={version}"
+
     indexed_pin = next(pin for pin in pins if pin["spec"] == nightly)
     assert indexed_pin["extra_index_urls"] == [model_index, secondary_index]
     assert indexed_pin["sources"] == [
@@ -403,6 +449,7 @@ def test_pip_download_forwards_package_build_environment(monkeypatch, tmp_path):
     )
 
     assert calls[0][1]["env"] is build_env
+    assert "--no-cache-dir" in calls[0][0]
 
 
 @pytest.mark.parametrize("success_attempt", [1, 2, 3, None])
@@ -955,6 +1002,101 @@ def test_default_cuda_manifest_marks_minicpm5_online_only_engines(
     assert ".zip#subdirectory=python" in archive
 
 
+def test_shared_model_constraints_only_prefer_compatible_pins():
+    downloader = _load_script("download_packages")
+    specs = {
+        "sglang==0.5.23",
+        'sglang==1.0.2 ; platform_machine == "x86_64"',
+        "sglang>=0.5.12",
+        "sglang[diffusion]>=1.0.0,<2",
+        "sglang[diffusion]>=0.5.20,<0.6",
+        "sglang>=1.0.1",
+        "sglang-kernel",
+        "deepdoc-lib~=0.2.6",
+        "deepdoc-lib[gpu]~=0.2.6",
+    }
+    assert downloader.shared_model_constraints(
+        specs | {"sglang==1.0.0"}, "torch==2.12.3"
+    ) == {
+        "sglang>=0.5.12": "sglang==1.0.0",
+        "sglang[diffusion]>=1.0.0,<2": "sglang==1.0.0",
+        "deepdoc-lib[gpu]~=0.2.6": "torch==2.12.3",
+    }
+    assert (
+        downloader.shared_model_constraints(
+            {"sglang==1.*", "sglang>=0.5.12"}, "torch==2.11.0"
+        )
+        == {}
+    )
+
+
+def test_model_plan_only_retries_affected_pins(tmp_path, monkeypatch):
+    downloader = _load_script("download_packages")
+    mirror = downloader.model_wheels
+    constraints = tmp_path / "runtime.txt"
+    _write_runtime_constraints(constraints)
+    dest = tmp_path / "packages"
+    deepdoc = "deepdoc-lib[gpu]~=0.2.6"
+    diffusion = "sglang[diffusion]>=1.0.0,<2"
+    specs = ["one", "two[gpu]", "three", "sglang==1.0.0", diffusion, deepdoc]
+    preferred = {diffusion: "sglang==1.0.0", deepdoc: "torch==2.11.0"}
+    (tmp_path / "pins.json").write_text(json.dumps([{"spec": s} for s in specs]))
+    (tmp_path / "urls.txt").write_text("")
+    common = mirror.Wheel("shared", "1", "https://pypi.org/simple")
+    missing = mirror.Wheel("absent", "1", common.index_url)
+    calls = []
+
+    def compile_engine(in_file, out_file, **kwargs):
+        out_file.write_text(constraints.read_text())
+        return subprocess.CompletedProcess([], 0)
+
+    def resolve(spec, pruned, indexes, *args):
+        if spec in preferred:
+            assert pruned.read_text().splitlines() == [preferred[spec]]
+            return set(), False
+        assert "torch==2.11.0" in pruned.read_text()
+        return ({common, missing} if spec == specs[1] else {common}), spec == specs[0]
+
+    def fetch(wheels, *args):
+        assert wheels == {common, missing}
+        return {missing}
+
+    def download(args, *a, **kwargs):
+        if args[0] != "-r":
+            calls.append(args)
+            if args[0] in preferred:
+                path = kwargs["constraints"]
+                assert path.read_text().splitlines() == [preferred[args[0]]]
+        return subprocess.CompletedProcess([], 0)
+
+    monkeypatch.setattr(downloader, "uv_compile", compile_engine)
+    monkeypatch.setattr(downloader, "pip_download", download)
+    monkeypatch.setattr(mirror, "cache_indexes", lambda *_: {})
+    monkeypatch.setattr(mirror, "resolve_pin", resolve)
+    monkeypatch.setattr(mirror, "fetch_wheels", fetch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "download_packages.py",
+            "--manifest-dir",
+            str(tmp_path),
+            "--dest",
+            str(dest),
+            "--platform",
+            "amd64",
+            "--runtime-constraints",
+            str(constraints),
+        ],
+    )
+    downloader.main()
+    assert calls == [["two[gpu]"], [diffusion], [deepdoc]]
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["unconstrained_fallbacks"] == ["one"]
+    assert report["model_pip_fallbacks"] == ["two[gpu]", diffusion, deepdoc]
+    assert report["model_wheel_count"] == 2
+
+
 @pytest.mark.parametrize("platform", ["amd64", "arm64"])
 @pytest.mark.parametrize(
     "model_indexes",
@@ -969,7 +1111,7 @@ def test_default_cuda_manifest_marks_minicpm5_online_only_engines(
     ],
 )
 @pytest.mark.parametrize(
-    "download_mode", ["direct", "retry", "sdist", "sdist-existing"]
+    "download_mode", ["direct", "retry", "torch-ceiling", "sdist", "sdist-existing"]
 )
 def test_download_packages_main_orchestration_skips_git(
     monkeypatch, tmp_path, platform, model_indexes, download_mode
@@ -1024,9 +1166,16 @@ def test_download_packages_main_orchestration_skips_git(
     def fake_pip_download(args, target, **kwargs):
         nonlocal pin_attempts
         download_calls.append((list(args), kwargs))
+        if args[0] == "-r" and download_mode != "direct":
+            (target / "torch-2.9-py3-none-any.whl").touch()
+            (target / "torch-2.12.3+cu130-py3-none-any.whl").touch()
         if args == [pin_spec]:
             pin_attempts += 1
-            if raw_fallback or (download_mode == "retry" and pin_attempts == 1):
+            if (
+                raw_fallback
+                or (download_mode == "retry" and pin_attempts <= 2)
+                or (download_mode == "torch-ceiling" and pin_attempts == 1)
+            ):
                 return subprocess.CompletedProcess([], 1)
             (target / "source-1.0.tar.gz").write_text("sdist")
         # The wheel built from the sdist declares a dependency that the
@@ -1058,6 +1207,10 @@ def test_download_packages_main_orchestration_skips_git(
             (output_dir / wheel_name).write_text("wheel")
         return subprocess.CompletedProcess(cmd, 0)
 
+    monkeypatch.setattr(downloader.model_wheels, "cache_indexes", lambda *_: {})
+    monkeypatch.setattr(
+        downloader.model_wheels, "resolve_pin", lambda *_: (set(), False)
+    )
     monkeypatch.setattr(downloader, "uv_compile", fake_uv_compile)
     monkeypatch.setattr(downloader, "pip_download", fake_pip_download)
     monkeypatch.setattr(
@@ -1127,20 +1280,27 @@ def test_download_packages_main_orchestration_skips_git(
         for args, kwargs in download_calls
         if args[0] == "-r" or args[0].startswith("https://")
     )
-    assert pin_attempts == (1 if download_mode == "direct" else 2)
+    assert pin_attempts == {"direct": 1, "torch-ceiling": 2}.get(download_mode, 3)
     if download_mode != "direct":
         pin_downloads = [
             kwargs for args, kwargs in download_calls if args == [pin["spec"]]
         ]
         assert pin_downloads[0]["constraints"] is not None
-        assert pin_downloads[1].get("constraints") is None
+        assert pin_downloads[1]["constraints"].read_text() == "torch<=2.12.3\n"
+        if download_mode != "torch-ceiling":
+            assert pin_downloads[2]["constraints"] is None
     if raw_fallback:
         assert sdist_calls[-1][1]["index_url"] == (
             model_indexes[0] if model_indexes else "https://pypi.org/simple"
         )
     report = json.loads((manifest / "report.json").read_text())
     assert "transformers==5.13.1" in report["runtime_constraints"]
-    expected_fallbacks = [] if download_mode == "direct" else [pin_spec]
+    assert report["torch_constrained_fallbacks"] == (
+        [pin_spec] if download_mode == "torch-ceiling" else []
+    )
+    expected_fallbacks = (
+        [] if download_mode in ("direct", "torch-ceiling") else [pin_spec]
+    )
     if raw_fallback:
         expected_fallbacks.append("source-1.0-py3-none-any.whl")
     assert report["unconstrained_fallbacks"] == expected_fallbacks

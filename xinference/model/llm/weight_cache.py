@@ -403,7 +403,9 @@ class WeightCacheDaemon:
             config["model"] = self.model_path
             config["weight-cache-socket-dir"] = str(self.directory)
             command = ["-m", "vllm.entrypoints.cli.main", "preload"]
-            ranks = int(config.get("tensor_parallel_size", 1))
+            ranks = int(config.get("tensor_parallel_size", 1)) * int(
+                config.get("pipeline_parallel_size", 1)
+            )
         else:
             config["model_path"] = self.model_path
             config["weight_cache_mode"] = "off"
@@ -669,10 +671,16 @@ class WeightCachedModel:
             return "Weight caching requires Linux with CUDA or ROCm"
         if (
             self._n_worker != 1
-            or config.get("pipeline_parallel_size", config.get("pp_size", 1)) != 1
+            or (
+                config.get("pipeline_parallel_size", config.get("pp_size", 1)) != 1
+                and not (engine == "vllm" and getattr(self, "_kv_handoff", False))
+            )
             or config.get("data_parallel_size", config.get("dp_size", 1)) != 1
             or config.get("nnodes", 1) != 1
-            or getattr(self, "_xavier_config", None) is not None
+            or (
+                getattr(self, "_xavier_config", None) is not None
+                and not (engine == "vllm" and getattr(self, "_kv_handoff", False))
+            )
             or getattr(self, "_nixl_config", None) is not None
             or config.get("_xavier_cache_config") is not None
             or config.get("_nixl_config") is not None
@@ -748,6 +756,14 @@ class WeightCachedModel:
 
     def _reload_parameters(self) -> Dict[str, str]:
         parameters = dict(RELOAD_FIELDS[self._weight_cache_engine])
+        if getattr(self, "_kv_handoff", None) is False:
+            parameters = dict(HOT_RELOAD_FIELDS)
+        elif getattr(self, "_kv_handoff", False):
+            parameters = {
+                k: v
+                for k, v in parameters.items()
+                if k in ("max_num_seqs", "max_num_batched_tokens", "reasoning_content")
+            }
         abilities = getattr(getattr(self, "model_family", None), "model_ability", [])
         image_field = IMAGE_LIMIT_FIELDS[self._weight_cache_engine]
         limits = self._reload_config.get(image_field)
@@ -784,7 +800,12 @@ class WeightCachedModel:
                 "reasoning_content", self.reasoning_parser.reasoning_content
             )
         return {
-            "enabled": self._enable_weight_cache,
+            "enabled": self._enable_weight_cache and getattr(self, "_kv_handoff", True),
+            **(
+                {"kv_cache_handoff": True}
+                if getattr(self, "_kv_handoff", False)
+                else {}
+            ),
             "engine": self._weight_cache_engine,
             "model_config": config,
             "parameters": parameters,
@@ -816,10 +837,16 @@ class WeightCachedModel:
                 )
         config = {**copy.deepcopy(self._reload_config), **copy.deepcopy(patch)}
         parameters = self._reload_parameters()
+        if getattr(self, "_kv_handoff", False) and set(patch) - parameters.keys():
+            raise ValueError(
+                "KV handoff only supports changes to max_num_seqs, max_num_batched_tokens and supported parser settings"
+            )
         if "reasoning_content" in patch and "reasoning_content" not in parameters:
             raise ValueError("This model does not support reasoning-content parsing")
         if self._is_hot_patch(patch):
             return config
+        if getattr(self, "_kv_handoff", None) is False:
+            raise ValueError("vLLM engine replacement requires a shared GPU KV pool")
         if self._weight_cache is None:
             raise ValueError(
                 "Launch this model with enable_weight_cache=true before reloading"
@@ -883,6 +910,11 @@ class WeightCachedModel:
             self._reload_config = config
             progress("ready")
             return
+        if getattr(self, "_kv_handoff", False):
+            # Older Workers can still call the destructive, same-process path.
+            raise ValueError(
+                "vLLM engine replacement requires a Worker supporting KV handoff"
+            )
         previous = copy.deepcopy(self._reload_config)
 
         def load(config: Dict[str, Any]) -> None:

@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Collection
 from functools import partial
 from typing import (
     TYPE_CHECKING,
@@ -35,6 +36,7 @@ from typing import (
     Dict,
     List,
     Mapping,
+    NoReturn,
     Optional,
     Set,
     Tuple,
@@ -112,9 +114,10 @@ from ..utils import (
     continuous_usage_requested,
     generate_completion_chunk,
     with_continuous_usage,
+    with_prompt_reasoning,
 )
 from ..weight_cache import WeightCachedModel
-from .utils import vllm_check
+from .utils import VLLM_ENGINE_DEAD_ERRORS, vllm_check
 from .xavier.transport import XAVIER_V0_VERSION_CUTOFF
 
 logger = logging.getLogger(__name__)
@@ -144,6 +147,7 @@ VLLMMultimodalLimit = Union[int, Dict[str, Any]]
 
 
 class VLLMModelConfig(TypedDict, total=False):
+    kv_cache_memory_bytes: int
     prefill_admission: Union[bool, Dict[str, int]]
     xinference_vllm_executor_backend: str
     tokenizer_mode: Optional[str]
@@ -266,6 +270,7 @@ def _get_transformers_version() -> Optional[version.Version]:
 
 
 DEFAULT_VLLM_VERSION = version.parse("0.21.0")
+KIMI_K31_MIN_VLLM_VERSION = version.parse("0.35.0")
 HY_MT3_MIN_VLLM_VERSION = version.parse("0.21.0")
 MIN_VLLM_REQUEST_PRIORITY_VERSION = version.parse("0.6.3")
 MINICPM5_MOE_MIN_VLLM_VERSION = version.parse("0.35.0rc1.dev304")
@@ -619,6 +624,10 @@ def _update_vllm_supported_lists() -> None:
         _append_unique(
             VLLM_SUPPORTED_MULTI_MODEL_LIST, "KimiK3ForConditionalGeneration"
         )
+    if effective_version >= KIMI_K31_MIN_VLLM_VERSION:
+        _append_unique(
+            VLLM_SUPPORTED_MULTI_MODEL_LIST, "KimiK31ForConditionalGeneration"
+        )
 
     if effective_version >= version.parse("0.28.0"):
         _append_unique(VLLM_SUPPORTED_CHAT_MODELS, "BailingMoeV3ForCausalLM")
@@ -647,6 +656,10 @@ class VLLMModel(WeightCachedModel, LLM):
     support_draft_model = True
     support_split_gguf = False
     supports_tool_controls = True
+
+    if TYPE_CHECKING:
+        _enable_weight_cache: bool
+        _weight_cache_option: Optional[bool]
 
     def _model_family_name(self) -> Optional[str]:
         family = getattr(self, "model_family", None)
@@ -789,32 +802,31 @@ class VLLMModel(WeightCachedModel, LLM):
             raise ValueError(
                 "Forced tool choice cannot be combined with " + ", ".join(conflicts)
             )
+        # Keep implicit thinking off for forced calls. An explicit effort follows
+        # the launch mode, just as it does for a regular JSON Schema request.
         context = (
-            ChatModelMixin._get_chat_template_kwargs_from_generate_config(
-                config, getattr(self, "reasoning_parser", None)
-            )
-            or {}
-        )
-        # A forced tool call overrides the launch default for this request.
-        # Read the template arguments without the parser to detect caller intent.
-        requested_context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
         )
-        if (
-            context.get("enable_thinking")
-            and context.get("reasoning_effort") != "none"
-            and {"enable_thinking", "thinking", "reasoning_effort", "thinking_budget"}
-            & requested_context.keys()
+        parser = getattr(self, "reasoning_parser", None)
+        effort = context.get("reasoning_effort")
+        thinking = context.get("enable_thinking", context.get("thinking"))
+        if thinking is None and effort is not None:
+            thinking = getattr(parser, "enable_thinking", False)
+        enabled = thinking is True and effort != "none"
+        # The tool-call schema is applied after reasoning ends. Reject missing
+        # markers before opening a stream instead of silently dropping thinking.
+        if enabled and (
+            not parser or not parser.reasoning_start_tag or not parser.reasoning_end_tag
         ):
-            raise ValueError(
-                "Forced tool choice requires disabling thinking for DeepSeek V4.1"
+            raise NotImplementedError(
+                "Forced tool choice with thinking requires reasoning boundary markers"
             )
         config = {
             **config,
             "chat_template_kwargs": {
                 **context,
-                "enable_thinking": False,
-                "thinking": False,
+                "enable_thinking": enabled,
+                "thinking": enabled,
             },
         }
         validate_forced_tool_choice(config)
@@ -948,19 +960,22 @@ class VLLMModel(WeightCachedModel, LLM):
             )
         config["thinking_token_budget"] = budget
 
-    async def get_chat_routing_tokens(
-        self, messages: List[Dict], config: Dict
-    ) -> Optional[List[int]]:
-        # Only the hybrid GPU connector publishes the exact prefix fingerprints
-        # used by routing today. Avoid rendering or fetching multimodal inputs.
+    def _publishes_xavier_routing_prefixes(self) -> bool:
+        # Ordinary Xavier snapshots use a different directory. A block tracker
+        # alone does not mean that it receives token-prefix fingerprints.
         engine = getattr(self, "_engine", None)
         transfer = getattr(
             getattr(engine, "vllm_config", None), "kv_transfer_config", None
         )
-        if getattr(transfer, "kv_connector", None) not in (
+        return getattr(transfer, "kv_connector", None) in (
             "XavierHybridGPUConnector",
             "XavierHybridTieredConnector",
-        ):
+        )
+
+    async def get_chat_routing_tokens(
+        self, messages: List[Dict], config: Dict
+    ) -> Optional[List[int]]:
+        if not self._publishes_xavier_routing_prefixes():
             return None
         if (
             self._deepseek_v41_forces_tools(config)
@@ -1348,6 +1363,13 @@ class VLLMModel(WeightCachedModel, LLM):
 
         model_config = model_config.copy() if model_config else VLLMModelConfig()
         self._model_config = model_config
+        # Older saved launches may still contain the retired option.
+        cast(dict, model_config).pop("enable_kv_cache_handoff", None)
+        self._kv_handoff = False
+        self._kv_pool = None
+        self._kv_source = None
+        self._kv_target = None
+        self._kv_generation = None
         raw_policy = cast(dict, model_config).pop("prefill_admission", None)
         if isinstance(raw_policy, str):
             raw_policy = json.loads(raw_policy)
@@ -1406,12 +1428,81 @@ class VLLMModel(WeightCachedModel, LLM):
             self._weight_cache_option = False
 
     def enable_engine_load_reporting(self) -> None:
-        if self._xavier_config is not None or self._nixl_config is not None:
+        if self._nixl_config is not None or (
+            self._xavier_config is not None
+            and not self._xavier_config.get("autoscaling_lmcache")
+        ):
             raise ValueError("vLLM replica autoscaling requires ordinary replicas")
         self._autoscaling_abort_at = 0.0
         self._autoscaling_abort_confirmed_at = 0.0
         self._autoscaling_pending_aborts = 0
         self._autoscaling_abort_failed_at = 0.0
+
+    _CACHE_HANDOFF_TIMEOUT = 120.0
+    _CACHE_HANDOFF_RESUME_GRACE = 5.0
+    _CACHE_HANDOFF_REPLY_GRACE = 5.0
+
+    def _exit_unsettled_cache_handoff(self) -> NoReturn:
+        import psutil
+
+        logger.exception("Replica KV handoff did not settle; restarting the replica")
+        # A cancelled frontend RPC cannot cancel a worker's copy. Stop this
+        # model subpool's local EngineCore and ranks before triggering recovery.
+        try:
+            for child in reversed(psutil.Process().children(recursive=True)):
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+                except psutil.AccessDenied:
+                    logger.warning("Could not stop replica child %d", child.pid)
+        finally:
+            os._exit(1)
+
+    async def preserve_replica_prefix_cache(self, lease: str) -> None:
+        from pathlib import Path
+
+        engine = self._engine
+        marker_path = (self._xavier_config or {}).get("scale_in_path")
+        if engine is None or marker_path is None:
+            raise RuntimeError("Replica has no running Xavier LMCache engine")
+        marker = Path(marker_path)
+        deadline = time.monotonic() + self._CACHE_HANDOFF_TIMEOUT
+        pause_deadline = deadline - self._CACHE_HANDOFF_RESUME_GRACE
+        copy_deadline = pause_deadline - self._CACHE_HANDOFF_REPLY_GRACE
+
+        async def pause():
+            await asyncio.wait_for(
+                engine.pause_generation(mode="wait", clear_cache=False),
+                timeout=max(0.0, pause_deadline - time.monotonic()),
+            )
+
+        async def handoff():
+            try:
+                # First complete any existing offload jobs. The second pause
+                # dispatches the explicit handoff with the GPU pool quiescent.
+                await pause()
+                marker.write_text(json.dumps([lease, copy_deadline]))
+                # A completed copy says nothing about the following rank
+                # barrier. Any pause error can leave untagged replies queued.
+                await pause()
+                result = json.loads(marker.read_text())
+                if not isinstance(result, dict) or result.get("lease") != lease:
+                    raise RuntimeError("vLLM did not run the replica KV handoff")
+                export_error = result["error"]
+                marker.unlink()
+                await asyncio.wait_for(
+                    engine.resume_generation(),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except (Exception, asyncio.CancelledError):
+                with contextlib.suppress(OSError):
+                    marker.unlink(missing_ok=True)
+                self._exit_unsettled_cache_handoff()
+            if export_error is not None:
+                raise RuntimeError(export_error)
+
+        await finish_before_cancelling(handoff())
 
     async def get_engine_load(self) -> Optional[EngineLoad]:
         engine = self._engine
@@ -1584,7 +1675,10 @@ class VLLMModel(WeightCachedModel, LLM):
 
     def _native_mp_route(self) -> Tuple[bool, str]:
         backend = self._get_xinference_executor_backend()
+        autoscaling_lmcache = (self._xavier_config or {}).get("autoscaling_lmcache")
         if backend == "xoscar":
+            if autoscaling_lmcache:
+                raise ValueError("Autoscaled LMCache requires the native vLLM executor")
             if self._enable_weight_cache:
                 raise ValueError("Weight caching requires the native vLLM executor")
             return False, "explicit xoscar backend"
@@ -1597,7 +1691,11 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             return False, "n_worker is not 1"
 
-        if self._xavier_config is not None:
+        if (
+            self._xavier_config is not None
+            and not autoscaling_lmcache
+            and not getattr(self, "_kv_handoff", False)
+        ):
             if backend == "native_mp":
                 raise ValueError("native_mp is not supported with Xavier")
             return False, "Xavier is enabled"
@@ -1630,6 +1728,9 @@ class VLLMModel(WeightCachedModel, LLM):
         if backend == "native_mp":
             self._get_native_mp_parallelism()
             return True, "explicit native_mp backend"
+        if autoscaling_lmcache:
+            self._get_native_mp_parallelism()
+            return True, "deployment-scoped LMCache"
         if self._enable_weight_cache:
             self._get_native_mp_parallelism()
             return True, "persistent GPU weight cache"
@@ -1668,6 +1769,153 @@ class VLLMModel(WeightCachedModel, LLM):
                 f"allocated_gpu_count={device_count}"
             )
         return tensor_parallel_size, pipeline_parallel_size
+
+    def _has_unsupported_kv_layout(self) -> bool:
+        # The rank probe remains authoritative. Skip shared storage when
+        # checkpoint metadata already rules out the supported attention groups.
+        config = self._model_config
+        path = config.get("hf_config_path") or self.model_path
+        saved = _read_checkpoint_config(self.model_family, "vllm", path)
+        # A Hub ID or a non-HF directory can be valid for vLLM but unreadable
+        # here. Leave unknown layouts with the native allocator.
+        if not isinstance(saved, dict) or (config.get("hf_config_path") and not saved):
+            return True
+        overrides = self.parse_str_field_to_dict(
+            config.get("hf_overrides"), "hf_overrides"
+        )
+        text = saved.get("text_config") or saved
+        nested = overrides.get("text_config", {})
+        if not isinstance(text, dict) or not isinstance(nested, dict):
+            return True
+        # A saved constructor flag can clear the window (e.g. Qwen2).
+        # vLLM applies HF overrides after construction, so setting that flag
+        # alone cannot clear an existing Mistral window.
+        if text.get("use_sliding_window") is False:
+            text = dict(text, sliding_window=None)
+        text = {**text, **overrides, **nested}
+        architectures = (
+            text.get("architectures")
+            or saved.get("architectures")
+            or self.model_family.architectures
+            or ()
+        )
+        if "DeepseekV41ForCausalLM" in architectures:
+            return not (
+                text.get("compress_ratios")
+                and text.get("kv_source_layer_ids")
+                and text.get("index_source_layer_ids")
+                and text.get("index_topk")
+                and text.get("sliding_window")
+                and not config.get("disable_hybrid_kv_cache_manager")
+            )
+        if "GlmMoeDsaForCausalLM" in architectures:
+            return not (
+                self.model_family.model_name == "glm-5.3"
+                and text.get("kv_lora_rank")
+                and text.get("index_topk")
+                and text.get("index_head_dim")
+            )
+        if (
+            text.get("index_topk")
+            or text.get("index_head_dim")
+            or {
+                "DeepseekV32ForCausalLM",
+                "DeepseekV4ForCausalLM",
+            }.intersection(architectures)
+        ):
+            return True
+        layers = text.get("layer_types")
+        if {"DeepseekV2ForCausalLM", "DeepseekV3ForCausalLM"}.intersection(
+            architectures
+        ):
+            return not text.get("kv_lora_rank") or bool(
+                layers or text.get("sliding_window")
+            )
+        if text.get("kv_lora_rank"):
+            return True
+        if layers and set(layers) == {"full_attention", "linear_attention"}:
+            return (
+                self._xavier_config is not None
+                or not {
+                    "Qwen3_5ForConditionalGeneration",
+                    "Qwen3NextForCausalLM",
+                }.intersection(architectures)
+                or bool(config.get("disable_hybrid_kv_cache_manager"))
+                or config.get("mamba_cache_mode") not in (None, "align")
+            )
+        if layers and all(layer == "full_attention" for layer in layers):
+            return False
+        if layers or "Gemma3ForCausalLM" in architectures:
+            # Gemma 3 text checkpoints can generate layer_types at load time.
+            mixed = (
+                set(layers) == {"full_attention", "sliding_attention"}
+                if layers
+                else bool(text.get("sliding_window"))
+            )
+            return (
+                not mixed
+                or bool(config.get("disable_sliding_window"))
+                or bool(config.get("disable_hybrid_kv_cache_manager"))
+            )
+        return bool(
+            text.get("sliding_window")
+            and config.get("disable_sliding_window") is not True
+        )
+
+    def _supports_xavier_kv_handoff(self) -> bool:
+        # CPU snapshots live in the stable replica's TransferActor. Direct
+        # GPU transports instead register mappings owned by a single engine.
+        xavier = self._xavier_config
+        return xavier is None or (
+            xavier.get("role") == "hybrid"
+            and self._get_allocated_device_count() > 1
+            and bool(xavier.get("rank_address"))
+            and not xavier["rank_address"].startswith("nixl://")
+            and xavier.get("gpu_cache_bytes") is None
+            and not xavier.get("cpu_prefix_cache")
+            and not xavier.get("heterogeneous")
+            and not xavier.get("shared_prefix")
+            and not xavier.get("autoscaling_lmcache")
+        )
+
+    def _resolve_weight_cache(self) -> None:
+        if self._weight_cache is not None:
+            return
+        self._kv_handoff = False
+        option = getattr(self, "_weight_cache_option", self._enable_weight_cache)
+        if (
+            option is not False
+            # Weight-loader capability probes can run before model setup.
+            and getattr(self, "model_family", None) is not None
+            and self._supports_xavier_kv_handoff()
+            and (
+                not isinstance(self, VLLMMultiModel)
+                or self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                or (
+                    self._xavier_config is None
+                    and self._model_config.get("language_model_only") is True
+                    and self.model_family.model_name == "qwen3.5"
+                )
+            )
+        ):
+            import torch
+
+            from .kv_handoff import configure
+
+            # Check a copy before choosing the executor. Explicit engine
+            # settings must survive an ordinary launch on an unsupported setup.
+            try:
+                configure(dict(getattr(self, "_model_config", {})), str(VLLM_VERSION))
+            except ValueError as exc:
+                logger.debug("Live KV handoff unavailable: %s", exc)
+            else:
+                self._kv_handoff = (
+                    torch.cuda.is_available()
+                    and not torch.version.hip
+                    and not self._has_unsupported_kv_layout()
+                )
+        super()._resolve_weight_cache()
+        self._kv_handoff = self._kv_handoff and self._enable_weight_cache
 
     @property
     def need_create_pools(self) -> bool:
@@ -1770,6 +2018,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 tensor_parallel_size=self._device_count,
                 pipeline_parallel_size=self._n_worker,
             )
+        self._resolve_weight_cache()
         self._model_config = self._sanitize_model_config(self._model_config)
         if getattr(self, "_prefill", None) is not None and not isinstance(
             self, VLLMMultiModel
@@ -1795,7 +2044,33 @@ class VLLMModel(WeightCachedModel, LLM):
                 self._model_config, parser, XINFERENCE_CACHE_DIR
             )
         self.prepare_parse_tool_calls()
+        if self._xavier_config is not None and not self._xavier_config.get(
+            "autoscaling_lmcache"
+        ):
+            # Preload and reload validation both parse strict vLLM arguments.
+            # The replacement inherits this setting with its Xavier rank.
+            self._xavier_config["transfer_block_num"] = self._model_config.pop(
+                "xavier_transfer_block_num",
+                self._xavier_config.get("transfer_block_num", 512),
+            )
+            self._reload_config.pop("xavier_transfer_block_num", None)
+        if getattr(self, "_kv_handoff", False):
+            self._get_native_mp_parallelism()
         self._prepare_weight_cache()
+        if getattr(self, "_kv_handoff", False):
+            from ..weight_cache import BorrowedWeightCache
+            from .kv_handoff import KVPool, generation
+
+            assert self._weight_cache is not None
+            root = self._weight_cache.directory / "kv"
+            if self._kv_pool is None and not isinstance(
+                self._weight_cache, BorrowedWeightCache
+            ):
+                self._kv_pool = KVPool(root, self._device_count)
+            self._kv_generation = generation(
+                root, cast(dict, self._model_config), self._kv_source, self._kv_target
+            )
+            self._kv_source = self._kv_target = None
 
         if (
             isinstance(self.model_spec, LlamaCppLLMSpecV2)
@@ -1850,16 +2125,12 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             configure_nixl_engine(self._model_config, VLLM_VERSION, enable_lora)
         use_native_mp, native_mp_reason = self._native_mp_route()
-        if self._xavier_config is not None:
+        if self._xavier_config is not None and not use_native_mp:
             from .xavier.engine import XavierEngine, configure_tokenizer_pool
 
             configure_tokenizer_pool(
                 cast(dict, self._model_config), self._xavier_config
             )
-            xavier_transfer_block_num = self._model_config.pop(
-                "xavier_transfer_block_num", 512
-            )
-            self._xavier_config["transfer_block_num"] = xavier_transfer_block_num
             engine_args = AsyncEngineArgs(
                 model=self.model_path,
                 enable_lora=enable_lora,
@@ -1869,7 +2140,9 @@ class VLLMModel(WeightCachedModel, LLM):
 
             logger.debug(f"Start xavier for vllm with config: {self._xavier_config}")
             self._engine = XavierEngine.from_engine_args(
-                engine_args, xavier_config=self._xavier_config
+                engine_args,
+                xavier_config=self._xavier_config,
+                **self._scheduler_stat_logger_options(engine_args),
             )
         elif use_native_mp:
             (
@@ -1920,9 +2193,19 @@ class VLLMModel(WeightCachedModel, LLM):
                     os.environ.get("CUDA_VISIBLE_DEVICES"),
                 )
                 try:
-                    self._engine = AsyncLLMEngine.from_engine_args(
-                        engine_args, **self._scheduler_stat_logger_options(engine_args)
-                    )
+                    stat_loggers = self._scheduler_stat_logger_options(engine_args)
+                    if self._xavier_config is None:
+                        self._engine = AsyncLLMEngine.from_engine_args(
+                            engine_args, **stat_loggers
+                        )
+                    else:
+                        from .xavier.engine import XavierEngine
+
+                        self._engine = XavierEngine.from_engine_args(
+                            engine_args,
+                            xavier_config=self._xavier_config,
+                            **stat_loggers,
+                        )
                 except Exception:
                     logger.exception("Creating vllm native mp engine failed")
                     self._loading_error = sys.exc_info()
@@ -2087,6 +2370,10 @@ class VLLMModel(WeightCachedModel, LLM):
 
     def wait_for_load(self):
         if self._loading_thread:
+            if getattr(self, "_kv_pool", None) is not None:
+                self._kv_handoff = self._kv_pool.provision(
+                    self._kv_generation, self._loading_thread
+                )
             self._loading_thread.join()
             if self._loading_error:
                 _, err, tb = self._loading_error
@@ -2096,6 +2383,14 @@ class VLLMModel(WeightCachedModel, LLM):
         # if shard > 0, the engine will be inited in another process
         if self._engine:
             self._set_context_length()
+            if getattr(self, "_prefill", None) is not None and self.__dict__.get(
+                "_scheduler_stats"
+            ):
+                from ...vllm_load import track_scheduler_observations
+
+                track_scheduler_observations(
+                    getattr(self._engine, "engine_core", None), self._scheduler_stats
+                )
 
         # Create health check here after engine is fully ready.
         # Previously in load(), but self._engine was None after
@@ -2296,7 +2591,7 @@ class VLLMModel(WeightCachedModel, LLM):
             return 0
 
     def _prefill_pressure(self) -> "EnginePressure":
-        from .prefill import EnginePressure
+        from .prefill import RECOVERY_SECONDS, EnginePressure
 
         engines = self.scheduler_metrics()
         fresh = [stat for stat in engines if stat["fresh"]]
@@ -2318,15 +2613,114 @@ class VLLMModel(WeightCachedModel, LLM):
         cache = getattr(config, "cache_config", None)
         blocks = normalize_runtime_positive_int(getattr(cache, "num_gpu_blocks", None))
         block_size = normalize_runtime_positive_int(getattr(cache, "block_size", None))
+        # vLLM sums the block counts of the engines managed by this client.
+        kv_tokens = blocks * block_size if blocks and block_size else None
         scheduler = getattr(config, "scheduler_config", None)
+        # Preserve the ordinary admission limit even when native running
+        # capacity is smaller or no scheduler samples are available.
         sequences = normalize_runtime_positive_int(
             getattr(scheduler, "max_num_seqs", None)
         )
+        active_limit = (
+            normalize_runtime_positive_int(
+                getattr(scheduler, "max_num_active_seqs", None)
+            )
+            or sequences
+        )
+        # Hybrid and external load balancers may manage only a subset of DP.
+        loads = self.__dict__.get("_scheduler_stats", {})
+        client = getattr(self._engine, "engine_core", None)
+        managed = getattr(client, "engine_ranks_managed", None)
+        parallel = getattr(config, "parallel_config", None)
+        if managed is not None:
+            complete = isinstance(managed, Collection) and set(managed) == loads.keys()
+        else:
+            if getattr(parallel, "data_parallel_external_lb", False) is True:
+                expected: Optional[int] = 1
+            elif getattr(parallel, "data_parallel_hybrid_lb", False) is True:
+                expected = getattr(parallel, "data_parallel_size_local", None)
+            else:
+                expected = getattr(parallel, "data_parallel_size", 1)
+            complete = cores == normalize_runtime_positive_int(expected)
+        # The 30s metrics retention window is too long for increasing admission.
+        cutoff = time.monotonic() - RECOVERY_SECONDS
+        clear = (
+            complete
+            and len(fresh) == cores
+            and all(
+                stat["waiting"] == 0
+                and type(stat["running"]) is int
+                and stat["running"] >= 0
+                and stat["kv_cache_usage"] is not None
+                and 0 <= stat["kv_cache_usage"] <= 1
+                and getattr(loads.get(stat["engine_index"]), "updated_at", 0) >= cutoff
+                for stat in fresh
+            )
+        )
+        running = sum(s["running"] for s in fresh) if clear else 0
+        watermark = getattr(scheduler, "watermark", None)
+        # Older external-DP clients can sum remote READY blocks on rank zero.
+        # A local logger alone does not establish ownership of that total.
+        global_size = normalize_runtime_positive_int(
+            getattr(parallel, "data_parallel_size", 1)
+        )
+        local_blocks = global_size == cores or (
+            VLLM_VERSION is not None and VLLM_VERSION >= version.parse("0.32.0")
+        )
+        # A scheduler sample cannot account for later frontend registrations
+        # or predict short-request fan-out. Keep both native queue caps fixed-step.
+        rank_tokens = None
+        kv_watermark = 0.0
+        gate = getattr(self, "_prefill", None)
+        # A sample delivered after a cancellation can still describe the
+        # previous requests. Require native ordering on every managed rank.
+        observed_at = min(
+            (getattr(load, "observed_at", 0.0) for load in loads.values()), default=0.0
+        )
+        if (
+            clear
+            and getattr(scheduler, "max_num_queued_reqs", None) is None
+            and getattr(scheduler, "max_num_queued_tokens", None) is None
+            and active_limit
+            and all(s["running"] < active_limit for s in fresh)
+            and isinstance(watermark, (int, float))
+            and not isinstance(watermark, bool)
+            and 0 <= watermark < 1
+            and (
+                gate is None
+                or (
+                    observed_at >= cutoff
+                    and gate.matches_scheduler(self._active_request_ids, observed_at)
+                )
+            )
+        ):
+            # Aggregate blocks alone cannot prove equal capacity across ranks.
+            override = normalize_runtime_positive_int(
+                getattr(cache, "num_gpu_blocks_override", None)
+            )
+            # A shared pool can serve several KV groups per request. Require
+            # the engine's group-aware per-rank capacity to agree with a
+            # single full-attention allocation before using the token bound.
+            if (
+                kv_tokens
+                and (
+                    (local_blocks and cores == 1)
+                    or (override and blocks == override * cores)
+                )
+                and getattr(cache, "effective_attention_block_size", None) == block_size
+                and getattr(cache, "kv_cache_size_tokens", None) == kv_tokens // cores
+            ):
+                rank_tokens = kv_tokens // cores
+                kv_watermark = watermark
         return EnginePressure(
             waiting=waiting,
             kv_usage=usage,
-            kv_tokens=blocks * block_size * cores if blocks and block_size else None,
+            kv_tokens=kv_tokens,
+            rank_kv_tokens=rank_tokens,
+            kv_watermark=kv_watermark,
             max_sequences=sequences * cores if sequences else None,
+            peak_kv_usage=max(s["kv_cache_usage"] for s in fresh) if clear else None,
+            running=running,
         )
 
     def limit_prefill_capacity(self, request_limit: int) -> None:
@@ -2369,6 +2763,9 @@ class VLLMModel(WeightCachedModel, LLM):
         try:
             self._stop_engine()
         finally:
+            if getattr(self, "_kv_pool", None) is not None:
+                self._kv_pool.close()
+                self._kv_pool = None
             if self._weight_cache is not None:
                 self._weight_cache.stop()
                 self._weight_cache = None
@@ -2411,7 +2808,16 @@ class VLLMModel(WeightCachedModel, LLM):
         while self._engine is not None:
             try:
                 await self._engine.check_health()
-            except RuntimeError:
+            except (RuntimeError, *VLLM_ENGINE_DEAD_ERRORS) as exc:
+                if not isinstance(exc, RuntimeError) and not getattr(
+                    self, "_kv_handoff", False
+                ):
+                    raise
+                if getattr(self, "_kv_handoff", False) and (
+                    self._check_health_task is None
+                    or getattr(self, "_kv_retired", False)
+                ):
+                    return
                 logger.info("Detecting vLLM is not health, prepare to quit the process")
                 try:
                     self.stop()
@@ -2694,6 +3100,10 @@ class VLLMModel(WeightCachedModel, LLM):
             model_config = VLLMModelConfig()
         # Reload validation also sanitizes a copy of the wrapper snapshot.
         model_config.pop("prefill_admission", None)
+        if getattr(self, "_kv_handoff", False):
+            from .kv_handoff import configure
+
+            configure(cast(dict, model_config), vllm.__version__)
 
         architectures = getattr(self.model_family, "architectures", []) or []
         if QWEN4_MOE_ARCHITECTURE in architectures:
@@ -3713,10 +4123,14 @@ class VLLMModel(WeightCachedModel, LLM):
                 and count >= admission.policy.long_tokens
                 and not lora_request
                 and not prompt_dict.get("multi_modal_data")
+                and getattr(sampling_params, "prompt_logprobs", None) is None
+                and not getattr(sampling_params, "skip_reading_prefix_cache", False)
                 and (self._model_config or {}).get("enable_prefix_caching") is not False
             ):
-                if (getattr(self, "_xavier_config", None) or {}).get(
-                    "block_tracker_uid"
+                if (
+                    xavier_config
+                    and xavier_config.get("block_tracker_uid")
+                    and self._publishes_xavier_routing_prefixes()
                 ):
                     resident_probe = partial(
                         self._resident_prefill_tokens, ids, cache_salt
@@ -3744,6 +4158,14 @@ class VLLMModel(WeightCachedModel, LLM):
                 submit,
                 resident,
                 resident_probe=resident_probe,
+                # A multi-sample request can occupy several native slots. An
+                # estimated length cannot establish full KV reservation either.
+                allow_fast=(
+                    ids is not None
+                    and not prompt_dict.get("multi_modal_data")
+                    and getattr(sampling_params, "n", None) == 1
+                    and getattr(sampling_params, "best_of", None) in (None, 1)
+                ),
                 scope=(
                     hashlib.blake2b(cache_salt.encode(), digest_size=16).digest()
                     if cache_salt and count >= admission.policy.long_tokens
@@ -4401,7 +4823,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 )
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, stream_ctx, tools
+                    agen, with_prompt_reasoning(stream_ctx, full_prompt, parser), tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(
@@ -4423,9 +4845,15 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
             )
             assert not isinstance(c, AsyncGenerator)
             if tools:
-                result = self._post_process_completion(
-                    self.model_family, self.model_uid, c, tools
+                token = chat_context_var.set(
+                    with_prompt_reasoning(chat_template_kwargs, full_prompt, parser)
                 )
+                try:
+                    result = self._post_process_completion(
+                        self.model_family, self.model_uid, c, tools
+                    )
+                finally:
+                    chat_context_var.reset(token)
             elif parse_harmony:
                 from ..harmony import parse_harmony_chat_completion
 
@@ -4464,6 +4892,17 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
 
     def load(self):
+        if self.model_family.has_architecture("KimiK31ForConditionalGeneration"):
+            # A reused virtualenv can differ from the version declared by the family.
+            with dependency_import_guard("vllm"):
+                import vllm
+
+            installed = _get_vllm_runtime_version(vllm.__version__)
+            if installed < KIMI_K31_MIN_VLLM_VERSION:
+                raise ValueError(
+                    f"{self.model_family.model_name} requires vLLM >= "
+                    f"{KIMI_K31_MIN_VLLM_VERSION}; found {installed}"
+                )
         if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             # The worker constructs the model before installing its runtime.
             # Check the installed registry in the model subprocess.
@@ -4567,6 +5006,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
         if effective_version >= version.parse("0.27.0"):
             _append_unique(supported_architectures, "KimiK3ForConditionalGeneration")
+        if effective_version >= KIMI_K31_MIN_VLLM_VERSION:
+            _append_unique(supported_architectures, "KimiK31ForConditionalGeneration")
         if not llm_family.matches_supported_architectures(supported_architectures):
             return (
                 False,
@@ -5103,7 +5544,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, stream_ctx, tools
+                    agen, with_prompt_reasoning(stream_ctx, inputs, parser), tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(
@@ -5128,9 +5569,15 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
             assert not isinstance(c, AsyncGenerator)
             if tools:
-                result = self._post_process_completion(
-                    self.model_family, self.model_uid, c, tools
+                token = chat_context_var.set(
+                    with_prompt_reasoning(chat_template_kwargs, inputs, parser)
                 )
+                try:
+                    result = self._post_process_completion(
+                        self.model_family, self.model_uid, c, tools
+                    )
+                finally:
+                    chat_context_var.reset(token)
             else:
                 result = self._to_chat_completion(c, parser)
             if hide_reasoning:

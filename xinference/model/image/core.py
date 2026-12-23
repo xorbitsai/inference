@@ -609,6 +609,10 @@ def create_image_model_instance(
     model_default_config.update(kwargs)
     kwargs = model_default_config
 
+    preflight_batching = getattr(model_cls, "preflight_batching", None)
+    if callable(preflight_batching) and not skip_preflight:
+        preflight_batching(kwargs)
+
     preflight = getattr(model_cls, "preflight", None)
     if callable(preflight) and not skip_preflight:
         preflight(

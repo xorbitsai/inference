@@ -82,6 +82,68 @@ def test_chat_batch_renders_tool_call_turn_without_content(model_name, content):
     assert "TOOL_RESULT_42" in prompt
 
 
+def test_chat_model_batch_keeps_generate_prompt_raw():
+    from ... import BUILTIN_LLM_FAMILIES
+    from ..core import PytorchChatModel
+
+    model = object.__new__(PytorchChatModel)
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "qwen2.5-instruct"
+    )
+    model.reasoning_parser = None
+    model._tokenizer = None
+    model._context_length = 8192
+
+    # /v1/completions on a chat model sends a plain prompt string through the
+    # same batch as chat requests.
+    generate = InferenceRequest("Once upon a time", None, True, "generate", {})
+    chat = InferenceRequest(
+        [{"role": "user", "content": "Once upon a time"}], None, True, "chat", {}
+    )
+    for request in (generate, chat):
+        request.sanitized_generate_config = {"max_tokens": 16, "stream_interval": 1}
+    model.prepare_batch_inference([generate, chat])
+
+    assert generate.error_msg is None
+    assert not generate.stopped
+    assert generate.full_prompt is None
+    assert chat.error_msg is None
+    assert "<|im_start|>user\nOnce upon a time<|im_end|>" in chat.full_prompt
+
+
+def test_chatglm_batch_keeps_generate_prompt_raw():
+    from ... import BUILTIN_LLM_FAMILIES
+    from ..chatglm import ChatglmPytorchChatModel
+
+    model = object.__new__(ChatglmPytorchChatModel)
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "glm4-chat"
+    )
+    model.reasoning_parser = None
+    model._tokenizer = None
+    model._context_length = 8192
+
+    # /v1/completions on a chat model sends a plain prompt string through the
+    # same batch as chat requests.
+    generate = InferenceRequest("Once upon a time", None, True, "generate", {})
+    chat = InferenceRequest(
+        [{"role": "user", "content": "Once upon a time"}], None, True, "chat", {}
+    )
+    for request in (generate, chat):
+        request.sanitized_generate_config = {"max_tokens": 16, "stream_interval": 1}
+    model.prepare_batch_inference([generate, chat])
+
+    assert generate.error_msg is None
+    assert not generate.stopped
+    assert generate.prompt == "Once upon a time"
+    assert generate.full_prompt is None
+    assert chat.error_msg is None
+    assert not chat.stopped
+    assert isinstance(chat.prompt, list)
+    assert chat.prompt[-1]["content"] == "Once upon a time"
+    assert "Once upon a time" in chat.full_prompt
+
+
 @pytest.mark.parametrize(
     "temperature,repetition_penalty,top_p,top_k",
     [
@@ -157,6 +219,27 @@ def test_logits_processor_matches_transformers_order(
 
     assert torch.equal(torch.isinf(processed), torch.isinf(reference))
     assert torch.allclose(torch.softmax(processed, -1), torch.softmax(reference, -1))
+
+
+@pytest.mark.parametrize("top_p", [1.0, 0.95])
+def test_get_token_from_fp16_logits_with_small_temperature(top_p: float):
+    # Only the second request's last position can produce token 2 or 3.
+    logits = torch.zeros((2, 2, 4), dtype=torch.float16)
+    logits[..., :2] = 1.0
+    logits[1, -1, 2:] = 8.0
+
+    token = _get_token_from_logits(_make_request(), 1, logits, 1e-4, 1.0, top_p, -1)
+    assert token in (2, 3)
+
+
+def test_get_token_from_fp16_logits_greedy_with_small_temperature():
+    # top_p=0 is greedy, but the temperature still scales the scores. Both
+    # 8.0 / 1e-4 and 7.9 / 1e-4 pass the fp16 maximum, so fp16 scores tie.
+    logits = torch.tensor([[[8.0, 7.9, 0.0, -1.0]]], dtype=torch.float16)
+
+    token = _get_token_from_logits(_make_request(), 0, logits, 1e-4, 1.0, 0.0, -1)
+
+    assert token == 0
 
 
 def _make_legacy_cache(batch_size: int, seq_len: int):
@@ -487,6 +570,66 @@ def test_stop_strings_use_earliest_match(monkeypatch, stream, stop, suffix):
     chunks = [chunk for chunk in request.completion if isinstance(chunk, dict)]
     assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == "hello"
     assert request.finish_reason == "stop"
+
+
+@pytest.mark.parametrize(
+    "stop,expected,finish_reason",
+    [("22", "5", "stop"), ("23", "5222", "length"), (["9", "222"], "5", "stop")],
+)
+def test_stream_holds_back_partial_stop_strings(
+    monkeypatch, stop, expected, finish_reason
+):
+    # The tokens decode to "5222"; streamed chunks must not contain the start
+    # of a stop string that completes on a later token.
+    request = _make_token_limit_request(4, stream=True, stop=stop)
+
+    _run_step(monkeypatch, request, decode_round=5)
+
+    chunks = [chunk for chunk in request.completion if isinstance(chunk, dict)]
+    assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == expected
+    assert request.finish_reason == finish_reason
+
+
+def test_stream_opens_once_while_stop_prefix_is_held(monkeypatch):
+    # "5", "52" and "522" are all held as prefixes of the stop string, so no
+    # text is sent before it completes; the stream must still open only once.
+    request = _make_token_limit_request(4, stream=True, stop="522")
+
+    _run_step(monkeypatch, request, decode_round=5)
+
+    assert request.completion.count("<bos_stream>") == 1
+    chunks = [chunk for chunk in request.completion if isinstance(chunk, dict)]
+    assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == ""
+    assert request.finish_reason == "stop"
+
+
+class _Fp16TokenStreamModel(_TokenStreamModel):
+    def __call__(self, **kwargs):
+        out = super().__call__(**kwargs)
+        out.logits = out.logits.half()
+        return out
+
+
+def test_legacy_batch_keeps_the_neighbours_of_a_small_temperature_request():
+    # fp16 logits of 100 / 1e-4 are past the fp16 maximum. The three requests
+    # share one batch, and a failed sample fails every request in it.
+    requests = [_make_token_limit_request(3, stream=False) for _ in range(3)]
+    for request, temperature in zip(requests, (1e-4, 0.8, 0.0)):
+        request.sanitized_generate_config["temperature"] = temperature
+    runtime = _TokenStreamRuntime()
+
+    batch_utils.batch_inference_one_step(
+        runtime,
+        requests,
+        runtime.model_uid,
+        _Fp16TokenStreamModel(),
+        _TokenStreamTokenizer(),
+    )
+
+    assert [bool(request.error_msg) for request in requests] == [False] * 3
+    for request in requests:
+        assert request.finish_reason == "length"
+        assert request.completion[0]["choices"][0]["text"] == "522"
 
 
 def _chunk(text):

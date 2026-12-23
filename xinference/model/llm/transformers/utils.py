@@ -16,7 +16,7 @@
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union
 
 import torch
 from transformers.cache_utils import DynamicCache
@@ -70,6 +70,13 @@ def prepare_logits_processor(
     return processor_list
 
 
+def _widen_fp16_scores(scores: torch.Tensor) -> torch.Tensor:
+    # Dividing fp16 scores by a small temperature can pass the fp16 maximum
+    # (65504). The inf turns the softmax into nan. bf16 and fp32 have the range
+    # for it and are left alone.
+    return scores.float() if scores.dtype == torch.float16 else scores
+
+
 def _get_token_from_logits(
     req: InferenceRequest, i: int, logits, temperature, repetition_penalty, top_p, top_k
 ):
@@ -77,6 +84,7 @@ def _get_token_from_logits(
         temperature, repetition_penalty, top_p, top_k
     )
 
+    last_token_logits = _widen_fp16_scores(logits[i : i + 1, -1, :])
     if logits_processor:
         if repetition_penalty > 1.0:
             tmp_output_ids = torch.as_tensor(
@@ -84,11 +92,8 @@ def _get_token_from_logits(
             )
         else:
             tmp_output_ids = None
-        last_token_logits = logits_processor(tmp_output_ids, logits[i : i + 1, -1, :])[
-            0
-        ]
-    else:
-        last_token_logits = logits[i, -1, :]
+        last_token_logits = logits_processor(tmp_output_ids, last_token_logits)
+    last_token_logits = last_token_logits[0]
 
     if temperature < 1e-5 or top_p < 1e-8:  # greedy
         _, indices = torch.topk(last_token_logits, 2)
@@ -179,6 +184,35 @@ def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
     """Return the earliest stop string present in decoded output."""
     matches = [(text.find(stop), stop) for stop in stop_strings if text.find(stop) >= 0]
     return min(matches)[1] if matches else None
+
+
+def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
+    """Drop the end of streamed text that could still grow into a stop string.
+
+    The held characters are sent with a later chunk once the next tokens show
+    they are not a stop string, or dropped with the stop string itself.
+
+    Tokenization space cleanup can still rewrite the end of the text when the
+    next token arrives. It can remove a space among the last four characters
+    (" n '" becomes "n't" with a " t") or bring back the one before a final
+    apostrophe (" ' " is cleaned to "'", but " ' !" to " '!"). The text before
+    the first space or apostrophe among those characters no longer changes,
+    so a stop string can only start in it if the rest of it is a prefix of
+    that stop string.
+    """
+    stops = [stop_strings] if isinstance(stop_strings, str) else stop_strings
+    stable = len(text)
+    for index in range(max(0, len(text) - 4), len(text)):
+        if text[index] in " '":
+            stable = index
+            break
+    keep = stable
+    for stop in stops:
+        for size in range(min(len(stop), stable), 0, -1):
+            if text.endswith(stop[:size], 0, stable):
+                keep = min(keep, stable - size)
+                break
+    return text[:keep]
 
 
 class _IncrementalDecoder:
@@ -502,10 +536,12 @@ def _batch_inference_one_step_internal(
 
             output = None
             was_stopped = r.stopped
+            stop_token_hit = False
             if not was_stopped:
                 r.visible_new_tokens_count = min(len(r.new_tokens), max_new_tokens)
                 visible_tokens = r.new_tokens[: r.visible_new_tokens_count]
                 stopped = bool(visible_tokens) and visible_tokens[-1] in stop_token_ids
+                stop_token_hit = stopped
 
                 if stopped:
                     finish_reason = "stop"
@@ -548,14 +584,23 @@ def _batch_inference_one_step_internal(
                 if not was_stopped and (
                     r.stopped or r.visible_new_tokens_count % stream_interval == 0
                 ):
-                    if output is None:
+                    if stop_token_hit and r not in output_mapping:
+                        # A stop token ends the output without being part
+                        # of it, as in the non-streaming result.
+                        output = _decode_visible_tokens(
+                            r, tokenizer, r.visible_new_tokens_count - 1
+                        )
+                    elif output is None:
                         output = _decode_visible_tokens(r, tokenizer)
 
-                    if r.last_output_length == 0:
+                    if not r.stream_started:
+                        r.stream_started = True
                         r.completion.append(bos_flag)
 
                     # this special character is mainly for qwen
                     output = output.strip("�")
+                    if stop_str and not r.stopped:
+                        output = _hold_stop_prefix(output, stop_str)
                     output = output[r.last_output_length :]
                     r.last_output_length += len(output)
                     r.outputs.append(output)

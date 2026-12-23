@@ -287,3 +287,38 @@ def test_funasr_rejects_invalid_result(monkeypatch):
 
     with pytest.raises(RuntimeError, match="returned invalid result"):
         _new_funasr_model(None).transcriptions(b"audio")
+
+
+def test_funasr_rejects_unsupported_request_options(monkeypatch):
+    import pytest
+
+    from ....core.exceptions import InvalidModelRequestError
+
+    _install_fake_funasr(monkeypatch)
+    model = _new_funasr_model([{"text": "hello"}])
+
+    with pytest.raises(InvalidModelRequestError, match="Unsupported response format"):
+        model.transcriptions(b"audio", response_format="srt")
+    with pytest.raises(InvalidModelRequestError, match="temperature"):
+        model.transcriptions(b"audio", temperature=0.5)
+    with pytest.raises(InvalidModelRequestError, match="timestamp_granularities"):
+        model.transcriptions(
+            b"audio",
+            response_format="verbose_json",
+            timestamp_granularities=["word"],
+        )
+
+
+def test_funasr_rejects_unsupported_options_before_importing_funasr(monkeypatch):
+    import sys
+
+    import pytest
+
+    from ....core.exceptions import InvalidModelRequestError
+
+    # A bad request is rejected without needing FunASR's post-processing.
+    monkeypatch.setitem(sys.modules, "funasr", None)
+    model = _new_funasr_model([{"text": "hello"}])
+
+    with pytest.raises(InvalidModelRequestError, match="temperature"):
+        model.transcriptions(b"audio", temperature=0.5)

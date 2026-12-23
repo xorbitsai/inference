@@ -61,7 +61,7 @@ BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES: Set[str] = set()
 # first message). Used to derive the ``strict_system_first`` flag exposed in
 # model descriptions, so the API layer can reject misplaced ``system`` messages
 # before the request reaches the worker / GPU. Qwen3-family templates carry
-# this guard (Ornith-1.0-35B / qwen3.5 / qwen3.6 / Nex-N2).
+# this guard (Ornith-1.0-35B / qwen3.5 / qwen3.6).
 STRICT_SYSTEM_FIRST_MARKERS: Tuple[str, ...] = (
     "System message must be at the beginning",
 )
@@ -164,6 +164,8 @@ class MLXLLMSpecV2(BaseModel):
     model_hub: str = "huggingface"
     model_uri: Optional[str]
     model_revision: Optional[str]
+    environment_variables: Optional[Dict[str, str]] = None
+    language_model_only: bool = False
     # for MOE model, illustrates the activated model size
     activated_size_in_billions: Optional[Union[str, int]]
     # Paired drafter checkpoint for speculative decoding (e.g. Gemma 4 MTP),
@@ -803,6 +805,10 @@ def match_llm(
             if quantization and matched_quantization is None:
                 continue
             _llm_family = family.copy()
+            if isinstance(spec, MLXLLMSpecV2) and spec.language_model_only:
+                _llm_family.model_ability = [
+                    ability for ability in family.model_ability if ability != "vision"
+                ]
             has_tools = "tools" in family.model_ability
             if family.model_family and family.model_family != family.model_name:
                 parent = next(
@@ -921,8 +927,13 @@ def check_engine_by_spec_parameters_with_virtual_env(
             or model_name in HY_MT3_MODEL_NAMES
             or family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
             or (
-                model_engine.lower() in ("vllm", "llama.cpp")
+                model_engine.lower() in ("vllm", "llama.cpp", "mlx")
                 and family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+            )
+            or (
+                model_engine.lower() == "mlx"
+                and isinstance(spec, MLXLLMSpecV2)
+                and spec.language_model_only
             )
         ):
             # On-demand installation satisfies runtime dependencies but cannot
