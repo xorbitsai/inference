@@ -474,3 +474,85 @@ async def test_anthropic_get_model_returns_404_for_unknown_model():
 
     response = await api.anthropic_get_model("qwen")
     assert json.loads(response.body)["display_name"] == "qwen3"
+
+
+@pytest.mark.asyncio
+async def test_physical_stream_preserves_parallel_tool_calls_sharing_index_zero(
+    monkeypatch,
+):
+    api = make_rest_api()
+    app = make_app(api)
+    calls = {"decrease": 0}
+
+    class FakeModel:
+        uid = "physical-model"
+
+        async def chat(self, messages, kwargs, raw_params=None):
+            async def chunks():
+                yield (
+                    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+                    '"id":"call_1","type":"function","function":{"name":"get_weather",'
+                    '"arguments":"{\\"city\\":\\"NYC\\"}"}}]},"finish_reason":null}]}\n\n'
+                )
+                yield (
+                    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+                    '"id":"call_2","type":"function","function":{"name":"get_time",'
+                    '"arguments":"{\\"tz\\":\\"UTC\\"}"}}]},'
+                    '"finish_reason":"tool_calls"}]}\n\n'
+                )
+                yield "data: [DONE]\n\n"
+
+            return chunks()
+
+        async def decrease_serve_count(self):
+            calls["decrease"] += 1
+
+    async def fake_require_model(*args, **kwargs):
+        return FakeModel()
+
+    monkeypatch.setattr(restful_api_module, "require_model", fake_require_model)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/anthropic/v1/messages",
+            json={
+                "model": "physical-model",
+                "messages": [{"role": "user", "content": "weather and time"}],
+                "max_tokens": 64,
+                "stream": True,
+            },
+        )
+
+    assert response.status_code == 200
+    assert calls["decrease"] == 1
+    payloads = [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    starts = [
+        (p["index"], p["content_block"])
+        for p in payloads
+        if p.get("type") == "content_block_start"
+    ]
+    assert starts == [
+        (
+            0,
+            {"type": "tool_use", "id": "call_1", "name": "get_weather", "input": {}},
+        ),
+        (
+            1,
+            {"type": "tool_use", "id": "call_2", "name": "get_time", "input": {}},
+        ),
+    ]
+    deltas = [
+        (p["index"], p["delta"]["partial_json"])
+        for p in payloads
+        if p.get("type") == "content_block_delta"
+    ]
+    assert deltas == [(0, '{"city":"NYC"}'), (1, '{"tz":"UTC"}')]
+    stop_reason = next(
+        p["delta"]["stop_reason"] for p in payloads if p.get("type") == "message_delta"
+    )
+    assert stop_reason == "tool_use"
