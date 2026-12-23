@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from . import register_tool_parser
 from .abstract_tool_parser import ToolParser
-from .argument_stream import ArgumentStart, open_block
+from .argument_stream import ArgumentStart
 
 logger = logging.getLogger(__name__)
 
@@ -112,34 +112,74 @@ class GemmaToolParser(ToolParser):
             logger.warning("Failed to parse Gemma tool call: %s, error: %s", block, exc)
             return (block, None, None)
 
+    def _find_call_end(self, text: str, body_start: int) -> int:
+        """Return the index of the ``<tool_call|>`` closing the call opened at
+        ``body_start``, skipping any ``<|"|>...<|"|>`` string literals, or -1
+        while the call (or a string inside it) is still open."""
+        position = body_start
+        str_token = self.string_token
+        end_token = self.tool_call_end_token
+        while True:
+            end_index = text.find(end_token, position)
+            if end_index == -1:
+                return -1
+            str_index = text.find(str_token, position, end_index)
+            if str_index == -1:
+                return end_index
+            str_close = text.find(str_token, str_index + len(str_token))
+            if str_close == -1:
+                return -1
+            position = str_close + len(str_token)
+
+    def _open_call_body(self, text: str) -> Optional[int]:
+        """Return the body offset of the unclosed call, skipping quoted tags."""
+        start_token = self.tool_call_start_token
+        end_token = self.tool_call_end_token
+        position = 0
+        while True:
+            open_index = text.find(start_token, position)
+            if open_index == -1:
+                return None
+            body = open_index + len(start_token)
+            close_index = self._find_call_end(text, body)
+            if close_index == -1:
+                return body
+            position = close_index + len(end_token)
+
+    def _iter_call_events(self, text: str, start: int, end: int) -> List[ToolEvent]:
+        start_token = self.tool_call_start_token
+        end_token = self.tool_call_end_token
+        events: List[ToolEvent] = []
+        position = start
+        while True:
+            open_index = text.find(start_token, position, end)
+            if open_index == -1:
+                break
+            body = open_index + len(start_token)
+            close_index = self._find_call_end(text, body)
+            if close_index == -1 or close_index + len(end_token) > end:
+                break
+            if open_index > position:
+                events.append((text[position:open_index], None, None))
+            block_end = close_index + len(end_token)
+            events.append(self._parse_tool_call_block(text[open_index:block_end]))
+            position = block_end
+        if position < end:
+            events.append((text[position:end], None, None))
+        return events
+
     def extract_tool_calls(
         self, model_output: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
         if self.tool_call_start_token not in model_output:
             return [(model_output, None, None)]
 
-        results: List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]] = (
-            []
-        )
-        last_end = 0
-        for match in self.tool_call_regex.finditer(model_output):
-            if match.start() > last_end:
-                content = model_output[last_end : match.start()]
-                if content:
-                    results.append((content, None, None))
-            block = match.group(0)
-            results.append(self._parse_tool_call_block(block))
-            last_end = match.end()
-
-        if last_end < len(model_output):
-            remainder = model_output[last_end:]
-            if remainder:
-                results.append((remainder, None, None))
-
-        return results or [(model_output, None, None)]
+        return self._iter_call_events(model_output, 0, len(model_output)) or [
+            (model_output, None, None)
+        ]
 
     def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:
-        body = open_block(text, self.tool_call_start_token, self.tool_call_end_token)
+        body = self._open_call_body(text)
         if body is None:
             return None
         opening_tag = body - len(self.tool_call_start_token)
@@ -181,7 +221,12 @@ class GemmaToolParser(ToolParser):
         return None
 
     def _close_call(self, text: str, start: int) -> int:
-        return text.find(self.tool_call_end_token, start)
+        # ArgumentStream passes the offset inside an open <|"|> string literal;
+        # skip past that string's closing delimiter before scanning for the end tag.
+        str_close = text.find(self.string_token, start)
+        if str_close == -1:
+            return -1
+        return self._find_call_end(text, str_close + len(self.string_token))
 
     def extract_tool_calls_streaming(
         self,
@@ -200,15 +245,7 @@ class GemmaToolParser(ToolParser):
         if end <= start:
             return None
 
-        events: List[ToolEvent] = []
-        position = start
-        for match in self.tool_call_regex.finditer(current_text, start, end):
-            if match.start() > position:
-                events.append((current_text[position : match.start()], None, None))
-            events.append(self._parse_tool_call_block(match.group(0)))
-            position = match.end()
-        if position < end:
-            events.append((current_text[position:end], None, None))
+        events = self._iter_call_events(current_text, start, end)
         return events[0] if len(events) == 1 else events
 
     def flush_streaming_content(self, text: str) -> Optional[str]:
@@ -218,8 +255,6 @@ class GemmaToolParser(ToolParser):
     def _settled_length(self, text: str) -> int:
         """Return the length of the prefix of ``text`` that holds no unclosed
         tool call block."""
-        # Same result as walking tool_call_regex.finditer(text), but str.find
-        # skips the text between tags instead of matching it lazily.
         start_token = self.tool_call_start_token
         end_token = self.tool_call_end_token
         position = 0
@@ -227,7 +262,7 @@ class GemmaToolParser(ToolParser):
             open_index = text.find(start_token, position)
             if open_index == -1:
                 return len(text) - self._partial_marker_length(text, (start_token,))
-            close_index = text.find(end_token, open_index + len(start_token))
+            close_index = self._find_call_end(text, open_index + len(start_token))
             if close_index == -1:
                 return open_index
             position = close_index + len(end_token)
