@@ -336,7 +336,7 @@ async def test_soft_window_waits_for_sentence_end_and_keeps_budget(
     sdk.finish_streaming_transcribe = Mock(return_value="abcd!")
     session = create()
     await session.receive_input(b"\x01\x00" * 25600)
-    assert [state.budgets for state in sdk.states] == [[4, 2, 2, 2], [4, 2, 2, 2]]
+    assert [state.budgets for state in sdk.states] == [[8, 2, 2, 2], [8, 2, 2, 2]]
     assert sdk.finish_streaming_transcribe.call_count == 2
     assert session.observations()["processed_samples"] == 25600
 

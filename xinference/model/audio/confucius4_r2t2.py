@@ -426,8 +426,11 @@ class R2T2Session(RealtimeSession):
         self._options = options
         self._step = round(options["chunk_size_sec"] * _SAMPLE_RATE)
         self._first_budget = (self._step + _LOOKAHEAD) // 1280
-        # At 80..159 ms the header can consume the entire budget.
-        if self._first_budget == 3 and options["language"] is None:
+        # Leave room for text when the auto-language header can fill the budget.
+        if (
+            self._first_budget <= _MAX_AUTO_LANGUAGE_HEADER_TOKENS
+            and options["language"] is None
+        ):
             self._first_budget += _MAX_AUTO_LANGUAGE_HEADER_TOKENS
         self._asr = owner._model
         self._state: Any = None

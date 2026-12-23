@@ -154,11 +154,15 @@ def test_native_streaming_prefix_and_tail(
     assert capsys.readouterr().out == ""
 
 
+_ENGLISH_HEADER = ("language", " English", "<asr_text>")
+_CANTONESE_HEADER = ("language", " Canton", "ese", "<asr_text>")
+
+
 @pytest.fixture(
     params=[r2t2.VLLMR2T2AudioModel, r2t2.LlamaR2T2AudioModel],
     ids=["vLLM", "llama.cpp"],
 )
-def token_budget_adapter(request, runtime, monkeypatch):
+def token_budget_adapter(request, runtime, monkeypatch, header: tuple[str, ...]):
     from ....thirdparty.confucius4_r2t2.llama import LlamaEngineAdapter
     from ....thirdparty.confucius4_r2t2.r2t2_asr import R2T2ASRModel
 
@@ -168,9 +172,7 @@ def token_budget_adapter(request, runtime, monkeypatch):
         audio: np.ndarray, prompt: str, max_tokens: int
     ) -> dict[str, str]:
         calls.append((len(audio), max_tokens))
-        tokens: tuple[str, ...] = ("language", " English", "<asr_text>", "I")
-        if prompt.endswith("<asr_text>"):
-            tokens = tokens[3:]
+        tokens = ("I",) if prompt.endswith("<asr_text>") else (*header, "I")
         return {"text": "".join(tokens[:max_tokens])}
 
     def generate(prompts, sampling_params, use_tqdm):
@@ -217,12 +219,27 @@ def token_budget_adapter(request, runtime, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sample_offset", [0, -1], ids=["exact", "tail"])
 @pytest.mark.parametrize(
-    "parameters, budget",
+    "parameters, budget, header",
     [
-        pytest.param({"language": "auto", "chunk_size_ms": 80}, 7, id="auto-80"),
-        pytest.param({"language": "auto", "chunk_size_ms": 159}, 7, id="auto-159"),
-        pytest.param({"language": "en", "chunk_size_ms": 159}, 3, id="english-159"),
-        pytest.param({}, 4, id="default-auto"),
+        pytest.param(
+            {"language": "auto", "chunk_size_ms": 80}, 7, _ENGLISH_HEADER, id="auto-80"
+        ),
+        pytest.param(
+            {"language": "auto", "chunk_size_ms": 159},
+            7,
+            _ENGLISH_HEADER,
+            id="auto-159",
+        ),
+        pytest.param(
+            {"language": "en", "chunk_size_ms": 159},
+            3,
+            _ENGLISH_HEADER,
+            id="english-159",
+        ),
+        pytest.param({}, 8, _CANTONESE_HEADER, id="default-auto"),
+        pytest.param({"chunk_size_ms": 239}, 8, _CANTONESE_HEADER, id="auto-239"),
+        pytest.param({"chunk_size_ms": 240}, 5, _CANTONESE_HEADER, id="auto-240"),
+        pytest.param({"language": "en"}, 4, _ENGLISH_HEADER, id="default-english"),
     ],
 )
 async def test_first_chunk_transcript(
@@ -243,6 +260,7 @@ async def test_first_chunk_transcript(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("header", [_ENGLISH_HEADER])
 async def test_short_auto_chunk_keeps_adaptive_budget(token_budget_adapter):
     create, calls = token_budget_adapter
     async with create({"chunk_size_ms": 80}) as session:
