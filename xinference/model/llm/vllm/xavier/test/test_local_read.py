@@ -3,6 +3,7 @@
 import asyncio
 import multiprocessing
 import sys
+import weakref
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -61,6 +62,29 @@ def test_shared_receive_is_leased_and_copied_before_slot_reuse():
         view.close()
         owner.close()
     view.close()
+
+
+def test_detaching_a_stale_lane_keeps_inflight_upload_mapped():
+    from ....xavier.backends.torch.local_read import LocalReadBuffer, SharedReadBuffer
+
+    owner = SharedReadBuffer(64)
+    local = LocalReadBuffer.attach(owner.metadata())
+    try:
+        lease, payload = owner.acquire(8)
+        payload.fill_(42)
+        del payload
+        upload = local.view(lease, 8)
+        mapping = weakref.ref(local._data)
+        owner.close()
+        assert not local.valid()
+        local.close()
+        assert mapping() is not None and not mapping().closed
+        assert upload.tolist() == [42] * 8
+        del upload
+        assert mapping() is None
+    finally:
+        local.close()
+        owner.close()
 
 
 @pytest.mark.parametrize("changed", ["boot_id", "token", "path", "capacity"])

@@ -92,6 +92,8 @@ _SHARD_STAGE_COPIES = 2
 _SHARD_STAGE_TRUST_SECONDS = 5.0
 # Same-host buffers one TP worker receives restored rows through.
 _SHARD_READ_LANES = 2
+# A full shared buffer is 64 MiB. Avoid a thread handoff for small tails.
+_SHARD_UPLOAD_MIN_BYTES = 4 << 20
 # An actor reply needs several turns of the shared loop to reach its task. With
 # one turn per engine step, every round trip of a restore waited for that many
 # steps.
@@ -612,6 +614,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._shard_prefetch_attempted: dict[str, int] = {}
         self._failed_shard_loads: set[str] = set()
         self._host_shard_read_slot = asyncio.Lock()
+        self._shard_reservations = 0
+        self._shard_io_ready = asyncio.Event()
+        self._shard_io_ready.set()
+        self._shard_uploader: Optional[ThreadPoolExecutor] = None
         self._late_shard_reads: dict[str, tuple[XavierLoadRequest, float]] = {}
         self._late_shard_loads: set[asyncio.Task[Any]] = set()
         self._pending_shard_releases: set[asyncio.Task[Any]] = set()
@@ -1255,6 +1261,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     )
         finally:
             try:
+                # A timed-out restore may still own a view of a receive lane.
+                uploader = getattr(self, "_shard_uploader", None)
+                if uploader is not None:
+                    uploader.shutdown()
+                    self._shard_uploader = None
                 local_read = getattr(self, "_local_read", None)
                 if local_read is not None:
                     local_read.close()
@@ -1270,6 +1281,24 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                         self._loop = None
 
     def start_load_kv(self, forward_context: "ForwardContext", **kwargs: Any) -> None:
+        if not getattr(self, "_prefetch_shards", False):
+            return self._start_load_kv(forward_context)
+        # Running the shared loop for a reservation can also wake an older
+        # read. Keep all asynchronous shard uploads out of this callback.
+        self._shard_io_ready.clear()
+        try:
+            if self._shard_reservations:
+                self._call(_turn_loop())
+            self._start_load_kv(forward_context)
+        finally:
+            self._shard_io_ready.set()
+
+    async def _wait_for_shard_io(self) -> None:
+        # A waiter woken at the end of one callback may first run in the next.
+        while not self._shard_io_ready.is_set():
+            await self._shard_io_ready.wait()
+
+    def _start_load_kv(self, forward_context: "ForwardContext") -> None:
         # Packing may overlap logits/sampling on the model stream. Before the
         # next forward or KV load can overwrite source slots, finish those reads.
         # Only the GPU gather is fenced; D2H and publication remain independent.
@@ -1281,11 +1310,6 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         metadata = self._get_connector_metadata()
         assert isinstance(metadata, XavierConnectorMetadata)
         self._direct_sends.update(metadata.direct_sends)
-        # A decode-only step has no new reads. Service replies that arrived
-        # during sampling before starting another forward on the worker thread.
-        # Keep CUDA work on this loop and leave completion to get_finished().
-        if self._prefetch_shards and self._gpu_load_jobs:
-            self._call(_turn_loop())
         if not self._is_consumer or not metadata.load_requests:
             return
 
@@ -3304,6 +3328,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
 
     async def _prefetch_shard(self, request: XavierLoadRequest) -> None:
         if request.live_fallback_sources and self._live_shards:
+            await self._wait_for_shard_io()
             try:
                 await self._ensure_shard_gpu(await self._get_transfer_ref())
                 host_request = await self._load_live_shard_rows(request)
@@ -3440,7 +3465,12 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             and not request.live_fallback_sources
             and request.transfers.keys() == {self._rank}
         ):
-            yield request if await self._reserve_load_request(request) else None
+            self._shard_reservations += 1
+            try:
+                reserved = await self._reserve_load_request(request)
+            finally:
+                self._shard_reservations -= 1
+            yield request if reserved else None
             return
 
         transfer = await self._get_transfer_ref()
@@ -3490,6 +3520,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             # LMCache may read from storage while reserving the remote lease.
             # Start that read in the worker's load job, outside scheduling.
             async for window in self._reserved_shard_windows(request):
+                await self._wait_for_shard_io()
                 if window is None or watchdog.should_stop():
                     return False
                 watchdog.progress()  # One transfer deadline for all windows.
@@ -3565,6 +3596,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
 
         rows = self._shard_rows
         transfer = await self._get_transfer_ref()
+        if watchdog is not None:
+            await self._wait_for_shard_io()
         first_rank = next(iter(request.transfers), None)
         local = await self._attach_local_read(transfer, rank=first_rank)
         if watchdog is not None and watchdog.should_stop():
@@ -3659,6 +3692,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                             stream,
                             **({"slot": slot} if slot else {}),
                         )
+                    if watchdog is not None:
+                        await self._wait_for_shard_io()
                     if failed or (watchdog is not None and watchdog.should_stop()):
                         return
                     scatter(payload, batch_keys, mappings)
@@ -3704,6 +3739,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             state = self.__dict__.get("_shard_gpu_state")
             if state is not None:
                 return state
+            await self._wait_for_shard_io()
             from torch.multiprocessing.reductions import reduce_tensor
 
             try:
@@ -3747,6 +3783,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if device.type == "cuda":
             # The actor writes these slots from its own process. Earlier work
             # of this rank must be complete, as for the TP=1 GPU path.
+            await self._wait_for_shard_io()
             torch.cuda.synchronize(device)
         try:
             with profile_stage(
@@ -3820,6 +3857,50 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 lanes[key] = local
         return lanes[key]
 
+    async def _upload_shard(
+        self,
+        payload: torch.Tensor,
+        device: torch.device,
+        stream: Optional[torch.cuda.Stream],
+        slot: int,
+    ) -> torch.Tensor:
+        @torch.inference_mode()
+        def upload():
+            with torch.cuda.stream(stream) if stream is not None else nullcontext():
+                with profile_stage("local_read_upload", device=device, slot=slot):
+                    return (
+                        payload.clone()
+                        if payload.device == device
+                        else payload.to(device)
+                    )
+
+        # Synchronous restores must run to completion inside start_load_kv.
+        if stream is None:
+            return upload()
+        if (
+            device.type != "cuda"
+            or payload.is_cuda
+            or payload.nbytes < _SHARD_UPLOAD_MIN_BYTES
+        ):
+            return upload()
+
+        # The shared mapping is pageable. Perform the blocking copy on one
+        # worker, on the restore stream, without moving actor RPCs or scatter
+        # off the engine thread. Retain the lease until DMA has finished.
+        from ...xavier.backends.torch.gpu_transfer import finish_before_cancel
+
+        if self._shard_uploader is None:
+            self._shard_uploader = ThreadPoolExecutor(
+                max_workers=1,
+                thread_name_prefix="xavier-upload",
+                initializer=torch.cuda.set_device,
+                initargs=(device,),
+            )
+        future = asyncio.get_running_loop().run_in_executor(
+            self._shard_uploader, upload
+        )
+        return await finish_before_cancel(future)
+
     async def _read_shard_rows(
         self,
         transfer,
@@ -3834,31 +3915,29 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         nbytes = sum(read.nbytes for read in reads)
         local = await self._attach_local_read(transfer, slot, rank=rank)
         if local is not None:
+            if stream is not None:
+                await self._wait_for_shard_io()
             with profile_stage("local_read_wait", rank=rank, nbytes=nbytes):
                 lease = await transfer.read_request_blocks_local_v1(
                     rank, reads, local.token
                 )
             if lease is not None:
                 try:
-                    # Copy straight off the leased buffer: page-locking an
-                    # intermediate copy would cost more than this upload.
-                    shared = local.view(lease, nbytes)
-                    with (
-                        torch.cuda.stream(stream)
-                        if stream is not None
-                        else nullcontext()
-                    ):
-                        with profile_stage("local_read_upload", device=device):
-                            return (
-                                shared.to(device)
-                                if device.type == "cuda"
-                                else shared.clone()
-                            )
+                    if stream is not None:
+                        await self._wait_for_shard_io()
+                    return await self._upload_shard(
+                        local.view(lease, nbytes), device, stream, slot
+                    )
                 finally:
                     await transfer.release_local_read_v1(lease)
+        if stream is not None:
+            await self._wait_for_shard_io()
         payload = await transfer.read_request_blocks_v1(rank, reads)
-        with torch.cuda.stream(stream) if stream is not None else nullcontext():
-            return payload.to(device)
+        if payload.device == device:
+            return payload
+        if stream is not None:
+            await self._wait_for_shard_io()
+        return await self._upload_shard(payload, device, stream, slot)
 
     def _load_layer_blocks(
         self,

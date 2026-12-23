@@ -5,6 +5,7 @@ import asyncio
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
@@ -654,37 +655,151 @@ def test_rank_restores_through_two_receive_buffers(
         worker.shutdown()
 
 
-def test_decode_step_services_pending_shard_reads(connector, connector_module):
-    connector._prefetch_shards = True
-    metadata = connector_module.XavierConnectorMetadata()
-    connector._get_connector_metadata = lambda: metadata
-    sent, reply, loaded, release = (asyncio.Event() for _ in range(4))
+@pytest.mark.parametrize("immediate", [False, True])
+def test_decode_advances_only_reservation(connector_module, prefetch_config, immediate):
+    worker = _worker(
+        connector_module,
+        prefetch_config,
+        _groups((["layer"], _spec())),
+        1,
+        {"layer": torch.zeros(8, 2, 4)},
+    )
+    worker._is_producer = False
+    request = connector_module.XavierLoadRequest(
+        "r", {1: {3: 0}}, "lease", prefetch_shards=True
+    )
+    metadata = connector_module.XavierConnectorMetadata(load_requests=[request])
+    worker._get_connector_metadata = lambda: metadata
+    reply, release = asyncio.Event(), asyncio.Event()
 
-    async def restore():
-        sent.set()
-        await reply.wait()
-        loaded.set()
+    async def reserve(request):
+        if not immediate:
+            await reply.wait()
+        return True
+
+    async def cleanup(request):
         await release.wait()
 
-    async def prefetch(request):
-        await asyncio.create_task(restore())
-
-    connector._prefetch_shard = prefetch
-    request = connector_module.XavierLoadRequest("r", {}, prefetch_shards=True)
+    worker._reserve_load_request = AsyncMock(side_effect=reserve)
+    worker._load_shard_rows = AsyncMock()
+    worker._release_load_request = AsyncMock(side_effect=cleanup)
     try:
-        connector._call(connector._submit_shard_prefetches([request]))
-        assert sent.is_set()
-        connector._loop.call_soon(reply.set)
-        connector.start_load_kv(SimpleNamespace())
-        assert loaded.is_set()
-        assert not connector.get_finished(set())[1]
+        worker.start_load_kv(SimpleNamespace())
+        worker._reserve_load_request.assert_awaited_once_with(request)
+        assert worker._shard_reservations == int(not immediate)
+        worker._load_shard_rows.assert_not_awaited()
+        metadata.load_requests.clear()
+        worker._loop.call_soon(reply.set)
+        worker.start_load_kv(SimpleNamespace())
+        assert not worker._shard_reservations
+        worker._load_shard_rows.assert_not_awaited()
+        assert not worker.get_finished(set())[1]
+        worker._load_shard_rows.assert_awaited_once()
+        worker._release_load_request.assert_awaited_once_with(request)
         release.set()
-        connector.start_load_kv(SimpleNamespace())
-        assert connector.get_finished(set())[1] == {"r"}
-        assert not connector.get_finished(set())[1]
+        assert worker.get_finished(set())[1] == {"r"}
+        assert not worker.get_finished(set())[1]
     finally:
         reply.set()
         release.set()
+        worker.shutdown()
+
+
+def test_shard_upload_waits_for_new_reservation_poll(connector, connector_module):
+    connector._prefetch_shards = True
+    connector._get_connector_metadata = connector_module.XavierConnectorMetadata
+    connector._shard_reservations = 1
+    uploads = []
+
+    async def upload():
+        await connector._wait_for_shard_io()
+        uploads.append(True)
+
+    async def schedule():
+        # Simulate an old lane becoming ready while the new RPC is polling.
+        connector._loop.call_soon(lambda: asyncio.create_task(upload()))
+
+    connector._call(schedule())
+    for _ in range(2):
+        connector.start_load_kv(SimpleNamespace())
+        assert not uploads
+    connector._call(connector_module._turn_loop())
+    assert uploads == [True]
+
+
+def test_shard_upload_keeps_lease_through_repeated_cancel(connector, monkeypatch):
+    started, finish = threading.Event(), threading.Event()
+    loop_thread = threading.get_ident()
+
+    def copy(device):
+        assert threading.get_ident() != loop_thread
+        started.set()
+        assert finish.wait(5)
+
+    monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: nullcontext())
+    payload = SimpleNamespace(
+        nbytes=4 << 20, device=torch.device("cpu"), is_cuda=False, to=copy
+    )
+    local = SimpleNamespace(token=b"token", view=Mock(return_value=payload))
+    connector._attach_local_read = AsyncMock(return_value=local)
+    transfer = SimpleNamespace(
+        read_request_blocks_local_v1=AsyncMock(return_value=b"lease"),
+        release_local_read_v1=AsyncMock(),
+    )
+
+    async def exercise():
+        task = asyncio.create_task(
+            connector._read_shard_rows(
+                transfer, 0, [payload], torch.device("cuda"), object()
+            )
+        )
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            for _ in range(2):
+                task.cancel()
+                await asyncio.sleep(0)
+                assert not task.done()
+                transfer.release_local_read_v1.assert_not_awaited()
+        finally:
+            finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        transfer.release_local_read_v1.assert_awaited_once_with(b"lease")
+
+    connector._call(exercise())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_shard_upload_survives_immediate_lane_reuse(connector):
+    stream = torch.cuda.Stream()
+    buffers = [torch.full((4 << 20,), i, dtype=torch.uint8) for i in (1, 2)]
+    lanes = [
+        SimpleNamespace(token=i, view=Mock(return_value=buf))
+        for i, buf in enumerate(buffers)
+    ]
+    connector._attach_local_read = AsyncMock(side_effect=lambda t, s, rank: lanes[s])
+    transfer = SimpleNamespace(
+        read_request_blocks_local_v1=AsyncMock(side_effect=lambda r, b, token: token),
+        release_local_read_v1=AsyncMock(side_effect=lambda i: buffers[i].zero_()),
+    )
+
+    async def exercise():
+        return await asyncio.gather(
+            *(
+                connector._read_shard_rows(
+                    transfer, 0, [buf], stream.device, stream, slot=i
+                )
+                for i, buf in enumerate(buffers)
+            )
+        )
+
+    restored = connector._call(exercise())
+    assert connector._shard_uploader is not None
+    for i, result in enumerate(restored):
+        assert not buffers[i].any()
+        assert result.device == stream.device
+        assert result.cpu().eq(i + 1).all()
 
 
 def test_polling_a_restore_advances_its_round_trips(connector, connector_module):
