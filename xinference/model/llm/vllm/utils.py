@@ -17,6 +17,8 @@ import logging
 import os
 from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar, cast
 
+from ....core.exceptions import RequestQueueFullError
+
 logger = logging.getLogger(__name__)
 
 # vLLM has moved the engine-dead exception between releases.  Import the
@@ -84,6 +86,10 @@ async def _guard_async_iterator(model: Any, iterable: Any) -> AsyncIterator[Any]
         async for item in iterator:
             yield item
         completed = True
+    except RequestQueueFullError:
+        # Admission can reject before the first item. Do not let the
+        # RuntimeError fallback treat that as a dead engine.
+        raise
     except VLLM_ENGINE_DEAD_ERRORS:
         _stop_after_engine_death(model)
     finally:
@@ -112,6 +118,8 @@ def vllm_check(fn: _F) -> _F:
             if hasattr(result, "__aiter__"):
                 return _guard_async_iterator(self, result)
             return result
+        except RequestQueueFullError:
+            raise
         except VLLM_ENGINE_DEAD_ERRORS:
             _stop_after_engine_death(self)
         return cast(Any, None)

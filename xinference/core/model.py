@@ -72,6 +72,15 @@ _SYNC_STREAM_MARKER = "_xinference_sync_stream"
 _ASYNC_STREAM_MARKER = "_xinference_async_stream"
 
 
+def _encode_stream_chunk(output_type: str, value: Any) -> bytes:
+    # Keep JSON encoding and SSE framing in the same thread per token.
+    if output_type == "json":
+        value = {"data": json.dumps(value, ensure_ascii=False)}
+    else:
+        assert output_type == "binary", f"Unknown output type '{output_type}'"
+    return sse_starlette.sse.ensure_bytes(value, None)
+
+
 def _is_sync_stream(value: Any) -> bool:
     return inspect.isgenerator(value) or bool(
         getattr(value, _SYNC_STREAM_MARKER, False)
@@ -1589,12 +1598,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     time_to_first_token = (time.time() - start_time) * 1000
                 if output_type == "json":
                     final_usage = v.get("usage", None)
-                    v = dict(data=json.dumps(v, ensure_ascii=False))
-                else:
-                    assert (
-                        output_type == "binary"
-                    ), f"Unknown output type '{output_type}'"
-                yield sse_starlette.sse.ensure_bytes(v, None)
+                yield _encode_stream_chunk(output_type, v)
             if diagnostics is not None:
                 diagnostics.finish()
         except OutOfMemoryError as ex:
@@ -1644,14 +1648,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if time_to_first_token is None:
                     time_to_first_token = (time.time() - start_time) * 1000
                 final_usage = v.get("usage", None) if isinstance(v, dict) else None
-                if output_type == "json":
-                    v = await asyncio.to_thread(json.dumps, v, ensure_ascii=False)
-                    v = dict(data=v)  # noqa: F821
-                else:
-                    assert (
-                        output_type == "binary"
-                    ), f"Unknown output type '{output_type}'"
-                yield await asyncio.to_thread(sse_starlette.sse.ensure_bytes, v, None)
+                yield await asyncio.to_thread(_encode_stream_chunk, output_type, v)
             if diagnostics is not None:
                 diagnostics.finish()
         except OutOfMemoryError as ex:
@@ -3814,6 +3811,7 @@ class ModelGenerationActor(ModelActor):
             supervisor_address,
             worker_address,
             build_generation_model(snapshot),
+            xavier_config=snapshot.get("xavier_config"),
             replica_model_uid=snapshot["model_uid"],
             model_engine=snapshot.get("model_engine", snapshot["engine"]),
             request_limits=snapshot["request_limits"],

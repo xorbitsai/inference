@@ -830,6 +830,309 @@ async def test_stream_buffers_multiple_tool_calls_by_index():
     assert deltas == ['{"city":', '"Paris"}', '{"tz":', '"UTC"}']
 
 
+def _tool_call_delta(
+    index=0,
+    call_id=None,
+    name=None,
+    arguments=None,
+    *,
+    include_index=True,
+    include_id=True,
+):
+    function = {}
+    if name is not None:
+        function["name"] = name
+    if arguments is not None:
+        function["arguments"] = arguments
+    fragment = {"type": "function", "function": function}
+    if include_index:
+        fragment["index"] = index
+    if include_id and call_id is not None:
+        fragment["id"] = call_id
+    return fragment
+
+
+async def _collect_stream(chunks, request_id, *, include_thinking=False):
+    async def source():
+        for chunk in chunks:
+            yield chunk
+
+    return [
+        json.loads(event["data"])
+        async for event in anthropic_stream_events(
+            source(), "model", request_id, include_thinking=include_thinking
+        )
+    ]
+
+
+def _tool_chunk(fragments, finish_reason=None):
+    return {
+        "choices": [
+            {"delta": {"tool_calls": fragments}, "finish_reason": finish_reason}
+        ]
+    }
+
+
+def _parse_sdk_stream(payloads):
+    event_types = {
+        "message_start": RawMessageStartEvent,
+        "content_block_start": RawContentBlockStartEvent,
+        "content_block_delta": RawContentBlockDeltaEvent,
+        "content_block_stop": RawContentBlockStopEvent,
+        "message_delta": RawMessageDeltaEvent,
+        "message_stop": RawMessageStopEvent,
+    }
+    sdk_events = [event_types[payload["type"]](**payload) for payload in payloads]
+
+    class RawStream:
+        def __iter__(self):
+            return iter(sdk_events)
+
+        def close(self):
+            pass
+
+    return MessageStream(RawStream(), output_format=NOT_GIVEN).get_final_message()
+
+
+def _assert_sequential_blocks(payloads):
+    next_index = 0
+    active_index = None
+    for payload in payloads:
+        if payload.get("type") == "content_block_start":
+            assert active_index is None
+            assert payload["index"] == next_index
+            active_index = next_index
+            next_index += 1
+        elif payload.get("type") == "content_block_delta":
+            assert payload["index"] == active_index
+        elif payload.get("type") == "content_block_stop":
+            assert payload["index"] == active_index
+            active_index = None
+    assert active_index is None
+
+
+def _collect_tool_blocks(payloads):
+    blocks = {}
+    order = []
+    for payload in payloads:
+        event_type = payload.get("type")
+        if event_type == "content_block_start":
+            block = payload["content_block"]
+            if block["type"] == "tool_use":
+                idx = payload["index"]
+                order.append(idx)
+                blocks[idx] = {
+                    "id": block["id"],
+                    "name": block["name"],
+                    "fragments": [],
+                }
+        elif event_type == "content_block_delta":
+            delta = payload["delta"]
+            if delta["type"] == "input_json_delta":
+                blocks[payload["index"]]["fragments"].append(delta["partial_json"])
+    return [blocks[idx] for idx in order]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_chunk", [False, True])
+async def test_stream_preserves_parallel_tool_calls_sharing_index_zero(same_chunk):
+    first = _tool_call_delta(0, "call_1", "get_weather", '{"city": "NYC"}')
+    second = _tool_call_delta(0, "call_2", "get_time", '{"tz": "UTC"}')
+    chunks = (
+        [_tool_chunk([first, second], "tool_calls")]
+        if same_chunk
+        else [_tool_chunk([first]), _tool_chunk([second], "tool_calls")]
+    )
+    payloads = await _collect_stream(chunks, "req_parallel")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_1", "name": "get_weather", "fragments": ['{"city": "NYC"}']},
+        {"id": "call_2", "name": "get_time", "fragments": ['{"tz": "UTC"}']},
+    ]
+    message = _parse_sdk_stream(payloads)
+    assert [(b.id, b.name, b.input) for b in message.content] == [
+        ("call_1", "get_weather", {"city": "NYC"}),
+        ("call_2", "get_time", {"tz": "UTC"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_preserves_interleaved_tool_calls_sharing_index_zero():
+    chunks = [
+        _tool_chunk([_tool_call_delta(0, "call_1", "get_weather", '{"city":')]),
+        _tool_chunk([_tool_call_delta(0, "call_2", "get_time", '{"tz":')]),
+        _tool_chunk([_tool_call_delta(0, "call_1", arguments=' "NYC"}')]),
+        _tool_chunk([_tool_call_delta(0, "call_2", arguments=' "UTC"}')], "tool_calls"),
+    ]
+    payloads = await _collect_stream(chunks, "req_interleaved")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_1", "name": "get_weather", "fragments": ['{"city":', ' "NYC"}']},
+        {"id": "call_2", "name": "get_time", "fragments": ['{"tz":', ' "UTC"}']},
+    ]
+    message = _parse_sdk_stream(payloads)
+    assert [(b.id, b.name, b.input) for b in message.content] == [
+        ("call_1", "get_weather", {"city": "NYC"}),
+        ("call_2", "get_time", {"tz": "UTC"}),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty_id", [None, ""])
+async def test_stream_continues_latest_call_when_fragment_omits_id(empty_id):
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(0, "call_1", "first", '{"a":'),
+                _tool_call_delta(0, "call_2", "second", '{"b":'),
+            ]
+        ),
+        _tool_chunk(
+            [
+                _tool_call_delta(0, empty_id, arguments="2}"),
+                _tool_call_delta(0, "call_1", arguments="1"),
+                _tool_call_delta(0, empty_id, arguments="}"),
+            ],
+            "tool_calls",
+        ),
+    ]
+    payloads = await _collect_stream(chunks, "req_empty_id")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_1", "name": "first", "fragments": ['{"a":', "1", "}"]},
+        {"id": "call_2", "name": "second", "fragments": ['{"b":', "2}"]},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_attaches_late_id_and_preserves_first_non_empty_name():
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(0, None, "", '{"city":'),
+                _tool_call_delta(0, "call_1", "get_weather", ' "Paris"'),
+                _tool_call_delta(0, "call_2", "get_time", '{"tz": "UTC"}'),
+                _tool_call_delta(0, "call_1", "overwritten", "}"),
+            ],
+            "tool_calls",
+        )
+    ]
+    payloads = await _collect_stream(chunks, "req_late_id")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {
+            "id": "call_1",
+            "name": "get_weather",
+            "fragments": ['{"city":', ' "Paris"', "}"],
+        },
+        {"id": "call_2", "name": "get_time", "fragments": ['{"tz": "UTC"}']},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_orders_distinct_indices_and_preserves_shared_index_order():
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(1, "call_c", "c", '{"c":'),
+                _tool_call_delta(0, "call_a", "a", '{"a":'),
+                _tool_call_delta(0, "call_b", "b", '{"b": 2}'),
+            ]
+        ),
+        _tool_chunk(
+            [
+                _tool_call_delta(1, "call_c", arguments="3}"),
+                _tool_call_delta(0, "call_a", arguments="1}"),
+            ],
+            "tool_calls",
+        ),
+    ]
+    payloads = await _collect_stream(chunks, "req_order")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_a", "name": "a", "fragments": ['{"a":', "1}"]},
+        {"id": "call_b", "name": "b", "fragments": ['{"b": 2}']},
+        {"id": "call_c", "name": "c", "fragments": ['{"c":', "3}"]},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_isolates_same_id_across_different_indices():
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(0, "shared_id", "first", '{"n": 1}'),
+                _tool_call_delta(1, "shared_id", "second", '{"n": 2}'),
+            ],
+            "tool_calls",
+        )
+    ]
+    payloads = await _collect_stream(chunks, "req_same_id")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "shared_id", "name": "first", "fragments": ['{"n": 1}']},
+        {"id": "shared_id", "name": "second", "fragments": ['{"n": 2}']},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_parallel_tool_calls_after_thinking_and_text():
+    chunks = [
+        {"choices": [{"delta": {"reasoning_content": "plan"}, "finish_reason": None}]},
+        {"choices": [{"delta": {"content": "Calling tools."}, "finish_reason": None}]},
+        _tool_chunk(
+            [
+                _tool_call_delta(0, "call_1", "get_weather", '{"city": "NYC"}'),
+                _tool_call_delta(0, "call_2", "get_time", '{"tz": "UTC"}'),
+            ],
+            "tool_calls",
+        ),
+    ]
+    payloads = await _collect_stream(chunks, "req_combo", include_thinking=True)
+    _assert_sequential_blocks(payloads)
+    assert [
+        payload["content_block"]["type"]
+        for payload in payloads
+        if payload.get("type") == "content_block_start"
+    ] == ["thinking", "text", "tool_use", "tool_use"]
+    message = _parse_sdk_stream(payloads)
+    assert [block.type for block in message.content] == [
+        "thinking",
+        "text",
+        "tool_use",
+        "tool_use",
+    ]
+    assert [(b.id, b.name, b.input) for b in message.content[2:]] == [
+        ("call_1", "get_weather", {"city": "NYC"}),
+        ("call_2", "get_time", {"tz": "UTC"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_treats_missing_or_invalid_index_as_zero():
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(
+                    call_id="call_1",
+                    name="first",
+                    arguments='{"a":',
+                    include_index=False,
+                ),
+                _tool_call_delta("invalid", "call_2", "second", '{"b": 2}'),
+                _tool_call_delta(None, "call_1", arguments=" 1}"),
+            ],
+            "tool_calls",
+        )
+    ]
+    payloads = await _collect_stream(chunks, "req_bad_index")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_1", "name": "first", "fragments": ['{"a":', " 1}"]},
+        {"id": "call_2", "name": "second", "fragments": ['{"b": 2}']},
+    ]
+
+
 @pytest.mark.asyncio
 async def test_stream_error_terminates_without_message_stop():
     async def chunks():

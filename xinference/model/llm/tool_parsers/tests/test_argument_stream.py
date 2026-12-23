@@ -1511,9 +1511,9 @@ def test_qwen_bounded_sibling_scans(monkeypatch):
     scan = parser._scan_tool_calls
     sizes = []
 
-    def record(text):
+    def record(text, final=False):
         sizes.append(len(text))
-        return scan(text)
+        return scan(text, final)
 
     monkeypatch.setattr(parser, "_scan_tool_calls", record)
     for i in range(64):
@@ -1636,3 +1636,20 @@ def test_kimi_defer_empty_field_prefix(monkeypatch, tail):
         deltas(feed(model, "<|close|>call<|sep|>" + parser.tools_close, history, state))
     )
     assert json.loads("".join(c["function"]["arguments"] for c in calls)) == expected
+
+
+def test_qwen_window_does_not_reuse_literal_end_tag():
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS["qwen"]()
+    history, state = [""], {}
+    opening, closing, _ = CALLS["qwen"]
+    first = opening + '"a"' + closing
+    # Align the literal tag in the second body with the first call's end.
+    padding = "x" * (first.index("</tool_call>") - len(opening) - 1)
+    values = ["a", padding + "</tool_call>tail", "last"]
+    calls = []
+    for value in values:
+        body = opening + json.dumps(value) + closing
+        calls.extend(deltas(feed(model, body, history, state)))
+    assert [c["index"] for c in calls] == [0, 1, 2]
+    assert [json.loads(c["function"]["arguments"])["code"] for c in calls] == values

@@ -557,7 +557,7 @@ class APIHost:
         await self.active.send("activate")
         await self.active.wait(self.active.serving)
 
-    def check(self) -> None:
+    async def check(self) -> None:
         if self.supervisor_host is not None:
             self.supervisor_host.check()
         if self.active is not None and self.active.process.poll() is not None:
@@ -599,7 +599,7 @@ class APIHost:
                 )
                 await self.start_components(environment)
                 while not stopping.is_set():
-                    self.check()
+                    await self.check()
                     try:
                         await asyncio.wait_for(stopping.wait(), 0.1)
                     except asyncio.TimeoutError:

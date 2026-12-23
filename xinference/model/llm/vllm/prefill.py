@@ -9,7 +9,7 @@ import time
 from array import array
 from collections import OrderedDict, deque
 from dataclasses import dataclass, fields
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Optional
 
 from ....core.exceptions import RequestQueueFullError
 from ....inference_diagnostics import engine_timings
@@ -138,6 +138,8 @@ class PrefillAdmission:
             "prefill_budget_fast_recoveries": 0,
             "long_prefill_admissions": 0,
             "long_prefill_admission_wait_seconds": 0,
+            "long_prefill_queue_timeouts": 0,
+            "long_prefill_reclassified_short": 0,
             "long_prefill_engine_queue_samples": 0,
             "long_prefill_engine_queue_seconds": 0,
         }
@@ -528,6 +530,7 @@ class PrefillAdmission:
                 self._forget(scope)
                 self._wake()
             if isinstance(exc, asyncio.TimeoutError):
+                self._stats["long_prefill_queue_timeouts"] += 1
                 raise RequestQueueFullError("Long prefill queue timed out") from exc
             raise
         else:
@@ -591,7 +594,7 @@ class PrefillAdmission:
         scope: bytes = b"",
         resident_probe: Optional[Callable[[], Awaitable[int]]] = None,
         allow_fast: bool = True,
-    ) -> AsyncIterator[Any]:
+    ) -> AsyncGenerator[Any, None]:
         started = time.monotonic()
         # Tracker hits and estimated prefix matches overlap. Never
         # subtract them twice. A fully cached request carries no debt.
@@ -687,6 +690,12 @@ class PrefillAdmission:
                         if held:
                             self._record_long(count, now)
                     else:
+                        if (
+                            held
+                            and cached is not None
+                            and total >= self.policy.long_tokens
+                        ):
+                            self._stats["long_prefill_reclassified_short"] += 1
                         # A cache hit held behind heavy work must not teach
                         # the controller that the engine itself was slow.
                         self._record_short(now - submitted, now)

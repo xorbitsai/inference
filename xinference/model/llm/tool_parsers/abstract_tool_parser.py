@@ -46,6 +46,16 @@ request_tool_state_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
 output_truncated_var: ContextVar[bool] = ContextVar("output_truncated", default=False)
 
 
+# Whether the rendered generation prompt ends inside an open reasoning block
+# (for example, ``<think>\n`` on MiniMax-M2.7 or ``<mm:think>`` on MiniMax-M3
+# with ``thinking_mode="enabled"``), so output can start inside reasoning
+# without repeating the opening tag. Cleared when a reasoning parser already
+# strips reasoning before the tool parser runs.
+prompt_opens_reasoning_var: ContextVar[bool] = ContextVar(
+    "prompt_opens_reasoning", default=False
+)
+
+
 def flush_with_finish_reason(flush: Callable[..., Any]) -> Callable[..., Any]:
     """
     Let ``flush(self, text)``, which reads the complete output of a stream,
@@ -733,6 +743,44 @@ def find_block_start(
             break
         found = text.find(start, found + 1)
     return found
+
+
+def find_outside_tagged_values(
+    text: str,
+    marker: str,
+    position: int,
+    value_start: str,
+    value_end: str,
+    restart: str,
+    final: bool = False,
+) -> int:
+    """
+    Return the index of the first ``marker`` at or after ``position`` that is
+    not inside a ``value_start`` ... ``value_end`` pair, or -1 when there is
+    none yet.
+
+    A value that is still open hides the marker. When the start of the next call
+    (``restart``) and then another ``value_start`` follow the marker first, the
+    open value lost its ``value_end`` and the marker counts. It also counts with
+    ``final`` when the value never ends, except when the output was cut off at
+    the token limit (``output_truncated_var``).
+    """
+    while True:
+        found = text.find(marker, position)
+        if found == -1:
+            return -1
+        opening = text.find(value_start, position, found)
+        if opening == -1:
+            return found
+        end = text.find(value_end, opening)
+        if end == -1 or end > found:
+            limit = len(text) if end == -1 else end
+            following = text.find(value_start, found, limit)
+            if following != -1 and text.find(restart, found, following) != -1:
+                return found
+            if end == -1:
+                return found if final and not output_truncated_var.get() else -1
+        position = end + len(value_end)
 
 
 # The available body of a JSON string, including its closing quote if present.

@@ -114,6 +114,7 @@ from ..utils import (
     continuous_usage_requested,
     generate_completion_chunk,
     with_continuous_usage,
+    with_prompt_reasoning,
 )
 from ..weight_cache import WeightCachedModel
 from .utils import VLLM_ENGINE_DEAD_ERRORS, vllm_check
@@ -959,19 +960,22 @@ class VLLMModel(WeightCachedModel, LLM):
             )
         config["thinking_token_budget"] = budget
 
-    async def get_chat_routing_tokens(
-        self, messages: List[Dict], config: Dict
-    ) -> Optional[List[int]]:
-        # Only the hybrid GPU connector publishes the exact prefix fingerprints
-        # used by routing today. Avoid rendering or fetching multimodal inputs.
+    def _publishes_xavier_routing_prefixes(self) -> bool:
+        # Ordinary Xavier snapshots use a different directory. A block tracker
+        # alone does not mean that it receives token-prefix fingerprints.
         engine = getattr(self, "_engine", None)
         transfer = getattr(
             getattr(engine, "vllm_config", None), "kv_transfer_config", None
         )
-        if getattr(transfer, "kv_connector", None) not in (
+        return getattr(transfer, "kv_connector", None) in (
             "XavierHybridGPUConnector",
             "XavierHybridTieredConnector",
-        ):
+        )
+
+    async def get_chat_routing_tokens(
+        self, messages: List[Dict], config: Dict
+    ) -> Optional[List[int]]:
+        if not self._publishes_xavier_routing_prefixes():
             return None
         if (
             self._deepseek_v41_forces_tools(config)
@@ -1687,7 +1691,11 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             return False, "n_worker is not 1"
 
-        if self._xavier_config is not None and not autoscaling_lmcache:
+        if (
+            self._xavier_config is not None
+            and not autoscaling_lmcache
+            and not getattr(self, "_kv_handoff", False)
+        ):
             if backend == "native_mp":
                 raise ValueError("native_mp is not supported with Xavier")
             return False, "Xavier is enabled"
@@ -1791,16 +1799,50 @@ class VLLMModel(WeightCachedModel, LLM):
             or self.model_family.architectures
             or ()
         )
-        if text.get("kv_lora_rank") or {
-            "DeepseekV2ForCausalLM",
-            "DeepseekV3ForCausalLM",
-            "DeepseekV32ForCausalLM",
-            "DeepseekV4ForCausalLM",
-            "DeepseekV41ForCausalLM",
-            "GlmMoeDsaForCausalLM",
-        }.intersection(architectures):
+        if "DeepseekV41ForCausalLM" in architectures:
+            return not (
+                text.get("compress_ratios")
+                and text.get("kv_source_layer_ids")
+                and text.get("index_source_layer_ids")
+                and text.get("index_topk")
+                and text.get("sliding_window")
+                and not config.get("disable_hybrid_kv_cache_manager")
+            )
+        if "GlmMoeDsaForCausalLM" in architectures:
+            return not (
+                self.model_family.model_name == "glm-5.3"
+                and text.get("kv_lora_rank")
+                and text.get("index_topk")
+                and text.get("index_head_dim")
+            )
+        if (
+            text.get("index_topk")
+            or text.get("index_head_dim")
+            or {
+                "DeepseekV32ForCausalLM",
+                "DeepseekV4ForCausalLM",
+            }.intersection(architectures)
+        ):
             return True
         layers = text.get("layer_types")
+        if {"DeepseekV2ForCausalLM", "DeepseekV3ForCausalLM"}.intersection(
+            architectures
+        ):
+            return not text.get("kv_lora_rank") or bool(
+                layers or text.get("sliding_window")
+            )
+        if text.get("kv_lora_rank"):
+            return True
+        if layers and set(layers) == {"full_attention", "linear_attention"}:
+            return (
+                self._xavier_config is not None
+                or not {
+                    "Qwen3_5ForConditionalGeneration",
+                    "Qwen3NextForCausalLM",
+                }.intersection(architectures)
+                or bool(config.get("disable_hybrid_kv_cache_manager"))
+                or config.get("mamba_cache_mode") not in (None, "align")
+            )
         if layers and all(layer == "full_attention" for layer in layers):
             return False
         if layers or "Gemma3ForCausalLM" in architectures:
@@ -1820,12 +1862,42 @@ class VLLMModel(WeightCachedModel, LLM):
             and config.get("disable_sliding_window") is not True
         )
 
+    def _supports_xavier_kv_handoff(self) -> bool:
+        # CPU snapshots live in the stable replica's TransferActor. Direct
+        # GPU transports instead register mappings owned by a single engine.
+        xavier = self._xavier_config
+        return xavier is None or (
+            xavier.get("role") == "hybrid"
+            and self._get_allocated_device_count() > 1
+            and bool(xavier.get("rank_address"))
+            and not xavier["rank_address"].startswith("nixl://")
+            and xavier.get("gpu_cache_bytes") is None
+            and not xavier.get("cpu_prefix_cache")
+            and not xavier.get("heterogeneous")
+            and not xavier.get("shared_prefix")
+            and not xavier.get("autoscaling_lmcache")
+        )
+
     def _resolve_weight_cache(self) -> None:
         if self._weight_cache is not None:
             return
         self._kv_handoff = False
         option = getattr(self, "_weight_cache_option", self._enable_weight_cache)
-        if option is not False and not isinstance(self, VLLMMultiModel):
+        if (
+            option is not False
+            # Weight-loader capability probes can run before model setup.
+            and getattr(self, "model_family", None) is not None
+            and self._supports_xavier_kv_handoff()
+            and (
+                not isinstance(self, VLLMMultiModel)
+                or self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                or (
+                    self._xavier_config is None
+                    and self._model_config.get("language_model_only") is True
+                    and self.model_family.model_name == "qwen3.5"
+                )
+            )
+        ):
             import torch
 
             from .kv_handoff import configure
@@ -1972,6 +2044,16 @@ class VLLMModel(WeightCachedModel, LLM):
                 self._model_config, parser, XINFERENCE_CACHE_DIR
             )
         self.prepare_parse_tool_calls()
+        if self._xavier_config is not None and not self._xavier_config.get(
+            "autoscaling_lmcache"
+        ):
+            # Preload and reload validation both parse strict vLLM arguments.
+            # The replacement inherits this setting with its Xavier rank.
+            self._xavier_config["transfer_block_num"] = self._model_config.pop(
+                "xavier_transfer_block_num",
+                self._xavier_config.get("transfer_block_num", 512),
+            )
+            self._reload_config.pop("xavier_transfer_block_num", None)
         if getattr(self, "_kv_handoff", False):
             self._get_native_mp_parallelism()
         self._prepare_weight_cache()
@@ -2046,10 +2128,6 @@ class VLLMModel(WeightCachedModel, LLM):
         if self._xavier_config is not None and not use_native_mp:
             from .xavier.engine import XavierEngine
 
-            xavier_transfer_block_num = self._model_config.pop(
-                "xavier_transfer_block_num", 512
-            )
-            self._xavier_config["transfer_block_num"] = xavier_transfer_block_num
             engine_args = AsyncEngineArgs(
                 model=self.model_path,
                 enable_lora=enable_lora,
@@ -4042,10 +4120,14 @@ class VLLMModel(WeightCachedModel, LLM):
                 and count >= admission.policy.long_tokens
                 and not lora_request
                 and not prompt_dict.get("multi_modal_data")
+                and getattr(sampling_params, "prompt_logprobs", None) is None
+                and not getattr(sampling_params, "skip_reading_prefix_cache", False)
                 and (self._model_config or {}).get("enable_prefix_caching") is not False
             ):
-                if (getattr(self, "_xavier_config", None) or {}).get(
-                    "block_tracker_uid"
+                if (
+                    xavier_config
+                    and xavier_config.get("block_tracker_uid")
+                    and self._publishes_xavier_routing_prefixes()
                 ):
                     resident_probe = partial(
                         self._resident_prefill_tokens, ids, cache_salt
@@ -4738,7 +4820,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 )
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, stream_ctx, tools
+                    agen, with_prompt_reasoning(stream_ctx, full_prompt, parser), tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(
@@ -4760,9 +4842,15 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
             )
             assert not isinstance(c, AsyncGenerator)
             if tools:
-                result = self._post_process_completion(
-                    self.model_family, self.model_uid, c, tools
+                token = chat_context_var.set(
+                    with_prompt_reasoning(chat_template_kwargs, full_prompt, parser)
                 )
+                try:
+                    result = self._post_process_completion(
+                        self.model_family, self.model_uid, c, tools
+                    )
+                finally:
+                    chat_context_var.reset(token)
             elif parse_harmony:
                 from ..harmony import parse_harmony_chat_completion
 
@@ -5453,7 +5541,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, stream_ctx, tools
+                    agen, with_prompt_reasoning(stream_ctx, inputs, parser), tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(
@@ -5478,9 +5566,15 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
             assert not isinstance(c, AsyncGenerator)
             if tools:
-                result = self._post_process_completion(
-                    self.model_family, self.model_uid, c, tools
+                token = chat_context_var.set(
+                    with_prompt_reasoning(chat_template_kwargs, inputs, parser)
                 )
+                try:
+                    result = self._post_process_completion(
+                        self.model_family, self.model_uid, c, tools
+                    )
+                finally:
+                    chat_context_var.reset(token)
             else:
                 result = self._to_chat_completion(c, parser)
             if hide_reasoning:
