@@ -108,6 +108,49 @@ measurement code for both endpoints. Use disjoint prompts or flush caches
 between independent cold runs; repeated prompts and later concurrency runs may
 reuse cache. Kernel warmup uses a separate prompt.
 
+## Diagnosing local Xavier GPU handoffs
+
+Use `xavier_local_handoff_probe.py` on an idle Linux host with two reserved
+CUDA GPUs. It sends synthetic BF16 pages from the TRT-LLM layout on device 0
+to the vLLM layout on device 1 through Xavier's NIXL actors. It needs an
+installed Xinference checkout, CUDA PyTorch, `cuda-bindings` and
+`xoscar[nixl]>=0.11.1`. No model checkpoint is needed.
+
+Run from the repository root. The first command uses Xavier's default transport
+list explicitly. Inspect `p2p_01_10` in the result before trying another list.
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 UCX_NET_DEVICES=lo UCX_TLS=tcp,cuda_copy,cuda_ipc \
+  python benchmark/xavier_local_handoff_probe.py --output default.json
+```
+
+If **both** peer access checks are false, compare the following on the same
+GPUs in a fresh process. The first run adds shared memory as a control. The
+second also removes the UCX CUDA IPC transport. The engines' local CUDA IPC
+mappings are independent of this setting.
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 UCX_NET_DEVICES=lo UCX_TLS=tcp,cuda_copy,cuda_ipc,sm \
+  python benchmark/xavier_local_handoff_probe.py --output with-sm.json
+CUDA_VISIBLE_DEVICES=0,1 UCX_NET_DEVICES=lo UCX_TLS=tcp,cuda_copy,sm \
+  python benchmark/xavier_local_handoff_probe.py --output without-ipc.json
+```
+
+Each run verifies one warmup and eight measured transfers of 64 MiB by default.
+Use `--pages 1` for 8 MiB. Reverse `CUDA_VISIBLE_DEVICES` and use new filenames
+to check the other direction. The probe verifies the page bits, untouched slots
+and transfer counters. Only the receive RPC contributes to `receive_ms_p50`.
+
+`loopback_tx_over_kv` divides the total loopback TX bytes during measured
+receives by their total logical KV bytes. A value near one suggests investigating
+loopback traffic even when Xavier reports zero host bytes. The counter includes
+control traffic and other processes in the same network namespace. It can exceed
+one and cannot identify a UCX protocol. Missing or reset counters yield `null`.
+
+Keep these settings local to the probe. They restrict UCX transports and the
+loopback device cannot reach another host. Before changing a deployment, verify
+generated outputs and throughput separately at the intended concurrency.
+
 ## Benchmarking embeddings
 
 Launch an embedding model first, then use its model UID:
