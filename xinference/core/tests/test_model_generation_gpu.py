@@ -13,7 +13,8 @@ Set XINFERENCE_TEST_GENERATION_TP=2 and XINFERENCE_TEST_GENERATION_GPU=0,1 for
 fixed two-GPU tensor parallelism, or XINFERENCE_TEST_GENERATION_CUDA_GRAPH=1
 for SGLang CUDA Graph capture. Leave enough free memory for two serving engines.
 To test KV handoff, set XINFERENCE_TEST_KV_HANDOFF=1 and select
-test_gpu_kv_handoff. The upgrade requires enough idle KV blocks
+test_gpu_kv_handoff. For mixed full and sliding attention, point the same
+model path at Gemma-3-1B-IT. The upgrade requires enough idle KV blocks
 for two full contexts. XINFERENCE_TEST_GENERATION_PP defaults to 1. Expose
 one GPU per TP x PP rank. To test larger caches, set XINFERENCE_TEST_KV_MIB
 and XINFERENCE_TEST_KV_UTILIZATION. Set XINFERENCE_TEST_KV_ATTENTION_BACKEND
@@ -42,7 +43,7 @@ import xoscar as xo
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("XINFERENCE_TEST_GENERATION_MODEL_PATH"),
-    reason="Set XINFERENCE_TEST_GENERATION_MODEL_PATH to a local Qwen3-0.6B model",
+    reason="Set XINFERENCE_TEST_GENERATION_MODEL_PATH to a local test model",
 )
 
 BOOTSTRAP = """
@@ -71,6 +72,8 @@ try:
         operation = ModelActor.kv_overlap_operation
 
         async def synchronize_lend(self, action, payload=None):
+            if action == "bench_reset":
+                return await self._model._engine.reset_prefix_cache()
             if action == "lend" and self.__dict__.get("_arm_overlap"):
                 self._arm_overlap = False
                 self._cutover = asyncio.Event()
@@ -181,6 +184,9 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
     pp = int(os.getenv("XINFERENCE_TEST_GENERATION_PP", "1")) if handoff else 1
     root = tmp_path
     model_path = os.environ["XINFERENCE_TEST_GENERATION_MODEL_PATH"]
+    hybrid = handoff and "Gemma3ForCausalLM" in json.loads(
+        (Path(model_path) / "config.json").read_text()
+    ).get("architectures", [])
     (root / "bootstrap.py").write_text(BOOTSTRAP)
     target_python = os.getenv(f"XINFERENCE_TEST_GENERATION_{engine.upper()}_PYTHON")
     graph = (
@@ -223,6 +229,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
     endpoint = f"http://127.0.0.1:{api_port}"
     processes, logs, owned = [], [], {}
     report = {
+        "hybrid": hybrid,
         "engine": engine,
         "deployment": deployment,
         "cuda_graph": graph,
@@ -405,8 +412,8 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                 endpoint + "/v1/models",
                 json=dict(
                     model_uid=uid,
-                    model_name="qwen3",
-                    model_size_in_billions="0_6",
+                    model_name="gemma-3-1b-it" if hybrid else "qwen3",
+                    model_size_in_billions=1 if hybrid else "0_6",
                     model_format="pytorch",
                     quantization="none",
                     model_engine="vLLM" if engine == "vllm" else "SGLang",
@@ -414,7 +421,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                     n_gpu=tp * pp,
                     enable_virtual_env=False,
                     **({} if handoff else {"enable_weight_cache": True}),
-                    dtype="float16",
+                    dtype="bfloat16" if hybrid else "float16",
                     enable_thinking=False,
                     **options,
                 ),
@@ -433,7 +440,7 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                 if handoff:
                     # Keep the warm prefix in active use across cutover.
                     payload.update(
-                        prompt="The capital of France is Paris. " * 40,
+                        prompt=_handoff_prompt(report),
                         cache_salt="tenant-a",
                         request_id="incumbent",
                     )
@@ -467,6 +474,9 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
                 report["requested_kv_bytes"] = options.get("kv_cache_memory_bytes")
 
                 async def start_stream():
+                    # Each stream must have produced its own first chunk
+                    # before a benchmark iteration can release the lender.
+                    started.clear()
                     tasks.append(asyncio.create_task(stream()))
                     await asyncio.wait_for(started.wait(), 60)
 
@@ -792,6 +802,11 @@ async def _exercise_generation(engine, deployment, tmp_path, handoff=False):
             assert not survivors, "Service shutdown left owned processes running"
 
 
+def _handoff_prompt(report):
+    # Exercise null entries beyond Gemma's 512-token sliding window.
+    return "The capital of France is Paris. " * (100 if report["hybrid"] else 40)
+
+
 async def _verify_handoff(
     http, endpoint, uid, ranks, until, report, address, target_python, start_stream
 ):
@@ -806,6 +821,11 @@ async def _verify_handoff(
         return {int(p.stem): p.read_bytes() for p in root.glob("*.ipc")}
 
     handles = read_handles()
+    if report["hybrid"]:
+        plan = root / before["kv_source"] / "ready.json"
+        groups = json.loads(plan.read_text())["geometry"]["groups"]
+        assert {window for _, window in groups} == {None, 512}
+        report["groups"] = groups
     assert len(handles) == ranks
     sizes = [int.from_bytes(handles[rank][:8], "little") for rank in range(ranks)]
     assert min(sizes) > 0
@@ -847,7 +867,7 @@ async def _verify_handoff(
             endpoint + "/v1/completions",
             json=dict(
                 model=uid,
-                prompt="The capital of France is Paris. " * 40,
+                prompt=_handoff_prompt(report),
                 temperature=0,
                 max_tokens=4,
                 cache_salt=salt,
@@ -885,6 +905,8 @@ async def _verify_handoff(
 
     cold, warm = await request("tenant-a"), await request("tenant-a")
     assert cold[0] == warm[0] and cold[1] == 0 and warm[1] > 0
+    if report["hybrid"]:
+        assert warm[1] > 512
     report.update(cold=cold, warm=warm, upgrades=[])
 
     async def reject_bad_handoff():

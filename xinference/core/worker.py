@@ -672,6 +672,23 @@ def _inject_auto_yarn_env(
     return envs
 
 
+def _apply_model_environment_defaults(
+    model: Any, model_path: Optional[str], env: Dict[str, str]
+) -> None:
+    from ..model.llm.llm_family import MLXLLMSpecV2
+
+    family = model.model_family
+    spec = family.model_specs[0]
+    if (
+        isinstance(spec, MLXLLMSpecV2)
+        and family.is_builtin
+        and not model_path
+        and not spec.model_uri
+    ):
+        for name, value in (spec.environment_variables or {}).items():
+            env.setdefault(name, os.environ.get(name, value))
+
+
 def _inject_jina_v3_allocator_env(
     model_type: Optional[str],
     model_name: Optional[str],
@@ -2187,6 +2204,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 **spec.dict(),
                 "cache_status": cache_manager.get_cache_status(),
             }
+            if (
+                not spec_dict.get("environment_variables")
+                or not model_family.is_builtin
+            ):
+                spec_dict.pop("environment_variables", None)
             if getattr(spec, "draft_model_id", None) or getattr(
                 spec, "draft_model_file_name_template", None
             ):
@@ -5808,6 +5830,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # the GPU index even when a same-version CPU wheel is already
             # present.
             conf["skip_installed"] = False
+        if (model_engine or "").lower() == "mlx" and any(
+            re.match(r"torchvision(?![\w.-])", pkg.strip(), re.I) for pkg in packages
+        ):
+            # mlx-vlm can install Torch in the venv. Resolve torchvision with it
+            # to avoid leaving an incompatible host torchvision in use.
+            conf["skip_installed"] = False
         if modern_sglang_kernel:
             # The recipe pins a coherent SGLang release stack.  Re-run its
             # resolver even when the top-level packages are cached so exact
@@ -7265,6 +7293,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             # Devices were already reserved above; only spawn
                             # the subprocess now that the virtualenv (if any)
                             # is installed.
+                            if model_type == "LLM" and engine_name == "mlx":
+                                _apply_model_environment_defaults(
+                                    model, model_path, subpool_alloc_env
+                                )
                             pool_kwargs = {}
                             if xavier_config is not None:
                                 gpu_budget = xavier_config.get("gpu_cache_bytes")

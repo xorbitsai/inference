@@ -196,6 +196,65 @@ from .utils import get_request_route_path, require_chat_model, require_model
 
 logger = logging.getLogger(__name__)
 
+INFERENCE_ADMISSION_VERSION = 1
+
+
+class _InferenceAdmissionReceiveError(Exception):
+    pass
+
+
+async def _await_admission(request: Request, model_uid: str, callback) -> Any:
+    """Run an optional middleware-installed callback until admission or disconnect."""
+    inference = asyncio.create_task(callback(request, model_uid))
+    listener = asyncio.create_task(_wait_for_disconnect(request))
+    try:
+        done, _ = await asyncio.wait(
+            {inference, listener}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if listener in done:
+            exc = listener.exception()
+            if exc is not None:
+                raise _InferenceAdmissionReceiveError() from exc
+            return Response(status_code=499)
+        return inference.result()
+    finally:
+        inference.cancel()
+        listener.cancel()
+        await asyncio.gather(inference, listener, return_exceptions=True)
+
+
+async def _run_inference_admission(
+    request: Request, model_uid: str
+) -> Optional[Response]:
+    """
+    Run the optional async admission hook installed by synchronous
+    ``configure_api`` middleware.  The hook is available to Completions, Chat
+    Completions, Responses, and Anthropic Messages after authorization and
+    before dispatch.  ``None`` proceeds unchanged; a Starlette ``Response``
+    is returned unchanged; ``HTTPException`` is handled by the route protocol;
+    other errors and invalid results fail closed with 500.  Disconnects cancel
+    pending admission work.
+    """
+    callback = getattr(request.state, "inference_admission", None)
+    if callback is None:
+        return None
+    try:
+        response = await _await_admission(request, model_uid, callback)
+    except _InferenceAdmissionReceiveError:
+        logger.exception(
+            "Inference admission receive/disconnect failed for model %s", model_uid
+        )
+        raise HTTPException(500, "Inference admission check failed")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Inference admission callback failed for model %s", model_uid)
+        raise HTTPException(500, "Inference admission check failed") from exc
+    if response is not None and not isinstance(response, Response):
+        raise HTTPException(500, "Inference admission check failed")
+    return response
+
+
 _PREFILL_CLEANUPS: set[asyncio.Task] = set()
 
 _MULTIMODAL_PREFLIGHT_OPERATIONS = frozenset(
@@ -3771,7 +3830,9 @@ class RESTfulAPI(CancelMixin):
         self._check_model_access(request, model_uid, "LLM")
 
         self._apply_cache_salt(request, raw_body, kwargs, raw_kwargs)
-
+        admission_response = await _run_inference_admission(request, model_uid)
+        if admission_response is not None:
+            return admission_response
         model = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
         )
@@ -4204,6 +4265,14 @@ class RESTfulAPI(CancelMixin):
         model_uid = canonical.requested_model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("llm")
+        try:
+            admission_response = await _run_inference_admission(request, model_uid)
+        except HTTPException as exc:
+            return self._anthropic_error(
+                exc.status_code, str(exc.detail), request_id, headers=exc.headers
+            )
+        if admission_response is not None:
+            return admission_response
 
         token_router_runtime = None
         try:
@@ -4784,11 +4853,14 @@ class RESTfulAPI(CancelMixin):
         try:
             self._check_model_access(request, model_uid, "LLM")
             self._apply_cache_salt(request, raw_body, req.chat_body)
+            admission_response = await _run_inference_admission(request, model_uid)
         except HTTPException as exc:
             mark_inference_rejection(request, getattr(exc, "reason", "untagged"))
             return self._responses_error(
                 exc.status_code, str(exc.detail), headers=exc.headers
             )
+        if admission_response is not None:
+            return admission_response
 
         token_router_runtime = None
         try:
@@ -5521,6 +5593,23 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("audio")
         self._check_model_access(request, model_uid, "audio")
         parsed_kwargs = _parse_kwargs(body.kwargs)
+        if body.seed is not None:
+            if "seed" in parsed_kwargs:
+                raise HTTPException(
+                    status_code=400,
+                    detail="seed is specified in both the top-level field and kwargs; provide only one.",
+                )
+            seed = body.seed
+            if media_type == "multipart/form-data":
+                if not isinstance(seed, str) or not re.fullmatch(r"-?[0-9]+", seed):
+                    raise HTTPException(
+                        status_code=400, detail="Seed must be an integer"
+                    )
+                try:
+                    seed = int(seed)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="Invalid seed") from exc
+            parsed_kwargs["seed"] = seed
         parsed_kwargs.pop("_speech_call_id", None)
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
@@ -6892,6 +6981,9 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("llm")
         if resolve_model is None:
             self._check_model_access(request, model_uid, "LLM")
+        admission_response = await _run_inference_admission(request, model_uid)
+        if admission_response is not None:
+            return admission_response
         try:
             expanded_messages = await expand_chat_pdfs(messages)
         except ValueError as exc:

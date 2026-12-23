@@ -15,6 +15,7 @@ import functools
 import itertools
 import logging
 import tempfile
+from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional
 
 from ...core.exceptions import InvalidModelRequestError
@@ -160,15 +161,18 @@ class WhisperMLXModel(MLXModelThreadMixin):
         else:
             from mlx_whisper import transcribe  # type: ignore
 
-        with tempfile.NamedTemporaryFile(delete=True) as f:
-            f.write(audio)
+        # The decoder opens the path independently. Finish writing and close
+        # the file first so even uploads smaller than the buffer are visible.
+        with tempfile.TemporaryDirectory() as directory:
+            audio_path = Path(directory) / "audio"
+            audio_path.write_bytes(audio)
 
             kwargs = {"task": task}
             if granularity == "word":
                 kwargs["word_timestamps"] = True  # type: ignore
 
             result = transcribe(
-                f.name,
+                str(audio_path),
                 path_or_hf_repo=self._model_path,
                 language=language,
                 temperature=temperature,

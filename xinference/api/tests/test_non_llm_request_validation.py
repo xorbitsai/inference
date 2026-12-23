@@ -877,6 +877,69 @@ async def test_nemotron_rerank_reports_only_backend_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("top_n", [-1, -2, -100, -0.5, 1.5, True, "2"])
+async def test_rerank_rejects_negative_top_n_before_model_dispatch(api_client, top_n):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": ["a", "b", "c"],
+                "top_n": top_n,
+            },
+        )
+    _assert_client_error(response, api_client)
+    api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("top_n", [None, 0, 1])
+async def test_rerank_accepts_non_negative_top_n(api_client, top_n):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": ["a", "b", "c"],
+                "top_n": top_n,
+            },
+        )
+    assert response.status_code == 200, response.text
+    api_client.model.rerank.assert_awaited_once_with(
+        ["a", "b", "c"],
+        "q",
+        top_n=top_n,
+        max_chunks_per_doc=None,
+        return_documents=False,
+        return_len=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_rerank_accepts_omitted_top_n(api_client):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": ["a", "b", "c"],
+            },
+        )
+    assert response.status_code == 200, response.text
+    api_client.model.rerank.assert_awaited_once_with(
+        ["a", "b", "c"],
+        "q",
+        top_n=None,
+        max_chunks_per_doc=None,
+        return_documents=False,
+        return_len=False,
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["source_audio_path", "prompt_audio_path"])
 @pytest.mark.parametrize("encoding", ["json", "multipart"])
 @pytest.mark.parametrize("location", ["top-level", "kwargs"])
@@ -1411,7 +1474,7 @@ async def test_ideogram46_rejects_masked_edits_before_generation(
     api_client.model.inpainting.assert_not_awaited()
 
 
-def _stub_diffusers_model(api_client):
+def _stub_diffusers_model(api_client, defaults=None):
     """Route image calls through a real ModelActor and DiffusionModel."""
     import contextlib
 
@@ -1420,6 +1483,8 @@ def _stub_diffusers_model(api_client):
     families: dict = {}
     load_model_family_from_json("models/FLUX.1-schnell.json", families)
     model = DiffusionModel("test", model_spec=families["FLUX.1-schnell"][0])
+    if defaults is not None:
+        model._model_spec.default_generate_config = defaults
     model._model = Mock()
     model._get_model = Mock(return_value=model._model)
     model._get_latents = Mock(return_value=None)
@@ -3948,3 +4013,49 @@ async def test_invalid_multipart_media_count_before_lookup(api_client, path, fil
     _assert_client_error(response, api_client)
     assert "n must" in response.json()["detail"]
     api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["generations", "edits"])
+async def test_diffusers_request_seeds(api_client, operation):
+    call_model = _stub_diffusers_model(api_client)
+
+    async def post(seed):
+        body = {
+            "model": "test",
+            "prompt": "a fox",
+            "size": "512x512",
+            "kwargs": json.dumps({"seed": seed}),
+        }
+        path = f"/v1/images/{operation}"
+        if operation == "generations":
+            return await client.post(path, json=body)
+        return await client.post(path, data=body, files=_uploads(("image",)))
+
+    async with api_client.client as client:
+        for seed in ("bad", True, 1.5, 2**64, -(2**63) - 1, [-5], [1, 2]):
+            response = await post(seed)
+            assert response.status_code == 400, response.text
+            assert "seed" in response.json()["detail"].lower()
+        call_model.assert_not_called()
+        for seed in (-2, 2**64 - 1, [7]):
+            response = await post(seed)
+            assert response.status_code == 200, response.text
+            assert call_model.call_args.kwargs["seed"] == seed
+
+
+@pytest.mark.asyncio
+async def test_diffusers_invalid_default_seed_remains_500(api_client):
+    from ...model.image.utils import resolve_image_seed_list
+
+    call_model = _stub_diffusers_model(api_client, defaults={"seed": [-5]})
+    call_model.side_effect = lambda *args, **kwargs: resolve_image_seed_list(
+        kwargs["seed"], 1
+    )
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/generations", json={"model": "test", "prompt": "a fox"}
+        )
+    assert response.status_code == 500
+    call_model.assert_called_once()
+    api_client.api._report_error_event.assert_awaited_once()

@@ -970,6 +970,23 @@ def _vllm_cache_model(monkeypatch, tmp_path, config, *, model_name="qwen3", size
     [
         {"architectures": ["Gemma3ForCausalLM"], "sliding_window": 512},
         {"text_config": {"layer_types": ["full_attention", "sliding_attention"]}},
+    ],
+)
+def test_mixed_attention_enables_shared_kv(monkeypatch, tmp_path, metadata):
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    model = _vllm_cache_model(monkeypatch, tmp_path, {})
+    model._resolve_weight_cache()
+    assert model._kv_handoff and model.get_reload_config()["enabled"]
+    model._model_config["disable_hybrid_kv_cache_manager"] = True
+    model._resolve_weight_cache()
+    assert not model._kv_handoff
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"layer_types": ["sliding_attention"]},
+        {"text_config": {"layer_types": ["full_attention", "linear_attention"]}},
         {"kv_lora_rank": 512},
         {"architectures": ["DeepseekV3ForCausalLM"]},
     ],

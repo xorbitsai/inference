@@ -19,7 +19,7 @@ import base64
 import sys
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 import torch
@@ -339,6 +339,35 @@ async def test_invalid_request_does_not_break_shared_batch(model):
         if model._process_batch_task is not None:
             model._process_batch_task.cancel()
             await asyncio.gather(model._process_batch_task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "invalid_first", [False, True], ids=["valid-first", "invalid-first"]
+)
+@pytest.mark.parametrize("bad", [True, 1.0], ids=["bool", "float"])
+async def test_batch_size_type_is_not_shared_by_concurrent_requests(
+    model, bad, invalid_first
+):
+    calls = [("alpha", 1), ("beta", bad)]
+    if invalid_first:
+        calls.reverse()
+    try:
+        with patch.object(model._func, "batch", wraps=model._func.batch) as batch:
+            results = await asyncio.gather(
+                *(model.create_embedding(text, batch_size=n) for text, n in calls),
+                return_exceptions=True,
+            )
+        batch.assert_called_once()
+        valid, invalid = results[::-1] if invalid_first else results
+        assert isinstance(valid, dict)
+        assert _indices(valid) == [len("alpha") + 2]
+        assert type(invalid) is InvalidModelRequestError
+        assert str(invalid) == "batch_size must be a positive integer."
+    finally:
+        task = model._process_batch_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.parametrize(
