@@ -371,12 +371,177 @@ def test_lower_budget_ignores_persisted_startup_plan(
     assert worker.cache_config.kv_cache_memory_bytes is None
 
 
+def test_flashinfer_waits_only_for_pending_plan_copies(handoff_engine, monkeypatch):
+    import weakref
+    from unittest.mock import Mock
+
+    from vllm.v1.attention.backends.flashinfer import FlashInferMetadataBuilder
+
+    order = []
+    event = Mock()
+    event.query.side_effect = [True, False, True]
+    event.synchronize.side_effect = lambda: order.append("wait")
+    event.record.side_effect = lambda: order.append("record")
+    monkeypatch.setattr(handoff_engine.torch.cuda, "Event", lambda: event)
+
+    def build(self, n, *, value):
+        order.append("plan")
+        return n + value
+
+    monkeypatch.setattr(FlashInferMetadataBuilder, "build", build)
+    builder = object.__new__(FlashInferMetadataBuilder)
+    other = SimpleNamespace(build=build)
+    group = SimpleNamespace(metadata_builders=[builder, other])
+    handoff_engine._fence_flashinfer_plans(SimpleNamespace(attn_groups=[[group]]))
+    assert other.build is build
+    assert [builder.build(n, value=1) for n in range(3)] == [1, 2, 3]
+    assert order == ["plan", "record", "wait", "plan", "record", "plan", "record"]
+    ref = weakref.ref(builder)
+    del group, builder
+    assert ref() is None
+
+
+@pytest.fixture
+def check_handoff_layout(tmp_path, handoff_engine):
+    """Check the launch guide's layouts against both metadata and rank specs."""
+    from ..vllm.core import VLLMModel
+
+    def check(arch, metadata, *specs, supported=True, model_name=None, **config):
+        model = object.__new__(VLLMModel)
+        model.model_family = SimpleNamespace(
+            model_name=model_name, architectures=[arch]
+        )
+        model.model_path = str(tmp_path)
+        model._model_config = config
+        model._xavier_config = None
+        (tmp_path / "config.json").write_text(json.dumps(metadata))
+        assert (not model._has_unsupported_kv_layout()) is supported, arch
+        assert (
+            all(handoff_engine._supports_handoff(s, arch) for s in specs) is supported
+        ), arch
+
+    return check
+
+
+def test_full_and_sliding_handoff_layouts(handoff_engine, check_handoff_layout):
+    import torch
+
+    args = dict(block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16)
+    full = handoff_engine.FullAttentionSpec(**args)
+    sliding = handoff_engine.SlidingWindowSpec(**args, sliding_window=512)
+    check_handoff_layout("Qwen3ForCausalLM", {}, full)
+    check_handoff_layout("Gemma3ForCausalLM", {"sliding_window": 512}, full, sliding)
+
+
+def test_dense_mla_and_aligned_gdn(handoff_engine, check_handoff_layout):
+    from dataclasses import replace
+
+    import torch
+
+    supports = handoff_engine._supports_handoff
+    mla = handoff_engine.MLAAttentionSpec(
+        block_size=64, num_kv_heads=1, head_size=576, dtype=torch.bfloat16
+    )
+    for arch in ("DeepseekV2ForCausalLM", "DeepseekV3ForCausalLM"):
+        check_handoff_layout(arch, {"kv_lora_rank": 512}, mla)
+    for kwargs in (
+        dict(topk_buffer_width=128),
+        dict(tokens_per_state=4),
+        dict(model_version="deepseek_v4"),
+        dict(non_causal=True),
+        dict(non_causal_multi_token_decode=True),
+        dict(is_index_group_leader=True),
+    ):
+        assert not supports(replace(mla, **kwargs))
+    backend = handoff_engine.MambaAttentionBackendEnum
+    gdn = handoff_engine.MambaSpec(
+        block_size=512,
+        shapes=((64, 3), (4, 16, 16)),
+        dtypes=(torch.bfloat16, torch.float32),
+        mamba_type=backend.GDN_ATTN,
+        mamba_cache_mode="align",
+    )
+    hybrid = {"text_config": {"layer_types": ["linear_attention", "full_attention"]}}
+    for arch in ("Qwen3_5ForConditionalGeneration", "Qwen3NextForCausalLM"):
+        check_handoff_layout(
+            arch, hybrid, gdn, mamba_cache_mode="align", language_model_only=True
+        )
+        check_handoff_layout(
+            arch,
+            hybrid,
+            replace(gdn, mamba_cache_mode="none"),
+            mamba_cache_mode="none",
+            language_model_only=True,
+            supported=False,
+        )
+    for kwargs in (
+        dict(mamba_cache_mode="none"),
+        dict(mamba_cache_mode="all"),
+        dict(mamba_type=backend.MAMBA2),
+        dict(num_speculative_blocks=1),
+        dict(tp_replicated=True),
+    ):
+        assert not supports(replace(gdn, **kwargs))
+
+
+def test_sparse_mla_validates_each_layer_and_model(
+    handoff_engine, check_handoff_layout
+):
+    from dataclasses import replace
+
+    import torch
+
+    h = handoff_engine
+    v41, glm = "DeepseekV41ForCausalLM", "GlmMoeDsaForCausalLM"
+    common = dict(block_size=64, num_kv_heads=1, head_size=512, dtype=torch.uint8)
+    mla = h.MLAAttentionSpec(**common, model_version="deepseek_v4", tokens_per_state=2)
+    keys = replace(mla, model_version=None, head_size=132)
+    layers = {"kv": mla, "index": keys}
+    group = h.UniformTypeKVCacheSpecs(block_size=64, kv_cache_specs=layers)
+    assert not h._supports_handoff(group, glm)
+    bad = replace(keys, tokens_per_state=4)
+    assert not h._supports_handoff(
+        replace(group, kv_cache_specs={"kv": mla, "index": bad}), v41
+    )
+    dsa = h.MLAAttentionSpec(
+        **common, topk_buffer_width=2048, is_index_group_leader=True
+    )
+    indexed = dict(kv_lora_rank=512, index_topk=2048, index_head_dim=128)
+    check_handoff_layout(glm, indexed, dsa, model_name="glm-5.3")
+    check_handoff_layout("DeepseekV32ForCausalLM", indexed, dsa, supported=False)
+    assert not h._supports_handoff(dsa, v41)
+    assert not h._supports_handoff(
+        replace(dsa, non_causal_multi_token_decode=True), glm
+    )
+    window = h.SlidingWindowMLASpec(
+        **common, model_version="deepseek_v4", sliding_window=128, bounded_replay=True
+    )
+    ring = h.CircularBufferSpec(
+        block_size=8, num_kv_heads=1, head_size=1024, head_size_v=0, dtype=torch.float32
+    )
+    compressed = dict(
+        compress_ratios=[0, 2, 1],
+        kv_source_layer_ids=[1, 2],
+        index_source_layer_ids=[1, 2],
+        index_topk=512,
+        sliding_window=128,
+    )
+    check_handoff_layout(v41, {"text_config": compressed}, group, window, ring)
+    check_handoff_layout("DeepseekV4ForCausalLM", compressed, mla, supported=False)
+    for spec in (window, ring):
+        assert not spec.prefix_cacheable
+        assert not h._supports_handoff(spec, glm)
+
+
 def test_unsupported_attention_never_joins_a_live_pool(
     handoff_engine, monkeypatch, tmp_path
 ):
     base = handoff_engine.gpu_worker.Worker
     worker = object.__new__(handoff_engine.HandoffWorker)
     worker._path = tmp_path
+    worker.vllm_config = SimpleNamespace(
+        model_config=SimpleNamespace(architecture="unknown")
+    )
     specs = {"layer": object()}
     monkeypatch.setattr(base, "get_kv_cache_spec", lambda self: specs)
     monkeypatch.setattr(base, "determine_available_memory", lambda self: 8192)
@@ -400,7 +565,10 @@ def test_aliased_layout_verifies_group_ownership(handoff_engine, tmp_path, monke
     worker._path = tmp_path
     worker._used = 64
     worker._raw = torch.arange(worker._used, dtype=torch.uint8)
-    groups = [SimpleNamespace(layer_names=[name]) for name in ("full", "sliding")]
+    groups = [
+        SimpleNamespace(layer_names=[name], kv_cache_spec=object())
+        for name in ("full", "sliding")
+    ]
     worker.model_runner = SimpleNamespace(
         kv_cache_config=SimpleNamespace(kv_cache_groups=groups),
         kernel_block_sizes=[16, 16],
@@ -426,6 +594,35 @@ def test_aliased_layout_verifies_group_ownership(handoff_engine, tmp_path, monke
     assert layout() == original
     worker.model_runner.kernel_block_sizes[1] = 8
     assert layout() != original
+    # Packed GDN state can change shape without moving its raw byte view.
+    from dataclasses import replace
+
+    state = handoff_engine.MambaSpec(
+        block_size=512,
+        shapes=((4, 4),),
+        dtypes=(torch.float32,),
+        mamba_type=handoff_engine.MambaAttentionBackendEnum.GDN_ATTN,
+        mamba_cache_mode="align",
+    )
+    groups[1].kv_cache_spec = state
+    fingerprint = layout()
+    groups[1].kv_cache_spec = replace(state, shapes=((2, 8),))
+    assert layout() != fingerprint
+
+    # Packed MLA caches can alias the same bytes with different logical
+    # index/latent interpretations. Check the layer, not just the group.
+    mla = handoff_engine.MLAAttentionSpec(
+        block_size=16, num_kv_heads=1, head_size=132, dtype=torch.uint8
+    )
+    packed = handoff_engine.UniformTypeKVCacheSpecs(
+        block_size=16, kv_cache_specs={"sliding": mla}
+    )
+    groups[1].kv_cache_spec = packed
+    fingerprint = layout()
+    groups[1].kv_cache_spec = replace(
+        packed, kv_cache_specs={"sliding": replace(mla, tokens_per_state=2)}
+    )
+    assert layout() != fingerprint
 
 
 def test_explicit_budget_preserves_uneven_pp_plan(handoff_engine, tmp_path):
@@ -545,6 +742,7 @@ def test_flashinfer_warmup_preserves_all_pages(
     worker.model_runner = SimpleNamespace(
         block_tables=tables,
         kv_block_zeroer=None,
+        attn_groups=[],
         req_states=SimpleNamespace(req_id_to_index={}),
         kv_cache_config=SimpleNamespace(
             kv_cache_groups=[
@@ -583,12 +781,14 @@ def test_flashinfer_warmup_preserves_all_pages(
     assert torch.equal(sliding, original_sliding)
 
 
-def _live_pair(root, minimum=1, tp=2, pp=2, groups=None):
+def _live_pair(root, minimum=1, tp=2, pp=2, groups=None, private_groups=None):
     old = generation(root, {}, None)
     new = generation(root, {}, old.name)
     geometry = dict(tp=tp, pp=pp, blocks=5, block_size=16)
     if groups:
         geometry["groups"] = groups
+    if private_groups:
+        geometry["private_groups"] = private_groups
     write_record(new / "ready.json", dict(geometry=geometry, minimum=minimum))
     for rank in range(tp * pp):
         stage, shard = divmod(rank, tp)
@@ -1234,6 +1434,51 @@ def test_hybrid_rejects_partial_or_unknown_group(group, tokens):
         decode_entries(Pool(), [[1, key.hex(), tokens]], (16, 32))
 
 
+def test_sparse_handoff_keeps_replay_windows_and_rings_private(tmp_path):
+    source, target = _live_pair(
+        tmp_path, groups=[[32, 128], [64, None], [8, None]], private_groups=[0, 2]
+    )
+    pool = source.pool
+    for group, length in enumerate([32, 64, 8]):
+        key = KEY[:32] + group.to_bytes(4, "big")
+        pool._insert_block_hash(key, pool.blocks[group + 1], length)
+        if group in (0, 2):
+            with pytest.raises(ValueError):
+                decode_entries(
+                    target.pool, [[group + 1, key.hex(), length]], target._block_sizes
+                )
+    ring = pool.blocks[3]
+    pool.touch([ring])
+    grant = source.lend(target.path.name, [ring])
+    assert target.accept(grant) == 1
+    assert target.pool.blocks[2].block_hash == pool.blocks[2].block_hash
+    for i in (1, 3):
+        assert target.pool.blocks[i].block_hash is None
+    target.reclaim()
+
+
+def test_gdn_handoff_excludes_partial_recurrent_state(handoff_engine, tmp_path):
+    from vllm.v1.core.block_pool import BlockPool
+
+    source, target = _live_pair(tmp_path, groups=[[16, None], [512, None]])
+    old = source.pool = BlockPool(5, True, 16)
+    new = target.pool = BlockPool(5, True, 16)
+    full, checkpoint, tail = old.get_new_blocks(3)
+    group = (1).to_bytes(4, "big")
+    old._insert_block_hash(KEY, full, num_tokens=512)
+    old._insert_block_hash(KEY[:32] + group, checkpoint, num_tokens=512)
+    old._insert_block_hash(b"t" * 32 + group, tail, num_tokens=528)
+    old.free_blocks([full, checkpoint, tail])
+    assert target.accept(source.lend(target.path.name)) == 2
+    assert new.get_cached_block(KEY[:32], [0, 1]) == [
+        new.blocks[full.block_id],
+        new.blocks[checkpoint.block_id],
+    ]
+    assert new.get_cached_block(b"t" * 32, [1]) is None
+    target.reclaim()
+    assert new.get_cached_block(b"t" * 32, [1]) is None
+
+
 def test_hybrid_active_prefix_skips_null_and_unconfirmed_blocks(handoff_engine):
     import torch
 
@@ -1284,6 +1529,15 @@ def test_hybrid_active_prefix_skips_null_and_unconfirmed_blocks(handoff_engine):
     request.max_tokens = 961
     _, drain = handoff_engine.HandoffScheduler.handoff_plan(scheduler)
     assert drain == 2 + (64 - 5) + cap
+
+
+def test_lend_rejects_replacement_that_drops_xavier(tmp_path):
+    source, target = _live_pair(tmp_path)
+    # The source is using Xavier and the replacement has no connector.
+    source.geometry["xavier"] = ["XavierConnector", "replica", 1, "lmcache"]
+    with pytest.raises(ValueError, match="Incompatible live KV geometry"):
+        source.lend(target.path.name)
+    assert source.peer is None and len(source.pool.free) == 4
 
 
 def test_live_lend_refuses_missing_capacity_or_rank(tmp_path):
