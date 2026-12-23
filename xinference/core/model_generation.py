@@ -1365,7 +1365,11 @@ async def replace_model_generation(
                 or versions.get("kv_handoff_protocol") != protocol
             ):
                 raise ValueError(
-                    "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions"
+                    "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions "
+                    f"(source vLLM {snapshot['engine_version']}, Torch {snapshot['torch_version']}, "
+                    f"KV protocol {snapshot.get('kv_handoff_protocol', 'missing')}, "
+                    f"worker KV protocol {protocol}, target vLLM {versions['vllm']}, "
+                    f"Torch {versions['torch']}, KV protocol {versions.get('kv_handoff_protocol', 'missing')})"
                 )
             # Know the candidate's identity even if its actor dies during load.
             snapshot["kv_target"] = uuid.uuid4().hex

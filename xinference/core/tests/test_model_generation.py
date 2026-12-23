@@ -1563,7 +1563,11 @@ async def test_unsafe_replacement_rejected_before_handoff(monkeypatch, change):
     elif change == "no_pool":
         del snapshot["kv_source"]
     elif change != "capacity":
-        versions[change] = "changed"
+        versions[change] = {
+            "torch": "2.15.0",
+            "vllm": "0.35.0",
+            "kv_handoff_protocol": 0,
+        }[change]
     monkeypatch.setattr(
         model_generation, "probe_environment", AsyncMock(return_value=versions)
     )
@@ -1587,8 +1591,18 @@ async def test_unsafe_replacement_rejected_before_handoff(monkeypatch, change):
     reason = "Insufficient GPU memory" if change == "capacity" else "matching vLLM"
     if change == "no_pool":
         reason = "shared GPU KV pool"
-    with pytest.raises(ValueError, match=reason):
+    with pytest.raises(ValueError, match=reason) as exc:
         await replace_model_generation(worker, "model", {}, operation_id="job")
+    if change not in {"capacity", "no_pool"}:
+        message = str(exc.value)
+        assert "source vLLM 0.34.0, Torch 2.14.0" in message
+        source_protocol = snapshot.get("kv_handoff_protocol", "missing")
+        assert f"KV protocol {source_protocol}, worker KV protocol" in message
+        target = (
+            f"target vLLM {versions['vllm']}, Torch {versions['torch']}, "
+            f"KV protocol {versions['kv_handoff_protocol']}"
+        )
+        assert target in message
     if change == "capacity":
         anchor.check_generation_capacity.assert_awaited_once_with({}, True)
     else:

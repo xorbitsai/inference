@@ -7,6 +7,14 @@ Set XINFERENCE_TEST_GENERATION_MODEL_PATH to a local Qwen3-0.6B directory.
 Optionally select prepared target environments with
 XINFERENCE_TEST_GENERATION_VLLM_PYTHON / XINFERENCE_TEST_GENERATION_SGLANG_PYTHON.
 Both environments must contain this Xinference feature and a supported engine.
+For a cross-version KV test, install separate Xinference builds in two
+environments with identical vLLM and Torch versions. Run a copy of this file
+outside the checkout with the source Python, and point
+XINFERENCE_TEST_GENERATION_VLLM_PYTHON at the target Python. The first
+replacement switches builds, the second must keep the target without an
+explicit interpreter. Optionally set XINFERENCE_TEST_GENERATION_REJECTED_PYTHONS
+to a path-separated list of interpreters with incompatible vLLM, Torch or
+KV protocol versions to check rejection before the successful upgrades.
 The general test upgrades API, Supervisor, Worker and model twice. The KV
 tests isolate model replacement, including recovery from an invalid handoff.
 Set XINFERENCE_TEST_GENERATION_TP=2 and XINFERENCE_TEST_GENERATION_GPU=0,1 for
@@ -109,8 +117,11 @@ try:
                     os.environ["PYTHONPATH"] = os.path.dirname(__file__)
                 self._arm_overlap = True
             if execution:
+                import xinference
                 config = self._model._engine.vllm_config
                 return {
+                    "xinference": xinference.__version__,
+                    "package": xinference.__file__,
                     "eager": config.model_config.enforce_eager,
                     "async": config.scheduler_config.async_scheduling,
                     "graph": config.compilation_config.cudagraph_mode.name,
@@ -888,7 +899,9 @@ def _handoff_prompt(report):
 async def _verify_handoff(
     http, endpoint, uid, ranks, until, report, address, target_python, start_stream
 ):
+    from xinference.core.model_generation import probe_environment
     from xinference.core.supervisor import SupervisorActor
+    from xinference.core.utils import build_subpool_envs_for_python
 
     supervisor = await xo.actor_ref(address=address, uid=SupervisorActor.default_uid())
     model = await supervisor.get_model(uid)
@@ -933,10 +946,14 @@ async def _verify_handoff(
     report["kv_bytes_per_rank"] = sizes
     reload_url = endpoint + f"/v1/models/{uid}/reload"
 
-    async def check_execution(snapshot):
+    async def check_execution(snapshot, installation):
         active = await model.get_reload_status(lender=True)
         mode = await active.get_reload_status(probe=True, execution=True)
         report.setdefault("execution", []).append(mode)
+        # sys.executable alone cannot detect an inherited source checkout.
+        expected = report["installations"][installation]
+        assert mode["xinference"] == expected["xinference"], mode
+        assert mode["package"] == expected["package"], mode
         assert not mode["eager"] and mode["async"], mode
 
         # Profiling can capture temporary graphs before vLLM sizes the KV
@@ -953,7 +970,7 @@ async def _verify_handoff(
         report.setdefault("graph_capture_pids", []).append(sorted(pids))
         report["cuda_graph"] = True
 
-    await check_execution(before)
+    await check_execution(before, "source")
 
     async def request(salt):
         result = await http.post(
@@ -1044,34 +1061,55 @@ async def _verify_handoff(
 
     await check_xavier(before)
 
-    async def reject_bad_handoff():
-        flag = root / before["kv_source"] / "inject-bad-offer"
-        flag.touch()
-        payload = {"model_config": {"max_num_seqs": 5}}
-        if target_python:
-            payload["python_executable"] = target_python
+    async def reject_upgrade(payload):
         response = await http.post(reload_url, json=payload)
         response.raise_for_status()
+        assert response.status_code == 202
 
         async def failed():
             state = (await http.get(reload_url)).json()
             assert state["status"] != "ready", state
             return state if state["status"] == "error" else None
 
-        report["failed_upgrade"] = await until(failed)
-        flag.unlink(missing_ok=True)
-        assert report["failed_upgrade"]["restored"]
+        state = await until(failed)
+        assert state["restored"], state
         assert {p.name for p in root.iterdir() if p.is_dir()} == {before["kv_source"]}
+        current = await model.export_model_generation({})
+        assert current["generation_uid"] == before["generation_uid"]
+        assert current["cache"]["pid"] == before["cache"]["pid"]
+        assert read_handles() == handles
+        assert await request("tenant-a") == warm
+        return state
+
+    rejected = os.getenv("XINFERENCE_TEST_GENERATION_REJECTED_PYTHONS", "")
+    for executable in filter(None, rejected.split(os.pathsep)):
+        versions = await probe_environment(
+            executable,
+            "vllm",
+            build_subpool_envs_for_python(dict(os.environ), executable),
+        )
+        state = await reject_upgrade({"python_executable": executable})
+        assert (
+            "matching vLLM, Torch and Xinference KV protocol" in state["error"]
+        ), state
+        report.setdefault("rejected_upgrades", []).append(
+            {"versions": versions, "state": state}
+        )
+
+    async def reject_bad_handoff():
+        flag = root / before["kv_source"] / "inject-bad-offer"
+        flag.touch()
+        payload = {"model_config": {"max_num_seqs": 5}}
+        if target_python:
+            payload["python_executable"] = target_python
+        report["failed_upgrade"] = await reject_upgrade(payload)
+        flag.unlink(missing_ok=True)
         assert any(
             "Invalid live KV offer" in log.read_text(errors="replace")
             for log in Path(report["folder"]).glob("*.log")
         )
-        assert (await model.export_model_generation({}))["generation_uid"] == before[
-            "generation_uid"
-        ]
-        assert await request("tenant-a") == warm
 
-    # Fail once before two successful cutovers to prove that rollback
+    # Corrupt a live offer before two successful cutovers to prove that rollback
     # releases the reservation while keeping the original engine hot.
     await reject_bad_handoff()
     for limit in (6, 4):
@@ -1168,7 +1206,7 @@ async def _verify_handoff(
         assert read_handles() == handles
         after = await model.export_model_generation({})
         assert after["generation_uid"] != before["generation_uid"]
-        await check_execution(after)
+        await check_execution(after, "target")
         await check_xavier(after)
         assert {p.name for p in root.iterdir() if p.is_dir()} == {after["kv_source"]}
         assert after["cache"]["pid"] == before["cache"]["pid"]
