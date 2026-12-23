@@ -142,6 +142,7 @@ if TYPE_CHECKING:
     from vllm.outputs import RequestOutput
 
     from .prefill import EnginePressure
+    from .prefill_cache import SnapshotPrefix
 
 
 VLLMMultimodalLimit = Union[int, Dict[str, Any]]
@@ -372,9 +373,6 @@ def _get_effective_vllm_version_for_family(
 def _minicpm5_moe_vllm_error(
     llm_family: LLMFamilyV2, *, allow_virtual_env: bool = True
 ) -> Optional[str]:
-    if sys.version_info < (3, 11):
-        return "MiniCPM5 MoE requires Python 3.11 or newer for vLLM."
-
     use_virtual_env = allow_virtual_env and _virtual_env_allows_missing_vllm()
     installed = (
         _get_effective_vllm_version_for_family(llm_family)
@@ -2382,6 +2380,8 @@ class VLLMModel(WeightCachedModel, LLM):
         # if shard > 0, the engine will be inited in another process
         if self._engine:
             self._set_context_length()
+            if getattr(self, "_prefill_events", None) is not None:
+                self._prefill_events.start()
             self._start_stats_logging()
             if getattr(self, "_prefill", None) is not None and self.__dict__.get(
                 "_scheduler_stats"
@@ -2566,6 +2566,15 @@ class VLLMModel(WeightCachedModel, LLM):
         """Register a per-core logger on vLLM V1 with additive logger support."""
         # Each engine construction is a new generation: the replacement engine
         # starts without samples, and the actor clears the previous series.
+        self._close_prefill_events()
+        if (
+            getattr(self, "_prefill", None) is not None
+            and VLLM_VERSION is not None
+            and VLLM_VERSION >= version.parse("0.34.0")
+        ):
+            from .prefill_cache import KVEvents
+
+            self._prefill_events = KVEvents.configure(engine_args)
         self._scheduler_stats: Dict[int, Any] = {}
         self._scheduler_generation = self.__dict__.get("_scheduler_generation", 0) + 1
         if hasattr(self, "_autoscaling_abort_at"):
@@ -2594,19 +2603,50 @@ class VLLMModel(WeightCachedModel, LLM):
         return load
 
     async def _resident_prefill_tokens(
-        self, ids: List[int], salt: Optional[str]
+        self,
+        ids: List[int],
+        salt: Optional[str],
+        snapshots: Optional["SnapshotPrefix"] = None,
     ) -> int:
-        """Probe only the local rank's Xavier prefix, with a bounded fallback."""
+        """Bound admission probes independently of engine queue timeouts."""
         config = self._xavier_config or {}
-        if not config.get("block_tracker_uid") or not config.get("rank"):
-            return 0
+        local = 0
 
         async def probe():
+            nonlocal local
+            events = getattr(self, "_prefill_events", None)
+            if events is not None:
+                try:
+                    local = await events.match(self._engine, ids, salt)
+                except Exception:
+                    logger.debug("GPU prefix unavailable", exc_info=True)
+                if len(ids) - local < self._prefill.policy.long_tokens:
+                    return local
+            if (
+                not config.get("block_tracker_uid")
+                or not config.get("rank")
+                or (snapshots is None and not self._publishes_xavier_routing_prefixes())
+            ):
+                return local
             tracker = await xo.actor_ref(
                 address=config["block_tracker_address"], uid=config["block_tracker_uid"]
             )
+            if snapshots is not None:
+                size = self.__dict__.get("_snapshot_block_size")
+                if size is None:
+                    from ..xavier.constants import DEFAULT_TRANSFER_ACTOR_UID
+
+                    transfer = await xo.actor_ref(
+                        address=config["rank_address"],
+                        uid=f"{DEFAULT_TRANSFER_ACTOR_UID}-{config['rank']}",
+                    )
+                    size = await transfer.get_snapshot_block_size_v1()
+                    if type(size) is not int or size <= 0:
+                        return local
+                    self._snapshot_block_size = size
+                return await snapshots.match(tracker, config, size, local)
             cached = await tracker.match_routing_prefixes(ids, salt)
-            return cached.get(config["rank"], 0)
+            return max(local, cached.get(config["rank"], 0))
 
         task = asyncio.create_task(probe())
         try:
@@ -2619,8 +2659,8 @@ class VLLMModel(WeightCachedModel, LLM):
             )
             raise
         except Exception:
-            logger.debug("Xavier prefill estimate unavailable", exc_info=True)
-            return 0
+            logger.debug("Prefill residency unavailable", exc_info=True)
+            return local
 
     def _prefill_pressure(self) -> "EnginePressure":
         from .prefill import RECOVERY_SECONDS, EnginePressure
@@ -2802,6 +2842,12 @@ class VLLMModel(WeightCachedModel, LLM):
                 self._weight_cache.stop()
                 self._weight_cache = None
 
+    def _close_prefill_events(self) -> None:
+        events = self.__dict__.pop("_prefill_events", None)
+        if events is not None:
+            events.close()
+        self.__dict__.pop("_snapshot_block_size", None)
+
     def _stop_engine(self):
         # though the vLLM engine will shutdown when deleted,
         # but some issue e.g. GH#1682 reported
@@ -2820,6 +2866,7 @@ class VLLMModel(WeightCachedModel, LLM):
         # can be properly shut down below.
         if self._loading_thread and self._loading_thread.is_alive():
             self._loading_thread.join(timeout=30)
+        self._close_prefill_events()
         if self._engine:
             if not self._is_vllm_v1():
                 # v0
@@ -4110,8 +4157,6 @@ class VLLMModel(WeightCachedModel, LLM):
         if admission is None:
             results_generator = submit()
         else:
-            from .prefill import prefix_keys
-
             # Keep vLLM's input form, tokenizer flags and multimodal behavior.
             prompt_dict = (
                 prompt_or_token_ids if isinstance(prompt_or_token_ids, dict) else {}
@@ -4149,7 +4194,6 @@ class VLLMModel(WeightCachedModel, LLM):
                     # The estimate is optional. The engine still validates the
                     # original prompt if the shared tokenizer is busy or unavailable.
                     logger.debug("Prefill token estimate unavailable", exc_info=True)
-            keys = []
             resident = 0
             resident_probe = None
             count = len(ids) if ids is not None else estimate
@@ -4162,34 +4206,36 @@ class VLLMModel(WeightCachedModel, LLM):
                 and not getattr(sampling_params, "skip_reading_prefix_cache", False)
                 and (self._model_config or {}).get("enable_prefix_caching") is not False
             ):
+                from .prefill_cache import SnapshotPrefix
+
+                engine_config = getattr(self._engine, "vllm_config", None)
+                transfer = getattr(engine_config, "kv_transfer_config", None)
+                cache = getattr(engine_config, "cache_config", None)
+                tracker = (xavier_config or {}).get("block_tracker_uid")
+                hybrid = tracker and self._publishes_xavier_routing_prefixes()
+                snapshots = None
                 if (
-                    xavier_config
-                    and xavier_config.get("block_tracker_uid")
-                    and self._publishes_xavier_routing_prefixes()
+                    tracker
+                    and getattr(transfer, "kv_connector", None) == "XavierConnector"
+                    and (
+                        xavier_config.get("world_size", 0) > 2
+                        or xavier_config.get("cache_backend", {}).get("name")
+                        == "lmcache"
+                    )
+                ):
+                    snapshots = SnapshotPrefix(
+                        ids, cache_salt, getattr(engine_config, "parallel_config", None)
+                    )
+                if getattr(cache, "enable_prefix_caching", True) and (
+                    hybrid or snapshots or getattr(self, "_prefill_events", None)
                 ):
                     resident_probe = partial(
-                        self._resident_prefill_tokens, ids, cache_salt
+                        self._resident_prefill_tokens, ids, cache_salt, snapshots
                     )
                     resident = await resident_probe()
-                elif (
-                    admission.policy.prefix_ttl_seconds
-                    and cache_salt
-                    and getattr(
-                        getattr(
-                            getattr(self._engine, "vllm_config", None),
-                            "cache_config",
-                            None,
-                        ),
-                        "enable_prefix_caching",
-                        (self._model_config or {}).get("enable_prefix_caching"),
-                    )
-                    is True
-                ):
-                    keys = await asyncio.to_thread(prefix_keys, ids, cache_salt)
             results_generator = admission.submit(
                 request_id,
                 count,
-                keys,
                 submit,
                 resident,
                 resident_probe=resident_probe,
@@ -4985,11 +5031,6 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             if _virtual_env_allows_missing_vllm():
                 if not cls._has_cuda_device():
                     return False, "Qwen4's vLLM virtualenv requires an NVIDIA CUDA GPU."
-                if sys.version_info < (3, 11):
-                    return (
-                        False,
-                        "Qwen4's vLLM virtualenv requires Python 3.11 or newer.",
-                    )
                 declared_version = _get_virtualenv_vllm_version(llm_family)
                 if (
                     declared_version is None

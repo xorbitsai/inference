@@ -16,6 +16,7 @@ import datetime
 import io
 import logging
 import os
+import tomllib
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Optional, Union
@@ -138,7 +139,6 @@ class F5TTSMLXModel(MLXModelThreadMixin):
     ):
         import mlx.core as mx
         import soundfile as sf
-        import tomli
         from f5_tts_mlx.generate import (
             FRAMES_PER_SEC,
             SAMPLE_RATE,
@@ -166,7 +166,7 @@ class F5TTSMLXModel(MLXModelThreadMixin):
             base = os.path.join(os.path.dirname(__file__), "../../thirdparty/f5_tts")
             config = os.path.join(base, "infer/examples/basic/basic.toml")
             with open(config, "rb") as f:
-                config_dict = tomli.load(f)
+                config_dict = tomllib.load(f)
             prompt_speech_path = os.path.join(base, config_dict["ref_audio"])
             prompt_text = config_dict["ref_text"]
         else:

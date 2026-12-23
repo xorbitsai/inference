@@ -27,7 +27,7 @@ from ..f5tts import F5TTSModel
 def model(monkeypatch):
     # speech() imports the F5-TTS runtime before validating the request; the
     # checks below must not need it.
-    for name in ("f5_tts", "soundfile", "tomli"):
+    for name in ("f5_tts", "soundfile"):
         monkeypatch.setitem(sys.modules, name, ModuleType(name))
     return F5TTSModel.__new__(F5TTSModel)
 

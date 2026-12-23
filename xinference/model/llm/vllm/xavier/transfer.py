@@ -355,6 +355,10 @@ class TransferActor(
                 schema=self._kv_schema_v1[1] if self._kv_schema_v1 else None,
             )
 
+    def get_snapshot_block_size_v1(self) -> Optional[int]:
+        """Use the registered layout, which can differ from cache_config."""
+        return self._kv_schema_v1[0] if self._kv_schema_v1 else None
+
     def get_cache_backend_stats_v1(self):
         return self._snapshot_store.get_stats() if self._snapshot_store else {}
 

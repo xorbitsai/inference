@@ -499,7 +499,7 @@ class PyTorchDotsTTSEditAudioModel(DotsTTSEditModel, AudioEngineModel):
     @classmethod
     def check_host(cls) -> Union[bool, Tuple[bool, str]]:
         if not is_dots_tts_python_supported():
-            return False, "dots.tts.edit requires Python 3.10 through 3.12."
+            return False, cls.PYTHON_VERSION_ERROR
         return True
 
     @classmethod

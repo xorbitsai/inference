@@ -221,10 +221,14 @@ class MLXXavierCache:
                     cache = restored
                 else:
                     for prefix, suffix in zip(cache, restored):
-                        suffix.state = tuple(
-                            mx.concatenate([a, b], axis=2)
-                            for a, b in zip(prefix.state, suffix.state)
+                        # A native cache may have spare capacity beyond its offset.
+                        suffix.keys = mx.concatenate(
+                            [prefix.keys[:, :, :cached], suffix.keys], axis=2
                         )
+                        suffix.values = mx.concatenate(
+                            [prefix.values[:, :, :cached], suffix.values], axis=2
+                        )
+                        suffix.offset = cached + suffix_length
                     mx.eval([entry.state for entry in restored])
                 try:
                     await history._call(
@@ -343,7 +347,8 @@ class MLXXavierCache:
         for layer, entry in enumerate(cache):
             if type(entry) is not KVCache or entry.offset < length:
                 raise ValueError("MLX cache type or offset differs from its contract")
-            for kv, value in enumerate(entry.state):
+            # mlx-lm 0.32 includes the offset in KVCache.state.
+            for kv, value in enumerate((entry.keys, entry.values)):
                 if (
                     value.dtype != getattr(mx, c.logical_dtype)
                     or tuple(value.shape[:2]) != (1, c.num_kv_heads)
@@ -387,7 +392,7 @@ class MLXXavierCache:
         cache = []
         for layer in range(c.num_layers):
             entry = KVCache()
-            entry.state = tuple(
+            entry.keys, entry.values = (
                 mx.array(
                     data[:, layer, kv]
                     .reshape(-1, c.num_kv_heads, c.head_dim)[:length]
@@ -396,6 +401,7 @@ class MLXXavierCache:
                 ).view(getattr(mx, c.logical_dtype))
                 for kv in (0, 1)
             )
+            entry.offset = length
             cache.append(entry)
         mx.eval([entry.state for entry in cache])
         self.imported_tokens += length

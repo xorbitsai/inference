@@ -16,6 +16,7 @@
 
 import os
 import tempfile
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,11 +44,6 @@ from ..kokoro_zh import KokoroZHModel
 def test_kokoro_dependencies_exclude_broken_preshed(dependency_source, engine):
     root = Path(__file__).resolve().parents[4]
     if dependency_source == "audio-extra":
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib
-
         with (root / "pyproject.toml").open("rb") as source:
             packages = tomllib.load(source)["project"]["optional-dependencies"]["audio"]
     elif dependency_source == "cpu-image":

@@ -414,12 +414,12 @@ msgstr "Kernfunktionen"
 #: ../../source/models/virtualenv.rst:266
 msgid ""
 "**Multiple Python Version Support**: Each model can have virtual "
-"environments with different Python versions (e.g., Python 3.10.18, 3.11.5), "
+"environments with different Python versions (e.g., Python 3.11.5, 3.12.3), "
 "enabling compatibility with various model requirements."
 msgstr ""
 "**Unterstützung mehrerer Python-Versionen**: Jedes Modell kann virtuelle "
-"Umgebungen mit unterschiedlichen Python-Versionen (z. B. Python 3.10.18, "
-"3.11.5) besitzen, um die Kompatibilität mit verschiedenen "
+"Umgebungen mit unterschiedlichen Python-Versionen (z. B. Python 3.11.5, "
+"3.12.3) besitzen, um die Kompatibilität mit verschiedenen "
 "Modellanforderungen zu gewährleisten."
 
 #: ../../source/models/virtualenv.rst:271

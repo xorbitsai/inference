@@ -566,7 +566,7 @@ keep the official vision projector and ``prompt.txt`` alongside the GGUF file.
 When model virtual environments are disabled, install ``transformers>=5.3,<6``
 and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4``
 and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later.
-On Python 3.10 or a platform without a compatible wheel, install LiteParse
+On a platform without a compatible wheel, install LiteParse
 and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library
 (1.24.3 or later), including when using a model virtual environment.
 

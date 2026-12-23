@@ -368,10 +368,10 @@ msgstr "핵심 기능"
 #: ../../source/models/virtualenv.rst:266
 msgid ""
 "**Multiple Python Version Support**: Each model can have virtual "
-"environments with different Python versions (e.g., Python 3.10.18, 3.11.5), "
+"environments with different Python versions (e.g., Python 3.11.5, 3.12.3), "
 "enabling compatibility with various model requirements."
 msgstr ""
-"**다중 Python 버전 지원** : 각 모델은 다양한 Python 버전의 가상 환경(예: Python 3.10.18, 3.11.5)을"
+"**다중 Python 버전 지원** : 각 모델은 다양한 Python 버전의 가상 환경(예: Python 3.11.5, 3.12.3)을"
 " 가질 수 있어 다양한 모델 요구 사항과의 호환성을 실현합니다."
 
 #: ../../source/models/virtualenv.rst:271

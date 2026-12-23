@@ -880,8 +880,8 @@ msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,0
 msgstr "``long_tokens`` 임계값은 캐시에 없는 입력 토큰의 추정 개수에 적용됩니다. 입력 토큰 40,000개 중 36,000개가 캐시에 있으면 4,000개만 프리필합니다. 일반 vLLM 복제본은 스케줄러 대기열, KV 캐시 사용률 및 짧은 프롬프트의 지연 시간에 따라 긴 프리필의 수락을 조정합니다."
 
 #: ../../source/user_guide/launch.rst:531
-msgid "With ``XavierConnector`` or without Xavier, admission estimates prefix reuse from recent prompts on the same replica. This requires prefix caching and a matching ``cache_salt``. Set ``prefix_ttl_seconds`` to 0 to disable this estimate. ``XavierHybridGPUConnector`` and ``XavierHybridTieredConnector`` use the replica’s published prefixes instead. For multimodal prompts the estimate excludes additional image and video tokens."
-msgstr "``XavierConnector`` 를 사용하거나 Xavier를 사용하지 않는 경우, 승인 단계에서 같은 복제본이 최근 처리한 프롬프트를 바탕으로 접두사 재사용량을 추정합니다. 접두사 캐시가 활성화되어 있고 ``cache_salt`` 값이 같아야 합니다. ``prefix_ttl_seconds`` 를 0으로 설정하면 이 추정을 끌 수 있습니다. ``XavierHybridGPUConnector`` 와 ``XavierHybridTieredConnector`` 는 복제본이 게시한 접두사를 직접 사용합니다. 멀티모달 프롬프트의 추정치에는 이미지와 동영상에 필요한 추가 토큰이 포함되지 않습니다."
+msgid "For text requests, admission checks GPU cache events on vLLM 0.34 or later with one data-parallel rank and no custom ``kv_events_config``. Xavier can also report published GPU prefixes or available snapshots. Only matching ``cache_salt`` scopes share prefixes. Unconfirmed tokens count as uncached. The obsolete ``prefix_ttl_seconds`` setting is ignored. Multimodal estimates exclude extra image and video tokens."
+msgstr "텍스트 요청의 경우 vLLM 0.34 이상에서 데이터 병렬 크기가 1이고 ``kv_events_config`` 를 별도로 설정하지 않으면 승인 시 GPU 캐시 이벤트를 확인합니다. Xavier는 게시된 GPU 접두사나 사용 가능한 스냅샷도 보고할 수 있습니다. ``cache_salt`` 범위가 일치할 때만 접두사를 공유합니다. 확인되지 않은 토큰은 캐시되지 않은 것으로 계산합니다. 폐기된 ``prefix_ttl_seconds`` 설정은 무시됩니다. 멀티모달 추정에서는 이미지와 동영상의 추가 토큰을 제외합니다."
 
 #: ../../source/user_guide/launch.rst:552
 msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` counts requests admitted as long whose uncached input fell below ``long_tokens`` after vLLM reported a cache hit."

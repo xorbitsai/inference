@@ -177,13 +177,6 @@ async def test_pd_router_disconnect(calls, monkeypatch):
     assert [e["status_code"] for e in c.events if "status_code" in e] == [499]
 
 
-def _raises(error, message):
-    # Python 3.10 drops a CancelledError's message when it crosses a task boundary.
-    if error is asyncio.CancelledError and sys.version_info < (3, 11):
-        return pytest.raises(error)
-    return pytest.raises(error, match=message)
-
-
 @pytest.mark.parametrize("error", [None, ValueError, asyncio.CancelledError])
 async def test_generation_wins_ties(calls, monkeypatch, error):
     c = calls()
@@ -201,7 +194,7 @@ async def test_generation_wins_ties(calls, monkeypatch, error):
             raise error("backend")
         return b"exact bytes"
 
-    with _raises(error, "backend") if error else nullcontext():
+    with pytest.raises(error, match="backend") if error else nullcontext():
         response = await restful_api._run_non_streaming_request(
             c.request, c.model, "operation", "generate", generate()
         )
@@ -266,7 +259,7 @@ async def test_interruption_cleanup(calls, monkeypatch, mode, error, state):
             task.cancel("again" if mode == "handler" else mode)
         if mode != "timeout":
             release.set()
-        with _raises(error, mode) if error else nullcontext():
+        with pytest.raises(error, match=mode) if error else nullcontext():
             response = await asyncio.wait_for(task, 5)
             assert response.status_code == 499
         c.model.abort_request.assert_awaited_once_with("operation")

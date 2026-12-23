@@ -106,10 +106,10 @@ msgstr ""
 #: ../../source/user_guide/wemm_embedding_omni.rst:78
 msgid ""
 "The WeMM-Embedding-Omni virtual environment installs PyAV 16.0.1, which provides wheels"
-" for CPython 3.10 through 3.14."
+" for CPython 3.11 through 3.14."
 msgstr ""
 "Die virtuelle Umgebung von WeMM-Embedding-Omni installiert PyAV 16.0.1, das Wheels für "
-"CPython 3.10 bis 3.14 bereitstellt."
+"CPython 3.11 bis 3.14 bereitstellt."
 
 #: ../../source/user_guide/wemm_embedding_omni.rst:81
 msgid ""
