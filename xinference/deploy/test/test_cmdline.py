@@ -1124,6 +1124,21 @@ def test_assistant_default_launch_preserves_explicit_cpu_placement():
     assert "n_gpu" in config and config["n_gpu"] is None
 
 
+def test_assistant_engine_override_does_not_inherit_cpu_placement():
+    from ..assistant_stack import AssistantSettings
+
+    model = {
+        "model_engine": "transformers",
+        "model_format": "pytorch",
+        "quantization": "none",
+        "n_ctx": None,
+        "n_gpu_layers": None,
+        "n_parallel": None,
+    }
+    assert "n_gpu" not in AssistantSettings(model=model).launch()
+    assert AssistantSettings(model={**model, "n_gpu": None}).launch()["n_gpu"] is None
+
+
 def test_assistant_thinking_can_be_explicitly_enabled():
     from ..assistant_stack import AssistantSettings
 
