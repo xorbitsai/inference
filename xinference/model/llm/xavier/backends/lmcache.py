@@ -1448,6 +1448,8 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         finally:
             self._counts["read_seconds"] += time.monotonic() - started
         try:
+            if self._closing:
+                return False
             return self._stage_restored(
                 keys, missing, publications, pages, absent, l1_hits, l2_hits, holds
             )
@@ -1570,6 +1572,9 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         self._closing = True
         self._storage.stop()
         try:
+            # The I/O task can finish before the prefetch coroutine has
+            # released its borrowed pages. Drain both before unmapping L1.
+            await self._prefetch_idle.wait()
             if self._pending is not None:
                 await asyncio.shield(self._pending)
         finally:

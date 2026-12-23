@@ -1363,6 +1363,25 @@ async def test_lmcache_evicting_borrowed_pages_releases_their_read_locks(borrowi
 
 
 @pytest.mark.asyncio
+async def test_lmcache_close_during_borrow_does_not_stage_pages(borrowing):
+    storage = borrowing._storage
+    publish(borrowing, [1])
+    storage.delay = threading.Event()
+    read = asyncio.create_task(borrowing.prefetch([1]))
+    await asyncio.sleep(0)
+    assert borrowing._pending is not None
+    closing = asyncio.create_task(borrowing.close())
+    await asyncio.sleep(0)
+    assert storage.stopped and not storage.closed
+    storage.delay.set()
+    await closing
+    assert read.done()
+    assert not await read
+    assert storage.closed and not storage.locked
+    assert not borrowing.blocks and not borrowing.leases
+
+
+@pytest.mark.asyncio
 async def test_lmcache_abandoned_borrow_releases_read_locks(borrowing):
     storage = borrowing._storage
     publish(borrowing, [1])
