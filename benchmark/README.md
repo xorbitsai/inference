@@ -324,14 +324,14 @@ The engine chooses its batch budget. An explicit chunking opt-out is honored.
 
 Long keyless text chats on multi-replica vLLM launches and existing affinity
 probes use pending token estimates by default. Set `XINFERENCE_PREFILL_ROUTING=0`
-on the Supervisor to turn off this signal. Xavier can discount resident blocks.
-Without Xavier, admission requires prefix caching and a `cache_salt` to
-discount shared prefixes. This client sends no salt. If the gateway supplies
-none, the agent group is charged its full input at submission even if vLLM
-later reports a cache hit. The replica retains up to 8,192 scoped prefix
-digests for 30 seconds. Eviction can make
-estimates optimistic. Set `prefill_admission.prefix_ttl_seconds` to zero to
-disable digest estimates. Long raw text can require extra CPU tokenization.
+on the Supervisor to turn off this signal. Admission discounts confirmed
+text prefixes within the same cache salt scope. On vLLM 0.34 or later with
+one data-parallel rank and no custom KV event configuration, the replica
+tracks GPU block stores and removals. Xavier can also report GPU prefixes
+or available snapshots. A missing signal counts as a miss, even for a
+repeated prompt. This client sends no salt, so a gateway that injects a salt
+must use a consistent scope across the warmup and measured requests.
+Long raw text can require extra CPU tokenization.
 
 A disaggregated router without a cache probe counts unfinished prefill
 and decode phases independently. It cannot infer cold work from text length.

@@ -56,7 +56,7 @@ from ...xavier.profiling import profile_stage
 from ...xavier.utils import PEER_TRANSIENT_ERRORS, hash_block_tokens
 from .cache_lifecycle import SnapshotCacheLifecycle
 from .transfer import XAVIER_BF16_TRANSPORT_DTYPE, TransferActor
-from .transport import uses_direct_handoff
+from .transport import snapshot_gpu_budget, uses_direct_handoff
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
@@ -390,20 +390,6 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     )
         parallel = vllm_config.parallel_config
         self._direct_handoff = uses_direct_handoff(self._xavier_config)
-        self._gpu_budget = self._xavier_config.get("gpu_cache_bytes")
-        if (
-            self._gpu_budget == 0
-            and (
-                parallel.tensor_parallel_size * parallel.pipeline_parallel_size > 1
-                or self._xavier_config.get("world_size") == 2
-            )
-            and not self._direct_handoff
-            and not self._has_recurrent_cache
-            and self._shards_snapshots
-        ):
-            # Zero disables the additional GPU tier. Ordinary replicas still
-            # share immutable snapshots and may borrow resident engine blocks.
-            self._gpu_budget = None
         # Ordinary replicas publish content-addressed CPU snapshots. Only this
         # mode shards snapshots by worker rank and keys blocks by multimodal items;
         # request-scoped handoff and engine-mapped GPU caches assume one worker.
@@ -412,6 +398,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             and not self._direct_handoff
             and not self._has_recurrent_cache
             and not shared_recurrent_prefix
+        )
+        self._gpu_budget = (
+            snapshot_gpu_budget(self._xavier_config, parallel)
+            if self._shared_snapshots
+            else self._xavier_config.get("gpu_cache_bytes")
         )
         self._tp_size = int(parallel.tensor_parallel_size)
         self._pp_size = int(parallel.pipeline_parallel_size)
