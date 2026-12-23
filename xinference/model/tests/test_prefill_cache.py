@@ -109,6 +109,24 @@ def test_skip_ambiguous_and_nonlocal_stores(extra):
     assert blocks.match([1, 2, 3, 4, 5], "tenant", {0: 2}) == 0
 
 
+def test_installed_vllm_kv_events_config():
+    pytest.importorskip("vllm", minversion="0.34.0")
+    from vllm.config.kv_events import KVEventsConfig
+
+    args = SimpleNamespace(kv_events_config=None)
+    events = KVEvents.configure(args)
+    assert events is not None
+    try:
+        config = args.kv_events_config
+        assert isinstance(config, KVEventsConfig)
+        assert config.enable_kv_cache_events and config.publisher == "zmq"
+        assert config.endpoint == events.endpoint
+        assert config.endpoint.startswith("ipc://")
+        assert config.buffer_steps == 0
+    finally:
+        events.close()
+
+
 @pytest.mark.asyncio
 async def test_event_subscriber_lifecycle(monkeypatch):
     msgspec = pytest.importorskip("msgspec")
@@ -199,3 +217,31 @@ async def test_snapshot_extends_local_only_across_contiguous_available_blocks():
     assert await request.match(proxy, config, 4, 0) == 16
     tracker.unregister_rank(1)
     assert await request.match(proxy, config, 4, 0) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "world,budget,tp,pp,expected",
+    [
+        (2, 0, 1, 1, 16),
+        (3, None, 1, 1, 16),
+        (3, 0, 1, 1, 0),
+        (3, 0, 2, 1, 16),
+        (3, 0, 1, 2, 16),
+    ],
+)
+async def test_lmcache_own_snapshots(world, budget, tp, pp, expected):
+    tracker = BlockTracker()
+    proxy = SimpleNamespace(
+        match_snapshot_prefix=AsyncMock(side_effect=tracker.match_snapshot_prefix)
+    )
+    config = {
+        "rank": 1,
+        "world_size": world,
+        "gpu_cache_bytes": budget,
+        "cache_backend": {"name": "lmcache"},
+    }
+    parallel = SimpleNamespace(tensor_parallel_size=tp, pipeline_parallel_size=pp)
+    request = SnapshotPrefix(list(range(17)), "org", parallel)
+    tracker.register_snapshot_blocks(0, request._build(4), 1)
+    assert await request.match(proxy, config, 4, 0) == expected

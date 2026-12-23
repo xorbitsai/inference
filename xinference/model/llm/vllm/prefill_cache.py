@@ -231,9 +231,12 @@ class KVEvents:
 class SnapshotPrefix:
     """Reuse the ordinary connector's salted, content-addressed block directory."""
 
-    def __init__(self, ids: list[int], salt: Optional[str]) -> None:
+    def __init__(
+        self, ids: list[int], salt: Optional[str], parallel: Any = None
+    ) -> None:
         self.ids = ids
         self.salt = salt
+        self._parallel = parallel
         self._hashes: list[int] = []
 
     def _build(self, size: int) -> list[int]:
@@ -253,6 +256,8 @@ class SnapshotPrefix:
         return hashes
 
     async def match(self, tracker: Any, config: dict, size: int, local: int) -> int:
+        from .xavier.transport import snapshot_gpu_budget
+
         if not self._hashes:
             self._hashes = await asyncio.to_thread(self._build, size)
         start = local // size
@@ -260,8 +265,10 @@ class SnapshotPrefix:
             return local
         # Like XavierConnector._snapshot_query_scope, allow the caller's
         # own host snapshots only with LMCache, never a peer-only GPU tier.
+        world = config.get("world_size", 0)
         own = config.get("cache_backend", {}).get("name") == "lmcache" and (
-            config.get("world_size") == 2 or config.get("gpu_cache_bytes") is None
+            world == 2
+            or (world > 2 and snapshot_gpu_budget(config, self._parallel) is None)
         )
         count = await tracker.match_snapshot_prefix(
             config["rank"], self._hashes[start:], own

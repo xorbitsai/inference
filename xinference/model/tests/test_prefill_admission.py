@@ -1463,8 +1463,9 @@ async def _occupy_long_slot(gate: PrefillAdmission) -> AsyncIterator[None]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("world,tp,pp", [(2, 1, 1), (3, 2, 1), (3, 1, 2)])
 async def test_ordinary_xavier_warm_prefix_bypasses_busy_prefill(
-    monkeypatch, prefill_model, stream
+    monkeypatch, prefill_model, stream, world, tp, pp
 ):
     from ..llm.vllm import core
 
@@ -1478,7 +1479,10 @@ async def test_ordinary_xavier_warm_prefix_bypasses_busy_prefill(
     from ..llm.xavier.block_tracker import BlockTracker
 
     model._xavier_config.update(
-        world_size=2, rank_address="replica", cache_backend={"name": "lmcache"}
+        world_size=world,
+        rank_address="replica",
+        cache_backend={"name": "lmcache"},
+        gpu_cache_bytes=0,
     )
     directory = BlockTracker()
     matches = AsyncMock(side_effect=directory.match_snapshot_prefix)
@@ -1510,6 +1514,9 @@ async def test_ordinary_xavier_warm_prefix_bypasses_busy_prefill(
         generate=generate,
         vllm_config=SimpleNamespace(
             kv_transfer_config=SimpleNamespace(kv_connector="XavierConnector"),
+            parallel_config=SimpleNamespace(
+                tensor_parallel_size=tp, pipeline_parallel_size=pp
+            ),
             cache_config=SimpleNamespace(enable_prefix_caching=True),
         ),
     )

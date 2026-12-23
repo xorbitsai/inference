@@ -4180,7 +4180,6 @@ class VLLMModel(WeightCachedModel, LLM):
                 snapshots = None
                 if (
                     tracker
-                    and xavier_config
                     and getattr(transfer, "kv_connector", None) == "XavierConnector"
                     and (
                         xavier_config.get("world_size", 0) > 2
@@ -4188,7 +4187,9 @@ class VLLMModel(WeightCachedModel, LLM):
                         == "lmcache"
                     )
                 ):
-                    snapshots = SnapshotPrefix(ids, cache_salt)
+                    snapshots = SnapshotPrefix(
+                        ids, cache_salt, getattr(engine_config, "parallel_config", None)
+                    )
                 if getattr(cache, "enable_prefix_caching", True) and (
                     hybrid or snapshots or getattr(self, "_prefill_events", None)
                 ):
