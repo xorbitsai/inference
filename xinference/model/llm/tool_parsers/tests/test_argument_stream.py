@@ -1269,3 +1269,370 @@ def test_dsml_call_with_an_odd_quote_in_a_json_value_is_kept(
     streamed = "".join(call["function"].get("arguments", "") for call in calls)
     assert json.loads(streamed) == {"code": value, "path": "hello"}
     assert last["choices"][0]["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.parametrize("parser_name", [("qwen"), ("kimi-k3")])
+@pytest.mark.parametrize("size", [1, 7, 128])
+def test_incremental_tool_history(parser_name, size):
+
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS[parser_name]()
+    opening, closing, value = CALLS[parser_name]
+    plain = "hello " * 64
+    streams = [([""], {}), ([""], {})]
+    for history, state in streams:
+        assert (
+            feed(model, plain, history, state)["choices"][0]["delta"]["content"]
+            == plain
+        )
+        assert history == [plain]
+    text = opening + value + closing
+    outputs = [[], []]
+    for i in range(0, len(text), size):
+        for j, (history, state) in enumerate(streams):
+            part = text[i : i + size]
+            outputs[j].extend(deltas(feed(model, part, history, state)))
+    for calls in outputs:
+        assert json.loads("".join(c["function"]["arguments"] for c in calls)) == {
+            "code": CODE,
+            "line": 7,
+        }
+        assert sum("id" in c for c in calls) == 1
+    assert outputs[0][0]["id"] != outputs[1][0]["id"]
+
+
+@pytest.mark.parametrize(
+    "parser_name,scan",
+    [
+        ("qwen", "_scan_tool_calls"),
+        ("kimi-k3", "_parse"),
+    ],
+)
+def test_incremental_long_argument(parser_name, scan, monkeypatch):
+
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS[parser_name]()
+    history, state = [""], {}
+    opening, closing, _ = CALLS[parser_name]
+    quote = '"' if parser_name == "qwen" else ""
+    calls = deltas(feed(model, opening + quote + "a", history, state))
+
+    def unexpected_scan(*args):
+        pytest.fail("reparsed the previous argument")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(parser, scan, unexpected_scan)
+        for _ in range(128):
+            calls.extend(deltas(feed(model, "if (x > y) " * 6, history, state)))
+    calls.extend(deltas(feed(model, quote + closing, history, state)))
+    assert json.loads("".join(c["function"]["arguments"] for c in calls)) == {
+        "code": "a" + "if (x > y) " * 768,
+        "line": 7,
+    }
+
+
+@pytest.mark.parametrize("parser_name", ["qwen", "kimi-k3"])
+@pytest.mark.parametrize("size", [1, 5, 32, 256])
+def test_incremental_protocol_boundaries(parser_name, size, monkeypatch):
+    from contextvars import ContextVar
+
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS[parser_name]()
+    opening, closing, value = CALLS[parser_name]
+    if parser_name == "qwen":
+        text = (
+            "answer " * 20
+            + "<tool_call><function=write><parameter=code>"
+            + CODE
+            + "</parameter><parameter=line>7</parameter></function></tool_call>"
+            + opening
+            + value
+            + closing
+            + " tail  "
+        )
+    else:
+        text = (
+            parser.response_open
+            + "answer " * 20
+            + parser.response_close
+            + opening
+            + value
+            + closing
+        )
+
+    def collect():
+        history, state, result = [""], {}, []
+        parts = [text[i : i + size] for i in range(0, len(text), size)]
+        for i, part in enumerate(parts + [""]):
+            chunk = feed(
+                model,
+                part,
+                history,
+                state,
+                "stop" if i == len(parts) else None,
+            )
+            if chunk:
+                choice = chunk["choices"][0]
+                for call in choice["delta"].get("tool_calls") or []:
+                    call.pop("id", None)
+                result.append(choice)
+        return result
+
+    incremental = collect()
+    # Disable only parser-local progress, keeping the normal wire protocol.
+    monkeypatch.setattr(
+        type(parser).__module__ + ".request_tool_state_var",
+        ContextVar("stateless_reference", default=None),
+    )
+    assert incremental == collect()
+
+
+@pytest.mark.parametrize(
+    "parser_name,scan", [("qwen", "_scan_tool_calls"), ("kimi-k3", "_parse")]
+)
+def test_incremental_text_after_boundary(parser_name, scan, monkeypatch):
+
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS[parser_name]()
+    history, state = [""], {}
+    opening, closing, value = CALLS[parser_name]
+    first = opening + value + closing if parser_name == "qwen" else parser.response_open
+    feed(model, first, history, state)
+    parts = ["a" * 19 + "<", "x > y ", " ", "tail"] * 64
+    output = []
+    with monkeypatch.context() as patch:
+        patch.setattr(parser, scan, lambda *args: pytest.fail("rescanned settled text"))
+        for part in parts:
+            chunk = feed(model, part, history, state)
+            if chunk:
+                output.append(chunk["choices"][0]["delta"]["content"])
+    assert "".join(output) == "".join(parts)
+
+
+def test_kimi_reopened_response():
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["kimi-k3"]()
+    history, state = [""], {}
+    for tag in (parser.response_close, parser.response_open):
+        feed(model, tag, history, state)
+    assert (
+        feed(model, "hello", history, state)["choices"][0]["delta"]["content"]
+        == "hello"
+    )
+
+
+@pytest.mark.parametrize("prior", ["", "<parameter=path>abc</parameter>"])
+def test_qwen_incremental_numeric_argument(monkeypatch, prior):
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["qwen"]()
+    history, state = [""], {}
+    start = "<tool_call><function=write>" + prior + "<parameter=line>"
+    calls = deltas(feed(model, start, history, state))
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            parser, "_scan_tool_calls", lambda *_: pytest.fail("rescanned number")
+        )
+        for _ in range(128):
+            calls.extend(deltas(feed(model, "1", history, state)))
+    for char in "</parameter></function></tool_call>":
+        calls.extend(deltas(feed(model, char, history, state)))
+    args = json.loads("".join(c["function"]["arguments"] for c in calls))
+    assert args["line"] == int("1" * 128)
+    if prior:
+        assert args["path"] == "abc"
+
+
+@pytest.mark.parametrize("size", [1, 37, 4096])
+def test_kimi_incremental_siblings(monkeypatch, size):
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["kimi-k3"]()
+    history, state = [""], {}
+    opening, closing, value = CALLS["kimi-k3"]
+    feed(model, parser.tools_open, history, state)
+    body = (
+        opening[len(parser.tools_open) :] + value + closing[: -len(parser.tools_close)]
+    )
+    text = body * 24 + parser.tools_close
+    calls = []
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            parser, "_parse", lambda *_: pytest.fail("rescanned previous calls")
+        )
+        for i in range(0, len(text), size):
+            calls.extend(deltas(feed(model, text[i : i + size], history, state)))
+    assert {c["index"] for c in calls} == set(range(24))
+    for i in range(24):
+        assert json.loads(
+            "".join(c["function"]["arguments"] for c in calls if c["index"] == i)
+        ) == {"code": CODE, "line": 7}
+
+
+def test_kimi_stream_single_event_shape():
+    from ..abstract_tool_parser import request_tool_state_var
+
+    parser = TOOL_PARSERS["kimi-k3"]()
+    opening, closing, value = CALLS["kimi-k3"]
+    text = opening + value + closing
+    token = request_tool_state_var.set({})
+    try:
+        assert parser.extract_tool_calls_streaming([""], text, text) == (
+            None,
+            "write",
+            {"code": CODE, "line": 7},
+            0,
+        )
+    finally:
+        request_tool_state_var.reset(token)
+
+
+def test_qwen_rejected_reader_does_not_consume_next_call():
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS["qwen"]()
+    history, state = [""], {}
+    calls = []
+    for piece in (
+        CALLS["qwen"][0] + "1",
+        "</tool_call>",
+        "<tool_call>",
+        "<function=write>",
+        "<parameter=code>ok</parameter></function></tool_call>",
+    ):
+        calls.extend(deltas(feed(model, piece, history, state)))
+    assert [c["index"] for c in calls] == [0, 1]
+    assert json.loads(calls[1]["function"]["arguments"]) == {"code": "ok"}
+
+
+def test_qwen_bounded_sibling_scans(monkeypatch):
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["qwen"]()
+    history, state = [""], {}
+    opening, closing, value = CALLS["qwen"]
+    body = opening + value + closing
+    scan = parser._scan_tool_calls
+    sizes = []
+
+    def record(text):
+        sizes.append(len(text))
+        return scan(text)
+
+    monkeypatch.setattr(parser, "_scan_tool_calls", record)
+    for i in range(64):
+        calls = deltas(feed(model, body, history, state))
+        assert [c["index"] for c in calls] == [i]
+    assert max(sizes) <= 2 * len(body)
+
+
+def test_kimi_many_fields(monkeypatch):
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["kimi-k3"]()
+    history, state = [""], {}
+    advance = parser._advance_calls
+    sizes = []
+
+    def record(text, state, **kwargs):
+        sizes.append(len(text) - state["kimi_cursor"])
+        return advance(text, state, **kwargs)
+
+    monkeypatch.setattr(parser, "_advance_calls", record)
+    feed(model, parser.tools_open + '<|open|>call tool="write"<|sep|>', history, state)
+    expected = {}
+    for i in range(64):
+        field = f'<|open|>argument key="a{i}" type="integer"<|sep|>{i}<|close|>argument<|sep|>'
+        expected[f"a{i}"] = i
+        feed(model, field, history, state)
+    calls = []
+    for piece in (
+        '<|open|>argument key="code"<|sep|>ok',
+        "<|close|>argument<|sep|><|close|> ca",
+        "ll <|sep|>" + parser.tools_close,
+    ):
+        calls.extend(deltas(feed(model, piece, history, state)))
+    assert sum(sizes) <= 2 * len(history[-1])
+    assert json.loads("".join(c["function"]["arguments"] for c in calls)) == dict(
+        expected, code="ok"
+    )
+
+
+@pytest.mark.parametrize("combined", [True, False])
+@pytest.mark.parametrize("sibling", [True, False])
+def test_qwen_rejected_finish(combined, sibling):
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS["qwen"]()
+    history, state = [""], {}
+    opening, closing, value = CALLS["qwen"]
+    feed(model, opening + "1", history, state)
+    tail = "</tool_call>"
+    if sibling:
+        tail += opening + value + closing
+    if not combined:
+        feed(model, tail, history, state)
+    final = feed(model, tail if combined else "", history, state, "stop")
+    assert final["choices"][0]["finish_reason"] == "length"
+
+
+def test_kimi_string_field_decode_budget(monkeypatch):
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["kimi-k3"]()
+    history, state = [""], {}
+    decode = parser._decode_call
+    sizes = []
+
+    def record(attrs, body):
+        sizes.append(len(body))
+        return decode(attrs, body)
+
+    monkeypatch.setattr(parser, "_decode_call", record)
+    feed(model, parser.tools_open + '<|open|>call tool="write"<|sep|>', history, state)
+    expected = {}
+    calls = []
+    for i in range(64):
+        expected[f"a{i}"] = CODE if i % 5 else ""
+        for piece in (
+            f'<|open|>argument key="a{i}" type="string"<|sep|>',
+            expected[f"a{i}"],
+            "<|close|>argument<|sep|>",
+        ):
+            if piece:
+                calls.extend(deltas(feed(model, piece, history, state)))
+        if expected[f"a{i}"]:
+            partial = "".join(c["function"]["arguments"] for c in calls)
+            assert json.loads(partial + '"}') == expected
+    calls.extend(
+        deltas(feed(model, "<|close|>call<|sep|>" + parser.tools_close, history, state))
+    )
+    assert json.loads("".join(c["function"]["arguments"] for c in calls)) == expected
+    assert sum(sizes) <= 2 * len(history[-1])
+
+
+@pytest.mark.parametrize("tail", ["", "<|clown", "雪"])
+def test_kimi_defer_empty_field_prefix(monkeypatch, tail):
+    from .. import kimi_k3_tool_parser as kimi
+
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["kimi-k3"]()
+    history, state = [""], {}
+    feed(model, parser.tools_open + '<|open|>call tool="write"<|sep|>', history, state)
+    expected = {}
+    close = "<|close|>argument<|sep|>"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            kimi, "ArgumentStart", lambda *a, **kw: pytest.fail("premature prefix")
+        )
+        for i in range(64):
+            expected[f"a{i}"] = ""
+            feed(model, f'<|open|>argument key="a{i}"<|sep|>', history, state)
+            for part in ("<|cl", "ose|>", "argument", "<|sep|>"):
+                feed(model, part, history, state)
+    calls = []
+    if tail:
+        expected["code"] = tail
+        feed(model, '<|open|>argument key="code"<|sep|>', history, state)
+        for char in tail:
+            calls.extend(deltas(feed(model, char, history, state)))
+        partial = "".join(c["function"]["arguments"] for c in calls)
+        assert json.loads(partial + '"}') == expected
+        calls.extend(deltas(feed(model, close, history, state)))
+    calls.extend(
+        deltas(feed(model, "<|close|>call<|sep|>" + parser.tools_close, history, state))
+    )
+    assert json.loads("".join(c["function"]["arguments"] for c in calls)) == expected
