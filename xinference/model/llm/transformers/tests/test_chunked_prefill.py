@@ -377,6 +377,48 @@ def _sampling_request(ids, **config):
     return req
 
 
+@pytest.mark.parametrize("rows", [1, 2])
+def test_fp16_small_temperature_sampling(sampling_engine, rows):
+    # 8 / 1e-4 exceeds the fp16 maximum. Either maximum is a valid draw.
+    params = dict(repetition_penalty=1.0, top_p=1.0, top_k=0)
+    requests = [_sampling_request([1], temperature=1e-4, **params)]
+    if rows == 2:
+        requests.append(_sampling_request([1], temperature=0.0, **params))
+
+    logits = torch.tensor([[8.0, 8.0, 0.0, -1.0]] * rows, dtype=torch.float16)
+    tokens = sampling_engine._sample_tokens(requests, logits)
+
+    assert len(tokens) == rows
+    assert all(token in (0, 1) for token in tokens)
+
+
+@pytest.mark.parametrize("top_p", [1.0, 0.95])
+def test_fp16_small_temperature_keeps_neighbours_and_order(sampling_engine, top_p):
+    # The penalty drops token 10 below each row's own pair of top tokens.
+    params = dict(repetition_penalty=1.1, top_p=top_p, top_k=2)
+    temperatures = [0.8, 1e-4, 0.0, 0.8, 1e-4]
+    reqs = [_sampling_request([10], temperature=t, **params) for t in temperatures]
+    logits = torch.zeros((len(reqs), 11), dtype=torch.float16)
+    logits[:, 10] = 8.5
+    for row in range(len(reqs)):
+        logits[row, 2 * row : 2 * row + 2] = 8.0
+
+    tokens = sampling_engine._sample_tokens(reqs, logits)
+
+    assert [token // 2 for token in tokens] == list(range(len(reqs)))
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_fp16_greedy_with_small_temperature_applies_penalty(sampling_engine, rows):
+    # In fp16, 8 / 1.0001 rounds back to 8 even before temperature scaling.
+    # In float32 the unseen token wins in each row.
+    params = dict(temperature=1e-4, top_p=0.0, repetition_penalty=1.0001)
+    reqs = [_sampling_request([i], **params) for i in (1, 0)[:rows]]
+    logits = torch.tensor([[8.0, 8.0, 0.0, -1.0]] * rows, dtype=torch.float16)
+
+    assert sampling_engine._sample_tokens(reqs, logits) == [0, 1][:rows]
+
+
 def test_batched_penalty_uses_only_each_rows_history(sampling_engine, mocker):
     from .. import chunked_prefill
 
@@ -484,8 +526,13 @@ def test_sampling_isolates_long_penalty_histories(
     assert sorted(shapes) == [(1, 32768), (2, 8)]
 
 
+@pytest.mark.parametrize(
+    "dtype", [torch.float32, torch.float16], ids=["float32", "float16"]
+)
 @pytest.mark.parametrize("max_rows", [1, 2, 16])
-def test_batched_sampling_preserves_draw_order(sampling_engine, monkeypatch, max_rows):
+def test_batched_sampling_preserves_draw_order(
+    sampling_engine, monkeypatch, max_rows, dtype
+):
     from .. import chunked_prefill
     from ..utils import _get_token_from_logits
 
@@ -497,7 +544,7 @@ def test_batched_sampling_preserves_draw_order(sampling_engine, monkeypatch, max
     monkeypatch.setattr(chunked_prefill, "_MAX_SAMPLING_ELEMENTS", 32 * max_rows)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(7)
-        logits = torch.randn(len(reqs), 2, 32)
+        logits = torch.randn(len(reqs), 2, 32).to(dtype)
         logits[2, -1].zero_()  # a tie must follow topk, not the argmax fast path
         for _ in range(5):
             state = torch.get_rng_state()

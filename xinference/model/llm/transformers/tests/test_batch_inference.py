@@ -221,6 +221,27 @@ def test_logits_processor_matches_transformers_order(
     assert torch.allclose(torch.softmax(processed, -1), torch.softmax(reference, -1))
 
 
+@pytest.mark.parametrize("top_p", [1.0, 0.95])
+def test_get_token_from_fp16_logits_with_small_temperature(top_p: float):
+    # Only the second request's last position can produce token 2 or 3.
+    logits = torch.zeros((2, 2, 4), dtype=torch.float16)
+    logits[..., :2] = 1.0
+    logits[1, -1, 2:] = 8.0
+
+    token = _get_token_from_logits(_make_request(), 1, logits, 1e-4, 1.0, top_p, -1)
+    assert token in (2, 3)
+
+
+def test_get_token_from_fp16_logits_greedy_with_small_temperature():
+    # top_p=0 is greedy, but the temperature still scales the scores. Both
+    # 8.0 / 1e-4 and 7.9 / 1e-4 pass the fp16 maximum, so fp16 scores tie.
+    logits = torch.tensor([[[8.0, 7.9, 0.0, -1.0]]], dtype=torch.float16)
+
+    token = _get_token_from_logits(_make_request(), 0, logits, 1e-4, 1.0, 0.0, -1)
+
+    assert token == 0
+
+
 def _make_legacy_cache(batch_size: int, seq_len: int):
     return (
         (
@@ -580,6 +601,35 @@ def test_stream_opens_once_while_stop_prefix_is_held(monkeypatch):
     chunks = [chunk for chunk in request.completion if isinstance(chunk, dict)]
     assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == ""
     assert request.finish_reason == "stop"
+
+
+class _Fp16TokenStreamModel(_TokenStreamModel):
+    def __call__(self, **kwargs):
+        out = super().__call__(**kwargs)
+        out.logits = out.logits.half()
+        return out
+
+
+def test_legacy_batch_keeps_the_neighbours_of_a_small_temperature_request():
+    # fp16 logits of 100 / 1e-4 are past the fp16 maximum. The three requests
+    # share one batch, and a failed sample fails every request in it.
+    requests = [_make_token_limit_request(3, stream=False) for _ in range(3)]
+    for request, temperature in zip(requests, (1e-4, 0.8, 0.0)):
+        request.sanitized_generate_config["temperature"] = temperature
+    runtime = _TokenStreamRuntime()
+
+    batch_utils.batch_inference_one_step(
+        runtime,
+        requests,
+        runtime.model_uid,
+        _Fp16TokenStreamModel(),
+        _TokenStreamTokenizer(),
+    )
+
+    assert [bool(request.error_msg) for request in requests] == [False] * 3
+    for request in requests:
+        assert request.finish_reason == "length"
+        assert request.completion[0]["choices"][0]["text"] == "522"
 
 
 def _chunk(text):

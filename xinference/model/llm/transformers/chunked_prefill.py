@@ -64,6 +64,7 @@ from .utils import (
     _get_completion,
     _get_token_from_logits,
     _hold_stop_prefix,
+    _widen_fp16_scores,
     get_max_src_len,
     prepare_logits_processor,
 )
@@ -1299,7 +1300,7 @@ class ChunkedPrefillEngine:
         history = None
         if penalty > 1.0:
             history = self._penalty_history(reqs, rows, logits.device)
-        scores = processors(history, scores)
+        scores = processors(history, _widen_fp16_scores(scores))
         return _batched_top_p(scores, top_p) if apply_top_p else scores
 
     @staticmethod
