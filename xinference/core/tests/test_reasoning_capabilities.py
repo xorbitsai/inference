@@ -161,9 +161,12 @@ async def test_description_does_not_wait_for_stalled_capability_probes(monkeypat
     )
     # P/D models skip the agent cache probe.
     owner._block_tracker_mapping = {"model": tracker}
+    owner._xavier_cache_mapping = {}
+    owner._model_reload_tasks = {}
+    owner._model_reload_status = {}
     owner._pd_model_mapping = {"model": model} if pd else {}
-    owner._iter_active_replica_model_uids = lambda _: ["rep0"]
-    owner._replica_model_uid_to_worker = {"rep0": object()}
+    owner._model_uid_to_replica_info = {"model": owner._build_replica_info(1)}
+    owner._replica_model_uid_to_worker = {"model-rep0": object()}
     monkeypatch.setattr(
         supervisor_module, "call_worker_route", AsyncMock(return_value=model)
     )

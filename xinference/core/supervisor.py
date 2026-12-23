@@ -280,6 +280,15 @@ class WorkerStatus:
 
 
 @dataclass
+class _CacheLifecycleProbe:
+    block_tracker: Any
+    storage: Any
+    reload_id: Optional[str]
+    pending: Optional[asyncio.Task[bool]] = None
+    valid_until: float = 0.0
+
+
+@dataclass
 class ReplicaInfo:
     replica: int
     scheduler: Iterator[int]
@@ -295,6 +304,9 @@ class ReplicaInfo:
         default_factory=PrefillFlights, repr=False, compare=False
     )
     prefill_routing: bool = False
+    cache_lifecycle: Optional[_CacheLifecycleProbe] = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(eq=False)
@@ -373,6 +385,8 @@ _MAX_ROUTING_KEYS_PER_MODEL = 4096
 _MAX_CHAT_PREFIX_PROBES = 128
 _AFFINITY_CAPACITY_TIMEOUT = 1
 _CHAT_ROUTING_PROBE_TIMEOUT = 0.1
+# Bound staleness if a worker recovers a model locally without replaying routes.
+_CACHE_LIFECYCLE_PROBE_TTL = 60.0
 
 
 class LaunchDeletePreconditionFailed(ValueError):
@@ -718,6 +732,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_info.replica = len(replica_info.active_replica_ids)
         replica_info.scheduler = itertools.cycle(replica_info.active_replica_ids)
         replica_info.prefix_probes = None
+        replica_info.cache_lifecycle = None
         replica_info.flights = PrefillFlights()
 
     def _get_model_replica_lock(self, model_uid: str) -> asyncio.Lock:
@@ -993,6 +1008,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 model_uid, replica_idx = parsed
                 replica_info = self._model_uid_to_replica_info.get(model_uid)
                 if replica_info is not None:
+                    # Removing one shard can change the route without pruning a replica.
+                    replica_info.cache_lifecycle = None
                     replica_info.replica_to_worker_refs[replica_idx] = [
                         worker_ref
                         for worker_ref in replica_info.replica_to_worker_refs[
@@ -7265,6 +7282,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     )
                 await worker_ref.terminate_model(model_uid=_replica_model_uid)
             self._replica_model_uid_to_worker.pop(_replica_model_uid, None)
+            # A sibling may fail termination, leaving the model partially routed.
+            info = self._model_uid_to_replica_info.get(model_uid)
+            if info is not None:
+                info.cache_lifecycle = None
 
         replica_info = self._model_uid_to_replica_info.get(model_uid, None)
         if replica_info is None:
@@ -11514,12 +11535,59 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return await self._all_replicas_support(model_uid, probe, timeout=1)
 
     async def _supports_agent_cache_lifecycle(self, model_uid: str) -> bool:
-        tracker = getattr(self, "_xavier_cache_mapping", {}).get(model_uid) or getattr(
-            self, "_block_tracker_mapping", {}
-        ).get(model_uid)
+        storage = getattr(self, "_xavier_cache_mapping", {}).get(model_uid)
+        block_tracker = getattr(self, "_block_tracker_mapping", {}).get(model_uid)
+        tracker = storage or block_tracker
         if tracker is None or model_uid in self._pd_model_mapping:
             return False
 
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if info is None:
+            return False
+        if model_uid in self._model_reload_tasks:
+            # A rolling reload can serve different generations under the same UIDs.
+            info.cache_lifecycle = None
+            return await self._probe_agent_cache_lifecycle(model_uid, tracker)
+
+        def current(probe: _CacheLifecycleProbe) -> bool:
+            return (
+                self._model_uid_to_replica_info.get(model_uid) is info
+                and info.cache_lifecycle is probe
+                and model_uid not in self._pd_model_mapping
+                and model_uid not in self._model_reload_tasks
+                and self._block_tracker_mapping.get(model_uid) is probe.block_tracker
+                and self._xavier_cache_mapping.get(model_uid) is probe.storage
+                and self._model_reload_status.get(model_uid, {}).get("operation_id")
+                == probe.reload_id
+            )
+
+        state = info.cache_lifecycle
+        if state is None or not current(state):
+            state = info.cache_lifecycle = _CacheLifecycleProbe(
+                block_tracker,
+                storage,
+                self._model_reload_status.get(model_uid, {}).get("operation_id"),
+            )
+        if time.monotonic() < state.valid_until:
+            return True
+
+        async def check() -> bool:
+            try:
+                supported = await self._probe_agent_cache_lifecycle(model_uid, tracker)
+                if not supported or not current(state):
+                    return False
+                state.valid_until = time.monotonic() + _CACHE_LIFECYCLE_PROBE_TTL
+                return True
+            finally:
+                state.pending = None
+
+        # Both discovery and session updates share this bounded read. A caller's
+        # deadline must not cancel the probe for another waiting request.
+        if state.pending is None:
+            state.pending = asyncio.create_task(check())
+        return await asyncio.shield(state.pending) and current(state)
+
+    async def _probe_agent_cache_lifecycle(self, model_uid: str, tracker: Any) -> bool:
         async def probe(model):
             return await model.supports_agent_cache_lifecycle()
 
@@ -12953,10 +13021,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """
         Used by worker.
         """
-        if func_name == "unregister_rank" and args and args[0] > 0:
-            await self.unregister_pd_replica(
-                model_uid, build_replica_model_uid(model_uid, args[0] - 1)
-            )
+        # Recovery can replace an actor without changing its replica route.
+        if func_name in ("unregister_rank", "register_rank") and args and args[0] > 0:
+            info = self._model_uid_to_replica_info.get(model_uid)
+            if info is not None:
+                info.cache_lifecycle = None
+            if func_name == "unregister_rank":
+                await self.unregister_pd_replica(
+                    model_uid, build_replica_model_uid(model_uid, args[0] - 1)
+                )
         collective_manager_ref = self._collective_manager_mapping[model_uid]
         await getattr(collective_manager_ref, func_name)(*args, **kwargs)
 
