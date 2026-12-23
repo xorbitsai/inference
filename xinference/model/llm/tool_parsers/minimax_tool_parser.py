@@ -3,7 +3,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser
+from .abstract_tool_parser import ToolParser, prompt_opens_reasoning_var
 from .argument_stream import ArgumentStart, open_block, tagged_string_start
 
 logger = logging.getLogger(__name__)
@@ -98,6 +98,12 @@ class MiniMaxToolParser(ToolParser):
         """Blank reasoning, which may still be open, so tags quoted in it stay text."""
         parts = []
         position = 0
+        if prompt_opens_reasoning_var.get():
+            close = text.find(self.think_end_token)
+            if close == -1:
+                return " " * len(text)
+            position = close + len(self.think_end_token)
+            parts.append(" " * position)
         while True:
             think = text.find(self.think_start_token, position)
             if think == -1:

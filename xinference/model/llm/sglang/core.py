@@ -75,6 +75,7 @@ from ..utils import (
     continuous_usage_requested,
     generate_completion_chunk,
     with_continuous_usage,
+    with_prompt_reasoning,
 )
 from ..weight_cache import WeightCachedModel
 from .gc_lifecycle import InitializationGCFreeze
@@ -1575,7 +1576,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             stream_ctx = with_continuous_usage(context, continuous_usage)
             if tools:
                 chunks = self._async_to_tool_completion_chunks(
-                    completion, stream_ctx, tools
+                    completion, with_prompt_reasoning(stream_ctx, prompt, parser), tools
                 )
             else:
                 chunks = self._async_to_chat_completion_chunks(
@@ -1591,9 +1592,13 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             )
         assert not isinstance(completion, AsyncGenerator)
         if tools:
-            result = self._post_process_completion(
-                self.model_family, self.model_uid, completion, tools
-            )
+            token = chat_context_var.set(with_prompt_reasoning(context, prompt, parser))
+            try:
+                result = self._post_process_completion(
+                    self.model_family, self.model_uid, completion, tools
+                )
+            finally:
+                chat_context_var.reset(token)
         else:
             result = self._to_chat_completion(completion, parser)
         transfer = cast(Dict[str, Any], completion).get("_pd_kv_transfer_params")

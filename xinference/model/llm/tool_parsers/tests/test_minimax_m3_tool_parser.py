@@ -704,7 +704,9 @@ def _m3_reasoning_model(reasoning_content=False):
     return model
 
 
-async def _run_m3(model, text, finish_reason, stream, reasoning_content):
+async def _run_m3(
+    model, text, finish_reason, stream, reasoning_content, extra_ctx=None
+):
     from ...core import chat_context_var
 
     ctx = (
@@ -712,6 +714,8 @@ async def _run_m3(model, text, finish_reason, stream, reasoning_content):
         if reasoning_content is not None
         else {}
     )
+    if extra_ctx:
+        ctx.update(extra_ctx)
     token = chat_context_var.set(ctx)
     try:
         if not stream:
@@ -871,3 +875,130 @@ def test_m3_call_argument_may_quote_think_tag(parser, call_text, expected):
         content, calls = _stream_m3(parser, [call_text[:split], call_text[split:]])
         assert content == "Done."
         assert calls == [expected]
+
+
+def _m3_prompt_context(thinking_mode="enabled", user_content="hi"):
+    from ...llm_family import BUILTIN_LLM_FAMILIES
+    from ...utils import ChatModelMixin, with_prompt_reasoning
+
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == "MiniMax-M3")
+    model = _m3_reasoning_model(False)
+    model.model_family = family
+    kwargs = {"thinking_mode": thinking_mode} if thinking_mode is not None else {}
+    prompt = ChatModelMixin.get_full_context(
+        model,
+        [{"role": "user", "content": user_content}],
+        family.chat_template,
+        **kwargs,
+    )
+    return prompt, with_prompt_reasoning(kwargs, prompt, model.reasoning_parser)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "quoted_call,real_call,expected",
+    [
+        (
+            LEGACY_WEATHER_CALL,
+            LEGACY_BEIJING_CALL,
+            ("get_weather", {"city": "Beijing"}),
+        ),
+        (M3_CALL, M3_CALL, ("get_weather", {"city": "Beijing", "days": 3})),
+    ],
+    ids=["legacy", "namespaced"],
+)
+@pytest.mark.parametrize("reasoning_content", [None, False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_m3_prompt_opened_think_keeps_quoted_call_out_of_tool_calls(
+    quoted_call, real_call, expected, stream, reasoning_content
+):
+    prompt, extra_ctx = _m3_prompt_context("enabled")
+    assert prompt.endswith("<mm:think>")
+    assert extra_ctx["_prompt_opens_reasoning"] is True
+
+    text = f"Maybe {quoted_call}</mm:think>No call needed."
+    content, calls, finish_reason = await _run_m3(
+        _m3_reasoning_model(reasoning_content),
+        text,
+        "stop",
+        stream,
+        reasoning_content,
+        extra_ctx=extra_ctx,
+    )
+    assert calls == []
+    assert finish_reason == "stop"
+    assert content.endswith("No call needed.")
+
+    text = f"Maybe {quoted_call}</mm:think>{real_call}"
+    _, calls, finish_reason = await _run_m3(
+        _m3_reasoning_model(reasoning_content),
+        text,
+        "stop",
+        stream,
+        reasoning_content,
+        extra_ctx=extra_ctx,
+    )
+    assert calls == [expected]
+    assert finish_reason == "tool_calls"
+
+    text = f"Maybe {quoted_call}"
+    _, calls, finish_reason = await _run_m3(
+        _m3_reasoning_model(reasoning_content),
+        text,
+        "length",
+        stream,
+        reasoning_content,
+        extra_ctx=extra_ctx,
+    )
+    assert calls == []
+    assert finish_reason == "length"
+
+
+@pytest.mark.parametrize("thinking_mode", [None, "adaptive", "disabled"])
+def test_m3_prompt_without_open_think_keeps_literal_closing_tag_in_argument(
+    parser, thinking_mode
+):
+    _, extra_ctx = _m3_prompt_context(
+        thinking_mode, user_content="What does <mm:think> do?"
+    )
+    assert extra_ctx["_prompt_opens_reasoning"] is False
+
+    call_text = (
+        f"{NS}<tool_call>"
+        f'{NS}<invoke name="write">'
+        f"{NS}<code></mm:think>{NS}</code>"
+        f"{NS}</invoke>{NS}</tool_call>Done."
+    )
+    assert parser.extract_tool_calls(call_text) == [
+        (None, "write", {"code": "</mm:think>"}),
+        ("Done.", None, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "quoted_call,real_call,expected",
+    [
+        (
+            LEGACY_WEATHER_CALL,
+            LEGACY_BEIJING_CALL,
+            ("get_weather", {"city": "Beijing"}),
+        ),
+        (M3_CALL, M3_CALL, ("get_weather", {"city": "Beijing", "days": 3})),
+    ],
+    ids=["legacy", "namespaced"],
+)
+def test_m3_every_two_chunk_split_with_prompt_opened_think(
+    parser, quoted_call, real_call, expected
+):
+    from ..abstract_tool_parser import prompt_opens_reasoning_var
+
+    reasoning = f"Maybe {quoted_call}</mm:think>"
+    text = f"{reasoning}Now.{real_call}"
+    token = prompt_opens_reasoning_var.set(True)
+    try:
+        for split in range(1, len(text)):
+            content, calls = _stream_m3(parser, [text[:split], text[split:]])
+            assert content == f"{reasoning}Now."
+            assert calls == [expected]
+    finally:
+        prompt_opens_reasoning_var.reset(token)

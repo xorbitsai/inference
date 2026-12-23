@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser
+from .abstract_tool_parser import ToolParser, prompt_opens_reasoning_var
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +135,12 @@ class MiniMaxM3ToolParser(ToolParser):
         }
         segments: List[Tuple[str, bool]] = []
         pos = search = 0
+        if prompt_opens_reasoning_var.get():
+            end = text.find(self.think_end_token)
+            if end == -1:
+                return ([(text, True)] if text else []), None
+            pos = search = end + len(self.think_end_token)
+            segments.append((text[:pos], True))
         while True:
             found = [(text.find(tag, search), tag) for tag in pairs]
             found = [(index, tag) for index, tag in found if index != -1]
