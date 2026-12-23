@@ -401,7 +401,39 @@ def test_flashinfer_waits_only_for_pending_plan_copies(handoff_engine, monkeypat
     assert ref() is None
 
 
-def test_dense_mla_and_aligned_gdn(handoff_engine):
+@pytest.fixture
+def check_handoff_layout(tmp_path, handoff_engine):
+    """Check the launch guide's layouts against both metadata and rank specs."""
+    from ..vllm.core import VLLMModel
+
+    def check(arch, metadata, *specs, supported=True, model_name=None, **config):
+        model = object.__new__(VLLMModel)
+        model.model_family = SimpleNamespace(
+            model_name=model_name, architectures=[arch]
+        )
+        model.model_path = str(tmp_path)
+        model._model_config = config
+        model._xavier_config = None
+        (tmp_path / "config.json").write_text(json.dumps(metadata))
+        assert (not model._has_unsupported_kv_layout()) is supported, arch
+        assert (
+            all(handoff_engine._supports_handoff(s, arch) for s in specs) is supported
+        ), arch
+
+    return check
+
+
+def test_full_and_sliding_handoff_layouts(handoff_engine, check_handoff_layout):
+    import torch
+
+    args = dict(block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16)
+    full = handoff_engine.FullAttentionSpec(**args)
+    sliding = handoff_engine.SlidingWindowSpec(**args, sliding_window=512)
+    check_handoff_layout("Qwen3ForCausalLM", {}, full)
+    check_handoff_layout("Gemma3ForCausalLM", {"sliding_window": 512}, full, sliding)
+
+
+def test_dense_mla_and_aligned_gdn(handoff_engine, check_handoff_layout):
     from dataclasses import replace
 
     import torch
@@ -410,7 +442,8 @@ def test_dense_mla_and_aligned_gdn(handoff_engine):
     mla = handoff_engine.MLAAttentionSpec(
         block_size=64, num_kv_heads=1, head_size=576, dtype=torch.bfloat16
     )
-    assert supports(mla)
+    for arch in ("DeepseekV2ForCausalLM", "DeepseekV3ForCausalLM"):
+        check_handoff_layout(arch, {"kv_lora_rank": 512}, mla)
     for kwargs in (
         dict(topk_buffer_width=128),
         dict(tokens_per_state=4),
@@ -428,7 +461,19 @@ def test_dense_mla_and_aligned_gdn(handoff_engine):
         mamba_type=backend.GDN_ATTN,
         mamba_cache_mode="align",
     )
-    assert supports(gdn)
+    hybrid = {"text_config": {"layer_types": ["linear_attention", "full_attention"]}}
+    for arch in ("Qwen3_5ForConditionalGeneration", "Qwen3NextForCausalLM"):
+        check_handoff_layout(
+            arch, hybrid, gdn, mamba_cache_mode="align", language_model_only=True
+        )
+        check_handoff_layout(
+            arch,
+            hybrid,
+            replace(gdn, mamba_cache_mode="none"),
+            mamba_cache_mode="none",
+            language_model_only=True,
+            supported=False,
+        )
     for kwargs in (
         dict(mamba_cache_mode="none"),
         dict(mamba_cache_mode="all"),
@@ -439,7 +484,9 @@ def test_dense_mla_and_aligned_gdn(handoff_engine):
         assert not supports(replace(gdn, **kwargs))
 
 
-def test_sparse_mla_validates_each_layer_and_model(handoff_engine):
+def test_sparse_mla_validates_each_layer_and_model(
+    handoff_engine, check_handoff_layout
+):
     from dataclasses import replace
 
     import torch
@@ -451,7 +498,6 @@ def test_sparse_mla_validates_each_layer_and_model(handoff_engine):
     keys = replace(mla, model_version=None, head_size=132)
     layers = {"kv": mla, "index": keys}
     group = h.UniformTypeKVCacheSpecs(block_size=64, kv_cache_specs=layers)
-    assert h._supports_handoff(group, v41)
     assert not h._supports_handoff(group, glm)
     bad = replace(keys, tokens_per_state=4)
     assert not h._supports_handoff(
@@ -460,7 +506,9 @@ def test_sparse_mla_validates_each_layer_and_model(handoff_engine):
     dsa = h.MLAAttentionSpec(
         **common, topk_buffer_width=2048, is_index_group_leader=True
     )
-    assert h._supports_handoff(dsa, glm)
+    indexed = dict(kv_lora_rank=512, index_topk=2048, index_head_dim=128)
+    check_handoff_layout(glm, indexed, dsa, model_name="glm-5.3")
+    check_handoff_layout("DeepseekV32ForCausalLM", indexed, dsa, supported=False)
     assert not h._supports_handoff(dsa, v41)
     assert not h._supports_handoff(
         replace(dsa, non_causal_multi_token_decode=True), glm
@@ -471,8 +519,17 @@ def test_sparse_mla_validates_each_layer_and_model(handoff_engine):
     ring = h.CircularBufferSpec(
         block_size=8, num_kv_heads=1, head_size=1024, head_size_v=0, dtype=torch.float32
     )
+    compressed = dict(
+        compress_ratios=[0, 2, 1],
+        kv_source_layer_ids=[1, 2],
+        index_source_layer_ids=[1, 2],
+        index_topk=512,
+        sliding_window=128,
+    )
+    check_handoff_layout(v41, {"text_config": compressed}, group, window, ring)
+    check_handoff_layout("DeepseekV4ForCausalLM", compressed, mla, supported=False)
     for spec in (window, ring):
-        assert h._supports_handoff(spec, v41) and not spec.prefix_cacheable
+        assert not spec.prefix_cacheable
         assert not h._supports_handoff(spec, glm)
 
 

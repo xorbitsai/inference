@@ -1881,6 +1881,8 @@ class VLLMModel(WeightCachedModel, LLM):
         option = getattr(self, "_weight_cache_option", self._enable_weight_cache)
         if (
             option is not False
+            # Weight-loader capability probes can run before model setup.
+            and getattr(self, "model_family", None) is not None
             and self._supports_xavier_kv_handoff()
             and (
                 not isinstance(self, VLLMMultiModel)
