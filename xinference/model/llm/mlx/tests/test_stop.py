@@ -642,3 +642,90 @@ def test_batch_insert_passes_request_logits_processors(monkeypatch, new_api):
     generator.insert.reset_mock()
     batch._insert_request(generator, [1, 2, 3], 8, None)
     assert "logits_processors" not in generator.insert.call_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("context_size", [0, None])
+async def test_batch_repetition_context_size_matches_serial(monkeypatch, context_size):
+    # Token 0 sits outside the last 20 positions: an explicit size of 0 means
+    # the whole history on the serial path (tokens[-0:]), and only a missing
+    # size falls back to mlx-lm's default window of 20.
+    mx = pytest.importorskip("mlx.core")
+    from mlx_lm.sample_utils import make_logits_processors
+
+    model, _, _, _, _, _ = make_model(monkeypatch, ["Hello "], "batch")
+    original = model._batch_model._insert_request
+    inserted = []
+
+    def insert(*args, **kwargs):
+        inserted.append(kwargs)
+        return original(*args, **kwargs)
+
+    model._batch_model._insert_request = insert
+    config = {"repetition_penalty": 2.0, "repetition_context_size": context_size}
+    try:
+        await model.async_generate("prompt", {"max_tokens": 100, **config})
+    finally:
+        model.stop()
+    (batch_processor,) = inserted[0]["logits_processors"]
+    (serial_processor,) = make_logits_processors(
+        repetition_penalty=2.0,
+        repetition_context_size=20 if context_size is None else context_size,
+    )
+    history = mx.array([0] + [1] * 20)
+    batch = batch_processor(history, mx.array([[1.0, 1.0]])).tolist()
+    serial = serial_processor(history, mx.array([[1.0, 1.0]])).tolist()
+    assert batch == serial
+    assert batch == ([[0.5, 0.5]] if context_size == 0 else [[1.0, 0.5]])
+
+
+def test_batch_generator_reuse_keeps_request_penalty(monkeypatch):
+    # On mlx-lm < 0.32, draining a request without processors left a stale
+    # empty processor slot in the shared generation batch, so a penalized
+    # request inserted later on the same generator lost its penalty after
+    # the first decode step.
+    mx = pytest.importorskip("mlx.core")
+    llama = pytest.importorskip("mlx_lm.models.llama")
+    from mlx_lm.sample_utils import make_logits_processors
+
+    mx.random.seed(42)
+    args = llama.ModelArgs(
+        model_type="llama",
+        hidden_size=16,
+        num_hidden_layers=1,
+        intermediate_size=32,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        rms_norm_eps=1e-5,
+        vocab_size=32,
+    )
+    tiny = llama.Model(args)
+    mx.eval(tiny.parameters())
+    monkeypatch.setattr(core.MLXBatchModel, "_model_ref", tiny)
+    monkeypatch.setattr(core.MLXBatchModel, "_stop_tokens", set())
+    batch = object.__new__(core.MLXBatchModel)
+    batch._prompt_cache = None
+
+    def run(generator, logits_processors):
+        uid, _, _ = batch._insert_request(
+            generator, [1, 2, 3], 5, None, logits_processors=logits_processors
+        )
+        tokens = []
+        while True:
+            for response in generator.next()[1]:
+                if response.uid == uid:
+                    tokens.append(response.token)
+                    if response.finish_reason is not None:
+                        return tokens
+
+    def penalty():
+        return make_logits_processors(repetition_penalty=2.0)
+
+    def new_generator():
+        monkeypatch.setattr(core.MLXBatchModel, "_batch_generators", {})
+        return batch._get_or_create_generator(0.0, 1.0, 0)["generator"]
+
+    expected = run(new_generator(), penalty())
+    reused = new_generator()
+    run(reused, None)
+    assert run(reused, penalty()) == expected

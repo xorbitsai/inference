@@ -300,6 +300,30 @@ class MLXBatchModel:
         return MLXBatchModel._mlx_lm_version
 
     @staticmethod
+    def _align_logits_processors(batch_generator) -> None:
+        """Keep per-request logits processors aligned with their rows.
+
+        Before mlx-lm 0.32, GenerationBatch.filter() skips the processor list
+        when no row has a processor, leaving stale slots behind. A request
+        added later then gets one of those empty slots instead of its own
+        processors, so e.g. its repetition penalty is never applied.
+        """
+        generation_batch = getattr(batch_generator, "_generation_batch", None)
+        if generation_batch is None or not hasattr(generation_batch, "filter"):
+            return
+        original_filter = generation_batch.filter
+
+        def filter(keep):
+            processors = list(generation_batch.logits_processors or [])
+            original_filter(keep)
+            if len(generation_batch.logits_processors or []) != len(
+                generation_batch.uids
+            ) and len(processors) > max(keep, default=-1):
+                generation_batch.logits_processors = [processors[i] for i in keep]
+
+        generation_batch.filter = filter
+
+    @staticmethod
     def _is_new_mlx_lm() -> bool:
         """Check if mlx-lm version is >= 0.31.2 (new API)."""
         version = MLXBatchModel._get_mlx_lm_version()
@@ -349,6 +373,7 @@ class MLXBatchModel:
                 completion_batch_size=MLXBatchModel._batch_size,
                 prefill_batch_size=1,  # Use 1 for lowest latency
             )
+            MLXBatchModel._align_logits_processors(batch_generator)
 
             MLXBatchModel._batch_generators[key] = {
                 "generator": batch_generator,
@@ -636,9 +661,13 @@ class MLXBatchModel:
         if repetition_penalty:
             from mlx_lm.sample_utils import make_logits_processors
 
+            # Same window as the serial path: 0 means the whole history there
+            # (tokens[-0:]), so only a missing size falls back to the default.
             insert_options["logits_processors"] = make_logits_processors(
                 repetition_penalty=repetition_penalty,
-                repetition_context_size=repetition_context_size or 20,
+                repetition_context_size=(
+                    20 if repetition_context_size is None else repetition_context_size
+                ),
             )
         if isinstance(stop_token_ids, int):
             stop_token_ids = [stop_token_ids]
