@@ -170,6 +170,14 @@ def test_get_token_from_batched_logits(
     assert token == 3
 
 
+@pytest.mark.parametrize("penalty, expected", [(0.0, 0), (0.8, 1), (1.0, 0), (1.1, 0)])
+def test_repetition_penalty_below_one_rewards_seen_tokens(penalty, expected):
+    # Token 1 occurs in the prompt. Only a penalty below one boosts it past 0.
+    logits = torch.tensor([[[4.5, 4.0, 0.0, 0.0]]])
+    token = _get_token_from_logits(_make_request(), 0, logits, 0.0, penalty, 1.0, -1)
+    assert token == expected
+
+
 def test_top_p_applies_to_the_tokens_top_k_keeps():
     # Probabilities 0.4/0.3/0.2/0.1. Top-k=2 keeps 0.4/0.3, renormalized to
     # 0.57/0.43, and top-p=0.5 of that keeps only the first token, as in

@@ -50,6 +50,11 @@ def get_context_length(config) -> int:
     return get_context_length_from_config(config)
 
 
+def _use_repetition_penalty(penalty: float) -> bool:
+    # Zero stays a no-op. Transformers rewards repeated tokens for 0 < penalty < 1.
+    return penalty > 0.0 and penalty != 1.0
+
+
 def prepare_logits_processor(
     temperature: float, repetition_penalty: float, top_p: float, top_k: int
 ) -> LogitsProcessorList:
@@ -58,7 +63,7 @@ def prepare_logits_processor(
     # distribution that top-k left, so nucleus mass is taken over the top-k
     # tokens rather than over the whole vocabulary.
     processor_list = LogitsProcessorList()
-    if repetition_penalty > 1.0:
+    if _use_repetition_penalty(repetition_penalty):
         processor_list.append(RepetitionPenaltyLogitsProcessor(repetition_penalty))
     # TemperatureLogitsWarper doesn't accept 0.0, 1.0 makes it a no-op so we skip two cases.
     if temperature >= 1e-5 and temperature != 1.0:
@@ -86,7 +91,7 @@ def _get_token_from_logits(
 
     last_token_logits = _widen_fp16_scores(logits[i : i + 1, -1, :])
     if logits_processor:
-        if repetition_penalty > 1.0:
+        if _use_repetition_penalty(repetition_penalty):
             tmp_output_ids = torch.as_tensor(
                 [req.prompt_tokens + req.new_tokens], device=logits.device
             )
