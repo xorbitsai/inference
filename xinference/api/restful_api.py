@@ -199,6 +199,10 @@ logger = logging.getLogger(__name__)
 INFERENCE_ADMISSION_VERSION = 1
 
 
+class _InferenceAdmissionReceiveError(Exception):
+    pass
+
+
 async def _await_admission(request: Request, model_uid: str, callback) -> Any:
     """Run an optional middleware-installed callback until admission or disconnect."""
     inference = asyncio.create_task(callback(request, model_uid))
@@ -210,7 +214,7 @@ async def _await_admission(request: Request, model_uid: str, callback) -> Any:
         if listener in done:
             exc = listener.exception()
             if exc is not None:
-                raise exc
+                raise _InferenceAdmissionReceiveError() from exc
             return Response(status_code=499)
         return inference.result()
     finally:
@@ -236,6 +240,11 @@ async def _run_inference_admission(
         return None
     try:
         response = await _await_admission(request, model_uid, callback)
+    except _InferenceAdmissionReceiveError:
+        logger.exception(
+            "Inference admission receive/disconnect failed for model %s", model_uid
+        )
+        raise HTTPException(500, "Inference admission check failed")
     except HTTPException:
         raise
     except Exception as exc:
@@ -6955,6 +6964,9 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("llm")
         if resolve_model is None:
             self._check_model_access(request, model_uid, "LLM")
+        admission_response = await _run_inference_admission(request, model_uid)
+        if admission_response is not None:
+            return admission_response
         try:
             expanded_messages = await expand_chat_pdfs(messages)
         except ValueError as exc:
@@ -6978,10 +6990,6 @@ class RESTfulAPI(CancelMixin):
                 )
             scope = json.dumps([_request_credential(request), routing_key])
             routing_key = hashlib.sha256(scope.encode()).hexdigest()
-
-        admission_response = await _run_inference_admission(request, model_uid)
-        if admission_response is not None:
-            return admission_response
 
         supervisor_ref = await self._get_supervisor_ref()
         token_router_runtime = None
