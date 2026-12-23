@@ -4,7 +4,13 @@ import re
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple, Union
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolArgumentsDelta, ToolParser
+from .abstract_tool_parser import (
+    ToolArgumentsDelta,
+    ToolParser,
+    find_outside_json_string,
+    find_outside_tagged_values,
+    request_tool_state_var,
+)
 from .argument_stream import ArgumentReader, json_argument_start, requested_tool
 
 logger = logging.getLogger(__name__)
@@ -13,6 +19,11 @@ logger = logging.getLogger(__name__)
 _XML_FUNCTION = re.compile(r"\s*<function\s*=\s*([a-zA-Z0-9_\-.]+)\s*>")
 _XML_PARAMETER = re.compile(r"\s*<parameter\s*=\s*([a-zA-Z0-9_\-.]+)\s*>")
 _XML_PARAMETER_END = "</parameter>"
+_JSON_BODY = re.compile(r"\s*\{")
+_JSON_CALL = re.compile(r"<tool_call>\s*\{")
+_JSON_CALL_NAME = re.compile(
+    _JSON_CALL.pattern + r'\s*"name"\s*:\s*"([a-zA-Z0-9_\-.]+)"'
+)
 
 _StreamingEvent = Union[
     Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]],
@@ -60,7 +71,7 @@ class QwenToolParser(ToolParser):
 
         # Regex patterns for parsing different content types
         self.think_regex = re.compile("<think>(.*?)</think>", re.DOTALL)
-        self.content_regex = r"(<(think|tool_call)>.*?</\2>)"
+        self.content_start_regex = re.compile("<think>|<tool_call>")
         self.tool_call_complete_regex = re.compile(
             r"<tool_call>(.*?)</tool_call>", re.DOTALL
         )
@@ -83,6 +94,11 @@ class QwenToolParser(ToolParser):
         Returns:
             str: Extracted JSON string or original string if no match found.
         """
+        start_token, end_token = self.tool_call_start_token, self.tool_call_end_token
+        if function_call_str.startswith(start_token) and end_token in function_call_str:
+            # A block from ``_get_function_calls``. Its arguments may hold the tags.
+            return function_call_str[len(start_token) :].removesuffix(end_token)
+
         # First try to find complete tool calls
         function_calls = self.tool_call_complete_regex.findall(function_call_str)
         if len(function_calls) > 0:
@@ -128,7 +144,16 @@ class QwenToolParser(ToolParser):
 
     @staticmethod
     def _parse_partial_function_name(function_call_str: str) -> Optional[str]:
-        """Return a function name as soon as an incomplete call exposes it."""
+        """
+        Return a function name as soon as an incomplete call exposes it.
+
+        A JSON body is only read at its start, because an argument can hold text
+        that looks like a call.
+        """
+        if _JSON_CALL.match(function_call_str):
+            name = _JSON_CALL_NAME.match(function_call_str)
+            return name[1] if name else None
+
         xml_match = re.search(
             r"<function\s*=\s*([a-zA-Z0-9_\-\.]+)\s*>", function_call_str
         )
@@ -215,13 +240,26 @@ class QwenToolParser(ToolParser):
         """
         functions_calls = []
         last_end = 0
-        for m in re.finditer(self.content_regex, model_output, re.DOTALL):
-            # Add any text before the current match
+        position = 0
+        while m := self.content_start_regex.search(model_output, position):
+            position = m.end()
+            is_call = m.group() == self.tool_call_start_token
+            end_token = self.tool_call_end_token if is_call else self.think_end_token
+            end = model_output.find(end_token, position)
+            if end == -1:
+                continue
+            if is_call:
+                end = self._tool_call_end(model_output, position, final=True)
+            # Add any text before the current block
             if m.start() > last_end:
                 functions_calls.append(model_output[last_end : m.start()])
-            # Add the matched content (think or tool_call block)
-            functions_calls.append(m.group(0))
-            last_end = m.end()
+                last_end = m.start()
+            if end == -1:
+                # The output ends inside this call, after a tag in an argument.
+                break
+            # Add the think or tool_call block
+            position = last_end = end + len(end_token)
+            functions_calls.append(model_output[m.start() : last_end])
         # Add any remaining text after the last match
         if last_end < len(model_output):
             functions_calls.append(model_output[last_end:])
@@ -242,14 +280,48 @@ class QwenToolParser(ToolParser):
         matched_ranges = self.tool_call_regex.findall(model_output)
         return matched_ranges
 
-    def _scan_tool_calls(self, text: str) -> Tuple[List[Tuple[int, int]], int]:
+    def _tool_call_end(self, text: str, body: int, final: bool = False) -> int:
+        """
+        Return the index of the tag that closes the tool call whose body starts
+        at ``body``, or -1 while it is open. The same tag inside an argument is
+        text. With ``final`` the text is complete.
+        """
+        start_token, end_token = self.tool_call_start_token, self.tool_call_end_token
+        if text.find(end_token, body) == -1:
+            return -1
+        # A stream scans its whole text for every chunk. Remember where the
+        # finished calls end, so that their arguments are read only once.
+        state = request_tool_state_var.get()
+        ends = {} if state is None else state.setdefault("qwen_call_ends", {})
+        if text.startswith(end_token, ends.get(body, len(text))):
+            return ends[body]
+        if _JSON_BODY.match(text, body):
+            end = find_outside_json_string(text, end_token, body, start_token, final)
+        else:
+            end = find_outside_tagged_values(
+                text,
+                end_token,
+                body,
+                "<parameter",
+                _XML_PARAMETER_END,
+                start_token,
+                final,
+            )
+        if end != -1:
+            ends[body] = end
+        return end
+
+    def _scan_tool_calls(
+        self, text: str, final: bool = False
+    ) -> Tuple[List[Tuple[int, int]], int]:
         """
         Locate tool call blocks with ``str.find`` instead of the lazy regexes.
 
         Streaming calls this on the whole accumulated text for every token,
         so a regex scan here makes long tool calls quadratic with a large
         constant. The result matches ``tool_call_complete_regex`` and
-        ``tool_call_regex``.
+        ``tool_call_regex``, except that a closing tag inside an argument does
+        not end a block.
 
         Returns:
             The ``(start, end)`` span of every complete block, and the start
@@ -263,7 +335,7 @@ class QwenToolParser(ToolParser):
             start = text.find(start_token, pos)
             if start == -1:
                 return blocks, -1
-            end = text.find(end_token, start + len(start_token))
+            end = self._tool_call_end(text, start + len(start_token), final)
             if end == -1:
                 return blocks, start
             pos = end + len(end_token)
@@ -435,27 +507,13 @@ class QwenToolParser(ToolParser):
             )
             return [(model_output, None, None)]
 
-    def _has_unclosed_tool_call(self, text: str) -> bool:
-        """
-        Check if the text has unclosed tool_call tags.
-
-        Counts the number of opening and closing tool_call tags to determine
-        if there are any unclosed tool calls in the text.
-
-        Args:
-            text (str): The text to check for unclosed tags.
-
-        Returns:
-            bool: True if there are unclosed tool_call tags.
-        """
-        if not text:
-            return True
-        start_count = text.count(self.tool_call_start_token)
-        end_count = text.count(self.tool_call_end_token)
-        return start_count > end_count
-
     def extract_tool_calls_streaming(
-        self, previous_text: List[str], current_text: str, delta_text: str
+        self,
+        previous_text: List[str],
+        current_text: str,
+        delta_text: str,
+        *,
+        final: bool = False,
     ) -> Optional[
         Union[
             Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]],
@@ -484,6 +542,7 @@ class QwenToolParser(ToolParser):
             previous_text (List[str]): Previous text chunks from the stream.
             current_text (str): Current accumulated text.
             delta_text (str): New text delta in this chunk.
+            final (bool): Whether ``current_text`` is the complete output.
 
         Returns:
             Optional tuple containing:
@@ -505,7 +564,7 @@ class QwenToolParser(ToolParser):
                     previous_text[-1]
                 )
                 current_blocks, current_partial_start = self._scan_tool_calls(
-                    current_text
+                    current_text, final
                 )
                 tool_events: List[
                     Union[
@@ -584,6 +643,11 @@ class QwenToolParser(ToolParser):
                 pending_start = len(previous)
                 if classifies and previous_blocks and previous_partial_start == -1:
                     pending_start = self._trailing_whitespace_start(previous)
+                if previous_partial_start != -1:
+                    # Later text can show that this call ended before the end
+                    # of the previous text. What follows it is still unsent.
+                    classifies = True
+                    pending_start = previous_partial_start
 
                 def release(run_start: int, end: int, trailing: bool) -> None:
                     if not classifies:
@@ -597,12 +661,17 @@ class QwenToolParser(ToolParser):
                     if start < stop:
                         tool_events.append((current_text[start:stop], None, None))
 
+                block_ends = {block_end for _, block_end in current_blocks}
                 inside_tool_call = False
                 cursor = 0
                 for tag_start, tag_end, is_start_tag in self._iter_tool_call_tags(
                     current_text
                 ):
-                    if not inside_tool_call:
+                    if inside_tool_call:
+                        if not is_start_tag and tag_end not in block_ends:
+                            # The tag is part of an argument.
+                            continue
+                    else:
                         release(cursor, tag_start, False)
 
                     if is_start_tag:
@@ -620,9 +689,9 @@ class QwenToolParser(ToolParser):
                 partial_call = self._last_function_call(
                     current_text, current_blocks, current_partial_start
                 )
-                if self._has_unclosed_tool_call(
-                    current_text
-                ) and not self.is_contain_think(partial_call):
+                if current_partial_start != -1 and not self.is_contain_think(
+                    partial_call
+                ):
                     # Emit the tool identity once its first argument begins.
                     # The completed event later reuses the same index and call ID.
                     func_name = self._parse_partial_function_name(partial_call)
@@ -680,9 +749,16 @@ class QwenToolParser(ToolParser):
             current_end -= self._partial_marker_length(current_text, marker)
         current = current_text[:current_end]
         events: List[_StreamingEvent] = []
-        if current_end > previous_end:
+        # The end of the output also settles a call whose last value was not closed.
+        complete = finish_reason not in (None, "length")
+        if current_end > previous_end or (
+            complete and self.tool_call_start_token in current
+        ):
             parsed = self.extract_tool_calls_streaming(
-                [previous_text[:previous_end]], current, current[previous_end:]
+                [previous_text[:previous_end]],
+                current,
+                current[previous_end:],
+                final=complete,
             )
             if isinstance(parsed, list):
                 events.extend(parsed)
@@ -831,6 +907,9 @@ class QwenToolParser(ToolParser):
         """
         Parse Qwen3.5 tool call.
         """
+        if _JSON_BODY.match(text):
+            # An argument of a JSON call can hold text that looks like XML.
+            return None
         func_match = re.search(r"<function\s*=\s*([a-zA-Z0-9_\-\.]+)\s*>", text)
         if not func_match:
             logger.warning(
