@@ -1851,8 +1851,11 @@ class VLLMModel(WeightCachedModel, LLM):
             configure_nixl_engine(self._model_config, VLLM_VERSION, enable_lora)
         use_native_mp, native_mp_reason = self._native_mp_route()
         if self._xavier_config is not None:
-            from .xavier.engine import XavierEngine
+            from .xavier.engine import XavierEngine, configure_tokenizer_pool
 
+            configure_tokenizer_pool(
+                cast(dict, self._model_config), self._xavier_config
+            )
             xavier_transfer_block_num = self._model_config.pop(
                 "xavier_transfer_block_num", 512
             )

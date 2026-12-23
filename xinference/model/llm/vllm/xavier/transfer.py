@@ -38,6 +38,7 @@ from ...xavier.peer_fence import (
 )
 from ...xavier.profiling import profile_stage
 from ...xavier.utils import release_on_peer_or_retain
+from .shard_restore import ShardRestore
 
 try:
     from vllm.utils import TORCH_DTYPE_TO_NUMPY_DTYPE, Device
@@ -66,6 +67,7 @@ logger = logging.getLogger(__name__)
 # view() preserves every bit, including BF16 values outside the FP16 range.
 # Never numerically convert these payloads or perform arithmetic on the carrier.
 XAVIER_BF16_TRANSPORT_DTYPE = torch.float16
+_RESTORE_RELEASE_GRACE = 60.0
 
 
 class BufferTransferMixin:
@@ -161,7 +163,8 @@ async def _copy_snapshot_to_cpu(
 
 def _pin_thread(cpus) -> None:
     try:
-        os.sched_setaffinity(0, cpus)
+        if hasattr(os, "sched_setaffinity"):
+            os.sched_setaffinity(0, cpus)
     except OSError:
         # Slower, not wrong. Raising here would break the thread pool.
         logger.debug("Cannot pin a Xavier pack thread", exc_info=True)
@@ -172,6 +175,35 @@ def _local_read_owners(actor) -> list:
     owner = getattr(actor, "_local_read_buffer_v1", None)
     shards = getattr(actor, "_local_read_shard_buffers_v1", None) or {}
     return ([] if owner is None else [owner]) + list(shards.values())
+
+
+def _close_local_restore(actor, lease: str) -> Optional[asyncio.Task[None]]:
+    timer = actor.__dict__.get("_restore_timers_v1", {}).pop(lease, None)
+    if timer is not None:
+        timer.cancel()
+    actor._shard_releases_v1.pop(lease, None)
+    restore = actor.__dict__.get("_local_restores_v1", {}).pop(lease, None)
+    if restore is None:
+        return None
+    # The last release RPC can itself disconnect while a prefetch drains.
+    closing = actor.__dict__.setdefault("_closing_restores_v1", set())
+    task = asyncio.create_task(restore.close())
+    closing.add(task)
+    task.add_done_callback(closing.discard)
+    return task
+
+
+def _bound_local_restore(actor, lease: str) -> None:
+    """Reap abandoned windows even if a worker never sends its release."""
+    timers = actor.__dict__.setdefault("_restore_timers_v1", {})
+    if lease not in timers:
+        # The connector allows a storage timeout, then a 30s transfer.
+        # Leave another 30s for delayed workers and cleanup RPCs.
+        config = actor._cache_backend.get("config", {})
+        timeout = config.get("read_timeout", 30.0) + _RESTORE_RELEASE_GRACE
+        timers[lease] = asyncio.get_running_loop().call_later(
+            timeout, _close_local_restore, actor, lease
+        )
 
 
 async def _release_lease_on_rank(actor, lease: str, rank: int, ref=None) -> bool:
@@ -239,6 +271,7 @@ class TransferActor(
         self._kv_schema_shards_v1: Dict[int, Tuple[int, dict, str]] = {}
         self._kv_schema_num_shards_v1 = 1
         self._shard_releases_v1: Dict[str, Set[int]] = {}
+        self._local_restores_v1: Dict[str, ShardRestore] = {}
         self._shard_reservations_v1: Dict[str, asyncio.Task[bool]] = {}
         self._read_locks_v1: Dict[int, asyncio.Lock] = {}
         self._schema_mismatch_warnings: Set[Tuple[str, str]] = set()
@@ -284,11 +317,20 @@ class TransferActor(
     async def __pre_destroy__(self):
         self._local_reads_closing_v1 = True
         try:
+            for timer in self.__dict__.pop("_restore_timers_v1", {}).values():
+                timer.cancel()
             reservations = getattr(self, "_shard_reservations_v1", None)
             if reservations:
                 await asyncio.gather(*reservations.values(), return_exceptions=True)
             if getattr(self, "_local_read_tasks_v1", None):
                 await asyncio.gather(*self._local_read_tasks_v1, return_exceptions=True)
+            restores = self.__dict__.pop("_local_restores_v1", {})
+            if restores:
+                await asyncio.gather(
+                    *(restore.close() for restore in restores.values())
+                )
+            if getattr(self, "_closing_restores_v1", None):
+                await asyncio.gather(*self._closing_restores_v1)
             for read_buffer in _local_read_owners(self):
                 read_buffer.close()
             self._local_read_buffer_v1 = None
@@ -846,6 +888,45 @@ class TransferActor(
                             exc_info=(type(result), result, result.__traceback__),
                         )
 
+    async def reserve_local_shard_window_v1(
+        self, lease: str, shard: int, start: int, keys: Optional[List[int]]
+    ) -> int:
+        """Read a single replica's own TP/PP snapshots, once for all workers."""
+        if getattr(self, "_local_reads_closing_v1", False):
+            return 0
+        restore = self._local_restores_v1.get(lease)
+        if restore is None:
+            from ...xavier.backends.lmcache import LMCacheSnapshotBackend
+
+            schema = self._kv_schema_v1
+            store = self._snapshot_store
+            if (
+                start != 0
+                or not keys
+                or lease in self._shard_releases_v1
+                or not schema
+                or not isinstance(store, LMCacheSnapshotBackend)
+            ):
+                return 0
+
+            async def reserve(child: str, batch: List[int]) -> bool:
+                return await self.prefetch_and_reserve_blocks_v1(child, batch, schema)
+
+            restore = self._local_restores_v1[lease] = ShardRestore(
+                lease,
+                keys,
+                self._kv_schema_num_shards_v1,
+                store.shard_read_window(len(keys)),
+                reserve,
+                self.release_blocks_v1,
+                lookahead=store.capacity > 1,
+            )
+            _bound_local_restore(self, lease)
+        elif start == 0 and keys != restore.keys:
+            # Workers must agree on both the accepted keys and their order.
+            return 0
+        return await restore.acquire(shard, start)
+
     async def reserve_remote_shards_v1(self, lease, transfers) -> bool:
         # Every destination rank needs this reservation, but LMCache should
         # fetch the source pages only once for the whole replica.
@@ -860,13 +941,30 @@ class TransferActor(
     ):
         local_rank = getattr(self, "_rank", None)
         pending = self.__dict__.setdefault("_shard_releases_v1", {})
+        restores = self.__dict__.get("_local_restores_v1", {})
+        restore = restores.get(lease)
+        if restore is not None:
+            restore.worker_left()
         if shard is not None and num_shards > 1:
             # Other TP workers of this replica may still be reading the lease.
             released = pending.setdefault(lease, set())
             released.add(shard)
             if len(released) < num_shards:
+                # A failed worker can release before its peers reserve, or
+                # after their restore expired. Bound that partial record too.
+                if (
+                    restore is None
+                    and not getattr(self, "_local_reads_closing_v1", False)
+                    and transfers.keys() == {local_rank}
+                    and getattr(self, "_cache_backend", {}).get("name") == "lmcache"
+                    and lease not in self.__dict__.get("_shard_reservations_v1", {})
+                ):
+                    _bound_local_restore(self, lease)
                 return
-        pending.pop(lease, None)
+        cleanup = _close_local_restore(self, lease)
+        if cleanup is not None:
+            await asyncio.shield(cleanup)
+            return
         task = self.__dict__.get("_shard_reservations_v1", {}).pop(lease, None)
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
@@ -1147,6 +1245,8 @@ class TransferActor(
             write_reads,
         )
 
+        if getattr(self, "_local_reads_closing_v1", False):
+            raise RuntimeError("Xavier receive buffers are shutting down")
         # Resolve and hold the source on the actor loop. Distinct destination
         # buffers can then be filled in parallel without delaying actor RPCs.
         nbytes = target.numel()
@@ -1164,8 +1264,20 @@ class TransferActor(
 
         # The thread keeps writing after a cancellation: do not return, and let
         # the peer reuse its buffer, before the copy has finished.
-        with profile_stage("shared_pack_write", to_rank=to_rank, nbytes=nbytes):
-            await finish_before_cancel(TransferActor._start_pack_write_v1(self, write))
+        hold = getattr(self._snapshot_store, "hold_pack_sources", None)
+        with (
+            profile_stage("shared_pack_write", to_rank=to_rank, nbytes=nbytes),
+            hold(reads) if hold is not None else nullcontext(),
+        ):
+            # An ordinary RPC can bypass the shared receive buffer. Shutdown
+            # must also drain these copies before releasing borrowed L1 pages.
+            tasks = self.__dict__.setdefault("_local_read_tasks_v1", set())
+            task = TransferActor._start_pack_write_v1(self, write)
+            tasks.add(task)
+            try:
+                await finish_before_cancel(task)
+            finally:
+                tasks.discard(task)
 
     def _start_pack_write_v1(self, write):
         """Run a pack copy, next to its source memory if the store knows where."""
@@ -1173,6 +1285,9 @@ class TransferActor(
         cpus = read_cpus() if read_cpus is not None else None
         if not cpus:
             return asyncio.create_task(asyncio.to_thread(write))
+        return TransferActor._run_pack_job_v1(self, cpus, write)
+
+    def _run_pack_job_v1(self, cpus, job):
         # Pin threads of our own: those of the default executor are shared.
         pools = self.__dict__.setdefault("_pack_write_pools_v1", {})
         pool = pools.get(cpus)
@@ -1183,7 +1298,82 @@ class TransferActor(
                 initializer=_pin_thread,
                 initargs=(cpus,),
             )
-        return asyncio.get_running_loop().run_in_executor(pool, write)
+        return asyncio.get_running_loop().run_in_executor(pool, job)
+
+    def get_pack_cpus_v1(self, boot_id: str) -> Tuple[int, ...]:
+        """Placement of the source pack pool, only meaningful on this host."""
+        from ...xavier.local_directory import _boot_id
+
+        read_cpus = getattr(self._snapshot_store, "read_cpus", None)
+        if read_cpus is None or boot_id != _boot_id():
+            return ()
+        return tuple(sorted(read_cpus() or ()))
+
+    async def get_placed_read_metadata_v1(
+        self, from_rank: int, shard: Optional[int], slot: int
+    ):
+        """Discover the writer once on attachment, after its L1 reservation."""
+        from ...xavier.local_directory import _boot_id
+
+        cpus: Tuple[int, ...] = ()
+        try:
+            if from_rank == self._rank:
+                cpus = self.get_pack_cpus_v1(_boot_id())
+            else:
+                sender = await xo.actor_ref(
+                    address=self._world_addresses[from_rank],
+                    uid=f"{TransferActor.default_uid()}-{from_rank}",
+                )
+                cpus = await sender.get_pack_cpus_v1(_boot_id())
+            if cpus:
+                allowed = (
+                    os.sched_getaffinity(0)
+                    if hasattr(os, "sched_getaffinity")
+                    else set()
+                )
+                cpus = tuple(sorted(allowed.intersection(cpus)))
+        except Exception:
+            # Older peers or restricted containers still support ordinary reads.
+            logger.debug("Cannot locate Xavier pack CPUs", exc_info=True)
+            cpus = ()
+        if getattr(self, "_local_reads_closing_v1", False):
+            return None
+        if not cpus:
+            return self.get_local_read_metadata_v1(shard, slot)
+
+        from ...xavier.backends.torch.local_read import SharedReadBuffer
+        from ...xavier.backends.torch.request_transfer import MAX_SHARED_BUFFER_BYTES
+
+        # Share allocations between ranks with the same placement. Never move
+        # an existing buffer: another consumer can still hold a view or lease.
+        shards = self.__dict__.setdefault("_local_read_shard_buffers_v1", {})
+        key = (shard, slot, cpus)
+        if key in shards:
+            return shards[key].metadata()
+        if slot:
+            served = sum(
+                1 for _, other, group in shards if other == 0 and group == cpus
+            )
+            if served < getattr(self, "_kv_schema_num_shards_v1", 1):
+                return None
+
+        def allocate():
+            # tmpfs allocates the pages during fallocate, before the first write.
+            if shard is None:
+                return SharedReadBuffer(reserve=True)
+            return SharedReadBuffer(MAX_SHARED_BUFFER_BYTES, reserve=True)
+
+        try:
+            owner = await self._run_pack_job_v1(frozenset(cpus), allocate)
+        except OSError:
+            return None
+        if getattr(self, "_local_reads_closing_v1", False):
+            owner.close()
+            return None
+        if shards.setdefault(key, owner) is not owner:
+            owner.close()
+        self.__dict__.setdefault("_local_read_tasks_v1", set())
+        return shards[key].metadata()
 
     def get_local_read_metadata_v1(self, shard: Optional[int] = None, slot: int = 0):
         if sys.platform != "linux":
@@ -1200,13 +1390,13 @@ class TransferActor(
         )
         if slot and shards is not None:
             # A small /dev/shm gives every shard one buffer before any gets two.
-            served = sum(1 for _, other in shards if other == 0)
+            served = sum(1 for _, other, group in shards if other == 0 and not group)
             if served < getattr(self, "_kv_schema_num_shards_v1", 1):
                 return None
         owner = (
             getattr(self, "_local_read_buffer_v1", None)
             if shards is None
-            else shards.get((shard, slot))
+            else shards.get((shard, slot, ()))
         )
         try:
             if owner is None:
@@ -1220,9 +1410,9 @@ class TransferActor(
                 if shards is None:
                     self._local_read_buffer_v1 = owner
                 else:
-                    shards[shard, slot] = owner
+                    shards[shard, slot, ()] = owner
                 if getattr(self, "_local_read_tasks_v1", None) is None:
-                    self._local_read_tasks_v1: Set[asyncio.Task[Any]] = set()
+                    self._local_read_tasks_v1: Set[asyncio.Future[Any]] = set()
             return owner.metadata()
         except OSError:
             if owner is not None:
@@ -1230,7 +1420,7 @@ class TransferActor(
                 if shards is None:
                     self._local_read_buffer_v1 = None
                 else:
-                    shards.pop((shard, slot), None)
+                    shards.pop((shard, slot, ()), None)
             return None
 
     async def read_request_blocks_local_v1(self, from_rank, reads, token):

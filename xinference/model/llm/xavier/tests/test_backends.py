@@ -567,6 +567,33 @@ def test_host_ranges_are_copied_exactly(nbytes):
         assert row[0] == row[-1] == 7
 
 
+def test_copy_host_ranges_batches_only_aligned_views(monkeypatch):
+    nbytes = 524_272
+    source = np.arange(nbytes + 32, dtype=np.uint8)
+    targets = np.full((4, nbytes + 32), 7, dtype=np.uint8)
+    offsets = [(0, 0), (1, 0), (0, 1), (8, 8)]
+    foreach_copy = torch._foreach_copy_
+    batches = []
+
+    def check_alignment(dst, src):
+        assert all(t.data_ptr() % 16 == 0 for t in dst + src)
+        batches.append(len(dst))
+        foreach_copy(dst, src)
+
+    monkeypatch.setattr(torch, "_foreach_copy_", check_alignment)
+    copy_host_ranges(
+        [
+            (row.ctypes.data + dst, source.ctypes.data + src, nbytes)
+            for row, (dst, src) in zip(targets, offsets)
+        ]
+    )
+    assert batches == [1]
+    for row, (dst, src) in zip(targets, offsets):
+        assert np.array_equal(row[dst : dst + nbytes], source[src : src + nbytes])
+        assert np.all(row[:dst] == 7)
+        assert np.all(row[dst + nbytes :] == 7)
+
+
 @pytest.mark.parametrize(
     "field,l2,capacity,expected",
     [
@@ -1387,6 +1414,26 @@ async def test_lmcache_expired_borrows_are_returned_unless_leased(borrowing):
     borrowing.release("1:read")
     assert storage.locked == [] and not borrowing.blocks
     await borrowing.close()
+
+
+def test_borrow_retains_pack_node_across_unknown_placement():
+    storage = LMCacheStorage.__new__(LMCacheStorage)
+    storage._borrow_lock = threading.Lock()
+    storage._alignment = 1
+    storage._borrowed_bytes = 0
+    storage.borrow_bytes = 64
+    storage.read_cpus = None
+    storage._placement = Mock()
+    storage._placement.cpus_near.side_effect = [None, frozenset({7}), None]
+    storage._placement.pack_fallback.return_value = frozenset({3})
+    pool = torch.arange(48, dtype=torch.uint8)
+    for offset, expected in [(0, {3}), (16, {7}), (32, {7})]:
+        ptr = pool[offset:].data_ptr()
+        obj = SimpleNamespace(data_ptr=ptr, get_size=lambda: 16)
+        (page,) = storage._borrow([obj], 16)
+        assert page.data_ptr() == ptr
+        assert storage.read_cpus == expected
+    storage._placement.pack_fallback.assert_called_once_with(pool.data_ptr())
 
 
 @pytest.mark.parametrize("budget", [1 << 20, 16])

@@ -204,6 +204,11 @@ def copy_host_ranges(ranges: Sequence[Tuple[int, int, int]]) -> None:
     targets: List[torch.Tensor] = []
     sources: List[torch.Tensor] = []
     for target, source, nbytes in ranges:
+        # The complex128 copy kernel can fault on an unaligned view. Keep
+        # the other ranges in the batch on the GIL-free foreach path.
+        if (target | source) & 15:
+            _MEMMOVE(target, source, nbytes)
+            continue
         whole = nbytes // 16 * 16
         for start in range(0, whole, _SERIAL_COPY_BYTES):
             size = min(_SERIAL_COPY_BYTES, whole - start)

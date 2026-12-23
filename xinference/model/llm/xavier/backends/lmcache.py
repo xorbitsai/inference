@@ -19,9 +19,10 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
 
 import torch
 from packaging.version import Version
@@ -52,6 +53,8 @@ _COPY_THREADS = 8
 # default: a borrowed page stays read-locked, so LMCache cannot evict it, until
 # its last reader is done.
 _BORROW_BYTES_ENV = "XAVIER_LMCACHE_BORROW_BYTES"
+# Bound per-window staging across all TP/PP ranks, even on a large host.
+_SHARD_WINDOW_BYTES = 4 << 30
 
 
 class _ReadHold:
@@ -72,13 +75,14 @@ class _ReadHold:
     ):
         self._release = release
         self.pending = set(keys)
+        self.readers = 0
         self.nbytes = nbytes
         self.deadline = deadline
         self.released = False
 
     def drop(self, key: int) -> None:
         self.pending.discard(key)
-        if not self.pending:
+        if not self.pending and not self.readers:
             self.release()
 
     def release(self) -> None:
@@ -172,7 +176,8 @@ class _LMCacheStorage:
         self._borrowed_bytes = 0
         self._borrow_lock = threading.Lock()
         self._placement: Optional[HostPlacement] = None
-        # CPUs next to the pages lent last, for the threads that copy them.
+        # Keep pack workers and the shared receive buffer on the same node
+        # even when a later borrow has no clear NUMA placement.
         self.read_cpus: Optional[FrozenSet[int]] = None
         if config.get("l2_backend", "filesystem") == "filesystem":
             try:
@@ -521,7 +526,7 @@ class _LMCacheStorage:
                         views = (
                             self._borrow(objects, size) if holds is not None else None
                         )
-                        if views is not None:
+                        if views is not None and holds is not None:
                             pages = {keys[i]: page for i, page in zip(indices, views)}
                             holds.append(
                                 _ReadHold(
@@ -574,9 +579,13 @@ class _LMCacheStorage:
         with self._borrow_lock:
             if self._borrowed_bytes + nbytes > self.borrow_bytes:
                 return None
+            if self._placement is not None:
+                self.read_cpus = (
+                    self._placement.cpus_near(addresses[0])
+                    or self.read_cpus
+                    or self._placement.pack_fallback(addresses[0])
+                )
             self._borrowed_bytes += nbytes
-        if self._placement is not None:
-            self.read_cpus = self._placement.cpus_near(addresses[0])
         return [_host_page(address, page_bytes) for address in addresses]
 
     def _finish_read(
@@ -767,6 +776,36 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             stored_pages=0, l1_hits=0, l2_hits=0, misses=0, timeouts=0, read_seconds=0.0
         )
 
+    def shard_read_window(self, requested: int) -> int:
+        """Size the two in-flight windows of a local TP/PP snapshot read."""
+        # Charge the merged schema, including every rank. The borrowing
+        # limit counts payload bytes, whereas L1 charges aligned allocations.
+        # If even two pages cannot be borrowed, use the ordinary copy path.
+        window_bytes = _SHARD_WINDOW_BYTES
+        borrow_bytes = getattr(self._storage, "borrow_bytes", 0)
+        if borrow_bytes >= 2 * self._page_bytes:
+            window_bytes = min(window_bytes, borrow_bytes // 2)
+        # Each additional window costs every rank a reservation and a read
+        # RPC. Use up to half of L1 for the current and next window together.
+        pages = max(1, min(self.capacity // 4, window_bytes // self._page_bytes))
+        allocation_bytes = (self._page_bytes + 4095) // 4096 * 4096
+        if self._config.get("l2_backend", "filesystem") == "filesystem":
+            self._storage.read_headroom_bytes = pages * allocation_bytes
+        # Do not add barriers to a short read that already fits the fast path.
+        # Leave one window free for writes and other in-flight reads.
+        if (
+            pages < requested <= self.capacity // 2
+            and requested * self._page_bytes <= min(borrow_bytes, _SHARD_WINDOW_BYTES)
+        ):
+            try:
+                used, total = self._storage.manager.get_l1_usage()
+            except Exception:
+                # Memory statistics are optional on older LMCache managers.
+                return pages
+            if total - used >= (requested + pages) * allocation_bytes:
+                return requested
+        return pages
+
     def _siblings(self, key: int) -> Set[int]:
         """The resident keys that share ``key``'s host allocation."""
         slab = self._block_slabs.get(key)
@@ -792,6 +831,25 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             hold = self._page_holds.pop(key, None)
             if hold is not None:
                 hold.drop(key)
+
+    @contextmanager
+    def hold_pack_sources(self, reads) -> Iterator[None]:
+        """Keep raw L1 addresses valid even if the client loses its RPC."""
+        holds = {
+            self._page_holds[key]
+            for read in reads
+            for key in read.keys
+            if key in self._page_holds
+        }
+        for hold in holds:
+            hold.readers += 1
+        try:
+            yield
+        finally:
+            for hold in holds:
+                hold.readers -= 1
+                if not hold.pending and not hold.readers:
+                    hold.release()
 
     def _expire_holds(self) -> None:
         """Give back borrowed pages held past the read timeout.
@@ -1067,10 +1125,12 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         # exit from this call must release them; staged pages release them
         # once they leave the store.
         holds: List[_ReadHold] = []
-        borrow = {"holds": holds} if self._storage_borrows() else {}
-        task = self._pending = asyncio.create_task(
-            asyncio.to_thread(self._storage.load, missing, **borrow)
+        load = (
+            asyncio.to_thread(self._storage.load, missing, holds=holds)
+            if self._storage_borrows()
+            else asyncio.to_thread(self._storage.load, missing)
         )
+        task = self._pending = asyncio.create_task(load)
 
         def release_holds(_=None):
             for hold in holds:

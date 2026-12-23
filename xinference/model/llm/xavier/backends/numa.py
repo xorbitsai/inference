@@ -18,13 +18,16 @@ import mmap
 import os
 import platform
 import re
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, FrozenSet, List, Optional, Tuple
+from typing import Dict, FrozenSet, Iterator, List, Optional, Tuple
 
 # Smaller mappings are not worth recording.
 _MIN_MAPPING_BYTES = 64 << 20
 # Below this share on one node, the memory is spread and no node is preferable.
 _MIN_NODE_SHARE = 0.8
+_THREAD_STATUS = Path("/proc/thread-self/status")
+_PCI = Path("/sys/bus/pci/devices")
 _NODES = Path("/sys/devices/system/node")
 _BALANCING = Path("/proc/sys/kernel/numa_balancing")
 _SYS_MBIND = {"x86_64": 237, "aarch64": 235}
@@ -43,7 +46,56 @@ def parse_cpu_list(text: str) -> FrozenSet[int]:
     return frozenset(cpus)
 
 
-def parse_numa_maps(lines) -> List[Tuple[int, Optional[int]]]:
+def cuda_local_cpus(device) -> FrozenSet[int]:
+    """Resolve the actual cache GPU, even with reordered CUDA_VISIBLE_DEVICES."""
+    import torch
+
+    if not hasattr(os, "sched_getaffinity"):
+        return frozenset()
+    try:
+        props = torch.cuda.get_device_properties(device)
+        pci = f"{props.pci_domain_id:04x}:{props.pci_bus_id:02x}:{props.pci_device_id:02x}.0"
+        node = int((_PCI / pci / "numa_node").read_text())
+        if node < 0:
+            return frozenset()
+        status = _THREAD_STATUS.read_text()
+        allowed = re.search(r"^Mems_allowed_list:[ \t]*(.*)$", status, re.M)
+        if not allowed or node not in parse_cpu_list(allowed[1]):
+            return frozenset()
+        cpus = parse_cpu_list((_NODES / f"node{node}" / "cpulist").read_text())
+        return cpus.intersection(os.sched_getaffinity(0))
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        logger.debug("Cannot locate Xavier staging CPUs", exc_info=True)
+        return frozenset()
+
+
+@contextmanager
+def local_cpus(cpus: FrozenSet[int]) -> Iterator[None]:
+    """Restrict only this thread for a synchronous allocation or host copy."""
+    restore = None
+    set_affinity = getattr(os, "sched_setaffinity", None)
+    if cpus and set_affinity is not None and hasattr(os, "sched_getaffinity"):
+        try:
+            previous = os.sched_getaffinity(0)
+            local = previous.intersection(cpus)
+            if local and local != previous:
+                set_affinity(0, local)
+                restore = previous
+        except (AttributeError, OSError):
+            logger.debug("Cannot pin Xavier staging thread", exc_info=True)
+    try:
+        yield
+    finally:
+        if restore is not None and set_affinity is not None:
+            try:
+                set_affinity(0, restore)
+            except OSError:
+                logger.warning("Cannot restore Xavier staging affinity", exc_info=True)
+
+
+def parse_numa_maps(
+    lines, *, preferred: Optional[Dict[int, int]] = None
+) -> List[Tuple[int, Optional[int]]]:
     """Each mapping's start address and its node, None if small or spread."""
     mappings = []
     for line in lines:
@@ -60,7 +112,10 @@ def parse_numa_maps(lines) -> List[Tuple[int, Optional[int]]]:
             largest = max(pages, key=lambda key: pages[key])
             if pages[largest] >= _MIN_NODE_SHARE * total:
                 node = largest
-        mappings.append((int(fields[0], 16), node))
+        start = int(fields[0], 16)
+        if preferred is not None and total:
+            preferred[start] = max(pages, key=lambda key: pages[key])
+        mappings.append((start, node))
     return sorted(mappings, key=lambda mapping: mapping[0])
 
 
@@ -149,17 +204,28 @@ class HostPlacement:
     def __init__(self) -> None:
         self._mappings: List[Tuple[int, Optional[int]]] = []
         self._cpus: Dict[int, FrozenSet[int]] = {}
+        self._preferred: Dict[int, int] = {}
         try:
             nodes = {
                 int(path.name[4:]): parse_cpu_list((path / "cpulist").read_text())
                 for path in _NODES.glob("node[0-9]*")
             }
-            if len(nodes) < 2:
+            if len(nodes) < 2 or not hasattr(os, "sched_getaffinity"):
                 return
             allowed = os.sched_getaffinity(0)
-            self._cpus = {node: cpus & allowed for node, cpus in nodes.items()}
+            mems = re.search(
+                r"^Mems_allowed_list:[ \t]*(.*)$", _THREAD_STATUS.read_text(), re.M
+            )
+            if not mems:
+                return
+            permitted = parse_cpu_list(mems[1])
+            self._cpus = {
+                node: cpus & allowed
+                for node, cpus in nodes.items()
+                if node in permitted and cpus & allowed
+            }
             with open("/proc/self/numa_maps") as maps:
-                self._mappings = parse_numa_maps(maps)
+                self._mappings = parse_numa_maps(maps, preferred=self._preferred)
         except (AttributeError, OSError, ValueError):
             # Not Linux, or no NUMA information: leave threads unpinned.
             self._mappings = []
@@ -172,3 +238,18 @@ class HostPlacement:
         index = bisect.bisect_right(self._starts, address) - 1
         node = self._mappings[index][1] if index >= 0 else None
         return (self._cpus.get(node) or None) if node is not None else None
+
+    def pack_fallback(self, address: int) -> Optional[FrozenSet[int]]:
+        """Choose one allowed node for the writer and its shared receive pages."""
+        if not self._cpus:
+            return None
+        if self._mappings:
+            index = bisect.bisect_right(self._starts, address) - 1
+            if index >= 0:
+                node = self._preferred.get(self._starts[index])
+                if node is not None and node in self._cpus:
+                    return self._cpus[node]
+        # No resident pages at scan time. Prefer the widest available CPU
+        # set, breaking ties consistently across requests and processes.
+        node = max(self._cpus, key=lambda n: (len(self._cpus[n]), -n))
+        return self._cpus[node]

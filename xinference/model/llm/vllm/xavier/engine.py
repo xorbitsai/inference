@@ -42,6 +42,20 @@ logger = logging.getLogger(__name__)
 _ASYNC_KV_QUEUE_ENABLED = sys.maxsize
 
 
+def configure_tokenizer_pool(config: dict, xavier_config: dict) -> None:
+    """Prebuild HF tokenizers before the model and transfer actors share a loop."""
+    if (
+        config.get("tensor_parallel_size", 1) > 1
+        and xavier_config.get("cache_backend", {}).get("name") == "lmcache"
+        and config.get("runner", "auto") in ("auto", "generate")
+        and not config.get("skip_tokenizer_init")
+        and hasattr(AsyncEngineArgs, "renderer_num_workers")
+    ):
+        # vLLM creates one copy per renderer worker plus one for the caller.
+        # A pool miss deep-copies the tokenizer on the calling thread.
+        config.setdefault("renderer_num_workers", 4)
+
+
 class XavierEngine:
     _xavier_config: Optional[Dict] = None
 

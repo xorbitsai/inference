@@ -1,3 +1,4 @@
+# CI: linux
 import asyncio
 import ctypes
 import mmap
@@ -5,6 +6,7 @@ import os
 import re
 import sys
 import threading
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -53,6 +55,34 @@ def test_cpus_near_uses_the_mapping_that_holds_the_address():
 def test_placement_is_unknown_without_numa_nodes(monkeypatch, tmp_path):
     monkeypatch.setattr(numa, "_NODES", tmp_path)
     assert numa.HostPlacement().cpus_near(1) is None
+    assert numa.HostPlacement().pack_fallback(1) is None
+
+
+def test_pack_fallback_uses_resident_pages_and_respects_masks(monkeypatch, tmp_path):
+    for node in range(3):
+        folder = tmp_path / f"node{node}"
+        folder.mkdir()
+        (folder / "cpulist").write_text(f"{node * 4}-{node * 4 + 3}")
+    status = tmp_path / "status"
+    status.write_text("Mems_allowed_list:\t0-1\n")
+    monkeypatch.setattr(numa, "_THREAD_STATUS", status)
+    monkeypatch.setattr(numa, "_NODES", tmp_path)
+    monkeypatch.setattr(
+        os, "sched_getaffinity", lambda _: set(range(2, 12)), raising=False
+    )
+    maps = [
+        "1000 default anon=40000 N0=22000 N1=18000",
+        "2000 default anon=40000 N2=40000",
+        "3000 default",
+    ]
+    monkeypatch.setattr(numa, "open", lambda _: nullcontext(maps), raising=False)
+    placement = numa.HostPlacement()
+    assert placement.cpus_near(0x1100) is None
+    assert placement.pack_fallback(0x1100) == {2, 3}
+    # Node 2 is outside the memory mask. Fall back to the widest allowed node.
+    assert placement.cpus_near(0x2100) is None
+    assert placement.pack_fallback(0x2100) == {4, 5, 6, 7}
+    assert placement.pack_fallback(0x3100) == {4, 5, 6, 7}
 
 
 @pytest.mark.asyncio
@@ -142,3 +172,48 @@ def test_children_do_not_inherit_the_cache():
                     if start <= address + at * page < end:
                         flags[at] = "dc" in line.split()
     assert flags == {0: False, 1: True, 2: True, 3: False}
+
+
+def test_staging_affinity_is_scoped_and_respects_current_mask(monkeypatch):
+    set_mask = Mock()
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {1, 2}, raising=False)
+    monkeypatch.setattr(os, "sched_setaffinity", set_mask, raising=False)
+    for cpus in [frozenset(), frozenset({3}), frozenset({1, 2, 3})]:
+        with numa.local_cpus(cpus):
+            set_mask.assert_not_called()
+    with pytest.raises(RuntimeError):
+        with numa.local_cpus(frozenset({2, 3})):
+            set_mask.assert_called_once_with(0, {2})
+            raise RuntimeError("copy failed")
+    assert set_mask.call_count == 2
+    set_mask.assert_called_with(0, {1, 2})
+    set_mask.side_effect = OSError("denied")
+    with numa.local_cpus(frozenset({1})):
+        set_mask.assert_called_with(0, {1})
+    assert set_mask.call_count == 3
+
+
+def test_staging_uses_cache_pci_domain_and_allowed_nodes(tmp_path, monkeypatch):
+    props = SimpleNamespace(pci_domain_id=1, pci_bus_id=174, pci_device_id=0)
+    device = torch.device("cuda:0")
+    get = Mock(return_value=props)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", get)
+    monkeypatch.setattr(numa, "_PCI", tmp_path)
+    monkeypatch.setattr(numa, "_NODES", tmp_path)
+    status = tmp_path / "status"
+    monkeypatch.setattr(numa, "_THREAD_STATUS", status)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {1, 2, 3}, raising=False)
+    assert not numa.cuda_local_cpus(device)
+    get.assert_called_once_with(device)
+    pci = tmp_path / "0001:ae:00.0"
+    pci.mkdir()
+    (pci / "numa_node").write_text("1\n")
+    node = tmp_path / "node1"
+    node.mkdir()
+    (node / "cpulist").write_text("2-4,8\n")
+    status.write_text("Mems_allowed_list:\t0-1\n")
+    assert numa.cuda_local_cpus(device) == {2, 3}
+    status.write_text("Mems_allowed_list:\t0\n")
+    assert not numa.cuda_local_cpus(device)
+    (pci / "numa_node").write_text("-1")
+    assert not numa.cuda_local_cpus(device)
