@@ -20,7 +20,6 @@ import logging
 import os
 import platform
 import shutil
-import sys
 import tempfile
 import time
 import uuid
@@ -298,8 +297,6 @@ class MLXVideoModel:
     def _load(self) -> None:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise RuntimeError("The MLX video engine requires Apple Silicon")
-        if sys.version_info < (3, 11):
-            raise RuntimeError("Blaizzy/mlx-video requires Python 3.11 or newer")
         importlib.import_module("mlx_video")
         if self._model_spec.model_family == "Wan":
             self._prepare_wan_model()

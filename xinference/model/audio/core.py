@@ -369,7 +369,7 @@ def create_audio_model_instance(
 
     if model_spec.model_family == "dots_tts_edit" and not cache_only:
         if not is_dots_tts_python_supported(model_python_executable):
-            raise ValueError("dots.tts.edit requires Python 3.10 through 3.12.")
+            raise ValueError(DotsTTSEditModel.PYTHON_VERSION_ERROR)
 
     if (
         model_spec.model_family == COHERE_TRANSCRIBE_FAMILY
@@ -634,6 +634,7 @@ def create_audio_model_instance(
     elif model_spec.model_family == "Confucius4-TTS":
         model = Confucius4TTSModel(model_uid, model_path, model_spec, **kwargs)
     elif model_spec.model_family == "dots_tts_edit":
+        assert model_path is not None
         model = DotsTTSEditModel(model_uid, model_path, model_spec, **kwargs)
     elif model_spec.model_family == "Ming-3.0-tts":
         model = MingTTSModel(model_uid, model_path, model_spec, **kwargs)

@@ -419,12 +419,12 @@ msgstr "Funzionalità principali"
 #: ../../source/models/virtualenv.rst:266
 msgid ""
 "**Multiple Python Version Support**: Each model can have virtual "
-"environments with different Python versions (e.g., Python 3.10.18, 3.11.5), "
+"environments with different Python versions (e.g., Python 3.11.5, 3.12.3), "
 "enabling compatibility with various model requirements."
 msgstr ""
 "**Supporto per più versioni di Python**: Ogni modello può disporre di "
-"ambienti virtuali con diverse versioni di Python (ad esempio Python 3.10.18,"
-" 3.11.5), garantendo compatibilità con i vari requisiti del modello."
+"ambienti virtuali con diverse versioni di Python (ad esempio Python 3.11.5,"
+" 3.12.3), garantendo compatibilità con i vari requisiti del modello."
 
 #: ../../source/models/virtualenv.rst:271
 msgid ""

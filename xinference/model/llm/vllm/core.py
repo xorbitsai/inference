@@ -372,9 +372,6 @@ def _get_effective_vllm_version_for_family(
 def _minicpm5_moe_vllm_error(
     llm_family: LLMFamilyV2, *, allow_virtual_env: bool = True
 ) -> Optional[str]:
-    if sys.version_info < (3, 11):
-        return "MiniCPM5 MoE requires Python 3.11 or newer for vLLM."
-
     use_virtual_env = allow_virtual_env and _virtual_env_allows_missing_vllm()
     installed = (
         _get_effective_vllm_version_for_family(llm_family)
@@ -4996,11 +4993,6 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             if _virtual_env_allows_missing_vllm():
                 if not cls._has_cuda_device():
                     return False, "Qwen4's vLLM virtualenv requires an NVIDIA CUDA GPU."
-                if sys.version_info < (3, 11):
-                    return (
-                        False,
-                        "Qwen4's vLLM virtualenv requires Python 3.11 or newer.",
-                    )
                 declared_version = _get_virtualenv_vllm_version(llm_family)
                 if (
                     declared_version is None

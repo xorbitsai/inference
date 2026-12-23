@@ -247,8 +247,6 @@ def _image_data_url(path: str) -> str:
 
 
 def _qwen4_runtime_error() -> Optional[str]:
-    if sys.version_info < (3, 11):
-        return "Qwen4's SGLang build requires Python 3.11 or newer."
     if _virtual_env_allows_missing_sglang():
         # The built-in model pins the upstream day-zero source build.
         return None
@@ -283,8 +281,6 @@ def _kimi_k31_runtime_error(family: "LLMFamilyV2") -> Optional[str]:
 
 
 def _minicpm5_moe_runtime_error(*, allow_virtual_env: bool = True) -> Optional[str]:
-    if sys.version_info < (3, 11):
-        return "MiniCPM5 MoE requires Python 3.11 or newer for SGLang."
     if allow_virtual_env and _virtual_env_allows_missing_sglang():
         return None
     try:
@@ -302,7 +298,7 @@ def _minicpmv47_compatibility_error(
 ) -> Optional[str]:
     if not llm_family.has_architecture("MiniCPMV4_7ForConditionalGeneration"):
         return None
-    if not (3, 11) <= sys.version_info[:2] < (3, 14):
+    if sys.version_info >= (3, 14):
         return (
             "MiniCPM-V-4.7 SGLang requires Python 3.11-3.13; "
             f"found {sys.version_info[0]}.{sys.version_info[1]}"

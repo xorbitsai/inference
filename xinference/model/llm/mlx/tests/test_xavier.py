@@ -22,6 +22,13 @@ metal = pytest.mark.skipif(
 )
 
 
+def _kv_tensors(entry):
+    # Compare only live tokens, regardless of the backing buffer capacity.
+    if hasattr(entry, "keys_and_values"):
+        return entry.keys_and_values()
+    return entry.state
+
+
 def contract():
     return KVCacheContract(
         *["0" * 64] * 4,
@@ -93,7 +100,7 @@ async def test_salted_metal_pages_share_only_with_same_scope():
         assert count == len(tokens) - 1
 
         for expected, actual in zip(cache, restored):
-            for left, right in zip(expected.state, actual.state):
+            for left, right in zip(_kv_tensors(expected), _kv_tensors(actual)):
                 assert mx.all(left[:, :, :count] == right).item()
         p = MLXXavierCache(contract(), dict(cfg, role="prefill"))
         d = MLXXavierCache(contract(), dict(cfg, role="decode"))
@@ -381,7 +388,10 @@ async def test_history_append_keeps_native_offset_when_import_counter_fails():
     mx.eval(m(mx.array(tokens[:128])[None], cache=cache))
     p = MLXXavierCache(c, dict(role="prefill", prefix_cache=dict(shared_prefix=True)))
     page = p.encode(cache, tokens[:128], start=64)
-    prefix = p.decode(p.encode(cache, tokens[:64]), 64)
+    prefix = make_prompt_cache(m)
+    for entry, source in zip(prefix, cache):
+        entry.update_and_fetch(source.keys[:, :, :64], source.values[:, :, :64])
+        assert entry.keys.shape[2] > entry.offset
     p._history.initialize = AsyncMock()
     p._history._capacity_pages = 4
     p._history._call = AsyncMock(
@@ -393,7 +403,7 @@ async def test_history_append_keeps_native_offset_when_import_counter_fails():
     for expected, actual in zip(cache, restored):
         assert all(
             bool(mx.array_equal(a[:, :, :128], b))
-            for a, b in zip(expected.state, actual.state)
+            for a, b in zip(_kv_tensors(expected), _kv_tensors(actual))
         )
 
 
@@ -467,7 +477,7 @@ async def test_host_prefill_full_kv_and_first_token(
     assert first_token == expected_token and count == length
     actual = client.decode(pages, length)
     for expected, value in zip(expected_cache, actual):
-        for a, b in zip(expected.state, value.state):
+        for a, b in zip(_kv_tensors(expected), _kv_tensors(value)):
             assert mx.all(a[:, :, :length] == b).item()
     source_ref.release.assert_awaited_once_with(1)
 
@@ -1037,7 +1047,7 @@ def test_supported_architectures_use_actual_kv_geometry(tmp_path, model_type):
     assert all(
         bool(mx.array_equal(a, b))
         for old, new in zip(cache, restored)
-        for a, b in zip(old.state, new.state)
+        for a, b in zip(_kv_tensors(old), _kv_tensors(new))
     )
 
 
@@ -1060,7 +1070,7 @@ def test_real_metal_canonical_roundtrip(length):
         assert all(
             bool(mx.array_equal(a, b))
             for old, new in zip(cache, restored)
-            for a, b in zip(old.state, new.state)
+            for a, b in zip(_kv_tensors(old), _kv_tensors(new))
         )
         cache[0].keys = cache[0].keys.astype(mx.bfloat16)
         with pytest.raises(ValueError, match="dtype"):
@@ -1097,7 +1107,7 @@ async def test_real_pd_import_skips_prefill_and_matches_logits():
         assert all(
             bool(mx.array_equal(a[:, :, :reused], b))
             for native, restored in zip(native_cache, cache)
-            for a, b in zip(native.state, restored.state)
+            for a, b in zip(_kv_tensors(native), _kv_tensors(restored))
         )
         # D evaluates exactly one prompt token against imported cache state.
         actual = m(mx.array(tokens[reused:])[None], cache=cache)[:, -1]
@@ -1352,7 +1362,7 @@ async def test_host_pd_imports_real_metal_prefix_and_records_transfer(
         assert all(
             bool(mx.array_equal(a[:, :, :reused], b))
             for old, new in zip(native, restored)
-            for a, b in zip(old.state, new.state)
+            for a, b in zip(_kv_tensors(old), _kv_tensors(new))
         )
     actual = m(mx.array(tokens[-1:])[None], cache=restored)
     expected = m(mx.array(tokens)[None], cache=make_prompt_cache(m))[:, -1:]
@@ -1479,15 +1489,16 @@ def test_bf16_pages_preserve_bits_and_clear_padding(length):
         # Include BF16 bit patterns that would lose data if interpreted as FP16.
         bits = np.arange(c.num_kv_heads * length * c.head_dim, dtype=np.uint16)
         bits = (bits % 256 + 16000).reshape(1, c.num_kv_heads, length, c.head_dim)
-        entry.state = tuple(
-            mx.array(bits + layer + kind).view(mx.bfloat16) for kind in (0, 1)
+        entry.update_and_fetch(
+            mx.array(bits + layer).view(mx.bfloat16),
+            mx.array(bits + layer + 1).view(mx.bfloat16),
         )
         cache.append(entry)
     client = MLXXavierCache(c, {})
     pages = client.encode(cache, list(range(length)))
     restored = client.decode(pages, length)
     for old, new in zip(cache, restored):
-        for expected, actual in zip(old.state, new.state):
+        for expected, actual in zip(_kv_tensors(old), _kv_tensors(new)):
             assert actual.dtype == mx.bfloat16
             assert bool(
                 mx.array_equal(expected.view(mx.uint16), actual.view(mx.uint16))
@@ -1668,7 +1679,7 @@ async def test_trt_metal_bf16_host_handoff_round_trip(monkeypatch, trt_prefill, 
         )
         assert source.get_stats()["active_bytes"] == 0
     for old, new in zip(native, restored):
-        for expected, actual in zip(old.state, new.state):
+        for expected, actual in zip(_kv_tensors(old), _kv_tensors(new)):
             assert bool(
                 mx.array_equal(
                     expected[:, :, : length - 1].view(mx.uint16), actual.view(mx.uint16)

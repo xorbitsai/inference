@@ -191,7 +191,8 @@ class DistributedModelMixin:
         # Decode on this (compute) thread.
         return _from_wire(result)
 
-    def pipeline(self):
+    def partition_layers(self) -> None:
+        # Keep Xoscar partitioning separate from mlx-lm's pipeline(group).
         pipeline_size, rank = self.world_size, self.rank
         layers_per_rank = len(self.layers) // pipeline_size
         extra = len(self.layers) - layers_per_rank * pipeline_size

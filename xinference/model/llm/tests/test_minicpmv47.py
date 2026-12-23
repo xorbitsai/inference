@@ -269,7 +269,7 @@ def test_sglang_model_defaults(monkeypatch, size):
     )
 
 
-@pytest.mark.parametrize("version", [(3, 10), (3, 11), (3, 12), (3, 13), (3, 14)])
+@pytest.mark.parametrize("version", [(3, 11), (3, 12), (3, 13), (3, 14)])
 @pytest.mark.parametrize("virtualenv", [False, True])
 def test_sglang_python_range(virtualenv_worker, monkeypatch, version, virtualenv):
     monkeypatch.setattr(sglang_core, "sys", SimpleNamespace(version_info=version))
@@ -282,7 +282,7 @@ def test_sglang_python_range(virtualenv_worker, monkeypatch, version, virtualenv
         sglang_core, "_virtual_env_allows_missing_sglang", lambda: virtualenv
     )
     family = match_llm("MiniCPM-V-4.7", "pytorch", 1, "none", "huggingface")
-    supported = (3, 11) <= version < (3, 14)
+    supported = version < (3, 14)
     result = SGLANGVisionModel.match_json(family, family.model_specs[0], "none")
     assert (result is True) is supported
     params = get_engine_params_by_name_with_virtual_env(
@@ -301,7 +301,6 @@ def test_sglang_python_range(virtualenv_worker, monkeypatch, version, virtualenv
 @pytest.mark.parametrize(
     "version,model_format,size,quantization,error",
     [
-        ((3, 10), "pytorch", 35, "none", "Python 3.11-3.13"),
         ((3, 14), "pytorch", 35, "none", "Python 3.11-3.13"),
         ((3, 12), "bnb", 1, "4-bit", "BNB"),
     ],
@@ -363,7 +362,6 @@ def test_sglang_factory_caches_supported_checkpoint(
 @pytest.mark.parametrize(
     "version,model_format,quantization",
     [
-        ((3, 10), "pytorch", "none"),
         ((3, 14), "pytorch", "none"),
         ((3, 12), "bnb", "4-bit"),
     ],
