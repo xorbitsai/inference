@@ -121,6 +121,8 @@ PREFILL_GAUGES = {
         "prefill_budget_fast_recoveries": "Recovery steps above one long threshold since replica start.",
         "long_prefill_admissions": "Admitted large prefills since replica start.",
         "long_prefill_admission_wait_seconds": "Cumulative admission delay for admitted large prefills.",
+        "long_prefill_queue_timeouts": "Requests that timed out waiting for long prefill admission since replica start.",
+        "long_prefill_reclassified_short": "Admitted long prefills where vLLM cache hits reduced uncached input below the threshold since replica start.",
         "long_prefill_engine_queue_samples": "Admitted large prefills with vLLM queue timing since replica start.",
         "long_prefill_engine_queue_seconds": "Cumulative vLLM queue delay for sampled large prefills.",
         "active_long_prefills": "Admitted large uncached prefills awaiting first token.",
