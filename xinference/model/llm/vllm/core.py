@@ -2124,8 +2124,11 @@ class VLLMModel(WeightCachedModel, LLM):
             configure_nixl_engine(self._model_config, VLLM_VERSION, enable_lora)
         use_native_mp, native_mp_reason = self._native_mp_route()
         if self._xavier_config is not None and not use_native_mp:
-            from .xavier.engine import XavierEngine
+            from .xavier.engine import XavierEngine, configure_tokenizer_pool
 
+            configure_tokenizer_pool(
+                cast(dict, self._model_config), self._xavier_config
+            )
             engine_args = AsyncEngineArgs(
                 model=self.model_path,
                 enable_lora=enable_lora,
