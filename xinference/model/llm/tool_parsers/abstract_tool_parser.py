@@ -46,6 +46,16 @@ request_tool_state_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
 output_truncated_var: ContextVar[bool] = ContextVar("output_truncated", default=False)
 
 
+# Whether the rendered generation prompt ends inside an open reasoning block
+# (for example, ``<think>\n`` on MiniMax-M2.7 or ``<mm:think>`` on MiniMax-M3
+# with ``thinking_mode="enabled"``), so output can start inside reasoning
+# without repeating the opening tag. Cleared when a reasoning parser already
+# strips reasoning before the tool parser runs.
+prompt_opens_reasoning_var: ContextVar[bool] = ContextVar(
+    "prompt_opens_reasoning", default=False
+)
+
+
 def flush_with_finish_reason(flush: Callable[..., Any]) -> Callable[..., Any]:
     """
     Let ``flush(self, text)``, which reads the complete output of a stream,

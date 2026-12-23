@@ -114,6 +114,7 @@ from ..utils import (
     continuous_usage_requested,
     generate_completion_chunk,
     with_continuous_usage,
+    with_prompt_reasoning,
 )
 from ..weight_cache import WeightCachedModel
 from .utils import VLLM_ENGINE_DEAD_ERRORS, vllm_check
@@ -4819,7 +4820,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 )
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, stream_ctx, tools
+                    agen, with_prompt_reasoning(stream_ctx, full_prompt, parser), tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(
@@ -4841,9 +4842,15 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
             )
             assert not isinstance(c, AsyncGenerator)
             if tools:
-                result = self._post_process_completion(
-                    self.model_family, self.model_uid, c, tools
+                token = chat_context_var.set(
+                    with_prompt_reasoning(chat_template_kwargs, full_prompt, parser)
                 )
+                try:
+                    result = self._post_process_completion(
+                        self.model_family, self.model_uid, c, tools
+                    )
+                finally:
+                    chat_context_var.reset(token)
             elif parse_harmony:
                 from ..harmony import parse_harmony_chat_completion
 
@@ -5534,7 +5541,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, stream_ctx, tools
+                    agen, with_prompt_reasoning(stream_ctx, inputs, parser), tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(
@@ -5559,9 +5566,15 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
             assert not isinstance(c, AsyncGenerator)
             if tools:
-                result = self._post_process_completion(
-                    self.model_family, self.model_uid, c, tools
+                token = chat_context_var.set(
+                    with_prompt_reasoning(chat_template_kwargs, inputs, parser)
                 )
+                try:
+                    result = self._post_process_completion(
+                        self.model_family, self.model_uid, c, tools
+                    )
+                finally:
+                    chat_context_var.reset(token)
             else:
                 result = self._to_chat_completion(c, parser)
             if hide_reasoning:

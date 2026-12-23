@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser
+from .abstract_tool_parser import ToolParser, prompt_opens_reasoning_var
 
 logger = logging.getLogger(__name__)
 
@@ -119,20 +119,28 @@ class MiniMaxM3ToolParser(ToolParser):
                 next_close = text.find(NAMESPACED_END, next_close + len(NAMESPACED_END))
         return -1
 
-    def _scan_blocks(self, text: str) -> Tuple[List[str], Optional[int]]:
-        """Split text into plain text and blocks, left to right.
+    def _scan_segments(self, text: str) -> Tuple[List[Tuple[str, bool]], Optional[int]]:
+        """Split text into plain text, reasoning, and tool-call segments, left to right.
 
         Each block ends at the end tag of its own format, so a tag of the
-        other format inside an argument is text. Returns the segments and the
-        index where an unclosed block starts, if any.
+        other format inside an argument is text. The boolean marks a reasoning
+        block, whose contents stay text even when they quote tool markup.
+        Returns the segments and the index where an unclosed tool-call block
+        starts, if any.
         """
         pairs = {
             NAMESPACED_START: NAMESPACED_END,
             self.tool_call_start_token: self.tool_call_end_token,
             self.think_start_token: self.think_end_token,
         }
-        segments: List[str] = []
+        segments: List[Tuple[str, bool]] = []
         pos = search = 0
+        if prompt_opens_reasoning_var.get():
+            end = text.find(self.think_end_token)
+            if end == -1:
+                return ([(text, True)] if text else []), None
+            pos = search = end + len(self.think_end_token)
+            segments.append((text[:pos], True))
         while True:
             found = [(text.find(tag, search), tag) for tag in pairs]
             found = [(index, tag) for index, tag in found if index != -1]
@@ -143,19 +151,30 @@ class MiniMaxM3ToolParser(ToolParser):
                 end = self._find_namespaced_block_end(text, index)
             else:
                 end = text.find(pairs[tag], index + len(tag))
-            if end == -1 and tag == self.think_start_token:
-                # An unclosed think block is text; keep looking for tool calls.
-                search = index + len(tag)
-                continue
             if index > pos:
-                segments.append(text[pos:index])
+                segments.append((text[pos:index], False))
             if end == -1:
+                if tag == self.think_start_token:
+                    # An unclosed think block stays text until its closing tag
+                    # or end of output.
+                    segments.append((text[index:], True))
+                    return segments, None
                 return segments, index
             pos = search = end + len(pairs[tag])
-            segments.append(text[index:pos])
+            segments.append((text[index:pos], tag == self.think_start_token))
         if pos < len(text):
-            segments.append(text[pos:])
+            segments.append((text[pos:], False))
         return segments, None
+
+    def _scan_blocks(self, text: str) -> Tuple[List[str], Optional[int]]:
+        """Split text into plain text and blocks, left to right.
+
+        Each block ends at the end tag of its own format, so a tag of the
+        other format inside an argument is text. Returns the segments and the
+        index where an unclosed block starts, if any.
+        """
+        segments, unclosed = self._scan_segments(text)
+        return [segment for segment, _ in segments], unclosed
 
     def _block_format(self, segment: str) -> Optional[str]:
         """The start tag of the first tool-call block in segment, if any."""
@@ -272,29 +291,32 @@ class MiniMaxM3ToolParser(ToolParser):
             []
         )
         try:
-            function_calls, unclosed = self._scan_blocks(model_output)
+            segments, unclosed = self._scan_segments(model_output)
             unclosed_text = None
             if unclosed is not None:
                 if model_output.startswith(NAMESPACED_START, unclosed):
                     # An unclosed M3 block is an unfinished turn, not a call.
                     unclosed_text = model_output[unclosed:]
                 else:
-                    function_calls.append(model_output[unclosed:])
-            if not function_calls:
+                    segments.append((model_output[unclosed:], False))
+            if not segments:
                 return [(model_output, None, None)]
 
-            for function_call in function_calls:
-                block_format = self._block_format(function_call)
+            for segment, is_think in segments:
+                if is_think:
+                    results.append((segment, None, None))
+                    continue
+                block_format = self._block_format(segment)
                 if block_format is not None:
-                    invokes = self._parse_invoke_calls(function_call, block_format)
+                    invokes = self._parse_invoke_calls(segment, block_format)
                     if not invokes:
-                        results.append((function_call, None, None))
+                        results.append((segment, None, None))
                         continue
                     for name, args in invokes:
                         results.append((None, name, args))
                 else:
-                    if function_call:
-                        results.append((function_call, None, None))
+                    if segment:
+                        results.append((segment, None, None))
             if unclosed_text:
                 results.append((unclosed_text, None, None))
             return results

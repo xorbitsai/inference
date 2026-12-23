@@ -92,6 +92,7 @@ from ..utils import (
     get_context_length_from_config,
     normalize_response_format,
     with_continuous_usage,
+    with_prompt_reasoning,
 )
 
 logger = logging.getLogger(__name__)
@@ -2670,7 +2671,11 @@ class MLXChatModel(MLXModel, ChatModelMixin):
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_chunks = self._async_to_tool_completion_chunks(
-                    _log_streaming_chunks(), stream_ctx, tools
+                    _log_streaming_chunks(),
+                    with_prompt_reasoning(
+                        stream_ctx, full_prompt, self.reasoning_parser
+                    ),
+                    tools,
                 )
                 return (
                     single_tool_stream(result_chunks)
@@ -2693,9 +2698,17 @@ class MLXChatModel(MLXModel, ChatModelMixin):
                 cast(Dict[str, Any], result)["_pd_kv_transfer_params"] = transfer
                 return result
             if tools:
-                result = self._post_process_completion(
-                    self.model_family, self.model_uid, c, tools
+                token = chat_context_var.set(
+                    with_prompt_reasoning(
+                        chat_template_kwargs, full_prompt, self.reasoning_parser
+                    )
                 )
+                try:
+                    result = self._post_process_completion(
+                        self.model_family, self.model_uid, c, tools
+                    )
+                finally:
+                    chat_context_var.reset(token)
                 return single_tool_completion(result) if parallel is False else result
             return self._to_chat_completion(c, self.reasoning_parser)
 
@@ -3643,7 +3656,9 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_chunks = self._to_tool_completion_chunks(
-                    _log_streaming_chunks(), stream_ctx, tools
+                    _log_streaming_chunks(),
+                    with_prompt_reasoning(stream_ctx, inputs, self.reasoning_parser),
+                    tools,
                 )
                 return (
                     single_tool_chunks(result_chunks)
@@ -3657,8 +3672,16 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             c = self.generate(inputs, generate_config)
             assert not isinstance(c, Iterator)
             if tools:
-                result = self._post_process_completion(
-                    self.model_family, self.model_uid, c, tools
+                token = chat_context_var.set(
+                    with_prompt_reasoning(
+                        chat_template_kwargs, inputs, self.reasoning_parser
+                    )
                 )
+                try:
+                    result = self._post_process_completion(
+                        self.model_family, self.model_uid, c, tools
+                    )
+                finally:
+                    chat_context_var.reset(token)
                 return single_tool_completion(result) if parallel is False else result
             return self._to_chat_completion(c, self.reasoning_parser)
