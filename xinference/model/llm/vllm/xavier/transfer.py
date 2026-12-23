@@ -822,6 +822,12 @@ class TransferActor(
             and not released
             and self.reserve_blocks_v1(lease, keys, expected_schema)
         )
+        if prefetched and not reserved:
+            # Rollback or a peer fence may have won while storage was reading.
+            # Return unclaimed L1 pages before yielding to the tracker.
+            discard = getattr(self._snapshot_store, "discard_unleased_borrows", None)
+            if discard is not None:
+                discard(keys)
         tracker = getattr(self, "_snapshot_tracker_v1", None)
         if tracker is not None:
             async with self._snapshot_export_lock_v1:

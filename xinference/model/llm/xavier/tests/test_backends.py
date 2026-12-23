@@ -1363,6 +1363,76 @@ async def test_lmcache_evicting_borrowed_pages_releases_their_read_locks(borrowi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["release", "consumer", "fence"])
+async def test_rejected_reservation_returns_borrowed_pages_immediately(
+    borrowing, cause
+):
+    from ...vllm.xavier.transfer import TransferActor
+
+    actor = TransferActor.__new__(TransferActor)
+    actor._rank = 1
+    actor._snapshot_store = borrowing
+    actor._kv_schema_v1 = (16, borrowing._schema, "auto")
+    actor._snapshot_tracker_v1 = None
+    publish(borrowing, [1, 2])
+    storage = borrowing._storage
+    storage.delay = threading.Event()
+    pending = asyncio.create_task(
+        actor.prefetch_and_reserve_blocks_v1("2:r", [1, 2], actor._kv_schema_v1)
+    )
+    try:
+        await asyncio.sleep(0)
+        assert borrowing._pending is not None
+        if cause == "release":
+            actor.release_blocks_v1("2:r")
+        elif cause == "consumer":
+            actor.release_consumer_leases_v1(2)
+        else:
+            actor.fence_peer_leases_v1(30)
+        storage.delay.set()
+        assert not await pending
+        assert borrowing.get_stats()["l2_hits"] == 2
+        # No timeout, unrelated read or later release should be needed.
+        assert not borrowing.leases
+        assert not storage.locked and not borrowing._page_holds
+        assert not borrowing.ready and not borrowing.blocks
+    finally:
+        storage.delay.set()
+        await borrowing.close()
+
+
+@pytest.mark.asyncio
+async def test_discard_unleased_borrows_preserves_other_prefetches(borrowing):
+    publish(borrowing, [1, 2])
+    try:
+        assert await borrowing.prefetch([1])
+        assert await borrowing.prefetch([2])
+        borrowing.discard_unleased_borrows([2])
+        assert borrowing.ready == {1}
+        assert borrowing._storage.locked == [(1,)]
+    finally:
+        await borrowing.close()
+
+
+@pytest.mark.asyncio
+async def test_discard_unleased_borrows_respects_leases_and_pack_readers(borrowing):
+    _, k, _ = publish(borrowing, [1, 2])
+    try:
+        assert await borrowing.prefetch([1, 2])
+        assert borrowing.reserve("3:other", [1])
+        with borrowing.hold_pack_sources([SimpleNamespace(keys=[2])]):
+            borrowing.discard_unleased_borrows([1, 2])
+            assert borrowing.ready == {1}
+            assert torch.equal(borrowing.read("K", [1]), k[:1])
+            borrowing.release("3:other")
+            assert not borrowing._page_holds
+            assert borrowing._storage.locked == [(1, 2)]
+        assert not borrowing._storage.locked
+    finally:
+        await borrowing.close()
+
+
+@pytest.mark.asyncio
 async def test_lmcache_close_during_borrow_does_not_stage_pages(borrowing):
     storage = borrowing._storage
     publish(borrowing, [1])

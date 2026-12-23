@@ -1552,8 +1552,16 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
     def release(self, lease: str) -> None:
         super().release(lease)
         self._expire_holds()
+        self._discard_unleased(self.ready)
+
+    def discard_unleased_borrows(self, keys: List[int]) -> None:
+        """Reclaim unpinned L1 pages from this reservation only."""
+        if self._page_holds:
+            self._discard_unleased(self._page_holds.keys() & keys)
+
+    def _discard_unleased(self, keys: Set[int]) -> None:
         pinned = set().union(*self.leases.values())
-        for key in list(self.ready - pinned):
+        for key in keys - pinned:
             if key in self.ready and not self._siblings(key) & pinned:
                 self._discard_resident(key)
 
