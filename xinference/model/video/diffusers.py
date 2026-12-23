@@ -187,6 +187,7 @@ class DiffusersVideoModel:
         self._model_spec = model_spec
         self._abilities = model_spec.model_ability or []  # type: ignore
         self._model = None
+        self._image_to_video_pipeline = None
         self._kwargs = kwargs
         self._gguf_model_path = gguf_model_path
         self._lightning_version = lightning_version
@@ -810,6 +811,20 @@ class DiffusersVideoModel:
         # Recommended if your computer has < 64 GB of RAM
         pipeline.enable_attention_slicing()
 
+        if (
+            self.model_spec.model_family == "Wan"
+            and "text2video" in self._abilities
+            and "image2video" in self._abilities
+            and getattr(pipeline.config, "expand_timesteps", False)
+        ):
+            # Wan2.2 TI2V checkpoints expose text2video and image2video through
+            # one WanPipeline, but only WanImageToVideoPipeline accepts `image`.
+            # Reuse the loaded components instead of loading the weights twice.
+            # `torch_dtype=None` keeps from_pipe from casting them to float32.
+            self._image_to_video_pipeline = WanImageToVideoPipeline.from_pipe(
+                pipeline, torch_dtype=None
+            )
+
     @staticmethod
     def _process_progressor(kwargs: dict):
         import diffusers
@@ -986,7 +1001,8 @@ class DiffusersVideoModel:
 
         height, width = image.height, image.width
         self._process_progressor(generate_kwargs)
-        output = self._model(
+        pipeline = self._image_to_video_pipeline or self._model
+        output = pipeline(
             image=image, prompt=prompt, height=height, width=width, **generate_kwargs
         )
         return self._output_to_video(output, fps, response_format)
