@@ -12,8 +12,12 @@ from .test_string_tool_arguments import _completion, _model
 def _tools():
     properties = {"path": {"type": "string"}, "content": {"type": "string"}}
     parameters = {"type": "object", "properties": properties}
-    function = {"name": "write_file", "parameters": parameters}
-    return [{"type": "function", "function": function}]
+    weather = {"type": "object", "properties": {"city": {"type": "string"}}}
+    functions = [
+        {"name": "write_file", "parameters": parameters},
+        {"name": "get_weather", "parameters": weather},
+    ]
+    return [{"type": "function", "function": function} for function in functions]
 
 
 def _qwen_json(arguments):
@@ -50,11 +54,9 @@ def _complete(parser_name, text):
         None, "test-model", _completion(text), _tools()
     )
     message = result["choices"][0]["message"]
-    calls = [
-        json.loads(call["function"]["arguments"])
-        for call in message.get("tool_calls") or []
-    ]
-    return message.get("content") or "", calls
+    calls = [call["function"] for call in message.get("tool_calls") or []]
+    assert {call["name"] for call in calls} <= {"write_file"}
+    return message.get("content") or "", [json.loads(c["arguments"]) for c in calls]
 
 
 def _stream(parser_name, text, size, finish_reason="stop"):
@@ -71,13 +73,16 @@ def _stream(parser_name, text, size, finish_reason="stop"):
         for piece, reason in [(p, None) for p in pieces] + [("", finish_reason)]
     ]
     model = _model(TOOL_PARSERS[parser_name])
-    content, calls = "", {}
+    content, calls, names = "", {}, {}
     for chunk in model._to_tool_completion_chunks(iter(chunks), tools=_tools()):
         for choice in chunk.get("choices") or []:
             content += choice["delta"].get("content") or ""
             for call in choice["delta"].get("tool_calls") or []:
                 calls.setdefault(call["index"], "")
                 calls[call["index"]] += call["function"].get("arguments") or ""
+                names.setdefault(call["index"], "")
+                names[call["index"]] += call["function"].get("name") or ""
+    assert set(names.values()) <= {"write_file"}
     return content, list(calls.values())
 
 
@@ -105,6 +110,28 @@ def test_tool_call_end_in_argument(name, value, size):
     content, calls = _stream(parser_name, text, size)
     assert [json.loads(call) for call in calls] == [first, second]
     assert content.split() == ["Writing.", "Done."]
+
+
+@pytest.mark.parametrize("size", [1, 7, 1000])
+@pytest.mark.parametrize("ending", ["End with </tool_call>. ", ""])
+@pytest.mark.parametrize("name", ["qwen-json", "glm5"])
+def test_xml_call_in_argument(name, ending, size):
+    parser_name, render = FORMATS[name]
+    call = "<function=get_weather><parameter=city>Paris</parameter></function>"
+    arguments = {"path": "a.md", "content": f"{ending}Start with {call}"}
+    text = render(arguments)
+
+    assert _complete(parser_name, text) == ("", [arguments])
+    content, calls = _stream(parser_name, text, size)
+    assert (content, [json.loads(call) for call in calls]) == ("", [arguments])
+
+
+def test_partial_json_call_does_not_take_its_name_from_an_argument():
+    parser = TOOL_PARSERS["qwen"]()
+    xml = '{"name": "write_file", "arguments": {"content": "<function=get_weather>'
+    assert parser._parse_partial_function_name(f"<tool_call>{xml}") == "write_file"
+    nested = '{"arguments": {"name": "get_weather"'
+    assert parser._parse_partial_function_name(f"<tool_call>\n{nested}") is None
 
 
 # The last argument has no closing tag, so its value cannot hide </tool_call>.

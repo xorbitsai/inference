@@ -20,6 +20,10 @@ _XML_FUNCTION = re.compile(r"\s*<function\s*=\s*([a-zA-Z0-9_\-.]+)\s*>")
 _XML_PARAMETER = re.compile(r"\s*<parameter\s*=\s*([a-zA-Z0-9_\-.]+)\s*>")
 _XML_PARAMETER_END = "</parameter>"
 _JSON_BODY = re.compile(r"\s*\{")
+_JSON_CALL = re.compile(r"<tool_call>\s*\{")
+_JSON_CALL_NAME = re.compile(
+    _JSON_CALL.pattern + r'\s*"name"\s*:\s*"([a-zA-Z0-9_\-.]+)"'
+)
 
 _StreamingEvent = Union[
     Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]],
@@ -140,7 +144,16 @@ class QwenToolParser(ToolParser):
 
     @staticmethod
     def _parse_partial_function_name(function_call_str: str) -> Optional[str]:
-        """Return a function name as soon as an incomplete call exposes it."""
+        """
+        Return a function name as soon as an incomplete call exposes it.
+
+        A JSON body is only read at its start, because an argument can hold text
+        that looks like a call.
+        """
+        if _JSON_CALL.match(function_call_str):
+            name = _JSON_CALL_NAME.match(function_call_str)
+            return name[1] if name else None
+
         xml_match = re.search(
             r"<function\s*=\s*([a-zA-Z0-9_\-\.]+)\s*>", function_call_str
         )
@@ -894,6 +907,9 @@ class QwenToolParser(ToolParser):
         """
         Parse Qwen3.5 tool call.
         """
+        if _JSON_BODY.match(text):
+            # An argument of a JSON call can hold text that looks like XML.
+            return None
         func_match = re.search(r"<function\s*=\s*([a-zA-Z0-9_\-\.]+)\s*>", text)
         if not func_match:
             logger.warning(
