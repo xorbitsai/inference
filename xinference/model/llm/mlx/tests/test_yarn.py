@@ -141,8 +141,10 @@ def test_vision_loader_applies_automatic_and_checkpoint_yarn(
     before = config.read_bytes()
     adapter = object.__new__(MLXVisionModel)
     adapter.model_path = str(tmp_path)
+    architecture = "Qwen3_5ForConditionalGeneration"
     adapter.model_family = SimpleNamespace(
-        context_length=262144, has_architecture=lambda *a: True
+        context_length=262144,
+        has_architecture=lambda *architectures: architecture in architectures,
     )
     adapter._model_config = {}
     adapter._auto_yarn_parameters = parameters(4) if automatic else None

@@ -1358,6 +1358,7 @@ def test_serial_stop_usage_and_kv_tokens_stay_aligned(
     model._prompt_cache = core.PromptCache() if mode == "standard" else None
     model._tokenizer = SimpleNamespace(
         encode=lambda text: prompt if text == "prompt" else prompt + generated + [42],
+        decode=lambda tokens, **kwargs: "x" * len(tokens),
         eos_token_id=99,
         eos_token_ids={98, 99},
     )
@@ -1580,6 +1581,7 @@ async def test_interrupted_serial_cache_is_discarded_before_next_request(
     model._cleanup_memory = lambda: None
     model._tokenizer = SimpleNamespace(
         encode=lambda text: prompt if text == "prompt" else prompt + [42],
+        decode=lambda tokens, **kwargs: "x" * len(tokens),
         eos_token_id=99,
     )
     previous_cache = model._prompt_cache

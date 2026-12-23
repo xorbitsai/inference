@@ -819,6 +819,7 @@ const ja = {
     virtualEnvFindLinks: 'ローカル Wheel ディレクトリ',
     envVariable: '環境変数',
     envVariableConfig: '環境変数の設定',
+    modelEnvironmentDefaults: 'モデルの既定の環境変数',
     additionalQuantizationParametersForInferenceEngine:
       '推論エンジンに渡される追加の量子化パラメータ',
     additionalParametersForInferenceEngine: '推論エンジンに渡される追加のパラメータ',

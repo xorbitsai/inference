@@ -804,6 +804,7 @@ const zhTW = {
     virtualEnvFindLinks: '本地 Wheel 目錄',
     envVariable: '環境變數',
     envVariableConfig: '環境變數設定',
+    modelEnvironmentDefaults: '模型預設環境變數',
     additionalQuantizationParametersForInferenceEngine: '傳遞給推理引擎的量化參數',
     additionalParametersForInferenceEngine: '傳遞給推理引擎的附加參數',
     enterIntegerGreaterThanZero: '請輸入大於 0 的整數。',

@@ -13,6 +13,7 @@
 # limitations under the License.
 import concurrent.futures
 import glob
+import itertools
 import logging
 import os
 import queue
@@ -179,6 +180,88 @@ def _map_repetition_penalty(generate_config: Dict[str, Any]) -> None:
     if "repetition_penalty" in generate_config:
         penalty = generate_config.pop("repetition_penalty")
         generate_config.setdefault("repeat_penalty", penalty)
+
+
+def _has_server_reasoning(response: Any) -> bool:
+    """Whether llama-server already put the thinking in ``reasoning_content``.
+
+    With its default ``reasoning_format`` (deepseek), llama-server strips the
+    think block from ``content``. Re-parsing that content as raw model output
+    would treat the answer as unfinished reasoning.
+    """
+    if not isinstance(response, dict):
+        return False
+    for choice in response.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        part = choice.get("message") or choice.get("delta")
+        if isinstance(part, dict) and part.get("reasoning_content"):
+            return True
+    return False
+
+
+class _ServerReasoningGuard:
+    """One request's view of the reasoning parser that turns itself off once
+    llama-server sends ``reasoning_content``.
+
+    llama-server does not promise that reasoning arrives before the answer.
+    If answer text comes first, the parser starts in the usual way. From the
+    first chunk with ``reasoning_content`` on, the server's split is kept as
+    is. Text that was already streamed cannot be relabelled.
+    """
+
+    def __init__(self, parser: Any):
+        self._parser = parser
+        self.server_split = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._parser, name)
+
+    def check_content_parser(self) -> bool:
+        return not self.server_split and self._parser.check_content_parser()
+
+    def prepare_reasoning_content_sync(self, chunks: Iterator[Any]) -> Iterator[Any]:
+        # Once the server splits reasoning, stop synthesizing start tags too.
+        boundary = []
+
+        def raw_chunks() -> Iterator[Any]:
+            for chunk in chunks:
+                if self.server_split:
+                    boundary.append(chunk)
+                    break
+                yield chunk
+
+        yield from self._parser.prepare_reasoning_content_sync(raw_chunks())
+        yield from boundary
+        yield from chunks
+
+    def watch(self, chunks: Iterator[Any]) -> Iterator[Any]:
+        for chunk in chunks:
+            if not self.server_split and _has_server_reasoning(chunk):
+                self.server_split = True
+            yield chunk
+
+
+def _first_stream_field(chunk: Any) -> Optional[str]:
+    """The first field of a streamed delta that settles how to parse the rest.
+
+    Whitespace-only text does not count, since it does not show whether
+    llama-server split the thinking out. A tool call ends the wait, so its
+    arguments keep streaming as they arrive.
+    """
+    if not isinstance(chunk, dict):
+        return None
+    for choice in chunk.get("choices") or []:
+        delta = choice.get("delta") if isinstance(choice, dict) else None
+        if not isinstance(delta, dict):
+            continue
+        for field in ("reasoning_content", "content"):
+            text = delta.get(field)
+            if isinstance(text, str) and text.strip():
+                return field
+        if delta.get("tool_calls"):
+            return "tool_calls"
+    return None
 
 
 def _is_tool_call_arguments_parse_error(msg: Any) -> bool:
@@ -806,10 +889,28 @@ class XllamaCppModel(LLM, ChatModelMixin):
                         )
                     yield r
 
-            return _owned_native_stream(
-                self._to_chat_completion_chunks(_to_iterator(), self.reasoning_parser),
-                native_task,
-            )
+            def _to_chat_chunks():
+                chunks = _to_iterator()
+                held: List[Any] = []
+                parser = self.reasoning_parser
+                if parser is not None:
+                    # Hold chunks until the first text shows whether
+                    # llama-server split the thinking out itself.
+                    for chunk in chunks:
+                        held.append(chunk)
+                        field = _first_stream_field(chunk)
+                        if field == "reasoning_content":
+                            parser = None
+                        if field is not None:
+                            break
+                stream_chunks = itertools.chain(held, chunks)
+                if parser is not None:
+                    guard = _ServerReasoningGuard(parser)
+                    stream_chunks = guard.watch(stream_chunks)
+                    parser = cast(Any, guard)
+                yield from self._to_chat_completion_chunks(stream_chunks, parser)
+
+            return _owned_native_stream(_to_chat_chunks(), native_task)
         else:
             r = q.get()
             native_task.result()
@@ -819,5 +920,8 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 if diagnostics is not None:
                     diagnostics.llama_output(r)
                 _annotate_stop_sequence(r, stop_sequences)
+            server_reasoning = _has_server_reasoning(r)
             r = self._normalize_disabled_thinking_reasoning_content(r, tools)
-            return self._to_chat_completion(r, self.reasoning_parser)
+            return self._to_chat_completion(
+                r, None if server_reasoning else self.reasoning_parser
+            )

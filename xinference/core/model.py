@@ -2895,6 +2895,18 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             f"Model {self._model.model_spec} is not for creating speech."
         )
 
+    @staticmethod
+    def _validate_image_request_seeds(seed: Any, n: int) -> None:
+        # Scalar ranges differ by engine. Check only per-image lists here,
+        # before the adapter can merge server defaults into the request.
+        if isinstance(seed, (list, tuple)):
+            from ..model.image.utils import validate_image_seed_list
+
+            try:
+                validate_image_seed_list(seed, n)
+            except ValueError as exc:
+                raise InvalidModelRequestError(str(exc)) from exc
+
     @request_limit
     @log_async(logger=logger)
     async def text_to_image(
@@ -2907,6 +2919,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
+        self._validate_image_request_seeds(kwargs.get("seed"), n)
         if hasattr(self._model, "text_to_image"):
             # Get progressor (don't pop request_id, let _call_wrapper handle cancellation)
             request_id = kwargs.get("request_id")
@@ -2967,6 +2980,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
+        self._validate_image_request_seeds(kwargs.get("seed"), n)
         kwargs["negative_prompt"] = negative_prompt
         if hasattr(self._model, "image_to_image"):
             progressor = kwargs["progressor"] = await self._get_progressor(
@@ -3030,6 +3044,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
+        self._validate_image_request_seeds(kwargs.get("seed"), n)
         kwargs["negative_prompt"] = negative_prompt
         if hasattr(self._model, "inpainting"):
             progressor = kwargs["progressor"] = await self._get_progressor(

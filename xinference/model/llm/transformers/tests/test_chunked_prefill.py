@@ -3150,3 +3150,71 @@ def test_sync_cleanup_late_success_after_timeout_removes_entry(monkeypatch, tmp_
             except Exception:  # pragma: no cover - defensive
                 pass
         model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+@pytest.mark.parametrize("stream", [False, True], ids=["nostream", "stream"])
+async def test_empty_stop_string_in_list_is_ignored(
+    monkeypatch, tmp_path, chunked, stream
+):
+    """stop=[""] should behave like stop="", which is ignored, instead of
+    ending generation before the first token."""
+    torch.manual_seed(2)
+    overrides = {"enable_chunked_prefill": chunked}
+    if chunked:
+        overrides["prefill_chunk_size"] = 2
+    model = _make_model(monkeypatch, tmp_path, _config(**overrides))
+    config = {"max_tokens": 8, "temperature": 0.0, "stream_interval": 1}
+
+    async def run(stop):
+        cfg = dict(config)
+        if stop is not None:
+            cfg["stop"] = stop
+        if stream:
+            text, chunks = await _stream_text(model, "stop test", cfg)
+            reasons = [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]]
+            return text, reasons[-1] if reasons else None
+        choice = (await _chat(model, "stop test", cfg))["choices"][0]
+        return choice["message"]["content"], choice["finish_reason"]
+
+    try:
+        baseline = await run(None)
+        assert baseline[0]
+        assert await run([""]) == baseline
+
+        # A real stop string next to the empty one still stops.
+        words = baseline[0].split()
+        stop_word = words[len(words) // 2]
+        assert await run(["", stop_word]) == await run([stop_word])
+        assert (await run([stop_word]))[1] == "stop"
+    finally:
+        await model.stop_scheduler()
+
+
+@pytest.mark.parametrize("stop,expected", [([""], []), (["", "end"], ["end"])])
+@pytest.mark.parametrize("endpoint", ["completions", "messages"])
+def test_generate_only_empty_stop(endpoint, stop, expected):
+    from .....api.restful_api import (
+        CreateCompletionRequest,
+        _parse_llm_request,
+        parse_anthropic_request,
+    )
+    from ..core import PytorchModel
+
+    if endpoint == "messages":
+        body = parse_anthropic_request(
+            {
+                "model": "test",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 4,
+                "stop_sequences": stop,
+            }
+        ).to_openai_body()
+    else:
+        body = _parse_llm_request(
+            CreateCompletionRequest, {"model": "test", "prompt": "hi", "stop": stop}
+        ).dict(exclude_unset=True)
+    model = types.SimpleNamespace(model_uid="generate-only")
+    config = PytorchModel._sanitize_generate_config(model, {"stop": body["stop"]})
+    assert config["stop"] == expected

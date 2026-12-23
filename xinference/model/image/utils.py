@@ -57,30 +57,34 @@ def parse_image_size(size: str) -> Tuple[int, int]:
     return width, height
 
 
-def resolve_image_seed_list(seed: Any, n: int) -> Optional[List[int]]:
-    """Resolve a per-image seed list, padding missing entries with random seeds."""
+def validate_image_seed_list(seed: Any, n: int) -> None:
+    """Check explicit seeds without generating or padding random values."""
     if not isinstance(seed, (list, tuple)):
-        return None
+        return
     if n < 1:
         raise ValueError("n must be greater than 0")
     if len(seed) > n:
         raise ValueError(f"Expected at most {n} image seeds, got {len(seed)}")
-
-    values = list(seed) + [-1] * (n - len(seed))
-    random_source = random.SystemRandom()
-    resolved: List[int] = []
-    for value in values:
+    for value in seed:
         if isinstance(value, bool) or not isinstance(value, Integral):
             raise ValueError("Image seeds must be integers")
-        value = int(value)
-        if value == -1:
-            value = random_source.randrange(MAX_IMAGE_SEED + 1)
-        elif value < 0 or value > MAX_IMAGE_SEED:
+        if not -1 <= int(value) <= MAX_IMAGE_SEED:
             raise ValueError(
                 f"Image seeds must be -1 or between 0 and {MAX_IMAGE_SEED}"
             )
-        resolved.append(value)
-    return resolved
+
+
+def resolve_image_seed_list(seed: Any, n: int) -> Optional[List[int]]:
+    """Resolve a per-image seed list, padding missing entries with random seeds."""
+    if not isinstance(seed, (list, tuple)):
+        return None
+    validate_image_seed_list(seed, n)
+    values = list(seed) + [-1] * (n - len(seed))
+    random_source = random.SystemRandom()
+    return [
+        random_source.randrange(MAX_IMAGE_SEED + 1) if value == -1 else int(value)
+        for value in values
+    ]
 
 
 def get_model_version(

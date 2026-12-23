@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from ..abstract_tool_parser import request_tools_var
+from ..argument_stream import ArgumentStream, ToolArgumentsDelta
 from ..deepseek_v3_1_tool_parser import DeepseekV3_1ToolParser
 
 _WEATHER_CALL = (
@@ -602,3 +604,60 @@ def test_streaming_flush_keeps_a_call_after_a_cut_short_string(size):
     content, calls = _stream(text, size)
     assert content == "pre  post"
     assert calls == [("f0", {}), ("f2", {"b": 1})]
+
+
+@pytest.mark.parametrize("second_call", [False, True])
+@pytest.mark.parametrize("begin", ["", _CALL_BEGIN])
+def test_argument_stream_keeps_literal_call_markers_in_json(second_call, begin):
+    args = {"message": f'Escaped quote: " {_CALL_BEGIN}other{_SEP}{{}}{_CALL_END}'}
+    text = (
+        f"{_CALLS_BEGIN}{begin}log{_SEP}"
+        f"{json.dumps(args, ensure_ascii=False)}{_CALL_END}"
+    )
+    expected = [(0, "log", args)]
+    if second_call:
+        text += f'{_CALL_BEGIN}other{_SEP}{{"ok": true}}{_CALL_END}'
+        expected.append((1, "other", {"ok": True}))
+    text += _CALLS_END
+
+    literal_end = text.index(_CALL_END)
+    token = request_tools_var.set(
+        [{"function": {"name": name}} for name in ("log", "other")]
+    )
+    try:
+        for split in range(1, len(text)):
+            parser = DeepseekV3_1ToolParser()
+            stream = ArgumentStream()
+            prefix = text[:split]
+            events = stream.advance(
+                parser, parser.locate_argument_start, [], prefix, prefix, None
+            )
+            if split in (literal_end, literal_end + len(_CALL_END)):
+                assert [(event[1], event[3]) for event in events if event[1]] == [
+                    ("log", 0)
+                ]
+            events += stream.advance(
+                parser,
+                parser.locate_argument_start,
+                [prefix],
+                text,
+                text[split:],
+                "stop",
+            )
+            calls = {}
+            for _, name, arguments, index in (event for event in events if event[1]):
+                fragments = calls.setdefault((index, name), [])
+                fragments.append(
+                    arguments.value
+                    if isinstance(arguments, ToolArgumentsDelta)
+                    else json.dumps(arguments)
+                )
+
+            assert list(calls) == [(index, name) for index, name, _ in expected], split
+            assert [
+                (index, name, json.loads("".join(fragments)))
+                for (index, name), fragments in calls.items()
+            ] == expected, split
+            assert not stream.incomplete, split
+    finally:
+        request_tools_var.reset(token)

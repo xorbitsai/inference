@@ -203,21 +203,28 @@ def idle_blocks(pool) -> list:
     return blocks
 
 
-def decode_entries(pool, entries, block_size):
+def _complete_prefix(key: bytes, tokens: int, block_sizes: tuple[int, ...]) -> bool:
+    # vLLM 0.34 appends a four-byte group ID to the SHA-256 digest.
+    group = int.from_bytes(key[-4:], "big")
+    return (
+        len(key) == 36
+        and group < len(block_sizes)
+        and type(tokens) is int
+        and tokens > 0
+        and tokens % block_sizes[group] == 0
+    )
+
+
+def decode_entries(pool, entries, block_sizes):
     decoded = []
     seen = set()
     for index, encoded, tokens in entries:
-        # vLLM 0.34 appends a four-byte group ID to the SHA-256 digest.
         key = bytes.fromhex(encoded)
         if (
             type(index) is not int
             or not 0 < index < len(pool.blocks)
             or index in seen
-            or len(key) != 36
-            or key[-4:] != bytes(4)
-            or type(tokens) is not int
-            or tokens <= 0
-            or tokens % block_size
+            or not _complete_prefix(key, tokens, block_sizes)
         ):
             raise ValueError("Invalid prefix block")
         seen.add(index)
@@ -273,6 +280,9 @@ class LivePartition:
         self.path = path
         self.pool = pool
         self.geometry = geometry
+        self._block_sizes = tuple(g[0] for g in geometry.get("groups", ())) or (
+            geometry["block_size"],
+        )
         self.minimum = minimum
         self.peer = None
         self.pinned = []
@@ -282,7 +292,14 @@ class LivePartition:
         self._donated_hashes = {}
         self.active = not (path / "source").exists()
 
-    def lend(self, candidate: str, readers=()) -> dict:
+    def lend(
+        self,
+        candidate: str,
+        readers=(),
+        drain_blocks: int = 0,
+        *,
+        has_waiting: bool = False,
+    ) -> dict:
         if not self.active or self.peer is not None:
             raise RuntimeError("KV pool is already partitioned")
         target = self.path.parent / uuid.UUID(hex=candidate).hex
@@ -291,29 +308,55 @@ class LivePartition:
         ) == read_slot(self.path):
             raise ValueError("Invalid KV successor")
         ready = json.loads((target / "ready.json").read_text())
-        if ready["geometry"] != self.geometry or ready["minimum"] != self.minimum:
+        # The sliding-window admission cap depends on the batch limits,
+        # which can change when the engine is replaced.
+        target_minimum = ready["minimum"]
+        if (
+            ready["geometry"] != self.geometry
+            or type(target_minimum) is not int
+            or target_minimum <= 0
+            or (len(self._block_sizes) == 1 and target_minimum != self.minimum)
+        ):
             raise ValueError("Incompatible live KV geometry")
         validate_ranks(self.path, target, self.geometry["tp"], self.geometry["pp"])
 
         # Only free blocks can change writers. The scheduler can also
         # certify completed prefixes of active readers for read-only use.
         free = self.pool.free_block_queue.get_all_free_blocks()
-        if len(free) < 2 * self.minimum:
+        keep = len(free) - self.minimum - target_minimum
+        if keep < 0:
             raise ValueError("Insufficient idle KV blocks for two full context windows")
         eligible = [
             b
             for b in free
             if b.block_hash is not None
-            and b.block_hash_num_tokens
-            and b.block_hash_num_tokens % self.geometry["block_size"] == 0
+            and _complete_prefix(
+                b.block_hash, b.block_hash_num_tokens, self._block_sizes
+            )
         ]
-        # Preserve the most recently used complete prefixes. Split the rest
-        # equally so both engines can still make progress under cache pressure.
-        keep = len(free) - 2 * self.minimum
+        # Preserve the most recently used complete prefixes.
         shared = eligible[-keep:] if keep else []
         shared_ids = {b.block_id for b in shared}
         private = [b for b in free if b.block_id not in shared_ids]
-        donated = private[: len(private) // 2]
+        surplus = len(private) - self.minimum - target_minimum
+        balanced = target_minimum + surplus // 2
+        if drain_blocks and ready.get("supports_writable_prefixes") is True:
+            # The retiring engine still needs space for ongoing decodes. Give
+            # it uncached pages first, then the oldest eviction candidates.
+            # This is a placement hint only: both writers retain a full window.
+            cached = {b.block_id for b in eligible}
+            private = [b for b in private if b.block_id not in cached] + [
+                b for b in private if b.block_id in cached
+            ]
+            reserve = min(drain_blocks, len(private) - target_minimum)
+            count = len(private) - max(reserve, self.minimum)
+            # Queued calls stay with this engine and have no decode estimate
+            # yet. Preserve its share of the surplus for prefill admission.
+            if has_waiting:
+                count = min(count, balanced)
+            donated = private[reserve : reserve + count]
+        else:
+            donated = private[:balanced]
         shared.extend(readers)
         entries = [
             [b.block_id, b.block_hash.hex(), b.block_hash_num_tokens] for b in shared
@@ -408,9 +451,7 @@ class LivePartition:
                 tag, hmac.digest(self._return_key, data, "sha256")
             ):
                 raise ValueError("Invalid retired KV index")
-            entries = decode_entries(
-                self.pool, json.loads(data), self.geometry["block_size"]
-            )
+            entries = decode_entries(self.pool, json.loads(data), self._block_sizes)
             if any(
                 b.block_id not in self._returnable
                 or b.ref_cnt != 1
@@ -467,12 +508,8 @@ class LivePartition:
             raise ValueError("Invalid live KV offer")
         blocks = idle_blocks(self.pool)
         writable = set(offer["writable"])
-        entries = decode_entries(
-            self.pool, offer["entries"], self.geometry["block_size"]
-        )
-        donated = decode_entries(
-            self.pool, writable_prefixes, self.geometry["block_size"]
-        )
+        entries = decode_entries(self.pool, offer["entries"], self._block_sizes)
+        donated = decode_entries(self.pool, writable_prefixes, self._block_sizes)
         if (
             len(writable) < self.minimum
             or len(writable) != len(offer["writable"])

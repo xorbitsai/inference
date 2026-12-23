@@ -16,6 +16,7 @@ export interface ModelSpec {
   cache_status?: boolean | boolean[];
   model_format: string;
   model_uri: string;
+  environment_variables?: Record<string, string>;
   quantization?: string;
   quantizations?: string[];
   model_size_in_billions: string | number;
