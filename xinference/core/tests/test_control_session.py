@@ -280,6 +280,8 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
     [
         "dead",
         "timeout",
+        "refused",
+        "refused_then_exit",
         "reused",
         "replaced",
         "rank",
@@ -632,9 +634,20 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         await worker._retry_control_faults()
         assert uid not in worker._model_uid_to_model
 
+    if outcome in {"refused", "refused_then_exit"}:
+
+        async def refuse(_):
+            if outcome == "refused_then_exit":
+                primary.returncode = 1
+            return False
+
+        actor.settle_scale_in_drain.side_effect = refuse
+        with pytest.raises(DrainReplicaChanged):
+            await install()
     if outcome == "timeout":
         with pytest.raises(ControlSessionRejected, match="scale_in_unconfirmed"):
             await install()
+    if outcome in {"timeout", "refused", "refused_then_exit"}:
         assert not fence.ready
         assert worker._model_uid_to_model_status[uid].scale_in_ticket == ticket
         assert worker._gpu_to_model_uids[1] == {uid}
@@ -703,6 +716,52 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
     assert inventory["exited_scale_in_replicas"] == {uid: 0}
     assert uid not in worker._scale_in_drains
     worker._remove_persisted_launch_args.assert_called_once_with(uid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["delete", "manual_drain", "recovery"])
+async def test_prepared_handoff_keeps_its_owner(monkeypatch, operation):
+    from ..exceptions import DrainReplicaChanged
+
+    fence, authority = setup_fence()
+    worker = WorkerActor("supervisor:1234", None, SimpleNamespace(), [])
+    worker.address = "worker:1234"
+    worker._control_fence, worker._lifecycle = fence, fence.lifecycle
+    await worker.install_controller_session(authority.owner.to_dict())
+    context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
+    uid, peer = "model-rep1", "model-rep0"
+    actor, survivor = AsyncMock(), object()
+    actor.scale_in_registration.return_value = "donor"
+    actor.settle_scale_in_drain.return_value = True
+    worker._model_uid_to_model.update({uid: actor, peer: survivor})
+    for name in (uid, peer):
+        worker._model_uid_to_model_status[name] = ModelStatus(model_state="ready")
+    ticket = await worker.reserve_scale_in_drain(uid, actor, **context)
+    cache = AsyncMock()
+    await worker.prepare_scale_in_handoff(uid, actor, ticket, cache, "lease", **context)
+    drain = worker._scale_in_drains[uid]
+    if operation == "recovery":
+        worker._recovering_models_by_pool["rank"] = {uid}
+        with pytest.raises(ControlSessionRejected, match="scale_in_pending"):
+            await worker.release_scale_in_drain(uid, actor, ticket, **context)
+        worker._recovering_models_by_pool.clear()
+    else:
+        worker.get_supervisor_ref = AsyncMock()
+        monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
+        with pytest.raises(DrainReplicaChanged):
+            if operation == "delete":
+                await worker.terminate_model(uid, **context)
+            else:
+                tokens = worker.get_drain_replica_tokens({uid: actor, peer: survivor})
+                await worker.terminate_drained_model(uid, tokens, **context)
+    actor.stop.assert_not_awaited()
+    actor.settle_scale_in_drain.assert_not_awaited()
+    assert worker._scale_in_drains[uid] is drain
+    assert drain.renewal is not None and not drain.renewal.done()
+    cache.release_scale_in.assert_not_awaited()
+    await worker.release_scale_in_drain(uid, actor, ticket, **context)
+    cache.release_scale_in.assert_awaited_once_with("lease")
+    assert uid not in worker._scale_in_drains
 
 
 @pytest.mark.asyncio

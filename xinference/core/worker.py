@@ -1766,6 +1766,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if process is None or process.returncode is None:
                 if not await xo.wait_for(model.settle_scale_in_drain(ticket), 130):
                     raise DrainReplicaChanged()
+        except DrainReplicaChanged:
+            # A refusal invalidates this attempt. A retry can prove exit
+            # independently from the captured handles.
+            raise
         except Exception as exc:
             # A closed actor connection can precede process reaping.
             # Neither a timeout nor an absent pool is exit evidence.
@@ -8503,17 +8507,24 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if status is None or donor is None or donor != model or ticket is None:
             return
 
-        def owns_ticket() -> bool:
-            return (
-                self._model_uid_to_model_status.get(model_uid) is status
-                and self._model_uid_to_model.get(model_uid) is donor
-                and status.scale_in_ticket == ticket
-                and status.model_state == "ready"
-                and model_uid not in self._drained_model_terminations
-                and not self._is_model_recovering(model_uid)
-            )
+        def can_release() -> bool:
+            if (
+                self._model_uid_to_model_status.get(model_uid) is not status
+                or self._model_uid_to_model.get(model_uid) is not donor
+                or status.scale_in_ticket != ticket
+            ):
+                return False
+            # A stale release is a no-op. A matching ticket still owned by
+            # recovery or teardown needs a retry, even after the actor replied.
+            if (
+                status.model_state != "ready"
+                or model_uid in self._drained_model_terminations
+                or self._is_model_recovering(model_uid)
+            ):
+                raise ControlSessionRejected("scale_in_pending")
+            return True
 
-        if not owns_ticket():
+        if not can_release():
             return
         # Invalidate the teardown token before the actor reopens admission.
         # A lost reply leaves the ticket and its renewer available for retry.
@@ -8524,7 +8535,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         try:
             if not await xo.wait_for(donor.settle_scale_in_drain(ticket), 130):
                 raise DrainReplicaChanged()
-            if owns_ticket():
+            if can_release():
                 await self._finish_scale_in_reservation(model_uid, status)
         finally:
             self._scale_in_releases -= 1
@@ -8848,6 +8859,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return True
 
         await checkpoint()
+        drains = getattr(self, "_scale_in_drains", {})
+        if model_uid in drains and not is_model_die:
+            # Before the termination claim, only the prepared handoff may
+            # stop this donor. Ordinary deletion cannot settle its lease.
+            if cache_handoff is None or cache_handoff != drains[model_uid].handoff:
+                raise DrainReplicaChanged()
         if (
             len(getattr(self, "_drained_model_terminations", {}).get(model_uid, ()))
             == 1
@@ -8867,7 +8884,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 for records in self._pending_control_faults.values():
                     records.pop(model_uid, None)
         model_status = self._model_uid_to_model_status.get(model_uid)
-        if is_model_die and model_uid in getattr(self, "_scale_in_drains", {}):
+        if is_model_die and model_uid in drains:
             # Ordinary fault cleanup would drop the ticket and its renewal
             # before the native ranks have exited. Keep it retryable instead.
             if model_status is None:
