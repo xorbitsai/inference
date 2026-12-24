@@ -1218,6 +1218,15 @@ async def probe_environment(executable: str, engine: str, env: Dict[str, str]):
         "v['kv_handoff_protocol']=getattr(g,'kv_handoff_protocol',0); "
         "v['generation_protocol']=g.model_generation_protocol(None); print(json.dumps(v))"
     )
+    if env.get("PYTHONSAFEPATH"):
+        # A manually selected interpreter may predate the Worker. Check the
+        # effective flag before importing anything from the target environment.
+        script = (
+            "import sys\n"
+            "if not getattr(sys.flags, 'safe_path', False):\n"
+            "    sys.exit('Switching model environments requires Python 3.11 or "
+            "later with PYTHONSAFEPATH enabled')\n" + script
+        )
     process = await asyncio.create_subprocess_exec(
         executable,
         "-c",

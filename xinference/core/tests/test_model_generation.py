@@ -968,6 +968,28 @@ async def test_active_abort_failure_does_not_hide_anchor_request(local_result):
 
 
 @pytest.mark.asyncio
+async def test_probe_rejects_ignored_safe_path_before_import(monkeypatch, tmp_path):
+    import os
+
+    from ..model_generation import probe_environment
+    from ..utils import build_subpool_envs_for_python
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "xinference.py").write_text("open('checkout-imported', 'w').close()")
+    spawn = asyncio.create_subprocess_exec
+
+    # -E reproduces an older interpreter ignoring PYTHONSAFEPATH.
+    def ignore_python_env(executable, *args, **kwargs):
+        return spawn(executable, "-E", "-S", *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", ignore_python_env)
+    env = build_subpool_envs_for_python(dict(os.environ), sys.executable)
+    with pytest.raises(ValueError, match=r"Python 3\.11.*PYTHONSAFEPATH"):
+        await probe_environment(sys.executable, "vllm", env)
+    assert not (tmp_path / "checkout-imported").exists()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "xoscar_version,protocol", [("0.12.1", 1), ("0.12.0", 1), ("0.12.1", 0)]
 )
