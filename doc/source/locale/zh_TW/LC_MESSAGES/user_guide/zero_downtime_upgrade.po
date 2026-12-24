@@ -629,3 +629,7 @@ msgstr "提供者必須在回呼所在任務中直接 await ``call()``；不支�
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
 msgstr "API、Supervisor 或 Worker 替換完成後，Web UI 會重新整理叢集資源資料。GPU 指標與頁面操作說明請見 :ref:`cluster_information`。"
+
+#: ../../user_guide/zero_downtime_upgrade.rst:277
+msgid "Use Python 3.11 or later for the target model environment. Xinference sets ``PYTHONSAFEPATH`` automatically and rejects the switch if the interpreter ignores it."
+msgstr "模型的目標環境應使用 Python 3.11 或更新版本。Xinference 會自動設定 ``PYTHONSAFEPATH``。如果直譯器忽略此設定，Xinference 會拒絕切換環境。"
