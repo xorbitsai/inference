@@ -3622,8 +3622,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if preserve is None:
             raise RuntimeError("Replica engine does not support KV cache handoff")
         if ticket is not None and cache is not None:
-            # A lost Supervisor cannot release the retained L1/L2 pages.
-            # Keep the exact lease with the surviving donor until settlement.
+            # Remember this export even if its reply is lost. The Worker
+            # owns release from preparation through rollback or process exit.
             self._scale_in_lease = (cache, lease)
         settled = asyncio.Event()
         self._scale_in_export: Optional[asyncio.Event] = settled
@@ -3639,7 +3639,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if registration != await self.scale_in_registration():
             return False
         # Fence delayed begin/export calls even when begin has not arrived.
-        # Only the active ticket can release its retained cache lease.
+        # Only the active ticket can clear the export marker.
         self._scale_in_fenced = max(self.__dict__.get("_scale_in_fenced", 0), sequence)
         current = self.__dict__.get("_scale_in_ticket")
         if current != ticket:
@@ -3649,20 +3649,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             await settled.wait()
         if self._scale_in_ticket != current:
             return self._scale_in_ticket is None
-        # The export has settled. Reopen admission before the best-effort
-        # cache RPC so a lost or cancelled reply cannot leave us draining.
-        retained = self.__dict__.pop("_scale_in_lease", None)
+        self.__dict__.pop("_scale_in_lease", None)
         self._scale_in_ticket = None
         self.cancel_replica_drain()
-        if retained is not None:
-            cache, lease = retained
-            try:
-                await xo.wait_for(cache.release_scale_in(lease), 5)
-            except Exception:
-                # The cache also expires abandoned reservations.
-                logger.warning(
-                    "Could not release the old KV handoff lease", exc_info=True
-                )
         return True
 
     def _replica_is_idle(self, idle_seconds: float) -> bool:

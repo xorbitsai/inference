@@ -1318,6 +1318,14 @@ class _ScaleInDrain:
     handoff: Optional[Tuple[Any, str]] = None
     renewal: Optional[asyncio.Task] = None
 
+    async def release_lease(self) -> None:
+        if self.handoff is not None:
+            cache, lease = self.handoff
+            try:
+                await xo.wait_for(cache.release_scale_in(lease), 5)
+            except Exception:
+                logger.warning("Failed to release scale-in lease", exc_info=True)
+
 
 async def _renew_scale_in_lease(cache, lease: str) -> None:
     while True:
@@ -1409,6 +1417,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         # An admitted drain owns its target's teardown instead of recovery.
         self._drained_model_terminations: Dict[str, Dict[str, str]] = {}
         self._scale_in_drains: Dict[str, _ScaleInDrain] = {}
+        self._scale_in_releases = 0
         self._exited_scale_in_replicas: Dict[str, int] = {}
         self._retrying_control_faults = False
         self._control_fault_task: Optional[asyncio.Task] = None
@@ -1653,7 +1662,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if (
                 fence.session == parsed
                 and not fence.ready
-                and (was_retiring or retiring())
+                and (was_retiring or retiring() or self._scale_in_releases)
             ):
                 raise ControlSessionRejected("scale_in_pending") from None
             raise
@@ -1771,7 +1780,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 primary,
                 *self._model_uid_to_subpool_addresses.get(uid, ()),
             }
-            if addresses != pools.keys():
+            # Rank recovery can forget an address. Still require exit of every
+            # captured handle and reject additions that the ticket never owned.
+            if not addresses.issubset(pools):
                 raise DrainReplicaChanged()
             # The monitor and a successor must prove the same process exits.
             await self._remove_scale_in_pools(uid, list(pools), captured=pools)
@@ -1781,14 +1792,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             ):
                 raise ControlSessionRejected("scale_in_pending")
             check_registration()
-            if drain.handoff is not None:
-                cache, lease = drain.handoff
-                try:
-                    await xo.wait_for(cache.release_scale_in(lease), 5)
-                except Exception:
-                    logger.warning(
-                        "Failed to release abandoned scale-in lease", exc_info=True
-                    )
+            await drain.release_lease()
             check_registration()
             shard = self._model_uid_to_launch_args[uid].get("shard", 0)
             self._release_virtual_env_usage(uid)
@@ -1809,7 +1813,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     del self._pending_control_faults[primary]
             self._exited_scale_in_replicas[uid] = shard
             return
-        self._finish_scale_in_reservation(uid, status)
+        await self._finish_scale_in_reservation(uid, status)
 
     async def _settle_previous_drains(self, session: ControllerSession) -> None:
         # Management has drained, so no previous termination can still claim
@@ -8437,7 +8441,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         addresses = set(self._model_uid_to_subpool_addresses.get(model_uid, ()))
         if primary := self._model_uid_to_addr.get(model_uid):
             addresses.add(primary)
-        pools = {addr: self._main_pool.sub_processes[addr] for addr in addresses}
+        try:
+            pools = {addr: self._main_pool.sub_processes[addr] for addr in addresses}
+        except KeyError as exc:
+            raise DrainReplicaChanged() from exc
         children = []
         if primary:
             # A crash can occur before prepare_scale_in_handoff. Never
@@ -8472,12 +8479,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if drain is not None and drain.renewal is not None:
             drain.renewal.cancel()
 
-    def _finish_scale_in_reservation(self, model_uid: str, status: ModelStatus) -> None:
+    async def _finish_scale_in_reservation(
+        self, model_uid: str, status: ModelStatus
+    ) -> None:
+        drain = self._scale_in_drains[model_uid]
         status.settled_scale_in_ticket = status.scale_in_ticket
         status.scale_in_ticket = None
         status.drain_instance = ""
         status.scale_in_owner = None
         self._forget_scale_in_drain(model_uid)
+        # Preparation can succeed without export ever reaching the actor.
+        # Detach the settled ticket before waiting on its own cache RPC.
+        if drain.handoff is not None:
+            await finish_before_cancelling(drain.release_lease())
 
     @management_operation
     async def release_scale_in_drain(
@@ -8506,10 +8520,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if status.drain_instance:
             status.cancelled_scale_in_token = status.drain_instance
             status.drain_instance = ""
-        if not await xo.wait_for(donor.settle_scale_in_drain(ticket), 130):
-            raise DrainReplicaChanged()
-        if owns_ticket():
-            self._finish_scale_in_reservation(model_uid, status)
+        self._scale_in_releases += 1
+        try:
+            if not await xo.wait_for(donor.settle_scale_in_drain(ticket), 130):
+                raise DrainReplicaChanged()
+            if owns_ticket():
+                await self._finish_scale_in_reservation(model_uid, status)
+        finally:
+            self._scale_in_releases -= 1
 
     async def prepare_scale_in_handoff(
         self, model_uid: str, model, ticket: Tuple[str, int], cache, lease: str

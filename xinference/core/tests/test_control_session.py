@@ -128,7 +128,9 @@ def setup_fence(owner=None, phase="active"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["reserved", "admitted", "exporting", "exported"])
+@pytest.mark.parametrize(
+    "phase", ["reserved", "admitted", "prepared", "exporting", "exported"]
+)
 async def test_takeover_fences_only_previous_registration_drain(phase):
     from ..exceptions import DrainReplicaChanged
 
@@ -173,7 +175,7 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         assert await actor.begin_replica_drain(0, old)
         await worker.install_controller_session(authority.owner.to_dict())
         assert not actor._can_accept_chat_request()
-    if phase in {"exporting", "exported"}:
+    if phase in {"prepared", "exporting", "exported"}:
         await worker.prepare_scale_in_handoff(
             uid,
             actor,
@@ -182,6 +184,7 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
             "lease",
             **{CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()},
         )
+    if phase in {"exporting", "exported"}:
         task = asyncio.create_task(
             actor.preserve_replica_prefix_cache("lease", old, cache)
         )
@@ -217,7 +220,7 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         await task
     assert (await takeover)["ready"]
     assert not worker.controller_session_status().get("scale_in_reserved")
-    if phase in {"exporting", "exported"}:
+    if phase in {"prepared", "exporting", "exported"}:
         cache.release_scale_in.assert_awaited_once_with("lease")
     else:
         cache.release_scale_in.assert_not_awaited()
@@ -235,8 +238,9 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
     assert not await actor.settle_scale_in_drain(old)
     assert not actor._can_accept_chat_request()
     context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
-    if phase == "exported":
+    if phase in {"prepared", "exported"}:
         await worker.prepare_scale_in_handoff(uid, actor, new, cache, "next", **context)
+    if phase == "exported":
         await actor.preserve_replica_prefix_cache("next", new, cache)
     await worker.release_scale_in_drain(uid, actor, old, **context)
     await worker.release_scale_in_drain(uid, object(), new, **context)
@@ -247,7 +251,7 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         assert await actor.settle_scale_in_drain(new)
     await worker.release_scale_in_drain(uid, actor, new, **context)
     assert actor._can_accept_chat_request()
-    if phase == "exported":
+    if phase in {"prepared", "exported"}:
         cache.release_scale_in.assert_awaited_with("next")
         assert cache.release_scale_in.await_count == 2
         assert "_scale_in_lease" not in actor.__dict__
@@ -279,6 +283,9 @@ async def test_takeover_fences_only_previous_registration_drain(phase):
         "reused",
         "replaced",
         "rank",
+        "rank_fault",
+        "rank_takeover",
+        "missing_handle",
         "child",
         "before_prepare",
         "monitor",
@@ -301,7 +308,7 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
     teardown = outcome in {"fault_teardown", "fault_exited", "hung_sync"}
 
     async def remove(address, *, force=False):
-        if outcome == "reregister":
+        if outcome in {"reregister", "rank_fault", "rank_takeover"}:
             if address in pools:
                 pools.pop(address).returncode = -9
             return
@@ -363,12 +370,18 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
     worker._gpu_to_model_uids[1].add(uid)
     primary.pid = 1234
     child = object()
+    context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
+    if outcome == "missing_handle":
+        del pools["rank"]
+        with pytest.raises(DrainReplicaChanged):
+            await worker.reserve_scale_in_drain(uid, actor, **context)
+        assert uid not in worker._scale_in_drains
+        assert worker._model_uid_to_model_status[uid].scale_in_ticket is None
+        return
     with monkeypatch.context() as scoped:
         capture = MagicMock(return_value=[child])
         scoped.setattr(worker_module, "_scale_in_children", capture)
-        ticket = await worker.reserve_scale_in_drain(
-            uid, actor, **{CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
-        )
+        ticket = await worker.reserve_scale_in_drain(uid, actor, **context)
         capture.assert_called_once_with(primary)
     if outcome == "before_prepare":
         primary.returncode = 1
@@ -399,7 +412,6 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
         release_scale_in=AsyncMock(),
         renew_scale_in=AsyncMock(side_effect=renew),
     )
-    context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
     with monkeypatch.context() as scoped:
         parent = MagicMock()
         parent.children.return_value = [child]
@@ -440,6 +452,19 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
             )
     renewal = worker._scale_in_drains[uid].renewal
     assert renewal is not None
+    if outcome in {"rank_fault", "rank_takeover"}:
+        actor.handle_generation_pool_exit = AsyncMock(return_value="unpublished")
+        rank.returncode = 1
+        await worker.recover_sub_pool("rank", **context)
+        assert worker._model_uid_to_subpool_addresses[uid] == {"actor"}
+        assert worker._scale_in_drains[uid].pools["rank"] is rank
+        cache.release_scale_in.assert_not_awaited()
+        if outcome == "rank_fault":
+            primary.returncode = 1
+            worker._model_uid_to_recover_count[uid] = 0
+            worker._evict_replica_from_supervisor = AsyncMock()
+            await worker.recover_sub_pool("actor", **context)
+            assert worker._exited_scale_in_replicas == {uid: 0}
     if outcome == "reregister":
         # Keep a native child alive across monitor cleanup and status retry.
         stop.side_effect = [False, False, True]
@@ -681,33 +706,64 @@ async def test_takeover_requires_exact_export_process_exit(monkeypatch, outcome)
 
 
 @pytest.mark.asyncio
-async def test_scale_in_settlement_cancellation_cannot_strand_admission():
-    actor = ModelActor.__new__(ModelActor)
+async def test_scale_in_release_timeout_and_cancellation():
+    fence, authority = setup_fence()
+    worker = WorkerActor("supervisor:1234", None, SimpleNamespace(), [])
+    worker.address = "worker:1234"
+    worker._control_fence, worker._lifecycle = fence, fence.lifecycle
+    await worker.install_controller_session(authority.owner.to_dict())
+    uid = "model-rep1"
+    actor = worker._model_uid_to_model[uid] = ModelActor.__new__(ModelActor)
+    worker._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
     actor._model = SimpleNamespace(model_uid="demo")
     actor._model_state = "ready"
     actor._replica_idle_since = 0
     actor._replica_concurrency = 1
     actor._request_limits = float("inf")
     actor._serve_count = 0
-    ticket = (await actor.scale_in_registration(), 1)
+    ticket = await worker.reserve_scale_in_drain(uid, actor, **context)
     assert await actor.begin_replica_drain(0, ticket)
+    entered, resume = asyncio.Event(), asyncio.Event()
     releasing, finish = asyncio.Event(), asyncio.Event()
+
+    async def settle(ticket):
+        entered.set()
+        await resume.wait()
+        return await ModelActor.settle_scale_in_drain(actor, ticket)
 
     async def release(lease):
         releasing.set()
         await finish.wait()
 
-    actor._scale_in_lease = SimpleNamespace(release_scale_in=release), "old"
-    task = asyncio.create_task(actor.settle_scale_in_drain(ticket))
+    actor.settle_scale_in_drain = settle
+    cache = SimpleNamespace(release_scale_in=AsyncMock(side_effect=release))
+    await worker.prepare_scale_in_handoff(uid, actor, ticket, cache, "old", **context)
+    task = asyncio.create_task(
+        worker.release_scale_in_drain(uid, actor, ticket, **context)
+    )
     try:
+        await asyncio.wait_for(entered.wait(), 2)
+        authority.owner = session(2)
+        with pytest.raises(ControlSessionRejected, match="scale_in_pending"):
+            await worker.install_controller_session(
+                authority.owner.to_dict(), timeout=0.01
+            )
+        assert not fence.ready and uid in worker._scale_in_drains
+        cache.release_scale_in.assert_not_awaited()
+        resume.set()
         await asyncio.wait_for(releasing.wait(), 2)
         assert actor._can_accept_chat_request()
         assert actor._scale_in_ticket is None
         task.cancel()
     finally:
+        resume.set()
         finish.set()
         await asyncio.gather(task, return_exceptions=True)
-    await actor.settle_scale_in_drain(ticket)
+    assert task.cancelled()
+    assert (await worker.install_controller_session(authority.owner.to_dict()))["ready"]
+    assert not worker._scale_in_releases
+    cache.release_scale_in.assert_awaited_once_with("old")
     assert actor._can_accept_chat_request()
 
 
