@@ -282,10 +282,10 @@ In addition to the standard way of specifying package dependencies, such as ``tr
   ensures that the installed package matches the system site package version of numpy. This helps prevent dependency conflicts.
 
 
-.. _manage_virtual_enviroments:
+.. _manage_virtual_environments:
 
-Manage Virtual Enviroments
-##########################
+Manage Virtual Environments
+###########################
 
 .. versionadded:: v1.14.0
 

@@ -394,7 +394,7 @@ msgstr ""
 " um Abhängigkeitskonflikte zu vermeiden."
 
 #: ../../source/models/virtualenv.rst:248
-msgid "Manage Virtual Enviroments"
+msgid "Manage Virtual Environments"
 msgstr "Verwaltung der virtuellen Umgebungen"
 
 #: ../../source/models/virtualenv.rst:252

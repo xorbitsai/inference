@@ -342,7 +342,7 @@ msgstr ""
 "は、インストールするパッケージのバージョンをシステムのsite packages内のnumpyのバージョンと一致させ、依存関係の競合を防ぎます。"
 
 #: ../../source/models/virtualenv.rst:248
-msgid "Manage Virtual Enviroments"
+msgid "Manage Virtual Environments"
 msgstr "仮想環境管理"
 
 #: ../../source/models/virtualenv.rst:252
