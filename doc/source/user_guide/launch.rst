@@ -550,6 +550,11 @@ Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disabl
 
 Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` counts requests admitted as long whose uncached input fell below ``long_tokens`` after vLLM reported a cache hit.
 
+Long prompt admission (SGLang, TRT-LLM, MLX)
+============================================
+
+Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks reusable batch prefixes before admission. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded.
+
 GPU Allocation Strategy
 =======================
 

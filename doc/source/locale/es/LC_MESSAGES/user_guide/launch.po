@@ -1027,3 +1027,11 @@ msgstr "Al iniciar el modelo, mantenga libre en cada GPU la memoria prevista par
 #: ../../source/user_guide/launch.rst:730
 msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
 msgstr "Tras una recarga correcta, ``kv_cache_ranks`` indica el número de rangos participantes. ``kv_cache_reused_blocks`` solo cuenta los bloques de prefijo completos importados cuando las nuevas solicitudes pasan al nuevo motor. El nuevo motor puede recuperar más bloques al cerrarse el motor anterior. Estos bloques no se incluyen en el recuento."
+
+#: ../../source/user_guide/launch.rst:553
+msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
+msgstr "Admisión de solicitudes largas (SGLang, TRT-LLM, MLX)"
+
+#: ../../source/user_guide/launch.rst:556
+msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks reusable batch prefixes before admission. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
+msgstr "Las réplicas de texto ordinarias activan ``prefill_admission`` por defecto. Admiten más tokens sin caché a medida que avanza el procesamiento. Las solicitudes cortas evitan la cola. MLX comprueba los prefijos reutilizables del lote antes de la admisión. SGLang y TRT-LLM cuentan toda la entrada y corrigen el coste cuando el motor informa de los aciertos de caché. En ambos motores, las solicitudes sin streaming ocupan su plaza hasta que terminan. Se excluyen las réplicas separadas de prefill y decodificación."

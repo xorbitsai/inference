@@ -205,3 +205,11 @@ msgstr "再読み込みに成功すると、``kv_cache_ranks`` に参加した�
 #: user_guide/launch.rst:732
 msgid "For reasoning-capable models, both engines also accept ``reasoning_content`` through the same reload API. This changes only the Xinference reasoning parser and leaves the engine and GPU weights intact. It works without ``enable_weight_cache`` or the minimum engine versions required for weight retention. Existing requests, including streams, finish before the new setting is applied; new requests wait until the parser change is applied. The ``hot_parameters`` field in reload metadata lists these settings; ``enabled`` indicates whether the engine can be replaced. Hot updates also require one Worker per replica and are applied sequentially across replicas. ``weights_reused`` is true only when an engine rebuild uses retained weights."
 msgstr "推論対応モデルでは、同じ API で両エンジンの ``reasoning_content`` も変更できます。この操作は Xinference の推論パーサーのみを変更し、エンジンと GPU 重みを維持します。``enable_weight_cache`` や重み保持用の最低エンジンバージョンは不要です。ストリームを含む既存リクエストの完了後に変更を適用し、新規リクエストはパーサー変更まで待機します。メタデータの ``hot_parameters`` が対象設定を示し、``enabled`` はエンジンを置き換えられるかどうかを示します。ホット更新もレプリカごとに単一 Worker が必要で、レプリカに順番に適用されます。``weights_reused`` が true になるのは、保持重みを使ってエンジンを再構築した場合だけです。"
+
+#: ../../source/user_guide/launch.rst:553
+msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
+msgstr "長いプロンプトの受付制御（SGLang, TRT-LLM, MLX）"
+
+#: ../../source/user_guide/launch.rst:556
+msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks reusable batch prefixes before admission. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
+msgstr "通常のテキストレプリカでは ``prefill_admission`` が既定で有効です。処理の進捗に応じて、キャッシュされていないトークンの受付量が徐々に増えます。短いリクエストはキューを通過します。MLX は受付前にバッチで再利用できるプレフィックスを確認します。SGLang と TRT-LLM は最初に入力全体を数え、エンジンがキャッシュヒットを報告した時点で補正します。この 2 つのエンジンでは非ストリーミングリクエストが完了まで枠を使用します。プリフィルとデコードを分離したレプリカは対象外です。"

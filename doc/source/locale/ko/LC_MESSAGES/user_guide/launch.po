@@ -918,3 +918,11 @@ msgstr "시작할 때 할당이 끝날 때까지 각 GPU에 KV 캐시용 메모�
 #: ../../source/user_guide/launch.rst:730
 msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
 msgstr "다시 로드하는 데 성공하면 ``kv_cache_ranks`` 는 참여한 랭크 수를 나타냅니다. ``kv_cache_reused_blocks`` 는 새 요청을 새 엔진으로 전환할 때 가져온 완전한 접두사 블록만 집계합니다. 기존 엔진이 종료될 때 새 엔진이 추가로 복구할 수 있는 블록은 이 수치에 포함되지 않습니다."
+
+#: ../../source/user_guide/launch.rst:553
+msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
+msgstr "긴 프롬프트 수락 제어(SGLang, TRT-LLM, MLX)"
+
+#: ../../source/user_guide/launch.rst:556
+msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks reusable batch prefixes before admission. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
+msgstr "일반 텍스트 복제본에서는 기본적으로 ``prefill_admission`` 이 활성화됩니다. 처리가 진행되면 캐시되지 않은 토큰의 허용량이 점차 늘어납니다. 짧은 요청은 대기열을 건너뜁니다. MLX는 요청을 받기 전에 배치에서 재사용할 수 있는 접두사를 확인합니다. SGLang과 TRT-LLM은 전체 입력을 계산한 다음 엔진이 캐시 적중을 보고하면 비용을 보정합니다. 두 엔진에서 비스트리밍 요청은 완료될 때까지 슬롯을 차지합니다. 프리필과 디코딩을 분리한 복제본은 제외됩니다."

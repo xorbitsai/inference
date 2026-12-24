@@ -20,6 +20,7 @@ async def test_incremental_window_reserves_short_and_serves_competing_scope(
     gate = model._prefill
     assert gate is not None
     model.limit_prefill_capacity(4)
+    model.limit_prefill_capacity(12)
     order = []
 
     async def run(name, tenant):
@@ -66,6 +67,7 @@ async def test_incremental_window_grows_on_probe_without_fast_credit(recovery_cl
         gate._wake()
         await asyncio.wait_for(task, 1)
         assert gate.snapshot()["prefill_budget_fast_recoveries"] == 0
+        assert gate.snapshot()["prefill_budget_short_cuts"] == 0
     assert gate.pending == 0
 
 
@@ -132,3 +134,33 @@ async def test_sglang_admits_before_http_and_aborts_only_queued_request():
     async for _ in stream:
         pass
     assert not model._active_request_ids
+
+
+@pytest.mark.parametrize("raw", [False, "false", " false "])
+@pytest.mark.asyncio
+async def test_explicit_disable_does_not_forward_to_native_engine(raw):
+    model = PrefillMixin()
+    config = {"prefill_admission": raw, "tp_size": 2, "pp_size": 2}
+    model._init_prefill(config)
+    assert config == {"tp_size": 2, "pp_size": 2}
+    async with model._admit_prefill("cold", 50000, None) as observe:
+        assert model.prefill_metrics() is None
+        observe(50000, 0)
+
+
+@pytest.mark.asyncio
+async def test_sglang_backlog_sample_only_throttles_while_recent(monkeypatch):
+    from types import SimpleNamespace
+
+    from ..llm.sglang import core
+
+    model = object.__new__(core.SGLANGModel)
+    model._init_prefill({})
+    clock = SimpleNamespace(monotonic=lambda: 12)
+    monkeypatch.setattr(core, "time", clock)
+    model._prefill_busy_until = 13
+    async with model._admit_prefill("cold", 30000, None):
+        assert model.prefill_metrics()["prefill_budget_backlog_cuts"] == 1
+        assert model._prefill_pressure().waiting == 1
+        clock.monotonic = lambda: 14
+        assert model._prefill_pressure().waiting == 0

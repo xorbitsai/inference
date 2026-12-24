@@ -1803,7 +1803,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 )
                 # The JSON endpoint reports final usage, not first-token time.
                 meta = state["meta_info"]
-                observe(meta["prompt_tokens"], meta.get("cached_tokens"), timed=False)
+                observe(
+                    meta.get("prompt_tokens"), meta.get("cached_tokens"), timed=False
+                )
                 if handoff is not None:
                     await pd.check_hit(meta, handoff)
                 result = self._convert_state_to_completion(

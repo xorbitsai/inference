@@ -1887,8 +1887,7 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
             )
             # The actor's priority queue owns batch slots even while a long
             # prompt is waiting here. Leave room for a short request.
-            if self._prefill is not None:
-                self._prefill.limit_capacity(batch_size)
+            self.limit_prefill_capacity(batch_size)
 
     @classmethod
     def check_lib(cls) -> Union[bool, Tuple[bool, str]]:

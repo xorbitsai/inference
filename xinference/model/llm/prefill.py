@@ -166,7 +166,10 @@ class PrefillAdmission:
     def limit_capacity(self, request_limit: int) -> None:
         # Waiting and running requests both own actor slots.
         limit = max(1, request_limit - 1)
-        self._actor_limit = min(self._actor_limit or limit, limit)
+        # A shared priority queue can impose a second, tighter capacity.
+        if self._incremental and self._actor_limit is not None:
+            limit = min(self._actor_limit, limit)
+        self._actor_limit = limit
 
     def _target(self) -> float:
         if self.policy.short_ttft_target_ms is not None:
@@ -330,7 +333,7 @@ class PrefillAdmission:
                 self._stats["prefill_budget_backlog_cuts"] += 1
             elif load.kv_usage >= high:
                 self._stats["prefill_budget_kv_cuts"] += 1
-            else:
+            elif not self._incremental or self.short_pending or now < self._slow_until:
                 self._stats["prefill_budget_short_cuts"] += 1
         self._effective_budget = self._budget
         if self._budget is None:
@@ -757,6 +760,7 @@ class PrefillMixin:
     _prefill: Optional[PrefillAdmission] = None
 
     def _init_prefill(self, config: dict) -> None:
+        self._prefill = None
         raw = config.pop("prefill_admission", None)
         if isinstance(raw, str):
             raw = json.loads(raw)
