@@ -28,6 +28,7 @@ import threading
 import time
 import uuid
 from collections.abc import Collection
+from concurrent.futures import Future
 from functools import partial
 from typing import (
     TYPE_CHECKING,
@@ -1409,6 +1410,7 @@ class VLLMModel(WeightCachedModel, LLM):
         self._loading_thread: Optional[threading.Thread] = None
         self._loading_error = None
         self._check_health_task = None
+        self._log_stats_future: Optional[Future[None]] = None
         # variables used for distributed inference and multiple GPUs
         self._pool_addresses = None
         self._worker_addresses: Optional[Dict[int, List[str]]] = None
@@ -2383,6 +2385,7 @@ class VLLMModel(WeightCachedModel, LLM):
             self._set_context_length()
             if getattr(self, "_prefill_events", None) is not None:
                 self._prefill_events.start()
+            self._start_stats_logging()
             if getattr(self, "_prefill", None) is not None and self.__dict__.get(
                 "_scheduler_stats"
             ):
@@ -2418,6 +2421,38 @@ class VLLMModel(WeightCachedModel, LLM):
                     )
 
             self._loop.call_soon_threadsafe(_start_health_check)
+
+    def _start_stats_logging(self) -> None:
+        # Embedded V1 engines don't run vLLM's API server lifespan. Without
+        # its periodic do_log_stats(), speculative decoding retains one list
+        # per scheduler step until the engine shuts down.
+        engine = self._engine
+        if (
+            self._loop is None
+            or self._log_stats_future is not None
+            or not getattr(engine, "log_stats", False)
+            or not callable(getattr(engine, "do_log_stats", None))
+            or not self._is_vllm_v1()
+        ):
+            return
+
+        from vllm import envs
+
+        interval = getattr(envs, "VLLM_LOG_STATS_INTERVAL", 10.0)
+
+        async def log_stats() -> None:
+            while self._engine is engine:
+                await asyncio.sleep(interval)
+                if self._engine is not engine:
+                    return
+                try:
+                    await engine.do_log_stats()
+                except Exception:
+                    logger.warning("Failed to log vLLM engine stats", exc_info=True)
+
+        self._log_stats_future = asyncio.run_coroutine_threadsafe(
+            log_stats(), self._loop
+        )
 
     def _set_context_length(self):
         if not self._is_vllm_v1():
@@ -2821,6 +2856,9 @@ class VLLMModel(WeightCachedModel, LLM):
         # but some issue e.g. GH#1682 reported
         # when deleting, the engine exists still
         logger.info("Stopping vLLM engine")
+        if self._log_stats_future is not None:
+            self._log_stats_future.cancel()
+            self._log_stats_future = None
         if self._check_health_task:
             if self._loop is not None:
                 self._loop.call_soon_threadsafe(self._check_health_task.cancel)
