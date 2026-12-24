@@ -226,6 +226,28 @@ def test_cmdline_model_path_error(setup):
         raise e.with_traceback(tb)
 
 
+def test_register_model_reads_file_as_utf8(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    def cp1252_open(file, mode="r", *args, encoding=None, **kwargs):
+        # Windows opens text files with the locale encoding by default
+        return open(file, mode, *args, encoding=encoding or "cp1252", **kwargs)
+
+    client = MagicMock()
+    monkeypatch.setattr(cmdline_module, "RESTfulClient", lambda **kwargs: client)
+    monkeypatch.setattr(cmdline_module, "open", cp1252_open, raising=False)
+    model = '{"model_name": "custom", "chat_template": "<｜end▁of▁sentence｜>"}'
+    model_file = tmp_path / "model.json"
+    model_file.write_text(model, encoding="utf-8")
+
+    result = CliRunner().invoke(
+        register_model, ["--file", str(model_file), "--api-key", "key"]
+    )
+
+    assert result.exit_code == 0, result.exception
+    assert client.register_model.call_args.kwargs["model"] == model
+
+
 @pytest.mark.platform_slow
 def test_cmdline_of_custom_model(setup):
     endpoint, _ = setup
