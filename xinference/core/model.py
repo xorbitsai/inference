@@ -164,6 +164,12 @@ class _StreamRead(asyncio.Task):
         return super().cancel(msg)
 
 
+def _queue_stream_stop(finish: Optional[Callable[[bool, float], None]]) -> None:
+    """Record a stop now, behind any outcome that is already queued."""
+    if finish is not None:
+        asyncio.get_running_loop().call_soon(finish, False, time.monotonic())
+
+
 async def _await_owned_task(
     task: asyncio.Future,
     *,
@@ -209,6 +215,8 @@ class _RealtimeFileStream:
     def __init__(self, raw, request_id: Optional[str]):
         self.raw = raw
         self.request_id = request_id
+        self.entry_task = asyncio.current_task()
+        self.finish: Optional[Callable[[bool, float], None]] = None
         self.cancelled = threading.Event()
         self.done = asyncio.get_running_loop().create_future()
 
@@ -218,6 +226,7 @@ class _RequestStream:
         self.stream = stream
         self.release = release
         self.entry_task = asyncio.current_task()
+        self.finish: Optional[Callable[[bool, float], None]] = None
         self.task: Optional[asyncio.Task] = None
         self.cancelled = False
         self.aborting = 0
@@ -427,7 +436,6 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
         redirected = False
         released = False
         stream_transferred = False
-        stream_state = None
         stream_uid = ""
         stream_finishes = self.__dict__.setdefault("_stream_finishes", {})
         loop = asyncio.get_running_loop()
@@ -456,12 +464,8 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
             # The first of end, failure, cancellation and destroy counts.
             if stream_finishes.pop(stream_uid, None) is None:
                 return
-            # An aborted engine may raise on its way out.
-            aborted = stream_state is not None and stream_state.cancelled
             # A slow metrics export must not hold back the end of a stream.
-            loop.create_task(
-                record_outcome(end_time - start_time, failed and not aborted)
-            )
+            loop.create_task(record_outcome(end_time - start_time, failed))
 
         def stream_ended(failed: bool):
             # Sync streams end in a worker thread. The actor loop decides, so an
@@ -498,11 +502,15 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                             self._generators[stream_uid], stream_ended
                         )
                         stream_finishes[stream_uid] = finish_stream
+                    for lease in self.__dict__.get("_realtime_file_streams", ()):
+                        if lease.entry_task is asyncio.current_task():
+                            lease.finish = finish_stream
+                            lease.entry_task = None
                     for state in tuple(
                         self.__dict__.get("_request_streams", {}).values()
                     ):
                         if state.entry_task is asyncio.current_task():
-                            stream_state = state
+                            state.finish = finish_stream
                             state.stream = self._generators[ret._uid]
                             state.entry_task = None
                             ret._xinference_stream_uid = ret._uid
@@ -707,6 +715,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._model_state = "draining"
             streams = list(self._realtime_file_streams)
             for stream in streams:
+                _queue_stream_stop(stream.finish)
                 stream.cancelled.set()
             await runtime.stop()
             if streams:
@@ -945,6 +954,25 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             and self.__dict__.get("_request_priority_scheduler") is None
             and stream is None
         ):
+            generator = self._generators.get(generator_uid)
+            if inspect.isasyncgen(generator):
+                # Bind the read before a concurrent destroy can drop the UID.
+                # Match Xoscar's async read task, cleanup and EOF signal.
+                async def advance_async():
+                    return await anext(generator)
+
+                try:
+                    return await _StreamRead(
+                        advance_async(),
+                        functools.partial(self._stop_stream_metrics, generator_uid),
+                    )
+                except StopAsyncIteration:
+                    await self.__xoscar_destroy_generator__(generator_uid)
+                    raise Exception("StopIteration") from None
+                except Exception:
+                    logger.exception("Failed to read generator %s", generator_uid)
+                    await self.__xoscar_destroy_generator__(generator_uid)
+                    raise
             try:
                 return await super().__xoscar_next__(generator_uid)
             except asyncio.CancelledError:
@@ -976,10 +1004,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         # A concurrent destroy may already be awaiting native close.
         if generator_uid not in self._generators:
             return
-        # A concurrent read may have already queued a failure.
-        asyncio.get_running_loop().call_soon(
-            self._stop_stream_metrics, generator_uid, time.monotonic()
-        )
+        _queue_stream_stop(self.__dict__.get("_stream_finishes", {}).get(generator_uid))
         stream = self._get_request_stream(generator_uid)
         if (
             not getattr(self._model, "realtime_native_async", False)
@@ -2604,9 +2629,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 self._finish_kv_request(request)
             return result
 
+        # Take the time before the engine and other generations clean up.
+        initial = self.__dict__.get("_request_streams", {}).get(request_id)
+        if initial is not None:
+            _queue_stream_stop(initial.finish)
         stream_cancelled = False
         for stream in self.__dict__.get("_realtime_file_streams", ()):
             if stream.request_id == request_id:
+                _queue_stream_stop(stream.finish)
                 stream.cancelled.set()
                 stream_cancelled = True
 
@@ -2646,6 +2676,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
         stream = self.__dict__.get("_request_streams", {}).get(request_id)
         if stream is not None:
+            # A different stream may have become active during fan-out.
+            if stream is not initial:
+                _queue_stream_stop(stream.finish)
             # The entry task may now be serving SSE; cancel only the owned read.
             task = self._running_tasks.get(request_id)
             if task is not None and task.get_name() != self._CANCEL_TASK_NAME:

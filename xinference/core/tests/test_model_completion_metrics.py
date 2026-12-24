@@ -353,10 +353,9 @@ async def test_cancelled_stream_read_records_duration(request_clock, method):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reading", [False, True], ids=["idle", "sync-reading"])
-async def test_stream_abort_records_duration_without_another_read(
-    request_clock, reading
-):
+@pytest.mark.parametrize("case", ["idle", "sync-reading", "priority-fanout"])
+async def test_stream_abort_records_duration_without_another_read(request_clock, case):
+    reading = case == "sync-reading"
     method = "generate" if reading else "chat"
     actor, _, _ = _streaming_actor("chat", native=False)
     entered, release = asyncio.Event(), threading.Event()
@@ -370,6 +369,14 @@ async def test_stream_abort_records_duration_without_another_read(
 
     if reading:
         actor = _actor("generate", blocked_chunks())
+    elif case == "priority-fanout":
+
+        async def abort_generation(*args):
+            request_clock.now += 5
+            await asyncio.sleep(0)
+            return "NO_OP"
+
+        actor._serving_generation = SimpleNamespace(abort_request=abort_generation)
     kwargs = {"_priority_request_id": "abort"} if reading else {"request_id": "abort"}
     async with _request_stream(actor, method, **kwargs) as stream:
         await anext(stream)
@@ -379,15 +386,19 @@ async def test_stream_abort_records_duration_without_another_read(
                 await asyncio.wait_for(entered.wait(), timeout=3)
             request_clock.now += 8
             assert await actor.abort_request("abort", block_duration=0) == "DONE"
+            if read is not None:
+                await _flush_stream_metrics(actor)
+                assert "abort" in actor._request_streams
         finally:
+            if read is not None:
+                request_clock.now += 5
             release.set()
         if read is not None:
             with pytest.raises(ValueError, match="backend failed after abort"):
                 await read
         await _flush_stream_metrics(actor)
-        assert _request_metrics(actor, "duration_seconds") == [
-            ("observe", {"labels": actor._metrics_labels, "value": 8})
-        ]
+        durations = _request_metrics(actor, "duration_seconds")
+        assert durations == [("observe", {"labels": actor._metrics_labels, "value": 8})]
         if read is None:
             with pytest.raises(StopAsyncIteration):
                 await anext(stream)
@@ -395,32 +406,142 @@ async def test_stream_abort_records_duration_without_another_read(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["abort", "cancel", "native-destroy"])
-async def test_stream_stop_during_read_does_not_record_an_error(request_clock, stop):
-    entered = asyncio.Event()
-    method = "speech" if stop == "native-destroy" else "chat"
+async def test_abort_of_stream_registered_during_fanout(request_clock):
+    fanout, reading = asyncio.Event(), asyncio.Event()
+
+    async def abort_generation(*args):
+        fanout.set()
+        await reading.wait()
+        return "NO_OP"
 
     async def chunks():
+        reading.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            request_clock.now += 5
+            raise ValueError("backend stopped the read")
+        yield
+
+    actor = _actor("async_generate", chunks())
+    actor._retiring_generations = [SimpleNamespace(abort_request=abort_generation)]
+    abort = asyncio.create_task(actor.abort_request("r", block_duration=0))
+    await asyncio.wait_for(fanout.wait(), timeout=3)
+    async with _request_stream(actor, "generate", request_id="r") as stream:
+        request_clock.now += 8
+        with pytest.raises(ValueError, match="backend stopped the read"):
+            await asyncio.wait_for(anext(stream), timeout=3)
+        assert await abort == "DONE"
+    await _flush_stream_metrics(actor)
+    assert _request_metrics(actor, "duration_seconds") == [
+        ("observe", {"labels": actor._metrics_labels, "value": 8})
+    ]
+    assert not _request_metrics(actor, "errors_total")
+
+
+@pytest.mark.asyncio
+async def test_untracked_read_keeps_generator_during_destroy():
+    async def chunks():
+        yield b"chunk"
+
+    actor = _actor("async_speech", chunks())
+    async with _request_stream(actor, "speech") as stream:
+        assert await asyncio.gather(anext(stream), stream.destroy()) == [b"chunk", None]
+    await _flush_stream_metrics(actor)
+    assert len(_request_metrics(actor, "duration_seconds")) == 1
+    assert not _request_metrics(actor, "errors_total")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["abort", "drain"])
+async def test_serialized_stream_stop_does_not_wait_for_native_work(
+    request_clock, stop
+):
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def chunks():
+        yield {"choices": []}
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(10)
+        raise ValueError("backend failed after the stop")
+
+    actor = _actor("async_generate", chunks())
+    actor._lock = asyncio.Lock()
+    actor._realtime_runtime = SimpleNamespace(active_count=0, stop=AsyncMock())
+    handler = asyncio.create_task(actor._handle_pending_requests())
+    # An abort cancels the task that opened the stream.
+    stream = await asyncio.create_task(
+        actor.generate("hi", {"stream": True}, request_id="r")
+    )
+    stream._actor_ref = actor
+    stream._gc_destroy = False
+    (lease,) = actor._realtime_file_streams
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        await anext(stream)
+        request_clock.now += 8
+        stopping = asyncio.create_task(
+            actor.abort_request("r", block_duration=0)
+            if stop == "abort"
+            else actor._drain_realtime()
+        )
+        await _flush_stream_metrics(actor)
+        assert not lease.done.done()
+        request_clock.now += 5
+        release.set()
+        await stopping
+        await asyncio.wait_for(lease.done, timeout=3)
+        await stream.destroy()
+        assert _request_metrics(actor, "duration_seconds") == [
+            ("observe", {"labels": actor._metrics_labels, "value": 8})
+        ]
+        assert not _request_metrics(actor, "errors_total")
+    finally:
+        release.set()
+        handler.cancel()
+        await asyncio.gather(handler, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stop", ["abort", "cancel", "native-destroy", "untracked-cancel", "queued-failure"]
+)
+async def test_stream_stop_during_read_does_not_record_an_error(request_clock, stop):
+    entered = asyncio.Event()
+    tracked = stop in ("abort", "cancel")
+    method = "chat" if tracked else "speech"
+
+    async def chunks():
+        if stop == "queued-failure":
+            entered.set()
+            raise ValueError("backend failed before cancellation")
         yield b"chunk" if method == "speech" else {"choices": []}
         entered.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
-            pass
+            if stop == "untracked-cancel":
+                request_clock.now += 4
         raise ValueError("backend stopped the read")
 
-    tracked = stop != "native-destroy"
     if method == "speech":
         actor = _actor("async_speech", chunks())
-        actor._model.realtime_native_async = True
+        if stop == "native-destroy":
+            actor._model.realtime_native_async = True
     else:
         actor = _actor("async_chat", chunks())
     kwargs = {"request_id": "abort"} if tracked else {}
     async with _request_stream(actor, method, **kwargs) as stream:
-        await anext(stream)
+        if stop == "queued-failure":
+            request_clock.now += 4
+        else:
+            await anext(stream)
         read = asyncio.create_task(anext(stream))
-        try:
-            await asyncio.wait_for(entered.wait(), timeout=3)
+
+        async def stop_read():
+            # Cancel on the same wakeup, before the queued failure is processed.
+            await entered.wait()
             request_clock.now += 9
             if stop == "abort":
                 assert await actor.abort_request("abort", block_duration=0) == "DONE"
@@ -428,17 +549,30 @@ async def test_stream_stop_during_read_does_not_record_an_error(request_clock, s
                 await stream.destroy()
             else:
                 read.cancel()
-            with pytest.raises(ValueError, match="backend stopped the read"):
-                await read
+
+        try:
+            await asyncio.wait_for(stop_read(), timeout=3)
+            if stop == "queued-failure":
+                with pytest.raises(asyncio.CancelledError):
+                    await read
+            else:
+                with pytest.raises(ValueError, match="backend stopped the read"):
+                    await read
         finally:
             if not read.done():
                 read.cancel()
             await asyncio.gather(read, return_exceptions=True)
     await _flush_stream_metrics(actor)
+    duration = 4 if stop == "queued-failure" else 9
+    errors = _request_metrics(actor, "errors_total")
     assert _request_metrics(actor, "duration_seconds") == [
-        ("observe", {"labels": actor._metrics_labels, "value": 9})
+        ("observe", {"labels": actor._metrics_labels, "value": duration})
     ]
-    assert not _request_metrics(actor, "errors_total")
+    assert errors == (
+        [("add", {"labels": actor._metrics_labels, "value": 1})]
+        if stop == "queued-failure"
+        else []
+    )
 
 
 @pytest.mark.asyncio
