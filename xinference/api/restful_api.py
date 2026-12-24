@@ -3003,7 +3003,10 @@ class RESTfulAPI(CancelMixin):
                 )
 
         if peft_model_config is not None:
-            peft_model_config = PeftModelConfig.from_dict(peft_model_config)
+            try:
+                peft_model_config = PeftModelConfig.from_dict(peft_model_config)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
         else:
             peft_model_config = None
 
