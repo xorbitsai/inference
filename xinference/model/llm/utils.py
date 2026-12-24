@@ -23,6 +23,7 @@ import re
 import time
 import typing
 import uuid
+from datetime import datetime
 from io import BytesIO
 from typing import (
     Any,
@@ -516,12 +517,16 @@ class ChatModelMixin:
         def raise_exception(message):
             raise TemplateError(message)
 
+        def strftime_now(format):
+            return datetime.now().strftime(format)
+
         jinja_env = ImmutableSandboxedEnvironment(
             trim_blocks=True,
             lstrip_blocks=True,
             extensions=["jinja2.ext.loopcontrols"],
         )
         jinja_env.globals["raise_exception"] = raise_exception
+        jinja_env.globals["strftime_now"] = strftime_now
 
         # Model templates use the Transformers filter's json.dumps options,
         # including ensure_ascii, which Jinja's built-in filter does not accept.
