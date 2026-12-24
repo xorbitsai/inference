@@ -419,6 +419,26 @@ def test_fp16_greedy_with_small_temperature_applies_penalty(sampling_engine, row
     assert sampling_engine._sample_tokens(reqs, logits) == [0, 1][:rows]
 
 
+def test_repetition_penalty_below_one_rewards_history(sampling_engine):
+    params = dict(temperature=0.0, repetition_penalty=0.8)
+    first = _sampling_request([1], **params)
+    second = _sampling_request([0, 0], **params)
+    second.append_new_token(2)
+    reqs = [first, second]
+    # Reward the prompt token (4 / 0.8) and the generated token (-5 * 0.8).
+    logits = torch.tensor([[4.5, 4.0, 0.0], [-9.0, -4.5, -5.0]])
+    assert sampling_engine._sample_tokens(reqs, logits) == [1, 2]
+    assert sampling_engine._greedy_token_ids(reqs, logits) is None
+
+
+@pytest.mark.parametrize("penalty", [0.0, 1.0])
+def test_no_repetition_penalty_keeps_greedy_path(sampling_engine, penalty):
+    req = _sampling_request([1], temperature=0.0, repetition_penalty=penalty)
+    logits = torch.tensor([[4.5, 4.0]])
+    assert sampling_engine._greedy_token_ids([req], logits) == [0]
+    assert sampling_engine._sample_tokens([req], logits) == [0]
+
+
 def test_batched_penalty_uses_only_each_rows_history(sampling_engine, mocker):
     from .. import chunked_prefill
 
@@ -492,14 +512,15 @@ def test_sampling_releases_scores_between_windows(sampling_engine, monkeypatch):
 
 
 @pytest.mark.parametrize("temperature", [0.0, 0.8])
+@pytest.mark.parametrize("penalty", [0.8, 1.1])
 def test_sampling_isolates_long_penalty_histories(
-    sampling_engine, monkeypatch, temperature
+    sampling_engine, monkeypatch, temperature, penalty
 ):
     from ..utils import _get_token_from_logits
 
     # The longest row sits between two short rows with identical settings.
     reqs = [
-        _sampling_request([i] * n, temperature=temperature, repetition_penalty=1.1)
+        _sampling_request([i] * n, temperature=temperature, repetition_penalty=penalty)
         for i, n in enumerate([6, 32768, 8])
     ]
     shapes = []
