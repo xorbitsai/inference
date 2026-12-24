@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
 from xinference.utils import make_hashable
 
 
@@ -26,9 +27,7 @@ def test_make_hashable_converts_nested_containers():
 
 
 def test_make_hashable_dict_order_does_not_matter():
-    assert make_hashable({"a": 1, "b": [2, 3]}) == make_hashable(
-        {"b": [2, 3], "a": 1}
-    )
+    assert make_hashable({"a": 1, "b": [2, 3]}) == make_hashable({"b": [2, 3], "a": 1})
 
 
 def test_make_hashable_list_order_matters():
