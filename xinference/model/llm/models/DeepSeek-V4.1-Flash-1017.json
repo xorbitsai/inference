@@ -294,7 +294,7 @@
         "#llama_cpp_dependencies# ; #engine# == \"llama.cpp\""
       ]
     },
-    "featured": true,
-    "updated_at": 1793284101
+    "featured": false,
+    "updated_at": 1798095028
   }
 ]
