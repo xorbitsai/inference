@@ -1005,11 +1005,25 @@ class MLXGenerateConfig(TypedDict, total=False):
     _require_structured_output: bool
 
 
+def _prompt_cache_key(
+    model: Any, lora_name: Optional[str], salt: Optional[str]
+) -> Tuple[Any, ...]:
+    key = (model, lora_name)
+    return key if salt is None else (*key, cache_scope(salt))
+
+
 @dataclass
 class PromptCache:
     cache: List[Any] = field(default_factory=list)
     model_key: Tuple[Any, ...] = ("", None)
     tokens: List[int] = field(default_factory=list)
+
+    def matches(self, key: Tuple[Any, ...], prompt: List[int]) -> bool:
+        return (
+            self.model_key == key
+            and len(self.tokens) < len(prompt)
+            and self.tokens == prompt[: len(self.tokens)]
+        )
 
 
 class _CachedTextVisionModel:
@@ -1464,9 +1478,9 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
 
         started = time.monotonic()
         language_model = getattr(self._model, "language_model", self._model)
-        model_key: Tuple[Any, ...] = (id(language_model), config.get("lora_name"))
-        if config.get("cache_salt") is not None:
-            model_key += (cache_scope(config["cache_salt"]),)
+        model_key = _prompt_cache_key(
+            id(language_model), config.get("lora_name"), config.get("cache_salt")
+        )
         if getattr(self, "_explicit_cache_key", None) != model_key:
             self._explicit_cache_key = model_key
             self._explicit_cache = TimedPromptCache(
@@ -1923,14 +1937,8 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
 
         assert self._prompt_cache is not None
         cache_len = len(self._prompt_cache.tokens)
-        model_key: Tuple[Any, ...] = (self.model_path, lora_name)
-        if cache_salt is not None:
-            model_key += (cache_scope(cache_salt),)
-        if (
-            self._prompt_cache.model_key != model_key
-            or cache_len >= len(prompt)
-            or self._prompt_cache.tokens != prompt[:cache_len]
-        ):
+        model_key = _prompt_cache_key(self.model_path, lora_name, cache_salt)
+        if not self._prompt_cache.matches(model_key, prompt):
             self._prompt_cache.model_key = model_key
             self._prompt_cache.cache = make_prompt_cache(
                 model or self._model, self._max_kv_size
@@ -1942,6 +1950,34 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
             logger.debug("Cache hit for %s", self.model_uid)
         self._prompt_cache.tokens.extend(prompt)
         return prompt
+
+    def _fallback_resident_prefix(
+        self, tokens: List[int], config: MLXGenerateConfig
+    ) -> int:
+        # The serial worker may still be mutating KV and its token ledger.
+        if self._fallback_active:
+            return 0
+        lora, salt = config.get("lora_name"), config.get("cache_salt")
+        boundaries = config.get("_mlx_cache_boundaries")
+        if boundaries:
+            model = getattr(self._model, "language_model", self._model)
+            key = _prompt_cache_key(id(model), lora, salt)
+            if getattr(self, "_explicit_cache_key", None) != key:
+                return 0
+            return self._explicit_cache.resident_prefix(
+                tokens, [end for end, _ in boundaries]
+            )
+        if (
+            config.get("response_format")
+            or config.get("_mlx_thinking_budget") is not None
+        ):
+            return 0
+        cache = self._prompt_cache
+        if cache is not None and cache.matches(
+            _prompt_cache_key(self.model_path, lora, salt), tokens
+        ):
+            return len(cache.tokens)
+        return 0
 
     def _generate_stream_inner(self, **kwargs):
         try:
@@ -2602,8 +2638,17 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
         # generator. Advance it on a dedicated worker, keeping the actor responsive.
         async def fallback():
             count = len(prompt_tokens) if prompt_tokens is not None else estimate
+            resident = 0
+            if (
+                self._prefill is not None
+                and prompt_tokens is not None
+                and count >= self._prefill.policy.long_tokens
+            ):
+                resident = self._fallback_resident_prefix(
+                    prompt_tokens, generate_config
+                )
             async with (
-                self._admit_prefill(request_id, count, salt) as observe,
+                self._admit_prefill(request_id, count, salt, resident) as observe,
                 aclosing(self._iterate_fallback(prompt, generate_config)) as chunks,
             ):
                 first = True

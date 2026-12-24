@@ -924,5 +924,9 @@ msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
 msgstr "긴 프롬프트 수락 제어(SGLang, TRT-LLM, MLX)"
 
 #: ../../source/user_guide/launch.rst:556
-msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks reusable batch prefixes before admission. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
-msgstr "일반 텍스트 복제본에서는 기본적으로 ``prefill_admission`` 이 활성화됩니다. 처리가 진행되면 캐시되지 않은 토큰의 허용량이 점차 늘어납니다. 짧은 요청은 대기열을 건너뜁니다. MLX는 요청을 받기 전에 배치에서 재사용할 수 있는 접두사를 확인합니다. SGLang과 TRT-LLM은 전체 입력을 계산한 다음 엔진이 캐시 적중을 보고하면 비용을 보정합니다. 두 엔진에서 비스트리밍 요청은 완료될 때까지 슬롯을 차지합니다. 프리필과 디코딩을 분리한 복제본은 제외됩니다."
+msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks for reusable prefixes before admitting batch and serial requests. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
+msgstr "일반 텍스트 복제본에서는 기본적으로 ``prefill_admission`` 이 활성화됩니다. 처리가 진행되면 캐시되지 않은 토큰의 허용량이 점차 늘어납니다. 짧은 요청은 대기열을 건너뜁니다. MLX는 배치 요청과 순차 요청을 받기 전에 재사용할 수 있는 접두사를 확인합니다. SGLang과 TRT-LLM은 전체 입력을 계산한 다음 엔진이 캐시 적중을 보고하면 비용을 보정합니다. 두 엔진에서 비스트리밍 요청은 완료될 때까지 슬롯을 차지합니다. 프리필과 디코딩을 분리한 복제본은 제외됩니다."
+
+#: ../../source/user_guide/launch.rst:558
+msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
+msgstr "SGLang은 복제본 부하 보고가 활성화된 경우에만 엔진 대기열의 길이를 고려합니다. SGLang과 TRT-LLM의 기본 요청 우선순위는 요청이 승인된 후에 적용됩니다. 우선순위가 높은 요청도 승인 대기열에서 시간이 초과될 수 있습니다."

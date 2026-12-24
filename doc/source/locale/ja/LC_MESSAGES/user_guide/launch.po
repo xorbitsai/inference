@@ -920,5 +920,9 @@ msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
 msgstr "長いプロンプトの受付制御（SGLang, TRT-LLM, MLX）"
 
 #: ../../source/user_guide/launch.rst:556
-msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks reusable batch prefixes before admission. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
-msgstr "通常のテキストレプリカでは ``prefill_admission`` が既定で有効です。処理の進捗に応じて、キャッシュされていないトークンの受付量が徐々に増えます。短いリクエストはキューを通過します。MLX は受付前にバッチで再利用できるプレフィックスを確認します。SGLang と TRT-LLM は最初に入力全体を数え、エンジンがキャッシュヒットを報告した時点で補正します。この 2 つのエンジンでは非ストリーミングリクエストが完了まで枠を使用します。プリフィルとデコードを分離したレプリカは対象外です。"
+msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks for reusable prefixes before admitting batch and serial requests. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
+msgstr "通常のテキストレプリカでは ``prefill_admission`` が既定で有効です。処理の進捗に応じて、キャッシュされていないトークンの受付量が徐々に増えます。短いリクエストはキューを通過します。MLX はバッチ処理と逐次処理の両方で、受付前に再利用できるプレフィックスを確認します。SGLang と TRT-LLM は最初に入力全体を数え、エンジンがキャッシュヒットを報告した時点で補正します。この 2 つのエンジンでは非ストリーミングリクエストが完了まで枠を使用します。プリフィルとデコードを分離したレプリカは対象外です。"
+
+#: ../../source/user_guide/launch.rst:558
+msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
+msgstr "SGLang はレプリカの負荷報告が有効な場合に限り、エンジンのキューの長さを考慮します。SGLang と TRT-LLM では、エンジン固有のリクエスト優先度は受付後に適用されます。優先度の高いリクエストでも受付待ちのキューでタイムアウトする場合があります。"

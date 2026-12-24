@@ -947,5 +947,9 @@ msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
 msgstr "长提示词准入（SGLang, TRT-LLM, MLX）"
 
 #: ../../source/user_guide/launch.rst:556
-msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks reusable batch prefixes before admission. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
-msgstr "普通文本副本默认启用 ``prefill_admission``，随处理进度逐步增加可放行的未缓存 token 数。短请求可以绕过队列。MLX 会在准入前检查批处理中可复用的前缀。SGLang 和 TRT-LLM 起初按全部输入计量，收到引擎返回的缓存命中量后再修正。这两个引擎的非流式请求会占用名额直至完成。预填充与解码分离的副本不参与。"
+msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks for reusable prefixes before admitting batch and serial requests. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
+msgstr "普通文本副本默认启用 ``prefill_admission``，随处理进度逐步增加可放行的未缓存 token 数。短请求可以绕过队列。MLX 会在批处理和串行请求准入前检查可复用的前缀。SGLang 和 TRT-LLM 起初按全部输入计量，收到引擎返回的缓存命中量后再修正。这两个引擎的非流式请求会占用名额直至完成。预填充与解码分离的副本不参与。"
+
+#: ../../source/user_guide/launch.rst:558
+msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
+msgstr "只有启用副本负载上报时，SGLang 才会根据引擎队列长度调整准入。SGLang 和 TRT-LLM 的原生请求优先级在准入后生效，高优先级请求也可能在准入队列中等待超时。"

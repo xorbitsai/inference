@@ -152,18 +152,37 @@ async def test_explicit_disable_does_not_forward_to_native_engine(raw):
 async def test_sglang_backlog_sample_only_throttles_while_recent(monkeypatch):
     from types import SimpleNamespace
 
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from ..llm.llm_family import match_llm
     from ..llm.sglang import core
 
-    model = object.__new__(core.SGLANGModel)
-    model._init_prefill({})
+    model = core.SGLANGModel(
+        "test", match_llm("qwen3", "pytorch", "0_6", "none"), "/model", {}
+    )
     clock = SimpleNamespace(monotonic=lambda: 12)
     monkeypatch.setattr(core, "time", clock)
-    model._prefill_busy_until = 13
-    async with model._admit_prefill("cold", 30000, None):
-        assert model.prefill_metrics()["prefill_budget_backlog_cuts"] == 1
-        assert model._prefill_pressure().waiting == 1
-        clock.monotonic = lambda: 14
+
+    async def metrics(request):
+        return web.Response(text="sglang:num_queue_reqs 1\nsglang:num_running_reqs 2\n")
+
+    app = web.Application()
+    app.router.add_get("/metrics", metrics)
+    async with TestServer(app) as server:
+        model._engine = SimpleNamespace(url=str(server.make_url("/")).rstrip("/"))
+        assert await model.get_engine_load() is None
         assert model._prefill_pressure().waiting == 0
+        model.enable_engine_load_reporting()
+        try:
+            assert (await model.get_engine_load()).waiting == 1
+            async with model._admit_prefill("cold", 30000, None):
+                assert model.prefill_metrics()["prefill_budget_backlog_cuts"] == 1
+                assert model._prefill_pressure().waiting == 1
+                clock.monotonic = lambda: 14
+                assert model._prefill_pressure().waiting == 0
+        finally:
+            await model.close_engine_load_reporting()
 
 
 @pytest.mark.asyncio
@@ -196,3 +215,44 @@ async def test_sglang_prefill_tokenizer_is_built_off_loop_once_per_engine():
     model._engine = Mock(get_tokenizer=lambda: Mock(encode=lambda prompt: range(28000)))
     assert await model._prefill_size(prompt, {}) == 28000
     model._stop_engine()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", [False, "false", {"long_tokens": 8192}, None])
+async def test_sglang_replacement_preserves_prefill_policy(monkeypatch, policy):
+    import importlib.metadata
+    from types import SimpleNamespace
+
+    from ...core.model import ModelActor
+    from ...core.model_generation import build_generation_model
+    from ..llm import weight_cache
+    from ..llm.llm_family import match_llm
+    from ..llm.sglang.core import SGLANGModel
+
+    cache = SimpleNamespace(export=lambda: {})
+    monkeypatch.setattr(weight_cache, "BorrowedWeightCache", lambda descriptor: cache)
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "1.0")
+    actor = ModelActor.__new__(ModelActor)
+    actor._model_state = "ready"
+    actor._n_worker = 1
+    actor._request_limits = float("inf")
+    actor._metrics_labels = {"engine": "SGLang"}
+    model = actor._model = SGLANGModel(
+        "test",
+        match_llm("qwen3", "pytorch", "0_6", "none"),
+        "/model",
+        {"enable_weight_cache": True, "prefill_admission": policy},
+    )
+    model._weight_cache = cache
+    if isinstance(policy, dict):
+        policy["long_tokens"] = 100
+    for _ in range(2):
+        snapshot = await actor.export_model_generation({})
+        replacement = actor._model = build_generation_model(snapshot)
+        assert "prefill_admission" not in replacement._model_config
+        candidate = replacement._sanitize_model_config(snapshot["config"].copy())
+        assert "prefill_admission" not in candidate
+        if model._prefill is None:
+            assert replacement._prefill is None
+        else:
+            assert replacement._prefill.policy == model._prefill.policy

@@ -765,3 +765,71 @@ async def test_prefill_cancellation_and_initial_cached_usage(
             closed.assert_called_once()
     finally:
         model.stop()
+
+
+def test_prefill_checkpoint_probe_respects_expiry_without_renewing(monkeypatch):
+    from .. import prompt_cache
+
+    clock = SimpleNamespace(monotonic=lambda: 1)
+    monkeypatch.setattr(prompt_cache, "time", clock)
+    cache = prompt_cache.TimedPromptCache()
+    assert cache.store([1, 2], [], 5)
+    assert cache.store([9], [], 10)
+    clock.monotonic = lambda: 4
+    assert cache.resident_prefix([1, 2, 3], [2]) == 2
+    assert cache.resident_prefix([1, 2, 3], [1, 2]) == 0
+    assert list(cache.entries) == [(1, 2), (9,)]
+    clock.monotonic = lambda: 7
+    assert cache.resident_prefix([1, 2, 3], [2]) == 0
+    assert list(cache.entries) == [(1, 2), (9,)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_serial_prefill_admits_only_reusable_prefix(monkeypatch, explicit):
+    from ..prompt_cache import TimedPromptCache
+
+    model, *_ = make_model(monkeypatch, ["a"], "serial")
+    del model._prepare_inputs  # Use the same cache lookup as real generation.
+    model._init_prefill({"prefill_admission": {"long_tokens": 2, "max_long": 1}})
+    config = {"cache_salt": "a"}
+    scope = core.cache_scope("a")
+    if explicit:
+        config["_mlx_cache_boundaries"] = [(2, 300)]
+        model._explicit_cache_key = (id(model._model), None, scope)
+        model._explicit_cache = TimedPromptCache()
+        assert model._explicit_cache.store([1, 2], [], 300)
+    else:
+        model._prompt_cache.model_key = (model.model_path, None, scope)
+        model._prompt_cache.tokens = [1, 2]
+        for option in (
+            {"_mlx_thinking_budget": 0},
+            {"response_format": {"type": "json_object"}},
+        ):
+            assert model._fallback_resident_prefix([1, 2, 3], {**config, **option}) == 0
+    assert (
+        model._fallback_resident_prefix([1, 2, 3], dict(config, lora_name="other")) == 0
+    )
+    model._fallback_active = True
+    assert model._fallback_resident_prefix([1, 2, 3], config) == 0
+    model._fallback_active = False
+
+    try:
+        async with model._admit_prefill("busy", 3, "b"):
+            cold = asyncio.create_task(
+                model.async_generate("prompt", dict(config, cache_salt="b"), "cold")
+            )
+            await asyncio.sleep(0)
+            assert model.prefill_metrics()["waiting_long_prefills"] == 1
+            try:
+                warm = await asyncio.wait_for(
+                    model.async_generate("prompt", config, "warm"), 2
+                )
+                assert warm["usage"]["prompt_tokens_details"]["cached_tokens"] == 2
+                assert not cold.done()
+                assert model.prefill_metrics()["waiting_long_prefills"] == 1
+            finally:
+                cold.cancel()
+                await asyncio.gather(cold, return_exceptions=True)
+    finally:
+        model.stop()

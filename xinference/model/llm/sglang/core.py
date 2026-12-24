@@ -357,10 +357,11 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         self._driver_info = model_config.pop("driver_info", None)  # type: ignore
         self._loading_thread = None
         self._loading_error = None
+        # Snapshot the policy for replacements before admission consumes it.
+        self._init_weight_cache(model_config or {})
         self._init_prefill(cast(dict, model_config))
         self._prefill_tokenizer: Any = None
         self._prefill_tokenizer_lock = asyncio.Lock()
-        self._init_weight_cache(model_config or {})
         if getattr(
             self, "_weight_cache_option", False
         ) is None and model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
@@ -740,6 +741,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     ) -> SGLANGModelConfig:
         if model_config is None:
             model_config = SGLANGModelConfig()
+        cast(dict, model_config).pop("prefill_admission", None)
         self._apply_draft_model(model_config)
 
         cuda_count = self._get_cuda_count()
