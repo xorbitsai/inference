@@ -1571,6 +1571,30 @@ def _validate_replica(value: Any) -> int:
     return replica
 
 
+def _validate_n_gpu(value: Any) -> Optional[Union[int, str]]:
+    """Validate the ``n_gpu`` field from a JSON launch payload.
+
+    Accepts ``None`` (CPU only), ``"auto"``, a non-negative ``int`` or a
+    string holding one. Anything else is rejected with a 400: the worker only
+    allocates GPUs for an ``int`` or ``"auto"``, so other values would launch
+    the model without restricting its visible devices.
+    """
+    if value is None or value == "auto":
+        return value
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            value = None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid input. The `n_gpu` field must be a non-negative "
+            "integer, 'auto' or null.",
+        )
+    return value
+
+
 def _parse_replica_config(payload: dict) -> Optional[List[ReplicaConfig]]:
     """Validate and parse per-replica placement from a launch payload."""
     replica_config_data = payload.get("replica_config")
@@ -2937,7 +2961,7 @@ class RESTfulAPI(CancelMixin):
         quantization = payload.get("quantization")
         model_type = payload.get("model_type", "LLM")
         replica = _validate_replica(payload.get("replica", 1))
-        n_gpu = payload.get("n_gpu", "auto")
+        n_gpu = _validate_n_gpu(payload.get("n_gpu", "auto"))
         request_limits = payload.get("request_limits", None)
         peft_model_config = payload.get("peft_model_config", None)
         worker_ip = payload.get("worker_ip", None)
@@ -3355,7 +3379,7 @@ class RESTfulAPI(CancelMixin):
                 ),
             )
         replica = _validate_replica(payload.get("replica", 1))
-        n_gpu = payload.get("n_gpu", "auto")
+        n_gpu = _validate_n_gpu(payload.get("n_gpu", "auto"))
         replica_config = _parse_replica_config(payload)
         autoscaling = payload.get("autoscaling")
 
