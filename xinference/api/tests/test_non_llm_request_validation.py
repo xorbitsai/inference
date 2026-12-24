@@ -4059,3 +4059,35 @@ async def test_diffusers_invalid_default_seed_remains_500(api_client):
     assert response.status_code == 500
     call_model.assert_called_once()
     api_client.api._report_error_event.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,files,extra",
+    [
+        ("/v1/images/variations", ("image",), {}),
+        ("/v1/images/inpainting", ("image", "mask_image"), {}),
+        ("/v1/images/inpainting", ("mask_image", "image"), {}),
+        ("/v1/images/edits", ("image",), {}),
+        ("/v1/images/edits", ("image",), {"stream": "true"}),
+        ("/v1/images/edits", ("mask", "image"), {}),
+        ("/v1/images/ocr", ("image",), {}),
+        ("/v1/video/generations/image", ("image",), {}),
+        ("/v1/video/generations/flf", ("first_frame", "last_frame"), {}),
+        ("/v1/video/generations/flf", ("last_frame", "first_frame"), {}),
+    ],
+)
+async def test_undecodable_image_upload_returns_400(api_client, path, files, extra):
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
+    # The first named upload is not an image; the others are valid PNGs.
+    uploads = _uploads(files)
+    uploads[0] = (files[0], ("bad.png", b"not an image", "image/png"))
+    async with api_client.client as client:
+        response = await client.post(
+            path,
+            data={"model": "test", "prompt": "p", **extra},
+            files=uploads,
+        )
+    _assert_client_error(response, api_client)
+    assert response.json()["detail"] == f"{files[0]} must be a valid image file"

@@ -64,7 +64,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from python_multipart.exceptions import MultipartParseError
 from sse_starlette.sse import EventSourceResponse
 from starlette.background import BackgroundTask
@@ -302,6 +302,14 @@ def _check_image_response_format(response_format: Optional[str]) -> None:
         raise HTTPException(
             status_code=400, detail="response_format must be 'url' or 'b64_json'"
         )
+
+
+def _open_upload_image(fp: Any, field: str) -> Image.Image:
+    """Open an uploaded image, treating undecodable data as a client error."""
+    try:
+        return Image.open(fp)
+    except UnidentifiedImageError as e:
+        raise InvalidModelRequestError(f"{field} must be a valid image file") from e
 
 
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
@@ -5904,10 +5912,10 @@ class RESTfulAPI(CancelMixin):
             # Handle single image or multiple images
             if len(image) == 1:
                 # Single image
-                image_data = Image.open(image[0].file)
+                image_data = _open_upload_image(image[0].file, "image")
             else:
                 # Multiple images - convert to list of PIL Images
-                image_data = [Image.open(img.file) for img in image]
+                image_data = [_open_upload_image(img.file, "image") for img in image]
 
             image_list = await model_ref.image_to_image(
                 image=image_data,
@@ -5965,8 +5973,8 @@ class RESTfulAPI(CancelMixin):
         try:
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
-            im = Image.open(image.file)
-            mask_im = Image.open(mask_image.file)
+            im = _open_upload_image(image.file, "image")
+            mask_im = _open_upload_image(mask_image.file, "mask_image")
             if not size:
                 w, h = im.size
                 size = f"{w}*{h}"
@@ -6127,7 +6135,7 @@ class RESTfulAPI(CancelMixin):
                             await asyncio.gather(listener, return_exceptions=True)
                 body = merge_ocr_page_results(page_results)
                 return Response(content=body, media_type="application/json")
-            with Image.open(image.file) as im:
+            with _open_upload_image(image.file, "image") as im:
                 return await ocr_page(im)
         except asyncio.CancelledError:
             err_str = f"The request has been cancelled: {request_id}"
@@ -6317,7 +6325,7 @@ class RESTfulAPI(CancelMixin):
             pil_images: list[Image.Image] = []
             for img_file in image_files:
                 image_content = await img_file.read()
-                pil_image = Image.open(io.BytesIO(image_content))
+                pil_image = _open_upload_image(io.BytesIO(image_content), "image")
 
                 if preserve_alpha:
                     pil_image = pil_image.convert("RGBA")
@@ -6382,7 +6390,7 @@ class RESTfulAPI(CancelMixin):
 
             if mask:
                 mask_content = await mask.read()
-                mask_image = Image.open(io.BytesIO(mask_content))
+                mask_image = _open_upload_image(io.BytesIO(mask_content), "mask")
                 result = await model_ref.inpainting(
                     image=primary_image,
                     mask_image=mask_image,
@@ -6624,7 +6632,7 @@ class RESTfulAPI(CancelMixin):
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
             video_list = await model_ref.image_to_video(
-                image=Image.open(image.file),
+                image=_open_upload_image(image.file, "image"),
                 prompt=prompt,
                 negative_prompt=negative_prompt,
                 n=n,
@@ -6676,8 +6684,8 @@ class RESTfulAPI(CancelMixin):
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
             video_list = await model_ref.flf_to_video(
-                first_frame=Image.open(first_frame.file),
-                last_frame=Image.open(last_frame.file),
+                first_frame=_open_upload_image(first_frame.file, "first_frame"),
+                last_frame=_open_upload_image(last_frame.file, "last_frame"),
                 prompt=prompt,
                 negative_prompt=negative_prompt,
                 n=n,
