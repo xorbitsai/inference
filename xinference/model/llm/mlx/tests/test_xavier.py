@@ -1829,3 +1829,63 @@ async def test_lifecycle_binds_mlx_native_prefix_under_pressure(length):
         await actor.get(c.fingerprint, incoming_keys)
         await actor.put(c.fingerprint, other_keys, [page])
         assert (await client.fetch(tokens, cache_salt="tenant"))[1] < length - 1
+
+
+@metal
+@pytest.mark.asyncio
+async def test_local_cached_remainder_bypasses_long_queue_only_in_its_scope(
+    monkeypatch,
+):
+    from ..core import MLXBatchModel, MLXModel
+
+    class Tokenizer:
+        eos_token_ids = []
+
+        def encode(self, text):
+            return list(text.encode())
+
+        def decode(self, tokens, **kwargs):
+            return "".join(f"<{t}>" for t in tokens)
+
+    monkeypatch.setattr(MLXBatchModel, "_batch_generators", {})
+    monkeypatch.setattr(MLXBatchModel, "_lock", None)
+    adapter = object.__new__(MLXModel)
+    adapter.model_uid = "tiny"
+    adapter._model = model()
+    adapter._tokenizer = Tokenizer()
+    adapter._model_generation_config = {}
+    batch = adapter._batch_model = MLXBatchModel(
+        adapter._model, adapter._tokenizer, prompt_cache_size=4
+    )
+    adapter._init_prefill({"prefill_admission": {"long_tokens": 64, "max_long": 1}})
+    prompt = "a" * 128 + "b" * 12
+    config = dict(
+        max_tokens=4, prompt_cache_prefix_len=128, temperature=0, cache_salt="a"
+    )
+    other = None
+    try:
+        cold = await adapter.async_generate(prompt, dict(config))
+        assert cold["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
+        async with adapter._admit_prefill("busy", 200, "c"):
+            other = asyncio.create_task(
+                adapter.async_generate(prompt, dict(config, cache_salt="b"))
+            )
+            await asyncio.sleep(0)
+            assert adapter.prefill_metrics()["waiting_long_prefills"] == 1
+            stream = await adapter.async_generate(prompt, dict(config, stream=True))
+            async with asyncio.timeout(5):
+                chunks = [chunk async for chunk in stream]
+            assert chunks[-1]["usage"]["prompt_tokens_details"]["cached_tokens"] == 128
+            assert not other.done()
+            assert cold["choices"][0]["text"] == "".join(
+                chunk["choices"][0]["text"] for chunk in chunks
+            )
+        assert (await other)["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
+        assert adapter.prefill_metrics()["pending_prefill_tokens"] == 0
+    finally:
+        tasks = [g["task"] for g in batch._batch_generators.values() if g["task"]]
+        if other is not None:
+            tasks.append(other)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

@@ -165,7 +165,8 @@ class PrefillAdmission:
 
     def limit_capacity(self, request_limit: int) -> None:
         # Waiting and running requests both own actor slots.
-        self._actor_limit = max(1, request_limit - 1)
+        limit = max(1, request_limit - 1)
+        self._actor_limit = min(self._actor_limit or limit, limit)
 
     def _target(self) -> float:
         if self.policy.short_ttft_target_ms is not None:

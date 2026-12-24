@@ -729,3 +729,39 @@ def test_batch_generator_reuse_keeps_request_penalty(monkeypatch):
     reused = new_generator()
     run(reused, None)
     assert run(reused, penalty()) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["serial", "batch"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_prefill_cancellation_and_initial_cached_usage(
+    monkeypatch, engine, stream
+):
+    model, consumed, closed, calls, _, _ = make_model(monkeypatch, ["a", "b"], engine)
+    assert model.prefill_metrics() is not None
+    model._init_prefill({"prefill_admission": {"long_tokens": 2, "max_long": 1}})
+
+    async def run():
+        result = await model.async_generate("prompt", {"stream": stream}, "request")
+        if stream:
+            async with aclosing(result):
+                await anext(result)
+                assert model.prefill_metrics()["pending_prefill_tokens"] == 0
+
+    try:
+        async with model._admit_prefill("running", 3, None):
+            task = asyncio.create_task(run())
+            await asyncio.sleep(0)
+            assert model.prefill_metrics()["waiting_long_prefills"] == 1
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert model.prefill_metrics()["pending_prefill_tokens"] == 3
+            assert not calls and not consumed
+        await run()
+        assert model.prefill_metrics()["long_prefill_reclassified_short"] == 1
+        assert model.prefill_metrics()["pending_prefill_tokens"] == 0
+        if engine == "serial":
+            closed.assert_called_once()
+    finally:
+        model.stop()
