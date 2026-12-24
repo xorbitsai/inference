@@ -285,6 +285,7 @@ class _CacheLifecycleProbe:
     storage: Any
     reload_id: Optional[str]
     pending: Optional[asyncio.Task[bool]] = None
+    refresh_at: float = 0.0
     valid_until: float = 0.0
 
 
@@ -385,8 +386,10 @@ _MAX_ROUTING_KEYS_PER_MODEL = 4096
 _MAX_CHAT_PREFIX_PROBES = 128
 _AFFINITY_CAPACITY_TIMEOUT = 1
 _CHAT_ROUTING_PROBE_TIMEOUT = 0.1
+_CACHE_LIFECYCLE_REFRESH_INTERVAL = 60.0
+_CACHE_LIFECYCLE_RETRY_INTERVAL = 5.0
 # Bound staleness if a worker recovers a model locally without replaying routes.
-_CACHE_LIFECYCLE_PROBE_TTL = 60.0
+_CACHE_LIFECYCLE_MAX_AGE = 300.0
 
 
 class LaunchDeletePreconditionFailed(ValueError):
@@ -11532,7 +11535,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         async def probe(model: Any) -> bool:
             return await actor_call(model, "supports_chat_priority") is True
 
-        return await self._all_replicas_support(model_uid, probe, timeout=1)
+        return (await self._all_replicas_support(model_uid, probe, timeout=1)) is True
 
     async def _supports_agent_cache_lifecycle(self, model_uid: str) -> bool:
         storage = getattr(self, "_xavier_cache_mapping", {}).get(model_uid)
@@ -11580,16 +11583,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             except ValueError:
                 # A temporarily missing route cannot establish support.
                 return False
-        if time.monotonic() < state.valid_until:
+        now = time.monotonic()
+        can_reuse = now < state.valid_until
+        if can_reuse and now < state.refresh_at:
             return True
 
         async def check() -> bool:
             try:
                 supported = await self._probe_agent_cache_lifecycle(model_uid, tracker)
-                if not supported or not current(state):
+                if not current(state):
                     return False
-                state.valid_until = time.monotonic() + _CACHE_LIFECYCLE_PROBE_TTL
-                return True
+                completed = time.monotonic()
+                if supported is True:
+                    state.refresh_at = completed + _CACHE_LIFECYCLE_REFRESH_INTERVAL
+                    state.valid_until = completed + _CACHE_LIFECYCLE_MAX_AGE
+                    return True
+                if supported is False:
+                    state.valid_until = 0.0
+                else:
+                    # Back off only while the previous success is still usable.
+                    state.refresh_at = completed + _CACHE_LIFECYCLE_RETRY_INTERVAL
+                return False
             finally:
                 state.pending = None
 
@@ -11597,11 +11611,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # deadline must not cancel the probe for another waiting request.
         if state.pending is None:
             state.pending = asyncio.create_task(check())
+        # Refresh on demand without making a registration wait for a busy
+        # replica. Cold and expired callers must await the same in-flight check.
+        if can_reuse:
+            return True
         return await asyncio.shield(state.pending) and current(state)
 
-    async def _probe_agent_cache_lifecycle(self, model_uid: str, tracker: Any) -> bool:
-        async def probe(model):
-            return await model.supports_agent_cache_lifecycle()
+    async def _probe_agent_cache_lifecycle(
+        self, model_uid: str, tracker: Any
+    ) -> Optional[bool]:
+        async def probe(model: Any) -> bool:
+            try:
+                return await model.supports_agent_cache_lifecycle()
+            except AttributeError:
+                return False  # Legacy model without the capability hook.
 
         try:
             # Each probe keeps its own deadline: an outer timer would cancel the
@@ -11611,12 +11634,21 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 self._all_replicas_support(model_uid, probe, timeout=1),
                 return_exceptions=True,
             )
-            return isinstance(results[0], dict) and results[1] is True
+            sessions, supported = results
+            if supported is False or isinstance(sessions, AttributeError):
+                return False
+            if isinstance(sessions, BaseException) or isinstance(
+                supported, BaseException
+            ):
+                return None
+            return supported if isinstance(sessions, dict) else False
+        except AttributeError:
+            return False
         except Exception:
             logger.debug(
                 "Agent cache capabilities unavailable for %s", model_uid, exc_info=True
             )
-            return False
+            return None
 
     async def update_cache_session(self, model_uid: str, session: dict) -> bool:
         if not await self._supports_agent_cache_lifecycle(model_uid):
@@ -11644,24 +11676,32 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 and result.get("supports_thinking_budget") is True
             )
 
-        return await self._all_replicas_support(model_uid, probe, timeout=3)
+        return (await self._all_replicas_support(model_uid, probe, timeout=3)) is True
 
     async def _all_replicas_support(
         self,
         model_uid: str,
         probe: Callable[[Any], Coroutine[Any, Any, bool]],
         timeout: float,
-    ) -> bool:
+    ) -> Optional[bool]:
+        """Return None for an inconclusive RPC, False for a known rejection."""
+        rejected = False
+
         async def probe_replica(replica_uid: str) -> bool:
+            nonlocal rejected
             worker = self._replica_model_uid_to_worker.get(replica_uid)
             if isinstance(worker, (list, tuple)):
                 worker = worker[0] if worker else None
             if worker is None:
+                rejected = True
                 return False
             model = await call_worker_route(
                 self, replica_uid, worker, "get_model", model_uid=replica_uid
             )
-            return await probe(model)
+            supported = await probe(model)
+            if supported is not True:
+                rejected = True
+            return supported
 
         try:
             router = self._pd_model_mapping.get(model_uid)
@@ -11669,18 +11709,23 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 supported = await xo.wait_for(probe(router), timeout=timeout)
                 return supported and self._pd_model_mapping.get(model_uid) is router
             replica_uids = self._iter_active_replica_model_uids(model_uid)
-            results = await xo.wait_for(
-                asyncio.gather(
+
+            async def probe_all() -> List[Union[bool, BaseException]]:
+                # xo.wait_for cancels without waiting. Let a task consume the
+                # gather future's CancelledError when a replica times out.
+                return await asyncio.gather(
                     *(probe_replica(uid) for uid in replica_uids),
                     return_exceptions=True,
-                ),
-                timeout=timeout,
-            )
-            return (
-                bool(results)
-                and all(result is True for result in results)
-                and replica_uids == self._iter_active_replica_model_uids(model_uid)
-            )
+                )
+
+            results = await xo.wait_for(probe_all(), timeout=timeout)
+            if (
+                rejected
+                or not results
+                or replica_uids != self._iter_active_replica_model_uids(model_uid)
+            ):
+                return False
+            return True if all(result is True for result in results) else None
         except Exception:
             # Older/unavailable workers must not prevent the details page loading.
             logger.debug(
@@ -11688,7 +11733,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 model_uid,
                 exc_info=True,
             )
-            return False
+            # A slow peer must not mask another replica's explicit rejection.
+            return False if rejected else None
 
     async def resolve_token_router_runtime(
         self, virtual_model_uid: str
