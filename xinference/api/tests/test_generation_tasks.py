@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -513,3 +514,90 @@ async def test_background_request_events(tmp_path, monkeypatch, prompt, status):
         audit = api._record_admin_audit.call_args
         assert audit.args[0].state.audit_identity["user"] == "alice"
         assert audit.args[1] == status
+
+
+async def test_reconcile_keeps_live_generation(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, calls):
+        task = (await client.post(BASE, json=_payload())).json()
+        jobs = api._app.state.generation_tasks
+        store = jobs.store
+        url = f"{BASE}/{task['task_id']}"
+        await asyncio.wait_for(started.wait(), timeout=5)
+        # A maintenance tick must not interrupt a task this process still runs.
+        await jobs.reconcile()
+        await jobs.reconcile()
+        assert (await client.get(url)).json()["status"] == "running"
+        store.cleanup(60, {task["task_id"]})
+        with store.connect() as db:
+            kept = db.execute(
+                "SELECT status FROM tasks WHERE task_id=?", (task["task_id"],)
+            ).fetchone()
+        assert kept["status"] == "running"
+        release.set()
+        done = await _wait_for_status(client, url, "succeeded")
+        assert done["artifacts"]
+        # An owned row that this process does not run is interrupted instead.
+        orphan, _ = store.create(
+            "other", "lost", "text_to_image", "model", {"model": "uid"}
+        )
+        store.cleanup(60, set())
+        assert store.get("other", orphan["task_id"])["status"] == "interrupted"
+
+
+async def test_terminal_write_survives_shutdown(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, calls):
+        task = (await client.post(BASE, json=_payload())).json()
+        jobs = api._app.state.generation_tasks
+        store = jobs.store
+        finish = store.finish
+        attempts = []
+
+        def flaky(*args):
+            attempts.append(args)
+            if len(attempts) <= 2:
+                raise routes.sqlite3.OperationalError("busy")
+            return finish(*args)
+
+        monkeypatch.setattr(store, "finish", flaky)
+        await asyncio.wait_for(started.wait(), timeout=5)
+        jobs.closing = True
+        release.set()
+        done = await _wait_for_status(client, f"{BASE}/{task['task_id']}", "succeeded")
+        assert len(attempts) == 3
+        # The saved media is still downloadable, not dropped by the shutdown.
+        assert (await client.get(done["artifacts"][0]["url"])).content == PNG
+
+
+async def test_close_bounds_hung_stop(tmp_path, monkeypatch):
+    monkeypatch.setattr(routes, "SHUTDOWN_CONTROL_TIMEOUT", 0.2)
+    async with _client(tmp_path, monkeypatch) as (client, api, started, _, _):
+        confirm = asyncio.Event()
+        abort_started = asyncio.Event()
+
+        async def abort(*args):
+            abort_started.set()
+            await confirm.wait()
+            return JSONResponse({"msg": "DONE"})
+
+        api.abort_request.side_effect = abort
+        task = (await client.post(BASE, json=_payload())).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        request = asyncio.create_task(client.post(f"{BASE}/{task['task_id']}/cancel"))
+        await asyncio.wait_for(abort_started.wait(), timeout=5)
+        jobs = api._app.state.generation_tasks
+        stopped_at = time.monotonic()
+        await asyncio.wait_for(jobs.close(), timeout=2)
+        assert time.monotonic() - stopped_at >= 0.2
+        confirm.set()
+        assert (await request).is_success
+
+
+async def test_retention_ttl_configuration(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, *_):
+        jobs = api._app.state.generation_tasks
+        monkeypatch.setattr(
+            routes, "XINFERENCE_GENERATION_TASK_RETENTION_SECONDS", 7200
+        )
+        assert jobs.ttl == 7200
+        api._app.state.generation_task_retention_seconds = 60
+        assert jobs.ttl == 60

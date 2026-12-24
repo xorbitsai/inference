@@ -18,13 +18,19 @@ from fastapi import Depends, HTTPException, Request, Response, Security
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from ...constants import XINFERENCE_HOME
+from ...constants import XINFERENCE_GENERATION_TASK_RETENTION_SECONDS, XINFERENCE_HOME
 from .. import model_request_logging as request_log
 from ..generation_store import ACTIVE, GenerationStore
 from ..schemas.requests import TextToImageRequest, TextToVideoRequest
 
 logger = logging.getLogger(__name__)
 PREFIX = "/v1/generation-tasks"
+# Shutdown must not wait forever on a supervisor RPC that never returns. The
+# stop stays tracked and the row is reconciled on the next start.
+SHUTDOWN_CONTROL_TIMEOUT = 5.0
+# Keep trying to commit a finished result while the app closes, but bound it so
+# one stuck database write cannot prevent the process from exiting.
+SHUTDOWN_FINALIZE_TIMEOUT = 5.0
 
 
 def _failure_reason(exc: Exception) -> str:
@@ -126,7 +132,13 @@ class GenerationTasks:
 
     @property
     def ttl(self):
-        return getattr(self.api._app.state, "generation_task_retention_seconds", 86400)
+        # An embedding application can override the deployment default on the
+        # app state; the environment variable configures everything else.
+        return getattr(
+            self.api._app.state,
+            "generation_task_retention_seconds",
+            XINFERENCE_GENERATION_TASK_RETENTION_SECONDS,
+        )
 
     async def start(self):
         async with self.start_lock:
@@ -158,7 +170,16 @@ class GenerationTasks:
     async def close(self):
         self.closing = True
         if self.control_tasks:
-            await asyncio.gather(*list(self.control_tasks), return_exceptions=True)
+            # A stop may wait on a supervisor call that never returns. Bound the
+            # wait and let the shielded task keep running in the background.
+            _, still_running = await asyncio.wait(
+                list(self.control_tasks), timeout=SHUTDOWN_CONTROL_TIMEOUT
+            )
+            if still_running:
+                logger.warning(
+                    "Leaving %d generation control task(s) running at shutdown",
+                    len(still_running),
+                )
         pending = list(self.running.values())
         if self.cleaner is not None:
             pending.append(self.cleaner)
@@ -312,7 +333,9 @@ class GenerationTasks:
                 else "interrupted"
             )
         except Exception as exc:
-            logger.warning("Generation %s failed (%s)", task_id, type(exc).__name__)
+            # Keep the message and traceback: most of these failures happen after
+            # the model call succeeded and the client only sees "Generation failed".
+            logger.exception("Generation %s failed (%s)", task_id, type(exc).__name__)
             error = _failure_reason(exc)
         finally:
             if model_request is not None:
@@ -322,6 +345,7 @@ class GenerationTasks:
                     logger.exception("Failed to log generation outcome")
             # Keep the executor and artifacts until the terminal write commits.
             delay = 0.1
+            deadline = time.monotonic() + SHUTDOWN_FINALIZE_TIMEOUT
             while True:
                 try:
                     await asyncio.to_thread(
@@ -330,8 +354,10 @@ class GenerationTasks:
                     break
                 except sqlite3.Error:
                     logger.exception("Could not finalize generation %s", task_id)
-                    if self.closing:
-                        # Restart reconciliation handles persistent storage failures.
+                    # A finished result that is dropped here becomes an
+                    # undownloadable task, so keep retrying through shutdown.
+                    if self.closing and time.monotonic() >= deadline:
+                        logger.error("Gave up recording the final state of %s", task_id)
                         break
                     await asyncio.sleep(delay)
                     delay = min(delay * 2, 5.0)
@@ -399,18 +425,13 @@ def register_routes(api) -> None:
             "image" if body.type == "text_to_image" else "video",
         )
         item = await jobs.run_control(jobs.submit(request, identity, body, params))
-        request.state.generation_task_id = item["task_id"]
         return JSONResponse(
             item, status_code=202, headers={"Cache-Control": "no-store"}
         )
 
     @router.get(PREFIX, dependencies=guard)
-    async def list_generation_tasks(
-        identity: str = Depends(owner),
-        model_uid: Optional[str] = None,
-        type: Optional[str] = None,
-    ) -> Response:
-        rows = await asyncio.to_thread(jobs.store.recent, identity, model_uid, type)
+    async def list_generation_tasks(identity: str = Depends(owner)) -> Response:
+        rows = await asyncio.to_thread(jobs.store.recent, identity)
         return JSONResponse({"items": rows}, headers={"Cache-Control": "no-store"})
 
     @router.get(PREFIX + "/{task_id}", dependencies=guard)

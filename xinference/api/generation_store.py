@@ -108,14 +108,14 @@ class GenerationStore:
             raise HTTPException(404, "Task not found")
         return self._item(row)
 
-    def recent(self, owner: str, model_uid=None, kind=None):
+    def recent(self, owner: str):
         with self.connect() as db:
             rows = db.execute(
                 """SELECT task_id,model_uid,model_name,type,request_id,created_at,finished_at,
                 expires_at,status,error,trace_id,artifacts FROM tasks WHERE owner=?
-                AND (? IS NULL OR model_uid=?) AND (? IS NULL OR type=?) AND (expires_at IS NULL OR expires_at>?) ORDER BY finished_at IS NULL DESC,
+                AND (expires_at IS NULL OR expires_at>?) ORDER BY finished_at IS NULL DESC,
                 created_at DESC LIMIT 100""",
-                (owner, model_uid, model_uid, kind, kind, time.time()),
+                (owner, time.time()),
             ).fetchall()
         return [self._item(r) for r in rows]
 
