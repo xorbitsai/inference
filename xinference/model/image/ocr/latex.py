@@ -66,10 +66,22 @@ def process_latex_formulas(text: str, output_format: str = "markdown") -> str:
             flags=re.DOTALL,
         )
 
-        # Convert \begin{align} ... \end{align} to $$ ... $$
+        # Convert \begin{align} ... \end{align} (and align*) to valid Markdown
+        # display math by preserving the alignment environment as aligned.
+        def _replace_align(match: re.Match[str]) -> str:
+            body = match.group(2).strip()
+            aligned = f"\\begin{{aligned}}\n{body}\n\\end{{aligned}}" if body else ""
+            # Avoid nesting $$ inside an already-open display math block
+            # (e.g., \[ \begin{align} ... \end{align} \] or $$ \begin{align} ... \end{align} $$).
+            if len(re.findall(r"(?<!\\)\$\$", match.string[: match.start()])) % 2 == 1:
+                return aligned
+            if not aligned:
+                return "\n$$\n\n$$\n"
+            return f"\n$$\n{aligned}\n$$\n"
+
         processed_text = re.sub(
-            r"\\begin\{align\*?\}(.*?)\\end\{align\*?\}",
-            lambda m: f"\n$$\n{m.group(1).strip()}\n$$\n",
+            r"\\begin\{align(\*?)\}(.*?)\\end\{align\1\}",
+            _replace_align,
             processed_text,
             flags=re.DOTALL,
         )

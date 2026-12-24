@@ -54,3 +54,60 @@ def test_formula_conversion_preserves_surrounding_text():
 )
 def test_formula_conversion(formula, expected):
     assert process_ocr_result_with_latex(formula) == expected
+
+
+@pytest.mark.parametrize("env", ["align", "align*"])
+def test_align_environment_wraps_rows_in_aligned(env):
+    text = f"\\begin{{{env}}}\na &= b + c \\\\\nd &= e\n\\end{{{env}}}"
+
+    out = process_ocr_result_with_latex(text)
+
+    assert (
+        out == "\n$$\n\\begin{aligned}\na &= b + c \\\\\nd &= e\n\\end{aligned}\n$$\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "$$\n\\begin{align}\na &= b + c \\\\\nd &= e\n\\end{align}\n$$",
+        "\\[\n\\begin{align*}\na &= b + c \\\\\nd &= e\n\\end{align*}\n\\]",
+    ],
+    ids=["already-dollar-wrapped", "bracket-wrapped"],
+)
+def test_align_inside_display_math_does_not_nest_delimiters(text):
+    out = process_ocr_result_with_latex(text)
+
+    assert out.count("$$") == 2
+    assert "\\begin{aligned}\na &= b + c \\\\\nd &= e\n\\end{aligned}" in out
+
+
+def test_align_between_separate_display_blocks_wraps_only_align():
+    text = (
+        "$$\nx = 1\n$$\n"
+        "\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}\n"
+        "$$\ny = 2\n$$"
+    )
+
+    out = process_ocr_result_with_latex(text)
+
+    assert out.count("$$") == 6
+    assert "\n$$\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n$$\n" in out
+    assert "$$\nx = 1\n$$" in out
+    assert "$$\ny = 2\n$$" in out
+
+
+def test_multiple_align_blocks_and_dict_result():
+    text = (
+        "\\begin{align}\na &= 1\n\\end{align}\n"
+        "and\n"
+        "\\begin{align*}\nb &= 2\n\\end{align*}"
+    )
+
+    out = process_ocr_result_with_latex({"text": text, "page": 1})
+
+    assert out["page"] == 1
+    assert out["latex_processing"]["latex_detected"] is True
+    assert out["text"].count("\\begin{aligned}") == 2
+    assert out["text"].count("\\end{aligned}") == 2
+    assert out["text"].count("$$") == 4
