@@ -463,6 +463,39 @@ def _batch_inference_one_step_internal(
             max_new_tokens = r.effective_max_new_tokens
         generate_config_mapping[r] = (max_new_tokens,) + generate_config[1:]
 
+    stop_token_mapping: Dict[InferenceRequest, int] = {}
+    stop_sequence_mapping: Dict[InferenceRequest, str] = {}
+    output_mapping: Dict[InferenceRequest, str] = {}
+
+    def check_stop(r: InferenceRequest, decode_step: int) -> Optional[str]:
+        max_new_tokens, _, _, stop_str, stop_token_ids, *_ = generate_config_mapping[r]
+        r.visible_new_tokens_count = min(len(r.new_tokens), max_new_tokens)
+        visible_tokens = r.new_tokens[: r.visible_new_tokens_count]
+        stop_token_hit = bool(visible_tokens) and visible_tokens[-1] in stop_token_ids
+        output = None
+        matched_stop = None
+
+        # Like chunked prefill, a first-token stop ID has no text to match.
+        if stop_str and (decode_step > 0 or not stop_token_hit):
+            output = _decode_visible_tokens(r, tokenizer)
+            stops = [stop_str] if isinstance(stop_str, str) else stop_str
+            matched_stop = _find_stop_sequence(output, stops)
+            if matched_stop is not None:
+                output = output[: output.find(matched_stop)]
+                output_mapping[r] = output
+                stop_sequence_mapping[r] = matched_stop
+
+        if stop_token_hit or matched_stop is not None:
+            r.finish_reason = "stop"
+        elif len(r.new_tokens) >= max_new_tokens:
+            r.finish_reason = "length"
+        else:
+            r.finish_reason = None
+        r.stopped = r.finish_reason is not None
+        if r.stopped:
+            stop_token_mapping[r] = decode_step
+        return output
+
     if prefill_kws is not None:  # prefill first
         out = model(**prefill_kws, use_cache=True)
 
@@ -471,11 +504,7 @@ def _batch_inference_one_step_internal(
 
         for i, r in enumerate(prefill_reqs):
             (
-                max_new_tokens,
-                stream_interval,
-                include_usage,
-                stop_str,
-                stop_token_ids,
+                *_,
                 temperature,
                 repetition_penalty,
                 top_p,
@@ -487,7 +516,7 @@ def _batch_inference_one_step_internal(
             )
             r.is_prefill = False
             r.append_new_token(token)
-            r.visible_new_tokens_count = min(len(r.new_tokens), max_new_tokens)
+            check_stop(r, 0)
 
         if decode_reqs:
             # Ensure all decode requests have the same kv_cache reference
@@ -504,9 +533,6 @@ def _batch_inference_one_step_internal(
                 r.kv_cache = past_key_values
 
     past_key_values = valid_req_list[0].kv_cache
-    stop_token_mapping: Dict[InferenceRequest, int] = {}
-    stop_sequence_mapping: Dict[InferenceRequest, str] = {}
-    output_mapping: Dict[InferenceRequest, str] = {}
     # here, only decode phase, just run some rounds
     for _i in range(decode_round):
         batch_size, seq_len = get_batch_size_and_seq_len_from_kv_cache(
@@ -522,11 +548,11 @@ def _batch_inference_one_step_internal(
 
         for i, r in enumerate(valid_req_list):
             (
-                max_new_tokens,
+                _,
                 stream_interval,
                 include_usage,
                 stop_str,
-                stop_token_ids,
+                _,
                 temperature,
                 repetition_penalty,
                 top_p,
@@ -539,43 +565,11 @@ def _batch_inference_one_step_internal(
             r.kv_cache = past_key_values
             r.append_new_token(token)
 
-            output = None
             was_stopped = r.stopped
-            stop_token_hit = False
-            if not was_stopped:
-                r.visible_new_tokens_count = min(len(r.new_tokens), max_new_tokens)
-                visible_tokens = r.new_tokens[: r.visible_new_tokens_count]
-                stopped = bool(visible_tokens) and visible_tokens[-1] in stop_token_ids
-                stop_token_hit = stopped
-
-                if stopped:
-                    finish_reason = "stop"
-                elif len(r.new_tokens) >= max_new_tokens:
-                    finish_reason = "length"
-                    stopped = True
-                else:
-                    finish_reason = None
-
-                # Stop strings must only inspect user-visible tokens. The
-                # physical batch may continue decoding to keep its cache aligned.
-                if stop_str and r not in output_mapping:
-                    output = _decode_visible_tokens(r, tokenizer)
-                    if isinstance(stop_str, str):
-                        stop_str = [stop_str]
-                    matched_stop = _find_stop_sequence(output, stop_str)
-                    if matched_stop is not None:
-                        stop_pos = output.find(matched_stop)
-                        output = output[:stop_pos]
-                        output_mapping[r] = output
-                        stop_sequence_mapping[r] = matched_stop
-                        stopped = True
-                        finish_reason = "stop"
-
-                r.stopped = stopped
-                r.finish_reason = finish_reason
-
-            if r.stopped and r not in stop_token_mapping:
-                stop_token_mapping[r] = _i + 1
+            output = output_mapping.get(r) if was_stopped else check_stop(r, _i + 1)
+            # Deliver a prefill stop on the first decode round only. Its row
+            # still advances the cache with the rest of the physical batch.
+            stopped_in_prefill = _i == 0 and stop_token_mapping.get(r) == 0
 
             if r.stream:
                 """
@@ -586,10 +580,10 @@ def _batch_inference_one_step_internal(
                 each time, and then take the slice. _IncrementalDecoder keeps the text of earlier steps,
                 so a step does not decode the whole output again.
                 """
-                if not was_stopped and (
+                if (not was_stopped or stopped_in_prefill) and (
                     r.stopped or r.visible_new_tokens_count % stream_interval == 0
                 ):
-                    if stop_token_hit and r not in output_mapping:
+                    if r.finish_reason == "stop" and r not in output_mapping:
                         # A stop token ends the output without being part
                         # of it, as in the non-streaming result.
                         output = _decode_visible_tokens(
