@@ -304,6 +304,20 @@ def _check_image_response_format(response_format: Optional[str]) -> None:
         )
 
 
+def _open_upload_image(fp: Any, field: str) -> Image.Image:
+    """Open and decode an uploaded image, treating bad data as a client error."""
+    try:
+        image = Image.open(fp)
+        # Image.open only reads the header; decode now so that truncated or
+        # corrupt pixel data fails here instead of inside the model.
+        image.load()
+    # UnidentifiedImageError is an OSError, and Pillow raises OSError for
+    # truncated or otherwise undecodable data.
+    except OSError as e:
+        raise InvalidModelRequestError(f"{field} must be a valid image file") from e
+    return image
+
+
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
     if kwargs is None:
         return {}
@@ -5904,10 +5918,10 @@ class RESTfulAPI(CancelMixin):
             # Handle single image or multiple images
             if len(image) == 1:
                 # Single image
-                image_data = Image.open(image[0].file)
+                image_data = _open_upload_image(image[0].file, "image")
             else:
                 # Multiple images - convert to list of PIL Images
-                image_data = [Image.open(img.file) for img in image]
+                image_data = [_open_upload_image(img.file, "image") for img in image]
 
             image_list = await model_ref.image_to_image(
                 image=image_data,
@@ -5965,8 +5979,8 @@ class RESTfulAPI(CancelMixin):
         try:
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
-            im = Image.open(image.file)
-            mask_im = Image.open(mask_image.file)
+            im = _open_upload_image(image.file, "image")
+            mask_im = _open_upload_image(mask_image.file, "mask_image")
             if not size:
                 w, h = im.size
                 size = f"{w}*{h}"
@@ -6127,7 +6141,7 @@ class RESTfulAPI(CancelMixin):
                             await asyncio.gather(listener, return_exceptions=True)
                 body = merge_ocr_page_results(page_results)
                 return Response(content=body, media_type="application/json")
-            with Image.open(image.file) as im:
+            with _open_upload_image(image.file, "image") as im:
                 return await ocr_page(im)
         except asyncio.CancelledError:
             err_str = f"The request has been cancelled: {request_id}"
@@ -6317,7 +6331,7 @@ class RESTfulAPI(CancelMixin):
             pil_images: list[Image.Image] = []
             for img_file in image_files:
                 image_content = await img_file.read()
-                pil_image = Image.open(io.BytesIO(image_content))
+                pil_image = _open_upload_image(io.BytesIO(image_content), "image")
 
                 if preserve_alpha:
                     pil_image = pil_image.convert("RGBA")
@@ -6368,6 +6382,12 @@ class RESTfulAPI(CancelMixin):
                 f"model_params: {model_params}"
             )
 
+            # Validate the mask before a streaming response is started.
+            mask_image: Optional[Image.Image] = None
+            if mask:
+                mask_content = await mask.read()
+                mask_image = _open_upload_image(io.BytesIO(mask_content), "mask")
+
             if stream:
                 return EventSourceResponse(
                     self._stream_image_edit(
@@ -6375,14 +6395,12 @@ class RESTfulAPI(CancelMixin):
                         model_ref,
                         primary_image,
                         reference_images,
-                        mask,
+                        mask_image,
                         model_params,
                     )
                 )
 
-            if mask:
-                mask_content = await mask.read()
-                mask_image = Image.open(io.BytesIO(mask_content))
+            if mask_image is not None:
                 result = await model_ref.inpainting(
                     image=primary_image,
                     mask_image=mask_image,
@@ -6420,11 +6438,10 @@ class RESTfulAPI(CancelMixin):
         model_ref,
         primary_image: Image.Image,
         reference_images: list,
-        mask: Optional[UploadFile],
+        mask_image: Optional[Image.Image],
         model_params: dict,
     ):
         """Stream image editing progress and results."""
-        import io
         import json
         from datetime import datetime
 
@@ -6441,9 +6458,7 @@ class RESTfulAPI(CancelMixin):
                 ),
             }
 
-            if mask:
-                mask_content = await mask.read()
-                mask_image = Image.open(io.BytesIO(mask_content))
+            if mask_image is not None:
                 yield {
                     "event": "processing",
                     "data": json.dumps(
@@ -6624,7 +6639,7 @@ class RESTfulAPI(CancelMixin):
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
             video_list = await model_ref.image_to_video(
-                image=Image.open(image.file),
+                image=_open_upload_image(image.file, "image"),
                 prompt=prompt,
                 negative_prompt=negative_prompt,
                 n=n,
@@ -6676,8 +6691,8 @@ class RESTfulAPI(CancelMixin):
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
             video_list = await model_ref.flf_to_video(
-                first_frame=Image.open(first_frame.file),
-                last_frame=Image.open(last_frame.file),
+                first_frame=_open_upload_image(first_frame.file, "first_frame"),
+                last_frame=_open_upload_image(last_frame.file, "last_frame"),
                 prompt=prompt,
                 negative_prompt=negative_prompt,
                 n=n,

@@ -4059,3 +4059,53 @@ async def test_diffusers_invalid_default_seed_remains_500(api_client):
     assert response.status_code == 500
     call_model.assert_called_once()
     api_client.api._report_error_event.assert_awaited_once()
+
+
+def _undecodable_image(kind):
+    if kind == "garbage":
+        return b"not an image"
+    # Pillow accepts the header of these and fails only when decoding pixels.
+    fmt, mode = {"truncated_jpeg": ("JPEG", "RGB"), "truncated_png": ("PNG", "RGBA")}[
+        kind
+    ]
+    pixels = bytes(i * 7 % 256 for i in range(64 * 64 * len(mode)))
+    buf = io.BytesIO()
+    Image.frombytes(mode, (64, 64), pixels).save(buf, format=fmt)
+    data = buf.getvalue()
+    return data[: len(data) // 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,files,extra",
+    [
+        ("/v1/images/variations", ("image",), {}),
+        ("/v1/images/inpainting", ("image", "mask_image"), {}),
+        ("/v1/images/inpainting", ("mask_image", "image"), {}),
+        ("/v1/images/edits", ("image",), {}),
+        ("/v1/images/edits", ("image",), {"stream": "true"}),
+        ("/v1/images/edits", ("mask", "image"), {}),
+        ("/v1/images/edits", ("mask", "image"), {"stream": "true"}),
+        ("/v1/images/ocr", ("image",), {}),
+        ("/v1/video/generations/image", ("image",), {}),
+        ("/v1/video/generations/flf", ("first_frame", "last_frame"), {}),
+        ("/v1/video/generations/flf", ("last_frame", "first_frame"), {}),
+    ],
+)
+@pytest.mark.parametrize("bad", ["garbage", "truncated_jpeg", "truncated_png"])
+async def test_undecodable_image_upload_returns_400(
+    api_client, path, files, extra, bad
+):
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
+    # The first named upload is bad; the others are valid PNGs.
+    uploads = _uploads(files)
+    uploads[0] = (files[0], ("bad.png", _undecodable_image(bad), "image/png"))
+    async with api_client.client as client:
+        response = await client.post(
+            path,
+            data={"model": "test", "prompt": "p", **extra},
+            files=uploads,
+        )
+    _assert_client_error(response, api_client)
+    assert response.json()["detail"] == f"{files[0]} must be a valid image file"
