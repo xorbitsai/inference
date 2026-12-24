@@ -358,6 +358,8 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         self._loading_thread = None
         self._loading_error = None
         self._init_prefill(cast(dict, model_config))
+        self._prefill_tokenizer: Any = None
+        self._prefill_tokenizer_lock = asyncio.Lock()
         self._init_weight_cache(model_config or {})
         if getattr(
             self, "_weight_cache_option", False
@@ -670,6 +672,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 self._engine.shutdown()
                 self._engine = None
         finally:
+            self._prefill_tokenizer = None
             self._gc_freeze.close()
 
     # Generic fallback for NEXTN families without a model-specific recipe.
@@ -1629,7 +1632,17 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if len(prompt) * 4 + 8 < threshold:
             return len(prompt.encode("utf-8", errors="replace")) + 8
         try:
-            return len(await asyncio.to_thread(self._get_tokenizer().encode, prompt))
+            # Runtime.get_tokenizer() can reconstruct the tokenizer on each
+            # call. Keep construction and encoding off the actor loop. Small
+            # prompts and pretokenized requests never wait on this lock.
+            async with self._prefill_tokenizer_lock:
+                tokenizer = self._prefill_tokenizer
+                if tokenizer is None:
+                    engine = self._engine
+                    tokenizer = await asyncio.to_thread(self._get_tokenizer)
+                    if self._engine is engine:
+                        self._prefill_tokenizer = tokenizer
+                return len(await asyncio.to_thread(tokenizer.encode, prompt))
         except Exception:
             # Tokenization can be delegated to the native HTTP server.
             logger.debug("Prefill token estimate unavailable", exc_info=True)

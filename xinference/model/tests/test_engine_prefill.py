@@ -164,3 +164,35 @@ async def test_sglang_backlog_sample_only_throttles_while_recent(monkeypatch):
         assert model._prefill_pressure().waiting == 1
         clock.monotonic = lambda: 14
         assert model._prefill_pressure().waiting == 0
+
+
+@pytest.mark.asyncio
+async def test_sglang_prefill_tokenizer_is_built_off_loop_once_per_engine():
+    import threading
+    from unittest.mock import Mock
+
+    from ..llm.llm_family import match_llm
+    from ..llm.sglang.core import SGLANGModel
+
+    model = SGLANGModel(
+        "test", match_llm("qwen3", "pytorch", "0_6", "none"), "/model", {}
+    )
+    loop_thread = threading.get_ident()
+    calls = []
+
+    def load():
+        calls.append(threading.get_ident())
+        return Mock(encode=lambda prompt: range(27000))
+
+    model._engine = Mock(get_tokenizer=load)
+    prompt = "x" * 27000
+    assert await model._prefill_size("hi", {}) < 16384
+    assert await model._prefill_size([1, 2], {}) == 2
+    assert not calls
+    sizes = await asyncio.gather(*(model._prefill_size(prompt, {}) for _ in range(3)))
+    assert sizes == [27000] * 3
+    assert len(calls) == 1 and calls[0] != loop_thread
+    model._stop_engine()
+    model._engine = Mock(get_tokenizer=lambda: Mock(encode=lambda prompt: range(28000)))
+    assert await model._prefill_size(prompt, {}) == 28000
+    model._stop_engine()
