@@ -1,17 +1,27 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
-"""Bound cold prefills before submission to vLLM. All state is replica-local."""
+"""Bound cold prefills before native submission. All state is replica-local."""
 
 import asyncio
+import hashlib
 import json
 import time
 import warnings
 from collections import OrderedDict, deque
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, fields
-from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Optional
+from typing import (
+    Any,
+    AsyncContextManager,
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Optional,
+)
 
-from ....core.exceptions import RequestQueueFullError
-from ....inference_diagnostics import engine_timings
+from ...core.exceptions import RequestQueueFullError
+from ...inference_diagnostics import engine_timings
 
 RECOVERY_SECONDS = 1.0
 _RATE_MAX_AGE = 30.0
@@ -98,9 +108,12 @@ class PrefillAdmission:
         self,
         policy: PrefillPolicy,
         pressure: Optional[Callable[[], EnginePressure]] = None,
+        *,
+        incremental: bool = False,
     ):
         self.policy = policy
         self.pressure = pressure or EnginePressure
+        self._incremental = incremental
         self.waiting: OrderedDict[str, _Waiter] = OrderedDict()
         self.max_long = policy.max_long
         self._actor_limit: Optional[int] = None
@@ -285,6 +298,11 @@ class PrefillAdmission:
                 self._budget is None or self._budget >= target
             ):
                 self._budget = target
+            elif self._budget is None and self._incremental:
+                # Without native KV capacity an unlimited initial window would
+                # submit the entire burst before the first short prompt arrives.
+                # Start with one quantum and grow on progress or periodic probes.
+                self._budget = self.policy.long_tokens
             elif self._budget is not None:
                 if not self.active and not self.waiting and not self.short_pending:
                     self._budget = None
@@ -564,16 +582,17 @@ class PrefillAdmission:
             "long_prompt_ttft_seconds": self.last_ttft["long"],
         }
 
-    async def submit(
+    @asynccontextmanager
+    async def admit(
         self,
         request_id: str,
         tokens: int,
-        generate: Callable[[], AsyncIterator[Any]],
         resident: int = 0,
         scope: bytes = b"",
         resident_probe: Optional[Callable[[], Awaitable[int]]] = None,
         allow_fast: bool = True,
-    ) -> AsyncGenerator[Any, None]:
+    ) -> AsyncIterator[Callable[..., None]]:
+        """Hold a claim until first native output or cleanup on failure."""
         started = time.monotonic()
         cost = uncached_input_tokens(tokens, resident)
         heavy = cost >= self.policy.long_tokens
@@ -584,7 +603,6 @@ class PrefillAdmission:
         extra = 0
         released = False
         decoding = False
-        iterator: Optional[AsyncIterator[Any]] = None
 
         def release(*, progress: bool = False) -> None:
             nonlocal released
@@ -624,94 +642,157 @@ class PrefillAdmission:
                 self._stats["long_prefill_admission_wait_seconds"] += (
                     submitted - started
                 )
-            need_queue_sample = held
-            iterator = generate()
-            async for output in iterator:
-                # Some engines only attach queue timings to the final output.
-                if need_queue_sample and (
-                    not released or getattr(output, "finished", False)
-                ):
-                    need_queue_sample = not self._record_engine_queue(output)
-                if not released and (
-                    getattr(output, "finished", False)
-                    or any(
-                        len(getattr(choice, "token_ids", ()))
-                        for choice in getattr(output, "outputs", ())
-                    )
-                ):
-                    now = time.monotonic()
-                    cached = getattr(output, "num_cached_tokens", None)
-                    actual = getattr(output, "prompt_token_ids", None)
-                    total = len(actual) if actual is not None else tokens
-                    count = (
-                        uncached_input_tokens(total, cached)
-                        if cached is not None
-                        else max(0, total - (tokens - cost))
-                    )
-                    # Admission is predictive. Correct both directions when
-                    # vLLM reports a cache eviction or an unexpected hit.
-                    actual_heavy = count >= self.policy.long_tokens
+
+            def observe(
+                total: Optional[int],
+                cached: Optional[int],
+                *,
+                finished: bool = True,
+                timed: bool = True,
+            ) -> None:
+                nonlocal decoding
+                if released:
+                    if decoding and finished:
+                        decoding = False
+                        self._decoding -= 1
+                    return
+                now = time.monotonic()
+                if type(total) is not int or total < 0:
+                    total = tokens
+                count = (
+                    uncached_input_tokens(total, cached)
+                    if cached is not None
+                    else max(0, total - (tokens - cost))
+                )
+                # Admission is predictive. Correct both directions when
+                # the engine reports a cache eviction or an unexpected hit.
+                actual_heavy = count >= self.policy.long_tokens
+                if timed:
                     self.last_ttft["long" if actual_heavy else "short"] = now - started
-                    if held:
-                        self._service[scope] += count - cost
-                    elif actual_heavy and (
-                        scope in self._service
-                        or any(w.scope == scope for w in self.waiting.values())
-                    ):
-                        self._service[scope] = self._service.get(scope, 0) + count
-                    if actual_heavy:
-                        if held:
-                            self._record_long(count, now)
-                    else:
-                        if (
-                            held
-                            and cached is not None
-                            and total >= self.policy.long_tokens
-                        ):
-                            self._stats["long_prefill_reclassified_short"] += 1
-                        # A cache hit held behind heavy work must not teach
-                        # the controller that the engine itself was slow.
+                if held:
+                    self._service[scope] += count - cost
+                elif actual_heavy and (
+                    scope in self._service
+                    or any(w.scope == scope for w in self.waiting.values())
+                ):
+                    self._service[scope] = self._service.get(scope, 0) + count
+                if actual_heavy:
+                    if held and timed:
+                        self._record_long(count, now)
+                else:
+                    if held and cached is not None and total >= self.policy.long_tokens:
+                        self._stats["long_prefill_reclassified_short"] += 1
+                    # A cache hit held behind heavy work must not teach
+                    # the controller that the engine itself was slow.
+                    if timed:
                         self._record_short(now - submitted, now)
-                    # Keep at most 31 buckets even if metrics are disabled.
-                    timestamp = int(now)
-                    if self.completed and self.completed[-1][0] == timestamp:
-                        count += self.completed.pop()[1]
-                    self.completed.append((timestamp, count))
-                    while self.completed[0][0] <= timestamp - 30:
-                        self.completed.popleft()
-                    # A new claim can mask this decoder in the scheduler's
-                    # running count. Mark it before release wakes the queue.
-                    if not getattr(output, "finished", False):
-                        decoding = True
-                        self._decoding += 1
-                    release(progress=True)
-                elif decoding and getattr(output, "finished", False):
-                    decoding = False
-                    self._decoding -= 1
-                yield output
+                # Keep at most 31 buckets even if metrics are disabled.
+                timestamp = int(now)
+                if self.completed and self.completed[-1][0] == timestamp:
+                    count += self.completed.pop()[1]
+                self.completed.append((timestamp, count))
+                while self.completed[0][0] <= timestamp - 30:
+                    self.completed.popleft()
+                # A new claim can mask this decoder in the scheduler's
+                # running count. Mark it before release wakes the queue.
+                if not finished:
+                    decoding = True
+                    self._decoding += 1
+                release(progress=True)
+
+            yield observe
         finally:
             if decoding:
                 self._decoding -= 1
             release()
+
+    async def submit(
+        self,
+        request_id: str,
+        tokens: int,
+        generate: Callable[[], AsyncIterator[Any]],
+        resident: int = 0,
+        scope: bytes = b"",
+        resident_probe: Optional[Callable[[], Awaitable[int]]] = None,
+        allow_fast: bool = True,
+    ) -> AsyncGenerator[Any, None]:
+        """Adapt vLLM's native output and scheduler timing events."""
+        iterator: Optional[AsyncIterator[Any]] = None
+        try:
+            async with self.admit(
+                request_id, tokens, resident, scope, resident_probe, allow_fast
+            ) as observe:
+                need_queue_sample = request_id in self._submitted
+                first = True
+                iterator = generate()
+                async for output in iterator:
+                    finished = getattr(output, "finished", False)
+                    if need_queue_sample and (first or finished):
+                        need_queue_sample = not self._record_engine_queue(output)
+                    if finished or (
+                        first
+                        and any(
+                            len(getattr(choice, "token_ids", ()))
+                            for choice in getattr(output, "outputs", ())
+                        )
+                    ):
+                        actual = getattr(output, "prompt_token_ids", None)
+                        observe(
+                            len(actual) if actual is not None else tokens,
+                            getattr(output, "num_cached_tokens", None),
+                            finished=finished,
+                        )
+                        first = False
+                    yield output
+        finally:
             close = getattr(iterator, "aclose", None)
             if close is not None:
                 await close()
 
 
-def configure_chunks(config: dict, engine_args: type) -> None:
-    """Keep explicitly requested values. Adapt only when supported natively."""
-    import inspect
+class PrefillMixin:
+    """Shared entry points for replicas without a native KV capacity probe."""
 
-    params = inspect.signature(engine_args).parameters
-    if config.get("enable_chunked_prefill") is False:
-        return
-    if "long_prefill_token_threshold" not in params:
-        return
-    if "long_prefill_token_threshold_adaptive" not in params:
-        return
-    # The engine chooses its batch budget and whether it can chunk this
-    # model. Avoid a fixed cap on versions without the adaptive scheduler.
-    if config.get("long_prefill_token_threshold_adaptive") is False:
-        return
-    if config.setdefault("long_prefill_token_threshold", 2048):
-        config.setdefault("long_prefill_token_threshold_adaptive", True)
+    _prefill: Optional[PrefillAdmission] = None
+
+    def _init_prefill(self, config: dict) -> None:
+        raw = config.pop("prefill_admission", None)
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        if raw is False:
+            return
+        for name in ("_xavier_cache_config", "_nixl_config"):
+            if (config.get(name) or {}).get("role") in ("prefill", "decode"):
+                if raw is not None:
+                    raise ValueError("prefill_admission requires ordinary replicas")
+                return
+        policy = (
+            PrefillPolicy() if raw is None or raw is True else PrefillPolicy.parse(raw)
+        )
+        self._prefill = PrefillAdmission(
+            policy, self._prefill_pressure, incremental=True
+        )
+
+    def _prefill_pressure(self) -> EnginePressure:
+        return EnginePressure()
+
+    def limit_prefill_capacity(self, request_limit: int) -> None:
+        if self._prefill is not None:
+            self._prefill.limit_capacity(request_limit)
+
+    def prefill_metrics(self) -> Optional[dict[str, float]]:
+        return self._prefill.snapshot() if self._prefill is not None else None
+
+    def _admit_prefill(
+        self,
+        request_id: str,
+        tokens: int,
+        salt: Optional[str],
+        resident: int = 0,
+    ) -> AsyncContextManager[Callable[..., None]]:
+        if self._prefill is None:
+            return nullcontext(lambda *args, **kwargs: None)
+        scope = hashlib.blake2b(salt.encode(), digest_size=16).digest() if salt else b""
+        return self._prefill.admit(
+            request_id, tokens, resident, scope, allow_fast=False
+        )

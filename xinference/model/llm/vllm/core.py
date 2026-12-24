@@ -141,7 +141,7 @@ if TYPE_CHECKING:
     from vllm.executor.executor_base import ExecutorBase
     from vllm.outputs import RequestOutput
 
-    from .prefill import EnginePressure
+    from ..prefill import EnginePressure
     from .prefill_cache import SnapshotPrefix
 
 
@@ -1358,7 +1358,7 @@ class VLLMModel(WeightCachedModel, LLM):
         peft_model: Optional[List[LoRA]] = None,
     ):
         super().__init__(model_uid, model_family, model_path)
-        from .prefill import PrefillAdmission, PrefillPolicy
+        from ..prefill import PrefillAdmission, PrefillPolicy
 
         model_config = model_config.copy() if model_config else VLLMModelConfig()
         self._model_config = model_config
@@ -2023,7 +2023,7 @@ class VLLMModel(WeightCachedModel, LLM):
         if getattr(self, "_prefill", None) is not None and not isinstance(
             self, VLLMMultiModel
         ):
-            from .prefill import configure_chunks
+            from .prefill_config import configure_chunks
 
             configure_chunks(cast(dict, self._model_config), AsyncEngineArgs)
         reasoning_content = self._model_config.pop("reasoning_content")
@@ -2666,7 +2666,7 @@ class VLLMModel(WeightCachedModel, LLM):
             return local
 
     def _prefill_pressure(self) -> "EnginePressure":
-        from .prefill import RECOVERY_SECONDS, EnginePressure
+        from ..prefill import RECOVERY_SECONDS, EnginePressure
 
         engines = self.scheduler_metrics()
         fresh = [stat for stat in engines if stat["fresh"]]

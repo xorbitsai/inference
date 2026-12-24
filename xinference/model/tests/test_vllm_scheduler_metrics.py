@@ -440,7 +440,7 @@ async def test_replica_prefill_gauges_are_not_duplicated_per_engine(monkeypatch)
 
 
 def test_prefill_recovery_requires_complete_recent_unblocked_samples(recovery_clock):
-    from ..llm.vllm.prefill import RECOVERY_SECONDS
+    from ..llm.prefill import RECOVERY_SECONDS
 
     model = VLLMModel.__new__(VLLMModel)
     model._engine = SimpleNamespace(
@@ -472,7 +472,7 @@ def test_prefill_recovery_requires_complete_recent_unblocked_samples(recovery_cl
 @pytest.mark.asyncio
 async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
     from ...core.metrics import PREFILL_GAUGES
-    from ..llm.vllm.prefill import EnginePressure, PrefillAdmission, PrefillPolicy
+    from ..llm.prefill import EnginePressure, PrefillAdmission, PrefillPolicy
 
     actor, recorder = _actor([_sample(0, True), _sample(1, True)])
     gate = PrefillAdmission(PrefillPolicy(), lambda: EnginePressure(waiting=1))
