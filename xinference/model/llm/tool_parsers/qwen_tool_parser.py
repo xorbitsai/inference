@@ -413,6 +413,10 @@ class QwenToolParser(ToolParser):
 
     def flush_streaming_content(self, text: str) -> Optional[str]:
         """Release the trailing whitespace of content that follows a tool call."""
+        # Flush scans the full transcript, not the sliding window.
+        state = request_tool_state_var.get()
+        if state is not None and state.get("qwen_window", (0, 0))[0]:
+            state.pop("qwen_call_ends", None)
         blocks, partial_start = self._scan_tool_calls(text)
         if not blocks or partial_start != -1:
             # No tool call yet, so nothing was held back, or the text ends
@@ -749,14 +753,88 @@ class QwenToolParser(ToolParser):
             current_end -= self._partial_marker_length(current_text, marker)
         current = current_text[:current_end]
         events: List[_StreamingEvent] = []
+        state = request_tool_state_var.get()
+        # Keep the full history owned by the caller. Only search the new
+        # window once we know that no call has started in the prefix.
+        if state is not None and (not previous_text or state.get("qwen_plain")):
+            start_at = max(0, previous_end - len(self.tool_call_start_token) + 1)
+            state["qwen_plain"] = (
+                current.find(self.tool_call_start_token, start_at) == -1
+            )
+            if state["qwen_plain"]:
+                if current_end > previous_end:
+                    events.append((current[previous_end:], None, None))
+                return events
+        # Check only newly completed tags, including a split across the
+        # previous boundary. A comparison operator in code is ordinary data.
+        unchanged = (
+            state is not None
+            and finish_reason is None
+            and not any(
+                current.find(tag, max(0, previous_end - len(tag) + 1)) != -1
+                for tag in (self.tool_call_start_token, self.tool_call_end_token)
+            )
+        )
+        if state is not None and state.get("qwen_wait_parameter"):
+            # A non-string XML value is decoded only when complete. Check
+            # the overlap as its closing tag may span multiple deltas.
+            if (
+                unchanged
+                and current.find(
+                    _XML_PARAMETER_END,
+                    max(0, previous_end - len(_XML_PARAMETER_END) + 1),
+                )
+                == -1
+            ):
+                return events
+            state.pop("qwen_wait_parameter")
+        if unchanged and state is not None and state.get("qwen_after_call"):
+            # Match the normal parser's trailing whitespace policy. A new
+            # tag or a final flush still goes through the full parser.
+            if current[previous_end:].strip():
+                pending = previous_end
+                while pending and previous_text[pending - 1].isspace():
+                    pending -= 1
+                released = current[pending:].rstrip()
+                if released:
+                    events.append((released, None, None))
+            return events
+        if (
+            unchanged
+            and state is not None
+            and state.get("qwen_active_index") in sent_arguments
+        ):
+            index = state["qwen_active_index"]
+            active = sent_arguments[index]
+            wire = index + sum(i < index for i in fallback_calls)
+            if isinstance(active, ArgumentReader):
+                part = active.read(current)
+                if part:
+                    events.append(
+                        (None, active.start.name, ToolArgumentsDelta(part), wire)
+                    )
+                return events
+            if current.find(_XML_PARAMETER_END, active.value_end) == -1:
+                updated = self._xml_argument_prefix(current, 0, active)
+                if updated and updated.value_end > active.value_end:
+                    sent_arguments[index] = updated
+                    part = updated.serialized[len(active.serialized) :]
+                    events.append(
+                        (None, active.function, ToolArgumentsDelta(part), wire)
+                    )
+                return events
+        # Retain one complete block as context for the legacy whitespace
+        # rules. Translate window-relative call indices back to wire order.
+        offset, base = state.get("qwen_window", (0, 0)) if state else (0, 0)
+        window = current[offset:]
         # The end of the output also settles a call whose last value was not closed.
         complete = finish_reason not in (None, "length")
         if current_end > previous_end or (
-            complete and self.tool_call_start_token in current
+            complete and self.tool_call_start_token in window
         ):
             parsed = self.extract_tool_calls_streaming(
-                [previous_text[:previous_end]],
-                current,
+                [previous_text[offset:previous_end]],
+                window,
                 current[previous_end:],
                 final=complete,
             )
@@ -775,6 +853,7 @@ class QwenToolParser(ToolParser):
             content, name, arguments, call_index = event
             if arguments is None:
                 continue
+            call_index += base
             wire_index = call_index + sum(i < call_index for i in fallback_calls)
             sent = sent_arguments.pop(call_index, None)
             if sent is None:
@@ -803,12 +882,28 @@ class QwenToolParser(ToolParser):
 
         if finish_reason is not None:
             return events
-        if self.tool_call_start_token not in current:
-            return events
-        blocks, partial = self._scan_tool_calls(current)
+        blocks, partial = self._scan_tool_calls(window)
+        call_index = base + len(blocks)
+        # Keep one rejected prefix for the caller's incomplete-stream
+        # check. Only the active index above may consume new text.
+        if state is not None:
+            rejected = state.get("qwen_rejected")
+            for index in tuple(sent_arguments):
+                if index < call_index:
+                    if rejected is None:
+                        rejected = state["qwen_rejected"] = index
+                    elif index != rejected:
+                        del sent_arguments[index]
+            state["qwen_after_call"] = bool(blocks) and partial == -1
+            state["qwen_active_index"] = call_index if partial != -1 else None
+            if blocks:
+                # Cached body and end positions are relative to the scan window.
+                if blocks[-1][0]:
+                    state.pop("qwen_call_ends", None)
+                state["qwen_window"] = (offset + blocks[-1][0], call_index - 1)
         if partial == -1:
             return events
-        call_index = len(blocks)
+        partial += offset
         previous = sent_arguments.get(call_index)
         if isinstance(previous, ArgumentReader):
             raw = previous
@@ -881,7 +976,12 @@ class QwenToolParser(ToolParser):
             if end == -1:
                 if text.startswith("\n", start):
                     start += 1
-                if tail <= start or not self._is_string_parameter(name, key):
+                if not self._is_string_parameter(name, key):
+                    state = request_tool_state_var.get()
+                    if state is not None:
+                        state["qwen_wait_parameter"] = True
+                    return None
+                if tail <= start:
                     return None
                 arguments[key] = text[start:tail]
                 # Leave the string and object open until the parsed tool call

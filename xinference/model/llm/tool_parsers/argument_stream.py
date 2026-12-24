@@ -24,6 +24,9 @@ class ArgumentStart:
     allow_control_chars: bool = False
     json_suffix: str = ""
     close_frame: Optional[Callable[[str, int], int]] = None
+    # A parser that validated the preceding field may supply just the
+    # continuation after that field, anchored to its absolute position.
+    continues_after: Optional[int] = None
 
 
 class ArgumentReader:
@@ -122,10 +125,15 @@ class ArgumentReader:
             or start.position <= self.start.position
         ):
             return False
-        emitted = "".join(self.fragments)
-        if not start.prefix.startswith(emitted):
-            return False
-        self.start = replace(start, prefix=start.prefix[len(emitted) :])
+        if start.continues_after is not None:
+            if start.continues_after != self.start.position or not self.closed:
+                return False
+            self.start = start
+        else:
+            emitted = "".join(self.fragments)
+            if not start.prefix.startswith(emitted):
+                return False
+            self.start = replace(start, prefix=start.prefix[len(emitted) :])
         self.position = start.position
         self.closed = False
         return True
