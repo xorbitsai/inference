@@ -4496,6 +4496,50 @@ async def test_synthetic_reasoning_start_preserves_initial_cache_usage():
     assert chunks[0]["usage"]["prompt_tokens_details"]["cached_tokens"] == 60
 
 
+@pytest.mark.parametrize("model_name", ["qwen3", "llama-3.1-instruct", "seed-oss"])
+@pytest.mark.parametrize("empty", [[], [{"type": "text", "text": ""}]])
+@pytest.mark.parametrize("role", ["system", "user", "tool"])
+def test_empty_text_parts_render_like_an_empty_string(model_name, empty, role):
+    from .. import BUILTIN_LLM_FAMILIES
+
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == model_name)
+    mixin = ChatModelMixin()
+    mixin.model_family = family
+
+    def render(content):
+        messages = [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "Delete a.txt"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "remove_file",
+                            "arguments": '{"path": "a.txt"}',
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "done"},
+        ]
+        next(m for m in messages if m["role"] == role)["content"] = content
+        return mixin.get_full_context(messages, family.chat_template)
+
+    assert render(deepcopy(empty)) == render("")
+
+
+def test_single_image_content_is_kept():
+    image = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+    messages = [{"role": "user", "content": [image]}]
+    original = deepcopy(messages)
+    ChatModelMixin().convert_messages_with_content_list_to_str_conversion(messages)
+    assert messages == original
+
+
 def test_raw_template_can_omit_generation_prefix():
     from ..utils import ChatModelMixin
 
