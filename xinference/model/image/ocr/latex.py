@@ -134,9 +134,6 @@ def clean_latex_syntax(text: str) -> str:
     # Fix common OCR errors in LaTeX
     cleaned = text
 
-    # Fix spacing around operators
-    cleaned = re.sub(r"(\w)([+\-=*/])(\w)", r"\1 \2 \3", cleaned)
-
     # Fix double backslashes that might be mangled, but preserve LaTeX delimiters
     # Only fix excessive backslashes (3+), not double backslashes which are valid LaTeX
     cleaned = re.sub(r"\\\\{3,}", r"\\\\", cleaned)
