@@ -4191,7 +4191,7 @@ def test_tojson_tool_history_renders_arguments_as_an_object(model_name):
     )
     tokenizer = None
     if model_name == "gpt-oss":
-        # gpt-oss calls strftime_now, which only apply_chat_template provides.
+        # Exercise the tokenizer path with the gpt-oss template.
         backend = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
         backend.pre_tokenizer = pre_tokenizers.Whitespace()
         tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]")
@@ -4538,6 +4538,12 @@ def test_single_image_content_is_kept():
     original = deepcopy(messages)
     ChatModelMixin().convert_messages_with_content_list_to_str_conversion(messages)
     assert messages == original
+
+
+def test_raw_template_supports_strftime_now():
+    template = "{{ strftime_now('%Y-%m-%d') }}"
+    prompt = ChatModelMixin()._build_from_raw_template([], template)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", prompt)
 
 
 def test_raw_template_can_omit_generation_prefix():
