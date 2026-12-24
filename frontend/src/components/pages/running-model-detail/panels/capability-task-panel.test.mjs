@@ -1973,6 +1973,47 @@ test('pending reuse waits for an intervening task without changing its form', as
   assert.equal(form.getFieldValue('prompt'), 'reused');
 });
 
+test('deferred reuse never overwrites input typed while it waits', async (t) => {
+  const { root } = mountTestDom(t);
+  const { GenerationContext } = require('@/components/layout/generation-context');
+  const { useModelGeneration } = require('./use-model-generation.ts');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const form = require('@/hooks/use-form').createForm();
+  const row = {
+    type: 'text_to_image',
+    model_name: 'demo',
+    model_uid: 'uid',
+    task_id: 'running',
+    status: 'running',
+    parameters: { prompt: 'active' },
+  };
+  const reuse = { ...row, task_id: 'original', parameters: { prompt: 'reused' } };
+  t.mock.method(generationApi, 'detail', async () => row);
+  let generation;
+  function View() {
+    generation = useModelGeneration(form, 'uid', 'demo', row.type, reuse);
+    return null;
+  }
+  const refresh = t.mock.fn();
+  const render = (tasks) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          GenerationContext.Provider,
+          { value: { tasks, refresh } },
+          React.createElement(View)
+        )
+      )
+    );
+  await render([row]);
+  await act(async () => {
+    form.setFieldsValue({ prompt: 'typed' });
+    generation.onUserChange();
+  });
+  await render([{ ...row, status: 'succeeded' }]);
+  assert.equal(form.getFieldValue('prompt'), 'typed');
+});
+
 for (const unavailable of [false, true]) {
   test(
     'first successful visit refresh restores an untouched form, unavailable=' + unavailable,
@@ -2150,21 +2191,25 @@ test('anonymous submission survives unavailable IndexedDB and storage recovery',
   assert.equal(await generationApi.detail('item'), owner);
 });
 
-test('anonymous tabs cannot split an uncoordinated first allocation', async (t) => {
+test('anonymous tabs share a best-effort owner when only IndexedDB is unavailable', async (t) => {
   mountTestDom(t);
-  const { generationApi, GenerationStorageError } = require('@/lib/generation-tasks');
+  const request = require('@/lib/request').default;
+  const { generationApi } = require('@/lib/generation-tasks');
   const post = t.mock.method(
-    require('@/lib/request').default,
+    request,
     'post',
     (_url, _input, opts) => opts.headers['X-Generation-Session']
   );
   localStorage.setItem('token', require('@/constants').NO_AUTH);
   globalThis.indexedDB = undefined;
-  await Promise.all(
-    [1, 2].map(() => assert.rejects(generationApi.create({}), GenerationStorageError))
-  );
-  assert.equal(post.mock.callCount(), 0);
-  assert.equal(localStorage.getItem('xinference.generation-session'), null);
+  const owners = await Promise.all([
+    generationApi.create({ type: 'text_to_image' }),
+    generationApi.create({ type: 'text_to_image' }),
+  ]);
+  assert.equal(post.mock.callCount(), 2);
+  assert.ok(owners[0]);
+  assert.equal(new Set(owners).size, 1);
+  assert.equal(owners[0], localStorage.getItem('xinference.generation-session'));
   localStorage.setItem('xinference.generation-session', 'existing');
   assert.equal(await generationApi.create({}), 'existing');
 });

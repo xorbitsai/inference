@@ -85,38 +85,36 @@ function indexedOwner(): Promise<string> {
 
 export class GenerationStorageError extends Error {}
 
-async function resolveOwner(locked: boolean) {
-  let owner: string;
+async function resolveOwner() {
   try {
-    owner = await indexedOwner();
+    const owner = await indexedOwner();
+    try {
+      localStorage.setItem(browserId, owner);
+    } catch {
+      // The committed IndexedDB record alone suffices.
+    }
+    return owner;
   } catch {
-    // localStorage has no atomic create-if-absent. Without Web Locks it is
-    // safe to reuse an existing profile, but two tabs must not mint new IDs.
+    // localStorage has no atomic create-if-absent. Reuse the profile another tab
+    // already published, otherwise publish a candidate and read it back: with
+    // Web Locks this is serialized, and without them it is a best effort that
+    // still lets a single tab start anonymous generation.
     const existing = localStorage.getItem(browserId);
     if (existing) return existing;
-    if (!locked)
-      throw new GenerationStorageError(
-        'Enable IndexedDB or use HTTPS to start anonymous generation in this browser.'
-      );
-    owner = generationId();
-    localStorage.setItem(browserId, owner);
-    if (localStorage.getItem(browserId) !== owner) throw new Error('Storage unavailable');
-    return owner;
+    const candidate = generationId();
+    localStorage.setItem(browserId, candidate);
+    const published = localStorage.getItem(browserId);
+    if (!published) throw new Error('Storage unavailable');
+    return published;
   }
-  try {
-    localStorage.setItem(browserId, owner);
-  } catch {
-    // The committed IndexedDB record alone suffices.
-  }
-  return owner;
 }
 
 async function anonymousOwner() {
   try {
     // Coordinate fallback allocation with tabs whose IndexedDB still works.
     return navigator.locks
-      ? await navigator.locks.request(browserId, () => resolveOwner(true))
-      : await resolveOwner(false);
+      ? await navigator.locks.request(browserId, () => resolveOwner())
+      : await resolveOwner();
   } catch (error) {
     if (error instanceof GenerationStorageError) throw error;
     throw new GenerationStorageError(

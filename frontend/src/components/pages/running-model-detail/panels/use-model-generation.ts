@@ -42,6 +42,7 @@ export function useModelGeneration(
   const evict = ctx?.evict;
   const requested = useRef(false);
   const edited = useRef(false);
+  const edits = useRef(0);
   const refreshList = ctx?.refresh;
   const retry = useRef<{ payload: string; id: string } | null>(null);
   const relevant = type
@@ -173,6 +174,9 @@ export function useModelGeneration(
     setLoadError(false);
   }, []);
   const applied = useRef<GenerationInput | undefined>(undefined);
+  // A reuse requested while another tab's task runs is applied once the form is
+  // free again, unless the user typed into the draft in the meantime.
+  const staged = useRef<{ input: GenerationInput; edits: number } | null>(null);
   useEffect(() => {
     if (
       !type ||
@@ -184,8 +188,16 @@ export function useModelGeneration(
     )
       return;
     // A different tab can start a task while the drawer is fetching details.
-    if (active || submitting) return;
+    if (active || submitting) {
+      if (!staged.current || staged.current.input !== reuse)
+        staged.current = { input: reuse, edits: edits.current };
+      return;
+    }
+    const pending = staged.current?.input === reuse ? staged.current : null;
+    staged.current = null;
     applied.current = reuse;
+    // Never overwrite input typed while the reuse was waiting for the form.
+    if (pending && edits.current !== pending.edits) return;
     edited.current = true;
     reset();
     form.resetFields();
@@ -225,6 +237,7 @@ export function useModelGeneration(
   return {
     onUserChange: () => {
       edited.current = true;
+      edits.current += 1;
     },
     enabled: Boolean(type && ctx),
     task,
