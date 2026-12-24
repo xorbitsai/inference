@@ -25,7 +25,7 @@ import pytest
 class _FakeYOLO:
     """Mirrors ultralytics.YOLO: the constructor only takes model/task/verbose."""
 
-    instances = []
+    instances: "list[_FakeYOLO]" = []
 
     def __init__(self, model="yolo26n.pt", task=None, verbose=False):
         self.init_args = {"model": model, "task": task, "verbose": verbose}
