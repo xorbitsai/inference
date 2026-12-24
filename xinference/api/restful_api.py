@@ -64,7 +64,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 from python_multipart.exceptions import MultipartParseError
 from sse_starlette.sse import EventSourceResponse
 from starlette.background import BackgroundTask
@@ -305,11 +305,17 @@ def _check_image_response_format(response_format: Optional[str]) -> None:
 
 
 def _open_upload_image(fp: Any, field: str) -> Image.Image:
-    """Open an uploaded image, treating undecodable data as a client error."""
+    """Open and decode an uploaded image, treating bad data as a client error."""
     try:
-        return Image.open(fp)
-    except UnidentifiedImageError as e:
+        image = Image.open(fp)
+        # Image.open only reads the header; decode now so that truncated or
+        # corrupt pixel data fails here instead of inside the model.
+        image.load()
+    # UnidentifiedImageError is an OSError, and Pillow raises OSError for
+    # truncated or otherwise undecodable data.
+    except OSError as e:
         raise InvalidModelRequestError(f"{field} must be a valid image file") from e
+    return image
 
 
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
@@ -6376,6 +6382,12 @@ class RESTfulAPI(CancelMixin):
                 f"model_params: {model_params}"
             )
 
+            # Validate the mask before a streaming response is started.
+            mask_image: Optional[Image.Image] = None
+            if mask:
+                mask_content = await mask.read()
+                mask_image = _open_upload_image(io.BytesIO(mask_content), "mask")
+
             if stream:
                 return EventSourceResponse(
                     self._stream_image_edit(
@@ -6383,14 +6395,12 @@ class RESTfulAPI(CancelMixin):
                         model_ref,
                         primary_image,
                         reference_images,
-                        mask,
+                        mask_image,
                         model_params,
                     )
                 )
 
-            if mask:
-                mask_content = await mask.read()
-                mask_image = _open_upload_image(io.BytesIO(mask_content), "mask")
+            if mask_image is not None:
                 result = await model_ref.inpainting(
                     image=primary_image,
                     mask_image=mask_image,
@@ -6428,11 +6438,10 @@ class RESTfulAPI(CancelMixin):
         model_ref,
         primary_image: Image.Image,
         reference_images: list,
-        mask: Optional[UploadFile],
+        mask_image: Optional[Image.Image],
         model_params: dict,
     ):
         """Stream image editing progress and results."""
-        import io
         import json
         from datetime import datetime
 
@@ -6449,9 +6458,7 @@ class RESTfulAPI(CancelMixin):
                 ),
             }
 
-            if mask:
-                mask_content = await mask.read()
-                mask_image = Image.open(io.BytesIO(mask_content))
+            if mask_image is not None:
                 yield {
                     "event": "processing",
                     "data": json.dumps(
