@@ -932,6 +932,7 @@ def test_muse_literal_parameter(value):
             parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
             for i, c in enumerate(text)
         ]
+        events.extend(parser.flush_streaming_tool_calls(text, "stop"))
         assert list(filter(None, events)) == [(None, "a", {"x": value}, 0)]
     finally:
         request_tools_var.reset(token)
@@ -1265,6 +1266,7 @@ def test_muse_literal_sibling_in_string(recipient, embedded, gap, wrapper):
             if event:
                 assert "</atem:parameter></atem:invoke>" in text[: i + 1]
                 events.append(event)
+        events.extend(parser.flush_streaming_tool_calls(text, "stop"))
         assert events == [(*expected, 0)]
         following = (
             text.rsplit("</atem:function_calls>", 1)[0]
@@ -1606,6 +1608,7 @@ def test_muse_root_schema_reference():
                 parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
                 for i, c in enumerate(text)
             ]
+            events.extend(parser.flush_streaming_tool_calls(text, "stop"))
             assert list(filter(None, events)) == ([(*expected, 0)] if value else [])
     finally:
         request_tools_var.reset(token)
@@ -1713,9 +1716,7 @@ def test_muse_nested_parameter_boundaries(recipient, ending, complete):
                 header + call(value) + '<atem:invoke name="a">'
             ):
                 assert event == (*expected[0], 0)
-            elif complete and i + 1 == len(
-                header + body + (ending.removesuffix("<|eom|>") or ending)
-            ):
+            elif complete and i + 1 == len(header + body + ending):
                 assert event == (*expected[1], 1)
             else:
                 assert event is None
@@ -1874,7 +1875,8 @@ def test_muse_nullable_string(schema):
         )
         p = MuseToolParser()
         assert p.extract_tool_calls(text) == [(None, "a", {"x": "90210"})]
-        assert p.extract_tool_calls_streaming([], text, text) == (
+        assert p.extract_tool_calls_streaming([], text, text) is None
+        assert p.extract_tool_calls_streaming([text], text + "<|eom|>", "<|eom|>") == (
             None,
             "a",
             {"x": "90210"},
@@ -2542,10 +2544,12 @@ def test_muse_flush_bare_invocation():
         assert parser.flush_streaming_tool_calls(text, "stop") == [
             (None, "a", {"x": "1"}, 0)
         ]
-        assert (
-            parser.flush_streaming_tool_calls(text + "</atem:function_calls>", "stop")
-            == []
-        )
+        wrapped = text + "</atem:function_calls>"
+        assert parser.extract_tool_calls_streaming([], wrapped, wrapped) is None
+        assert parser.flush_streaming_tool_calls(wrapped, "stop") == [
+            (None, "a", {"x": "1"}, 0)
+        ]
+        assert parser.flush_streaming_tool_calls(wrapped + "<|eom|>", "stop") == []
     finally:
         request_tools_var.reset(token)
 
@@ -2976,12 +2980,24 @@ def test_muse_closed_pattern_sibling():
     )
 
 
+def _muse_exclude_uniform_types():
+    # Both uniform readings fail. A mixed reading needs a search step.
+    return {
+        "not": {
+            "anyOf": [
+                {"properties": {key: {"type": kind} for key in ("x", "y")}}
+                for kind in ("integer", "string")
+            ]
+        }
+    }
+
+
 def test_muse_argument_search_limit(monkeypatch):
     from ..tool_parsers import muse_tool_parser as parser
 
     monkeypatch.setattr(parser, "_MAX_ARGUMENT_STATES", 1)
     raw = {"x": "42", "y": "42"}
-    root = {"not": {"not": {"const": {"x": 42, "y": "42"}}}}
+    root = _muse_exclude_uniform_types()
     with pytest.raises(RuntimeError, match="argument search limit"):
         parser._resolve_object_arguments(root, raw, raw)
     # A proven contradiction does not exhaust the search budget.
@@ -3002,3 +3018,140 @@ def test_muse_mixed_exclusions(identifier):
     }
     expected = {**dict.fromkeys(values, 42), identifier: "42"}
     _check_muse_parameters(root, values, expected, incremental=True)
+
+
+def test_muse_search_limit_preserves_next_call():
+    from ..tool_parsers import muse_tool_parser as parser
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    # Exercise the real budget with a negative constraint that rules out
+    # every reading except one, without using an explicit object constant.
+    raw = dict.fromkeys([f"x{i}" for i in range(10)], "42")
+    schema = {
+        "not": {
+            "anyOf": [
+                {"properties": {key: {"type": "string" if key == "x1" else "integer"}}}
+                for key in raw
+            ]
+        }
+    }
+    with pytest.raises(parser._ArgumentSearchLimit):
+        parser._resolve_object_arguments(schema, raw, raw)
+    token = request_tools_var.set(
+        [
+            {"function": {"name": "a", "parameters": schema}},
+            {"function": {"name": "b", "parameters": {}}},
+        ]
+    )
+    try:
+        fields = "".join(f'<atem:parameter name="{k}">42</atem:parameter>' for k in raw)
+        bad = "<|start|>assistant" + _CALL.replace(
+            "</atem:invoke>", fields + "</atem:invoke>"
+        )
+        good = "<|start|>assistant" + _CALL.replace("to=a", "to=b").replace(
+            'name="a"', 'name="b"'
+        )
+        text = bad + "<|eom|>" + good + "<|eom|>"
+        model = MuseToolParser()
+        assert model.extract_tool_calls(text) == [(None, "b", {})]
+        assert model.extract_tool_calls_streaming([], text, text) == (None, "b", {}, 0)
+    finally:
+        request_tools_var.reset(token)
+
+
+def test_muse_nested_json_string_fallback():
+    import sys
+
+    value = "[" * (sys.getrecursionlimit() + 50) + "]" * (sys.getrecursionlimit() + 50)
+    root = {
+        "properties": {"x": {"type": ["string", "array"]}},
+        "anyOf": [{"required": ["x"]}],
+    }
+    _check_muse_parameters(root, {"x": value}, {"x": value})
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_muse_open_literal_wrapper(required):
+    value = "a</atem:parameter></atem:invoke></atem:function_calls>"
+    root = {"properties": {"x": {"type": "string"}}}
+    values = {"x": value}
+    if required:
+        root["required"] = ["y"]
+        values["y"] = "zzz"
+    _check_muse_parameters(root, values, values, incremental=True)
+
+
+def test_muse_open_extra_sibling():
+    # This is also the wire representation of a literal unescaped sibling
+    # marker in x. An open schema permits y, so preserve the valid call.
+    root = {"properties": {"x": {"type": "string"}}}
+    values = {"x": "a", "y": "zzz"}
+    _check_muse_parameters(root, values, values, incremental=True)
+
+
+def test_muse_recursive_decode_still_checks_schema(monkeypatch):
+    from ..tool_parsers import muse_tool_parser as parser
+
+    def too_deep(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(parser.json, "loads", too_deep)
+    raw = {"x": "42"}
+    assert parser._prefer_string_parameter({}, {}, "42", False, has_enum=True)
+    assert parser._resolve_object_arguments({"anyOf": [False]}, raw, raw) is None
+
+
+@pytest.mark.parametrize("shape", ["const", "enum", "double_not", "ref", "conditional"])
+def test_muse_exact_object_readings(shape):
+    values = dict.fromkeys(
+        [f"x{i}" for i in range(10 if shape == "double_not" else 16)], "42"
+    )
+    expected = {**values, "x1": 42}
+    root = {"const": expected}
+    if shape == "double_not":
+        root = {"not": {"not": root}}
+    elif shape == "enum":
+        root = {
+            "allOf": [
+                {"enum": [{**values, "x0": 42}, expected]},
+                {"properties": {"x0": {"type": "string"}}},
+            ]
+        }
+    elif shape == "ref":
+        root = {"$defs": {"exact": root}, "$ref": "#/$defs/exact"}
+    elif shape == "conditional":
+        root = {"if": {"required": ["x0"]}, "then": root}
+    _check_muse_parameters(root, values, expected, incremental=True)
+
+
+def test_muse_exact_object_constraints():
+    from ..tool_parsers import muse_tool_parser as parser
+
+    raw = {"x": "1"}
+    resolve = parser._resolve_object_arguments
+    assert resolve({"enum": [{"x": True}]}, raw, raw) is None
+    assert resolve({"const": {"x": 1, "y": 2}}, raw, raw) is None
+    assert (
+        resolve(
+            {
+                "not": {"not": {"const": {"x": 1}}},
+                "properties": {"x": {"type": "string"}},
+            },
+            raw,
+            raw,
+        )
+        is None
+    )
+    # The inner sibling prevents cancellation of these negations.
+    root = {"not": {"not": {"const": {"x": 1}}, "required": ["missing"]}}
+    assert resolve(root, raw, raw) == raw
+
+
+def test_muse_object_enum_keeps_correlated_fields():
+    from ..tool_parsers import muse_tool_parser as parser
+
+    raw = {"x": "42", "y": "42"}
+    enum = [{"x": "42", "y": 42}, {"x": 42, "y": "42"}]
+    assert parser._resolve_object_arguments({"enum": enum}, raw, raw) in enum
+    root = {"enum": enum, "allOf": [{"const": raw}]}
+    assert parser._resolve_object_arguments(root, raw, raw) is None

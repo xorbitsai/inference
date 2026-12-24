@@ -306,7 +306,7 @@ def _prefer_string_parameter(
 
     try:
         decoded = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return True
     # Keep local references rooted at the tool parameters. Never fetch remote schemas.
     try:
@@ -448,8 +448,6 @@ def _string_end(body: str, end: int, name: str, *, streaming: bool = False) -> i
             for layer in _object_constraints(root)
             if layer is not None and layer.get("additionalProperties") is False
         ]
-        if not closed:
-            return end
         while end >= 0:
             pos = end + len(_PARAMETER_CLOSE)
             wrapper = _WRAPPER_END.match(body, pos)
@@ -716,6 +714,25 @@ def _object_readings(root, values, validator, fixed=None):
         candidate = {k: values[k][min(indices)] for k, indices in allowed.items()}
         return validator.evolve(schema=condition).is_valid(candidate)
 
+    def exact_readings(objects, allowed):
+        # Match complete objects before projecting onto individual fields.
+        # Use JSON Schema equality (Python treats True and 1 as equal).
+        matches = {key: set() for key in allowed}
+        for obj in objects:
+            if not isinstance(obj, dict) or obj.keys() != allowed.keys():
+                continue
+            reading = {}
+            for key, indices in allowed.items():
+                check = validator.evolve(schema={"const": obj[key]})
+                options = {i for i in indices if check.is_valid(values[key][i])}
+                if not options:
+                    break
+                reading[key] = options
+            else:
+                for key, indices in reading.items():
+                    matches[key].update(indices)
+        return matches
+
     def visit(branch):
         # A recursive edge adds no new information. The full validator
         # still checks the resulting object, including oneOf exclusivity.
@@ -742,15 +759,30 @@ def _object_readings(root, values, validator, fixed=None):
                     }
                     if not allowed[key]:
                         return None
+            for objects in (
+                [layer["const"]] if "const" in layer else None,
+                layer.get("enum"),
+            ):
+                if isinstance(objects, list):
+                    constrained.update(values)
+                    allowed = exact_readings(objects, allowed)
+                    if not all(allowed.values()):
+                        return None
+
+            required = []
+            negated = layer.get("not")
+            if isinstance(negated, dict) and predicate_keys(negated) == {"not"}:
+                # Only the inner negation must stand alone. Other constraints
+                # on the outer layer still apply independently.
+                required.append(negated["not"])
             if "if" in layer:
                 condition = layer["if"]
-                required = []
                 if layer.get("else") is False:
                     # Only the positive branch can succeed.
-                    required = [condition, layer.get("then", True)]
+                    required.extend([condition, layer.get("then", True)])
                 elif layer.get("then") is False:
                     # Negate the whole predicate, never individual fields.
-                    required = [layer.get("else", True)]
+                    required.append(layer.get("else", True))
                     if isinstance(condition, dict) and predicate_keys(condition) == {
                         "not"
                     }:
@@ -760,18 +792,18 @@ def _object_readings(root, values, validator, fixed=None):
                 else:
                     result = condition_result(condition, allowed)
                     if result is not None:
-                        required = [layer.get("then" if result else "else", True)]
-                for selected in required:
-                    if selected is False:
+                        required.append(layer.get("then" if result else "else", True))
+            for selected in required:
+                if selected is False:
+                    return None
+                if isinstance(selected, dict):
+                    child = resolve(selected)
+                    if child is None:
                         return None
-                    if isinstance(selected, dict):
-                        child = resolve(selected)
-                        if child is None:
+                    for key in allowed:
+                        allowed[key] = allowed[key] & child[key]
+                        if not allowed[key]:
                             return None
-                        for key in allowed:
-                            allowed[key] = allowed[key] & child[key]
-                            if not allowed[key]:
-                                return None
             for keyword in ("oneOf", "anyOf"):
                 branches = layer.get(keyword)
                 if not isinstance(branches, list):
@@ -805,6 +837,10 @@ def _object_readings(root, values, validator, fixed=None):
 _MAX_ARGUMENT_STATES = 64
 
 
+class _ArgumentSearchLimit(RuntimeError):
+    """The search budget expired before a schema reading was confirmed."""
+
+
 def _resolve_object_arguments(
     root: Dict[str, Any], args: Dict[str, Any], raw: Dict[str, str]
 ) -> Optional[Dict[str, Any]]:
@@ -822,7 +858,7 @@ def _resolve_object_arguments(
             try:
                 decoded = json.loads(text)
                 json.dumps(decoded, allow_nan=False, ensure_ascii=False).encode("utf-8")
-            except ValueError:
+            except (ValueError, RecursionError):
                 values[key] = [text]
             else:
                 values[key] = [text, decoded]
@@ -878,7 +914,7 @@ def _resolve_object_arguments(
                 queue.append({**fixed, key: {1 - first}})
                 queue.append({**fixed, key: {first}})
         if pending or deferred:
-            raise RuntimeError(
+            raise _ArgumentSearchLimit(
                 "Muse tool argument search limit reached before resolving the schema"
             )
         # Never publish a candidate already rejected by the complete schema.
@@ -1014,7 +1050,8 @@ class MuseToolParser(ToolParser):
                     if layer is None:
                         continue
                     alternatives |= any(
-                        key in layer for key in ("oneOf", "anyOf", "if", "not")
+                        key in layer
+                        for key in ("oneOf", "anyOf", "if", "not", "const", "enum")
                     )
                     required = layer.get("required")
                     if isinstance(required, list) and any(
@@ -1022,7 +1059,11 @@ class MuseToolParser(ToolParser):
                     ):
                         return None
                 if alternatives:
-                    resolved = _resolve_object_arguments(schema, args, raw)
+                    try:
+                        resolved = _resolve_object_arguments(schema, args, raw)
+                    except _ArgumentSearchLimit:
+                        # Reject only this invocation, never publish an unchecked candidate.
+                        return None
                     if resolved is None:
                         return None
                     args = resolved
