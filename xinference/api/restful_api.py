@@ -1571,6 +1571,39 @@ def _validate_replica(value: Any) -> int:
     return replica
 
 
+def _validate_envs(value: Any) -> Optional[Dict[str, str]]:
+    """Check the ``envs`` field of a launch payload."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid input. The `envs` field must be a JSON object "
+            "mapping variable names to values.",
+        )
+    for key, val in value.items():
+        if not isinstance(key, str) or not isinstance(val, str):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid input. The `envs` field must map string "
+                "variable names to string values.",
+            )
+    return value
+
+
+def _validate_virtual_env_packages(value: Any) -> Optional[List[str]]:
+    """Check the ``virtual_env_packages`` field of a launch payload."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid input. The `virtual_env_packages` field must be "
+            "a list of strings.",
+        )
+    return value
+
+
 def _parse_replica_config(payload: dict) -> Optional[List[ReplicaConfig]]:
     """Validate and parse per-replica placement from a launch payload."""
     replica_config_data = payload.get("replica_config")
@@ -2949,7 +2982,8 @@ class RESTfulAPI(CancelMixin):
         virtual_env_find_links = payload.get("virtual_env_find_links", None)
         virtual_env_index_url = payload.get("virtual_env_index_url", None)
         virtual_env_extra_index_urls = payload.get("virtual_env_extra_index_urls", None)
-        envs = payload.get("envs", None)
+        envs = _validate_envs(payload.get("envs", None))
+        virtual_env_packages = _validate_virtual_env_packages(virtual_env_packages)
         replica_config = _parse_replica_config(payload)
 
         exclude_keys = {
