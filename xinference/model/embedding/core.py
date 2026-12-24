@@ -276,7 +276,9 @@ class EmbeddingModel(abc.ABC):
         self._last_gc_time: Optional[float] = None
         self.model_family = model_family
         self._model_spec = model_family.model_specs[0]
-        self._quantization = quantization
+        # ``quantization`` is optional at launch time; fall back to the one
+        # resolved by ``match_embedding`` so GGUF file names render correctly.
+        self._quantization = quantization or self._model_spec.quantization
         self._model_name = self.model_family.model_name
         self._kwargs = kwargs
 
@@ -859,6 +861,10 @@ def create_embedding_model_instance(
     is_wemm_omni = is_wemm_omni_model(model_name)
     if is_wemm_omni:
         model_format = spec.model_format
+        quantization = spec.quantization
+    elif quantization:
+        # ``match_embedding`` matches quantization case-insensitively; use the
+        # spelling from the matched spec for engine lookup and file names.
         quantization = spec.quantization
 
     if model_engine is None:
