@@ -10,6 +10,7 @@
       "chat",
       "vision",
       "reasoning",
+      "hybrid",
       "tools"
     ],
     "model_specs": [

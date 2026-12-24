@@ -5664,10 +5664,6 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             and not generate_config.get("_structured_reasoning")
             and (muse_json or bool(active_guided_constraints(generate_config)))
         )
-        if muse and not anthropic and is_forced_tool_choice(generate_config):
-            raise InvalidModelRequestError(
-                "Muse-Spark-Open does not support forced tool_choice. Use 'auto' or 'none'."
-            )
         anthropic_schema = (
             muse
             and anthropic

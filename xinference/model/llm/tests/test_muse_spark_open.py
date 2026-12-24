@@ -19,6 +19,7 @@ def test_muse_registration(hub, fmt, q, suffix, monkeypatch):
     family = match_llm("Muse-Spark-Open", fmt, 816, q, download_hub=hub)
     assert family is not None
     spec = family.model_specs[0]
+    assert "hybrid" in family.model_ability
     assert spec.model_hub == hub
     if hub == "huggingface":
         assert spec.model_metadata is None

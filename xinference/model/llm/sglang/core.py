@@ -1603,10 +1603,6 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 "type"
             ) in {"json_schema", "json_object"}
         raw_muse_output = muse and plain_json
-        if muse and not anthropic and is_forced_tool_choice(config):
-            raise InvalidModelRequestError(
-                "Muse-Spark-Open does not support forced tool_choice. Use 'auto' or 'none'."
-            )
         anthropic_schema = (
             muse
             and anthropic

@@ -7,7 +7,7 @@ Muse-Spark-Open
 - **Context Length:** 1048576
 - **Model Name:** Muse-Spark-Open
 - **Languages:** en
-- **Abilities:** chat, vision, reasoning, tools
+- **Abilities:** chat, vision, reasoning, hybrid, tools
 - **Description:** Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters.
 
 
@@ -56,4 +56,6 @@ Model Spec 2 (fp4, 816 Billion)
 For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP.
 Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::
 
-   xinference launch --model-engine SGLang --model-name Muse-Spark-Open --size-in-billions 816 --model-format fp4 --quantization FP4 --n-worker 1 --n-gpu 8 --tp_size 8 --ep_size 8 --moe_runner_backend flashinfer_trtllm
+   xinference launch --model-engine SGLang --model-name Muse-Spark-Open --size-in-billions 816 --model-format fp4 --quantization FP4 --n-worker 1 --n-gpu 8 --tp_size 8 --ep_size 8
+
+On Blackwell GPUs (SM100+), you can append ``--moe_runner_backend flashinfer_trtllm`` for NVFP4. On Hopper, omit this flag and let SGLang select the backend.

@@ -87,6 +87,12 @@ def validate_muse_response_format(config: Dict[str, Any]) -> bool:
 
 def validate_muse_tools(config: Dict[str, Any], *, anthropic: bool = False) -> None:
     """Keep one-shot iterables available for prompt rendering after validation."""
+    from ..tool_controls import is_forced_tool_choice
+
+    if not anthropic and is_forced_tool_choice(config):
+        raise InvalidModelRequestError(
+            "Muse-Spark-Open does not support forced tool_choice. Use 'auto' or 'none'."
+        )
     if config.get("tool_choice") == "none" or "tools" not in config:
         return
     tools = list(config["tools"] or [])
