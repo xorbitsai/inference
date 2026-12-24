@@ -3156,3 +3156,120 @@ def test_muse_object_enum_keeps_correlated_fields():
     assert parser._resolve_object_arguments({"enum": enum}, raw, raw) in enum
     root = {"enum": enum, "allOf": [{"const": raw}]}
     assert parser._resolve_object_arguments(root, raw, raw) is None
+
+
+@pytest.mark.parametrize("recipient", ["self", "user", "commentary", "a"])
+def test_muse_reasoning_window(monkeypatch, recipient):
+    parser = MuseReasoningParser(True)
+    history = [""]
+    split = parser._split
+    sizes = []
+
+    def record(text, streaming=False):
+        sizes.append(len(text))
+        return split(text, streaming)
+
+    raw = (
+        f" to={recipient}<|message|>"
+        + "x > 雪 " * 800
+        + _SEP
+        + " to=user<|message|>done"
+    )
+    expected = split(raw, True)
+    monkeypatch.setattr(parser, "_split", record)
+    chunks = [
+        parser.extract_reasoning_content_for_stream(history, c, finished=False)
+        for c in raw
+    ]
+    assert history[-1] == raw
+    assert (
+        tuple(
+            "".join(chunk.get(key, "") for chunk in chunks)
+            for key in ("reasoning_content", "content")
+        )
+        == expected
+    )
+    assert max(sizes) <= 128 + len(_SEP + " to=user<|message|>")
+
+
+def test_muse_atem_scan_budget(monkeypatch):
+    from ..tool_parsers.abstract_tool_parser import request_tool_state_var
+
+    parser = MuseToolParser()
+    events, parse = parser._events, parser._parse_parameters
+    sizes, decoded = [], []
+
+    def record(text, *args):
+        sizes.append(len(text))
+        return events(text, *args)
+
+    def count(name, body):
+        decoded.append(name)
+        return parse(name, body)
+
+    monkeypatch.setattr(parser, "_events", record)
+    monkeypatch.setattr(parser, "_parse_parameters", count)
+    start = "<|start|>assistant to=tool<|message|><atem:function_calls>"
+    raw = (
+        start
+        + "".join(
+            f'<atem:invoke name="a"><atem:parameter name="x">{value}</atem:parameter></atem:invoke>'
+            for value in ["x > " * 1200, *range(32)]
+        )
+        + "</atem:function_calls>"
+    )
+    token = request_tool_state_var.set({})
+    try:
+        calls = []
+        for i, char in enumerate(raw):
+            event = parser.extract_tool_calls_streaming([raw[:i]], raw[: i + 1], char)
+            if event:
+                calls.append(event)
+        assert [event[3] for event in calls] == list(range(33))
+        assert parser.flush_streaming_tool_calls(raw, "stop") == []
+        assert len(decoded) == 33
+        assert sum(sizes) < 10 * len(raw)
+    finally:
+        request_tool_state_var.reset(token)
+
+
+@pytest.mark.parametrize("size", [1, 13, 137])
+def test_muse_interleaved_windows(size):
+    from ..tool_parsers.abstract_tool_parser import request_tool_state_var
+
+    reasoning, tool = MuseReasoningParser(True), MuseToolParser()
+    inputs = [
+        " to=self<|message|>"
+        + "thinking " * 40
+        + _CALL
+        + _SEP
+        + " to=user<|message|>answer",
+        " to=user<|message|>" + "answer" * 60 + _SEP + _CALL + _SEP + _CALL,
+    ]
+    inputs = ["<|start|>assistant" + raw for raw in inputs]
+    histories = [[""], [""]]
+    states = [{}, {}]
+    for i in range(0, max(map(len, inputs)), size):
+        for raw, history, state in zip(inputs, histories, states):
+            piece = raw[i : i + size]
+            if not piece:
+                continue
+            prev, cur = raw[:i], raw[: i + size]
+            expected = ReasoningParser.extract_reasoning_content_for_stream(
+                reasoning, [prev], piece, finished=False
+            )
+            assert (
+                reasoning.extract_reasoning_content_for_stream(
+                    history, piece, finished=False
+                )
+                == expected
+            )
+            expected_tool = tool.extract_tool_calls_streaming([prev], cur, piece)
+            token = request_tool_state_var.set(state)
+            try:
+                assert (
+                    tool.extract_tool_calls_streaming([prev], cur, piece)
+                    == expected_tool
+                )
+            finally:
+                request_tool_state_var.reset(token)

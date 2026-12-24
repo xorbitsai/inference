@@ -970,6 +970,69 @@ class MuseReasoningParser(ReasoningParser):
         reasoning, content = self._split(model_output)
         return reasoning or None, content
 
+    def _stream_window(self, text: str) -> str:
+        """Keep the active channel, undecided suffix and preceding channel kind."""
+        # Amortize compaction over ordinary tokens.
+        if len(text) <= 128:
+            return text
+        from .tool_parsers.abstract_tool_parser import ToolParser
+        from .tool_parsers.muse_tool_parser import (
+            _BOUNDARIES,
+            _EOM,
+            _START,
+            _channels,
+            _pending_tool_header,
+        )
+
+        # The base parser independently holds a partial reasoning marker.
+        # Keep it outside the compacted portion, including its leading space.
+        original = text
+        if _EOM not in text:
+            text = self._hold_partial_marker(
+                text, (self.reasoning_start_tag, self.reasoning_end_tag)
+            )
+        prefix = _EOM if _EOM in text else ""
+        for recipient, body, closed in _channels(text, True):
+            if not closed:
+                # Only a leading '<' changes framing. Never end the compact
+                # body with '<' alone: it would become a held boundary.
+                if not body:
+                    return original
+                held = ToolParser._partial_marker_length(text, _BOUNDARIES)
+                if recipient == "self":
+                    held += _pending_tool_header(text[: len(text) - held])
+                tail = original[len(text) - held :]
+                lead = "<x" if body.startswith("<") else "x"
+                return f"{prefix}{_START} to={recipient}<|message|>{lead}{tail}"
+            if recipient in {"user", "commentary"}:
+                if body or prefix not in ("", _EOM):
+                    prefix = f"{_START} to=user<|message|>x{_EOM}"
+            elif recipient != "self":
+                prefix = f"{_START} to=tool<|message|>{_EOM}"
+        if text.endswith(_EOM):
+            return prefix or _EOM
+        return original
+
+    def extract_reasoning_content_for_stream(
+        self,
+        previous_texts: List[str],
+        text: str,
+        *,
+        finished: bool,
+        keep_tags: bool = False,
+    ) -> ChatCompletionChunkDelta:
+        # The converter reads the last entry for logprob alignment. Keep
+        # the parsing window beside it in the same per-choice history.
+        raw = previous_texts[-1]
+        window = [previous_texts[0]]
+        delta = super().extract_reasoning_content_for_stream(
+            window, text, finished=finished, keep_tags=keep_tags
+        )
+        previous_texts[:] = [self._stream_window(window[0]), raw + text]
+        return delta
+
+    extract_reasoning_content_for_tool_stream = extract_reasoning_content_for_stream
+
     def extract_reasoning_content_streaming(
         self, previous_text: str, current_text: str, delta_text: str
     ) -> ChatCompletionChunkDelta:

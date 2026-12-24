@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from ....core.exceptions import InvalidModelRequestError
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser, request_tools_var
+from .abstract_tool_parser import ToolParser, request_tool_state_var, request_tools_var
 
 _TextEvent = Tuple[str, None, None]
 _ToolEvent = Tuple[None, str, Dict[str, Any]]
@@ -517,7 +517,12 @@ def _literal_end(
 
 
 def _invocations(
-    body: str, settled: bool, recipient: str, parser: "MuseToolParser", streaming: bool
+    body: str,
+    settled: bool,
+    recipient: str,
+    parser: "MuseToolParser",
+    streaming: bool,
+    consumed: Optional[List[int]] = None,
 ):
     """Only an invoke closer outside a parameter terminates the call."""
     offset = 0
@@ -525,6 +530,8 @@ def _invocations(
         offset = opening.end()
         while boundary := _ARGUMENT_BOUNDARY.search(body, offset):
             if boundary[0] == _INVOKE_CLOSE:
+                if consumed is not None:
+                    consumed[:] = [boundary.end()]
                 yield html.unescape(opening[1]), body[opening.end() : boundary.start()]
                 offset = boundary.end()
                 break
@@ -1085,7 +1092,12 @@ class MuseToolParser(ToolParser):
             return None
         return args
 
-    def _events(self, model_output: str, streaming: bool = False):
+    def _events(
+        self,
+        model_output: str,
+        streaming: bool = False,
+        consumed: Optional[List[int]] = None,
+    ):
         events: List[Union[_TextEvent, _ToolEvent]] = []
         # Only the first channel can start without an explicit end marker.
         if not model_output.startswith(_START):
@@ -1110,7 +1122,7 @@ class MuseToolParser(ToolParser):
             if (settled or not streaming) and body.rstrip().endswith(_INVOKE_CLOSE):
                 body += _CALLS_CLOSE
             for function_name, arguments in _invocations(
-                body, settled, name, self, streaming
+                body, settled, name, self, streaming, consumed if not settled else None
             ):
                 if name != "tool" and function_name != name:
                     continue
@@ -1128,14 +1140,23 @@ class MuseToolParser(ToolParser):
         """Release a bare invocation or a final ambiguous text parameter."""
         if not current_text.rstrip().endswith((_INVOKE_CLOSE, _CALLS_CLOSE)):
             return []
-        emitted = sum(1 for _, name, _ in self._events(current_text, True) if name)
+        state = request_tool_state_var.get()
+        cache = state.get("muse_events") if state else None
+        base = 0
+        if cache and cache["length"] == len(current_text):
+            base = cache["base"]
+            current_text = cache["prefix"] + current_text[cache["offset"] :]
+            previous = cache["events"]
+        else:
+            previous = self._events(current_text, True)
+        emitted = sum(1 for _, name, _ in previous if name)
         calls = [
             (name, args)
             for _, name, args in self._events(current_text)
             if name and args is not None
         ]
         return [
-            (None, name, args, i)
+            (None, name, args, base + i)
             for i, (name, args) in enumerate(calls)
             if i >= emitted
         ]
@@ -1157,16 +1178,101 @@ class MuseToolParser(ToolParser):
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str
     ):
-        previous = self._events(previous_text[-1], True) if previous_text else []
+        prior = previous_text[-1] if previous_text else ""
+        state = request_tool_state_var.get()
+        cache = state.get("muse_events") if state is not None and prior else None
+        offset, base, previous = 0, 0, None
+        prefix = ""
+        if cache is not None and cache["length"] == len(prior):
+            offset, base, previous = cache["offset"], cache["base"], cache["events"]
+            start = len(prior)
+            cache["length"] = len(current_text)
+            prefix = cache["prefix"]
+            markers: Tuple[str, ...] = cache["markers"]
+            if markers:
+                # Include the overlap for a marker split across chunks.
+                if not any(
+                    current_text.find(tag, max(0, start - len(tag) + 1)) >= 0
+                    for tag in markers
+                ):
+                    if cache["tool"]:
+                        return None
+                    left = start - self._partial_marker_length(prior, markers)
+                    right = len(current_text) - self._partial_marker_length(
+                        current_text, markers
+                    )
+                    return (
+                        (current_text[left:right], None, None) if right > left else None
+                    )
+                if not cache["tool"]:
+                    previous = self._events(prior[offset:], True)
+        if previous is None:
+            previous = self._events(prior, True) if prior else []
+        window = prefix + current_text[offset:]
+        header = None
+        if window.startswith(_EOM):
+            header = _HEADER.match(window, len(_EOM))
+        elif window.startswith(_START):
+            header = _HEADER.match(window)
+        consumed: List[int] = []
+        single = header is not None and not _BOUNDARY.search(window, header.end())
+        current = self._events(window, True, consumed if single else None)
         events: List[Union[_TextEvent, _StreamToolEvent]] = []
-        call_index = 0
-        for i, (content, name, args) in enumerate(self._events(current_text, True)):
+        call_index = base
+        for i, (content, name, args) in enumerate(current):
             if name:
                 if i >= len(previous):
                     events.append((None, name, args, call_index))
                 call_index += 1
             else:
-                offset = len(previous[i][0]) if i < len(previous) else 0
-                if content[offset:]:
-                    events.append((content[offset:], None, None))
+                sent = len(previous[i][0]) if i < len(previous) else 0
+                if content[sent:]:
+                    events.append((content[sent:], None, None))
+        if state is not None:
+            # A complete EOM settles all preceding calls. Keep it as the
+            # channel anchor so partial headers cannot leak as plain text.
+            boundary = window.rfind(_EOM)
+            if boundary > 0:
+                offset += boundary - len(prefix)
+                prefix = ""
+                window = window[boundary:]
+                current = self._events(window, True) if len(window) > len(_EOM) else []
+                base = call_index - sum(1 for _, name, _ in current if name)
+                header = _HEADER.match(window, len(_EOM))
+            elif consumed and header and header[1] not in (None, "self"):
+                # Only retire closers accepted by the ATEM parser, never a
+                # literal closing tag inside a string or JSON argument.
+                offset += header.end() + consumed[0] - len(prefix)
+                prefix = window[: header.end()]
+                base, current = call_index, []
+            markers = ()
+            tool = False
+            if header and not _BOUNDARY.search(window, header.end()):
+                if header[1] in ("user", "commentary"):
+                    markers = _BOUNDARIES
+                elif header[1] not in (None, "self"):
+                    tool = True
+                    markers = (
+                        *_BOUNDARIES,
+                        _INVOKE_CLOSE,
+                        _CALLS_CLOSE,
+                        "<atem:invoke ",
+                        '">',
+                    )
+            elif (
+                not offset
+                and not window.startswith(_START)
+                and not _START.startswith(window)
+                and _EOM not in window
+            ):
+                markers = (_EOM,)
+            state["muse_events"] = {
+                "length": len(current_text),
+                "offset": offset,
+                "base": base,
+                "events": current,
+                "tool": tool,
+                "markers": markers,
+                "prefix": prefix,
+            }
         return events[0] if len(events) == 1 else events or None
