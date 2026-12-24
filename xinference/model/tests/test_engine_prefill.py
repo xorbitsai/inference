@@ -77,3 +77,58 @@ def test_disaggregated_roles_skip_automatic_admission(source, role):
     assert model.prefill_metrics() is None
     with pytest.raises(ValueError, match="ordinary replicas"):
         model._init_prefill({source: {"role": role}, "prefill_admission": True})
+
+
+@pytest.mark.asyncio
+async def test_sglang_admits_before_http_and_aborts_only_queued_request():
+    from unittest.mock import AsyncMock
+
+    from ..llm.sglang.core import SGLANGModel
+
+    model = object.__new__(SGLANGModel)
+    model.model_uid = "test"
+    model._active_request_ids = set()
+    model._init_prefill({"prefill_admission": {"long_tokens": 10, "max_long": 1}})
+    meta = dict(
+        prompt_tokens=20, completion_tokens=1, cached_tokens=17, finish_reason=None
+    )
+
+    async def native(prompt, image_data, request_id, **params):
+        assert params["cache_salt"] == "tenant"
+        assert model._active_request_ids == {"stream"}
+        assert model.prefill_metrics()["active_long_prefill_tokens"] == 20
+        yield meta, "x"
+        yield dict(meta, finish_reason={"type": "stop"}), ""
+
+    model._stream_generate = native
+    model._non_stream_generate = AsyncMock(
+        return_value={
+            "text": "ok",
+            "meta_info": dict(
+                meta, prompt_tokens=2, cached_tokens=0, finish_reason={"type": "stop"}
+            ),
+        }
+    )
+    stream = await model.async_generate(
+        [1] * 20, {"stream": True, "cache_salt": "tenant"}, request_id="stream"
+    )
+    assert model.prefill_metrics()["pending_prefill_tokens"] == 0
+    async with model._admit_prefill("busy", 20, None):
+        queued = asyncio.create_task(
+            model.async_generate([2] * 20, request_id="queued")
+        )
+        await asyncio.sleep(0)
+        assert model.prefill_metrics()["waiting_long_prefills"] == 1
+        assert await model.abort_request("queued") == "DONE"
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+        model._non_stream_generate.assert_not_awaited()
+        await model.async_generate([3, 4], request_id="short")
+        assert model.prefill_metrics()["short_prompt_ttft_seconds"] == 0
+    assert (await anext(stream))["choices"][0]["text"] == "x"
+    assert model.prefill_metrics()["long_prefill_reclassified_short"] == 1
+    assert model.prefill_metrics()["pending_prefill_tokens"] == 0
+    assert "stream" in model._active_request_ids
+    async for _ in stream:
+        pass
+    assert not model._active_request_ids
