@@ -334,7 +334,7 @@ msgstr ""
 "``#system_numpy#``，确保安装的包版本与系统 site packages 中的 numpy 版本一致，防止依赖冲突。"
 
 #: ../../source/models/virtualenv.rst:248
-msgid "Manage Virtual Enviroments"
+msgid "Manage Virtual Environments"
 msgstr "虚拟环境管理"
 
 #: ../../source/models/virtualenv.rst:252
