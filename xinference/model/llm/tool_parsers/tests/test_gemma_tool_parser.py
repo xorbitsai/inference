@@ -474,3 +474,32 @@ def test_malformed_call_with_literal_end_tag_does_not_block_next_call(parser):
         "get_weather",
         {"city": "Paris"},
     )
+
+
+def test_string_array_reuses_end_candidate_across_closed_strings(parser):
+    # A string closing right before <tool_call|> leaves the candidate valid,
+    # while a string spanning across it forces a fresh search past that string.
+    items = ["hello" for _ in range(1024)] + ["end <tool_call|>"]
+    encoded = ",".join(f'<|"|>{item}<|"|>' for item in items)
+    text = f"<|tool_call>call:f{{items:[{encoded}]}}<tool_call|>"
+    assert parser.extract_tool_calls_streaming([text], text + "x", "x") == (
+        "x",
+        None,
+        None,
+    )
+
+    adjacent = '<|tool_call>call:f{items:[<|"|>a<|"|>,<|"|>b<|"|>]}<tool_call|>'
+    assert parser.extract_tool_calls(adjacent) == [(None, "f", {"items": ["a", "b"]})]
+
+    tight = '<|tool_call>call:f<|"|>a<|"|><tool_call|>'
+    assert parser._find_call_end(tight, len("<|tool_call>")) == tight.rfind(
+        "<tool_call|>"
+    )
+
+    spanning = (
+        '<|tool_call>call:f{items:[<|"|>a<|"|>,<|"|>b<tool_call|>c<|"|>'
+        ',<|"|>d<|"|>]}<tool_call|>'
+    )
+    assert parser.extract_tool_calls(spanning) == [
+        (None, "f", {"items": ["a", "b<tool_call|>c", "d"]})
+    ]

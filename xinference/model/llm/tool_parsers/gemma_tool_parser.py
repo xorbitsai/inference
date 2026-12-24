@@ -123,10 +123,11 @@ class GemmaToolParser(ToolParser):
             end_index = text.find(end_token, position)
             if end_index == -1:
                 return -1
-            str_index = text.find(str_token, position, end_index)
-            if str_index == -1:
+            # Gemma string delimiters are unescaped and disjoint from <tool_call|>,
+            # so an even count before end_index means it sits outside every string.
+            if text.count(str_token, position, end_index) % 2 == 0:
                 return end_index
-            str_close = text.find(str_token, str_index + len(str_token))
+            str_close = text.find(str_token, end_index + len(end_token))
             if str_close == -1:
                 return -1
             position = str_close + len(str_token)
