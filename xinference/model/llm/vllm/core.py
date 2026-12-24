@@ -282,6 +282,7 @@ def _get_transformers_version() -> Optional[version.Version]:
 
 
 DEFAULT_VLLM_VERSION = version.parse("0.21.0")
+MUSE_MIN_VLLM_VERSION = version.parse("0.33.0")
 KIMI_K31_MIN_VLLM_VERSION = version.parse("0.35.0")
 HY_MT3_MIN_VLLM_VERSION = version.parse("0.21.0")
 MIN_VLLM_REQUEST_PRIORITY_VERSION = version.parse("0.6.3")
@@ -5013,8 +5014,15 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
 
     def load(self):
         if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
-            if VLLM_VERSION is None or VLLM_VERSION < version.parse("0.33.0"):
-                raise ValueError("Muse-Spark-Open requires vLLM >= 0.33.0")
+            # The worker may have imported this module before activating the model virtualenv.
+            with dependency_import_guard("vllm"):
+                import vllm
+
+            installed = _get_vllm_runtime_version(vllm.__version__)
+            if installed < MUSE_MIN_VLLM_VERSION:
+                raise ValueError(
+                    f"Muse-Spark-Open requires vLLM >= {MUSE_MIN_VLLM_VERSION}; found {installed}"
+                )
         if self.model_family.has_architecture("KimiK31ForConditionalGeneration"):
             # A reused virtualenv can differ from the version declared by the family.
             with dependency_import_guard("vllm"):
@@ -5092,8 +5100,11 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             _append_unique(supported_architectures, QWEN4_MOE_ARCHITECTURE)
         effective_version = _get_effective_vllm_version_for_family(llm_family)
         if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
-            if effective_version < version.parse("0.33.0"):
-                return False, "Muse-Spark-Open requires vLLM >= 0.33.0"
+            if effective_version < MUSE_MIN_VLLM_VERSION:
+                return (
+                    False,
+                    f"Muse-Spark-Open requires vLLM >= {MUSE_MIN_VLLM_VERSION}",
+                )
             _append_unique(supported_architectures, "MuseSparkForConditionalGeneration")
         if llm_family.has_architecture("Qwen4ExpForConditionalGeneration"):
             if effective_version < version.parse("0.30.0.dev0"):

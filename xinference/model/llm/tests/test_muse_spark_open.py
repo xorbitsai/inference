@@ -147,6 +147,34 @@ def test_muse_versions(engine, minimum, older, monkeypatch):
             assert result[0] is False and minimum in result[1]
 
 
+@pytest.mark.parametrize(
+    "cached,runtime,accepted",
+    [(None, "0.33.0", True), ("0.32.0", "0.34.0", True), ("0.34.0", "0.32.0", False)],
+)
+def test_muse_load_uses_runtime_version(monkeypatch, cached, runtime, accepted):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from packaging.version import Version
+
+    from ..vllm import core
+
+    model = object.__new__(VLLMMultiModel)
+    model.model_family = match_llm("Muse-Spark-Open", "fp4", 816, "FP4")
+    monkeypatch.setattr(core, "VLLM_VERSION", Version(cached) if cached else None)
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(__version__=runtime))
+    load = Mock()
+    monkeypatch.setattr(core.VLLMModel, "load", load)
+    if accepted:
+        model.load()
+        load.assert_called_once()
+    else:
+        with pytest.raises(ValueError, match="requires vLLM >= 0.33.0"):
+            model.load()
+        load.assert_not_called()
+
+
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh"])
 def test_muse_keeps_recipient_tokens(monkeypatch, effort):
     import asyncio
