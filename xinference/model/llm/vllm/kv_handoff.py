@@ -57,7 +57,7 @@ def configure(config: Dict[str, Any], version: str) -> None:
         if config.get(key):
             raise ValueError(f"KV handoff is incompatible with {key}")
     if config.get("kv_cache_dtype", "auto") != "auto":
-        raise ValueError("KV handoff requires unquantized KV cache")
+        raise ValueError("KV handoff requires kv_cache_dtype=auto")
     if any(
         config.get(k, 1) != 1
         for k in (
@@ -211,6 +211,7 @@ def _complete_prefix(key: bytes, tokens: int, block_sizes: tuple[int, ...]) -> b
         and group < len(block_sizes)
         and type(tokens) is int
         and tokens > 0
+        and block_sizes[group] > 0
         and tokens % block_sizes[group] == 0
     )
 
@@ -280,9 +281,12 @@ class LivePartition:
         self.path = path
         self.pool = pool
         self.geometry = geometry
-        self._block_sizes = tuple(g[0] for g in geometry.get("groups", ())) or (
-            geometry["block_size"],
-        )
+        sizes = [g[0] for g in geometry.get("groups", ())] or [geometry["block_size"]]
+        # Keep vLLM's group IDs, but reject private state on both export
+        # and import, even if a stale block carries a complete-looking hash.
+        for group in geometry.get("private_groups", ()):
+            sizes[group] = 0
+        self._block_sizes = tuple(sizes)
         self.minimum = minimum
         self.peer = None
         self.pinned = []
@@ -357,7 +361,13 @@ class LivePartition:
             donated = private[reserve : reserve + count]
         else:
             donated = private[:balanced]
-        shared.extend(readers)
+        shared.extend(
+            b
+            for b in readers
+            if _complete_prefix(
+                b.block_hash, b.block_hash_num_tokens, self._block_sizes
+            )
+        )
         entries = [
             [b.block_id, b.block_hash.hex(), b.block_hash_num_tokens] for b in shared
         ]

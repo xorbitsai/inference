@@ -632,8 +632,8 @@ msgid "Add ``--download_hub modelscope`` to select the ModelScope GGUF repositor
 msgstr "添加 ``--download_hub modelscope`` 可选择 ModelScope 的 GGUF 仓库。禁用模型虚拟环境时，为 llama.cpp 引擎安装 ``xllamacpp==2026.11.12815``。加载本地检查点时，将官方视觉投影器和 ``prompt.txt`` 与 GGUF 文件放在同一目录。"
 
 #: ../../source/models/model_abilities/image.rst:549
-msgid "When model virtual environments are disabled, install ``transformers>=5.3,<6`` and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4`` and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later. On Python 3.10 or a platform without a compatible wheel, install LiteParse and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library (1.24.3 or later), including when using a model virtual environment."
-msgstr "禁用模型虚拟环境时，为 OCRia-1 安装 ``transformers>=5.3,<6`` 以及匹配的 PyTorch 和 Torchvision。在 Python 3.11 或更高版本上运行 OCRia-nano-1 时，安装 ``liteparse==2.21.4`` 和 ``onnxruntime>=1.24.3,<2``。在 Python 3.10 或缺少兼容 wheel 的平台上，安装 LiteParse，再将 ``ORT_DYLIB_PATH`` 设为官方 CPU 版 ONNX Runtime 共享库（1.24.3 或更高版本）的路径。使用模型虚拟环境时同样适用。"
+msgid "When model virtual environments are disabled, install ``transformers>=5.3,<6`` and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4`` and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later. On a platform without a compatible wheel, install LiteParse and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library (1.24.3 or later), including when using a model virtual environment."
+msgstr "禁用模型虚拟环境时，为 OCRia-1 安装 ``transformers>=5.3,<6`` 以及匹配的 PyTorch 和 Torchvision。在 Python 3.11 或更高版本上运行 OCRia-nano-1 时，安装 ``liteparse==2.21.4`` 和 ``onnxruntime>=1.24.3,<2``。在缺少兼容 wheel 的平台上，安装 LiteParse，再将 ``ORT_DYLIB_PATH`` 设为官方 CPU 版 ONNX Runtime 共享库（1.24.3 或更高版本）的路径。使用模型虚拟环境时同样适用。"
 
 #: ../../source/models/model_abilities/image.rst:556
 msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."

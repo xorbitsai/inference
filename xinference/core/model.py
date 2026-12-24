@@ -72,6 +72,15 @@ _SYNC_STREAM_MARKER = "_xinference_sync_stream"
 _ASYNC_STREAM_MARKER = "_xinference_async_stream"
 
 
+def _encode_stream_chunk(output_type: str, value: Any) -> bytes:
+    # Keep JSON encoding and SSE framing in the same thread per token.
+    if output_type == "json":
+        value = {"data": json.dumps(value, ensure_ascii=False)}
+    else:
+        assert output_type == "binary", f"Unknown output type '{output_type}'"
+    return sse_starlette.sse.ensure_bytes(value, None)
+
+
 def _is_sync_stream(value: Any) -> bool:
     return inspect.isgenerator(value) or bool(
         getattr(value, _SYNC_STREAM_MARKER, False)
@@ -1589,12 +1598,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     time_to_first_token = (time.time() - start_time) * 1000
                 if output_type == "json":
                     final_usage = v.get("usage", None)
-                    v = dict(data=json.dumps(v, ensure_ascii=False))
-                else:
-                    assert (
-                        output_type == "binary"
-                    ), f"Unknown output type '{output_type}'"
-                yield sse_starlette.sse.ensure_bytes(v, None)
+                yield _encode_stream_chunk(output_type, v)
             if diagnostics is not None:
                 diagnostics.finish()
         except OutOfMemoryError as ex:
@@ -1644,14 +1648,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if time_to_first_token is None:
                     time_to_first_token = (time.time() - start_time) * 1000
                 final_usage = v.get("usage", None) if isinstance(v, dict) else None
-                if output_type == "json":
-                    v = await asyncio.to_thread(json.dumps, v, ensure_ascii=False)
-                    v = dict(data=v)  # noqa: F821
-                else:
-                    assert (
-                        output_type == "binary"
-                    ), f"Unknown output type '{output_type}'"
-                yield await asyncio.to_thread(sse_starlette.sse.ensure_bytes, v, None)
+                yield await asyncio.to_thread(_encode_stream_chunk, output_type, v)
             if diagnostics is not None:
                 diagnostics.finish()
         except OutOfMemoryError as ex:
@@ -2895,6 +2892,18 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             f"Model {self._model.model_spec} is not for creating speech."
         )
 
+    @staticmethod
+    def _validate_image_request_seeds(seed: Any, n: int) -> None:
+        # Scalar ranges differ by engine. Check only per-image lists here,
+        # before the adapter can merge server defaults into the request.
+        if isinstance(seed, (list, tuple)):
+            from ..model.image.utils import validate_image_seed_list
+
+            try:
+                validate_image_seed_list(seed, n)
+            except ValueError as exc:
+                raise InvalidModelRequestError(str(exc)) from exc
+
     @request_limit
     @log_async(logger=logger)
     async def text_to_image(
@@ -2907,6 +2916,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
+        self._validate_image_request_seeds(kwargs.get("seed"), n)
         if hasattr(self._model, "text_to_image"):
             # Get progressor (don't pop request_id, let _call_wrapper handle cancellation)
             request_id = kwargs.get("request_id")
@@ -2967,6 +2977,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
+        self._validate_image_request_seeds(kwargs.get("seed"), n)
         kwargs["negative_prompt"] = negative_prompt
         if hasattr(self._model, "image_to_image"):
             progressor = kwargs["progressor"] = await self._get_progressor(
@@ -3030,6 +3041,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
+        self._validate_image_request_seeds(kwargs.get("seed"), n)
         kwargs["negative_prompt"] = negative_prompt
         if hasattr(self._model, "inpainting"):
             progressor = kwargs["progressor"] = await self._get_progressor(
@@ -3799,6 +3811,7 @@ class ModelGenerationActor(ModelActor):
             supervisor_address,
             worker_address,
             build_generation_model(snapshot),
+            xavier_config=snapshot.get("xavier_config"),
             replica_model_uid=snapshot["model_uid"],
             model_engine=snapshot.get("model_engine", snapshot["engine"]),
             request_limits=snapshot["request_limits"],

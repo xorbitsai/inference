@@ -153,6 +153,14 @@
           "type": "string",
           "minLength": 1
         },
+        "model_base": {
+          "enum": [
+            "SD 1.5",
+            "SD 2.0",
+            "SD 2.1",
+            "SDXL"
+          ]
+        },
         "model_src": {
           "$ref": "#/$defs/sources"
         },

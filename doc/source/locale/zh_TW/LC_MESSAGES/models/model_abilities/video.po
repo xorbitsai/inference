@@ -690,13 +690,13 @@ msgstr "保持模型虛擬環境啟用。Xinference 將 Diffusers 的官方 LTX-
 
 #: ../../source/models/model_abilities/video.rst:215
 msgid ""
-"The runtime requires Python 3.10 or newer, PyTorch 2.7 or newer, a "
+"The runtime requires Python 3.11 or newer, PyTorch 2.7 or newer, a "
 "BF16-capable accelerator, PyAV, and an FFmpeg build with H.264/AAC "
 "encoding. The official model pack is large, and CPU offload is enabled by "
 "default. Downloading and running it also requires substantial disk space "
 "and system RAM."
 msgstr ""
-"執行環境需要 Python 3.10 或更新版本、PyTorch 2.7 或更新版本、支援 BF16 的加速器、PyAV，以及支援 H.264/AAC"
+"執行環境需要 Python 3.11 或更新版本、PyTorch 2.7 或更新版本、支援 BF16 的加速器、PyAV，以及支援 H.264/AAC"
 " 編碼的 FFmpeg。官方模型套件很大，CPU 卸載預設啟用。下載與執行需要充足的磁碟空間和系統記憶體。"
 
 #: ../../source/models/model_abilities/video.rst:221

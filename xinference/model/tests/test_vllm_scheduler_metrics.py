@@ -16,8 +16,10 @@
 """vLLM scheduler queue gauges: stat logger, VLLMModel samples, actor export."""
 
 import asyncio
+import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from packaging.version import Version
@@ -79,7 +81,83 @@ def test_scheduler_load_accepts_legacy_and_keyword_callbacks():
 def _vllm_model(v1: bool) -> VLLMModel:
     model = object.__new__(VLLMModel)
     model._is_vllm_v1 = lambda: v1  # type: ignore[method-assign]
+    model._log_stats_future = None
     return model
+
+
+@pytest.mark.asyncio
+async def test_v1_flushes_stats_until_engine_stop(monkeypatch):
+    envs = SimpleNamespace(VLLM_LOG_STATS_INTERVAL=0.01)
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(envs=envs))
+    model = _vllm_model(True)
+    model.set_loop(asyncio.get_running_loop())
+    model._loading_thread = model._check_health_task = None
+    flushed = asyncio.Event()
+    pending = [[1, 0, 0]]
+    attempts = 0
+
+    async def flush():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient logger failure")
+        pending.clear()
+        flushed.set()
+
+    engine = SimpleNamespace(
+        model_config=_stats(max_model_len=2048),
+        log_stats=True,
+        do_log_stats=flush,
+        shutdown=Mock(),
+    )
+    model._engine = engine
+    try:
+        await asyncio.to_thread(model.wait_for_load)
+        future = model._log_stats_future
+        await asyncio.to_thread(model.wait_for_load)
+        assert model._log_stats_future is future
+        await asyncio.wait_for(flushed.wait(), timeout=2)
+        assert not pending
+        flushed.clear()
+        pending.append([1, 1, 0])
+        await asyncio.wait_for(flushed.wait(), timeout=2)
+        assert not pending
+    finally:
+        await asyncio.to_thread(model._stop_engine)
+    assert future.cancelled()
+    assert model._log_stats_future is None
+    engine.shutdown.assert_called_once()
+
+    # Restart the same wrapper. Only the replacement may receive new ticks.
+    replacement_flushed = asyncio.Event()
+    model._engine = SimpleNamespace(
+        model_config=engine.model_config,
+        log_stats=True,
+        do_log_stats=AsyncMock(side_effect=replacement_flushed.set),
+        shutdown=Mock(),
+    )
+    previous_attempts = attempts
+    try:
+        await asyncio.to_thread(model.wait_for_load)
+        await asyncio.wait_for(replacement_flushed.wait(), timeout=2)
+        assert attempts == previous_attempts
+    finally:
+        await asyncio.to_thread(model._stop_engine)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "v1,enabled,has_hook",
+    [(False, True, True), (True, False, True), (True, True, False)],
+)
+async def test_skip_periodic_stats_for_unsupported_engines(v1, enabled, has_hook):
+    model = _vllm_model(v1)
+    model.set_loop(asyncio.get_running_loop())
+    model._engine = SimpleNamespace(log_stats=enabled)
+    if has_hook:
+        model._engine.do_log_stats = AsyncMock()
+    model._start_stats_logging()
+    assert model._log_stats_future is None
 
 
 @pytest.mark.parametrize(

@@ -8,6 +8,8 @@ import json
 import os
 import pprint
 import time
+import weakref
+from dataclasses import asdict
 from pathlib import Path
 
 import torch
@@ -17,7 +19,16 @@ from vllm.utils.hashing import get_hash_fn_by_name
 from vllm.v1.core.kv_cache_utils import resolve_none_hash_seed
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.scheduler import Scheduler
-from vllm.v1.kv_cache_interface import FullAttentionSpec, SlidingWindowSpec
+from vllm.v1.kv_cache_interface import (
+    CircularBufferSpec,
+    FullAttentionSpec,
+    MambaAttentionBackendEnum,
+    MambaSpec,
+    MLAAttentionSpec,
+    SlidingWindowMLASpec,
+    SlidingWindowSpec,
+    UniformTypeKVCacheSpecs,
+)
 from vllm.v1.worker import gpu_worker
 from vllm.v1.worker.gpu import attn_utils
 from vllm.v1.worker.gpu.eplb_utils import preserve_serving_state
@@ -33,15 +44,90 @@ from .kv_handoff import (
 )
 
 
-def _supports_handoff(spec) -> bool:
+def _supports_handoff(spec, architecture: str = "") -> bool:
+    v41 = architecture == "DeepseekV41ForCausalLM"
+    dsa = architecture == "GlmMoeDsaForCausalLM"
+    if type(spec) is UniformTypeKVCacheSpecs:
+        # The worker keeps per-layer specs even when the scheduler sees
+        # one block table for the latent vectors and their index keys.
+        return (
+            (v41 or dsa)
+            and bool(spec.kv_cache_specs)
+            and all(
+                _supports_handoff(layer, architecture)
+                for layer in spec.kv_cache_specs.values()
+            )
+        )
+    if type(spec) is CircularBufferSpec:
+        return v41 and not spec.prefix_cacheable
+    if type(spec) is SlidingWindowMLASpec:
+        return (
+            v41
+            and spec.model_version == "deepseek_v4"
+            and not spec.extra_retained_tokens
+            and not spec.non_causal_multi_token_decode
+        )
     if type(spec) is SlidingWindowSpec:
         return not spec.extra_retained_tokens
+    if type(spec) is MambaSpec:
+        # Only aligned complete GDN checkpoints are immutable prefix states.
+        return (
+            spec.mamba_type == MambaAttentionBackendEnum.GDN_ATTN
+            and spec.mamba_cache_mode == "align"
+            and not spec.num_speculative_blocks
+            and not spec.tp_replicated
+        )
+    if type(spec) is MLAAttentionSpec:
+        if (
+            (
+                spec.model_version is not None
+                and not (v41 and spec.model_version == "deepseek_v4")
+            )
+            or (spec.tokens_per_state != 1 and not (v41 and spec.tokens_per_state == 2))
+            or (
+                not dsa
+                and (spec.topk_buffer_width is not None or spec.is_index_group_leader)
+            )
+            or spec.non_causal_multi_token_decode
+        ):
+            return False
     return (
-        type(spec) is FullAttentionSpec
+        type(spec) in (FullAttentionSpec, MLAAttentionSpec)
         and spec.sliding_window is None
         and spec.attention_chunk_size is None
         and not spec.non_causal
     )
+
+
+def _fence_flashinfer_plans(runner) -> None:
+    # FlashInfer's FA2 planner reuses a pinned host workspace for each
+    # asynchronous CUDA copy. A second engine sharing the device can delay
+    # that copy past the next planning call in the same worker.
+    for groups in runner.attn_groups:
+        for group in groups:
+            for builder in group.metadata_builders:
+                cls = type(builder)
+                if (
+                    cls.__module__ == "vllm.v1.attention.backends.flashinfer"
+                    and cls.__name__ == "FlashInferMetadataBuilder"
+                ):
+                    builder.build = _fenced_build(builder.build)
+
+
+def _fenced_build(method):
+    build = weakref.WeakMethod(method)
+    copied = torch.cuda.Event()
+
+    def guarded(*args, **kwargs):
+        # Wait only for metadata from the previous call. Forward kernels
+        # come after this event, so model execution can still overlap.
+        if not copied.query():
+            copied.synchronize()
+        result = build()(*args, **kwargs)
+        copied.record()
+        return result
+
+    return guarded
 
 
 def _save_compile_cache(manager) -> None:
@@ -141,7 +227,8 @@ class HandoffWorker(gpu_worker.Worker):
         path = self._path
         # EngineCore collects all ranks' specs before profiling any rank.
         # Unsupported models can still launch, but cannot replace their engine.
-        if not specs or not all(_supports_handoff(s) for s in specs.values()):
+        arch = self.vllm_config.model_config.architecture
+        if not specs or not all(_supports_handoff(s, arch) for s in specs.values()):
             if (path / "source").exists():
                 raise ValueError("Replacement engine cannot share the KV pool")
             (path / "unsupported").touch()
@@ -185,7 +272,10 @@ class HandoffWorker(gpu_worker.Worker):
         if (
             not groups
             or any(
-                g.host_resident or not _supports_handoff(g.kv_cache_spec)
+                g.host_resident
+                or not _supports_handoff(
+                    g.kv_cache_spec, self.vllm_config.model_config.architecture
+                )
                 for g in groups
             )
             or self.cache_config.enable_extensible_kv_cache
@@ -278,10 +368,28 @@ class HandoffWorker(gpu_worker.Worker):
         # Different groups may alias the same allocation. Bind each view to
         # its ordered group and page mapping while keeping full-only records
         # compatible with previous engines.
-        if len(groups) > 1:
-            for group_id, group in enumerate(groups):
-                for name in group.layer_names:
+        for group_id, group in enumerate(groups):
+            for name in group.layer_names:
+                spec = group.kv_cache_spec
+                if type(spec) is UniformTypeKVCacheSpecs:
+                    spec = spec.kv_cache_specs[name]
+                if len(groups) > 1:
                     views[name].extend([group_id, runner.kernel_block_sizes[group_id]])
+                if type(spec) in (
+                    MambaSpec,
+                    MLAAttentionSpec,
+                    SlidingWindowMLASpec,
+                    CircularBufferSpec,
+                ):
+                    # A raw view alone cannot distinguish packed recurrent
+                    # states with different convolution/SSM shapes or dtypes.
+                    views[name].extend(
+                        [
+                            type(spec).__name__,
+                            asdict(spec),
+                            runner.kernel_block_sizes[group_id],
+                        ]
+                    )
         write_record(
             self._path / f"{self.rank}.ready",
             {
@@ -294,14 +402,17 @@ class HandoffWorker(gpu_worker.Worker):
                 "bytes": self._used,
                 "layers": sorted(views),
                 "layout": hashlib.sha256(
-                    json.dumps(views, sort_keys=True).encode()
+                    json.dumps(views, sort_keys=True, default=str).encode()
                 ).hexdigest(),
             },
         )
 
     def compile_or_warm_up_model(self):
         if not (self._path / "source").exists():
-            return super().compile_or_warm_up_model()
+            result = super().compile_or_warm_up_model()
+            if not (self._path / "unsupported").exists():
+                _fence_flashinfer_plans(self.model_runner)
+            return result
 
         # Graph capture uses padding slots, but the preceding kernel warmup
         # runs real batches. Redirect their writes to block 0 on every rank.
@@ -324,6 +435,7 @@ class HandoffWorker(gpu_worker.Worker):
             with torch.inference_mode():
                 for block, data in zip(reserved, saved):
                     block.copy_(data)
+        _fence_flashinfer_plans(runner)
         return result
 
     def shutdown(self):
@@ -430,13 +542,36 @@ class HandoffScheduler(Scheduler):
             seed=hashlib.sha256(seed.encode()).hexdigest(),
             lookahead=pool.num_hash_lookahead_tokens,
         )
+        # An older target must not silently drop the replica's connector.
+        transfer = vllm_config.kv_transfer_config
+        if transfer is not None:
+            xavier = transfer.kv_connector_extra_config["xavier_config"]
+            self._geometry["xavier"] = [
+                transfer.kv_connector,
+                xavier["rank_address"],
+                xavier["rank"],
+                xavier.get("cache_backend", {}).get("name", "native"),
+            ]
         from vllm.v1.engine.core import EngineCore
 
         # The native MP process owns a single EngineCore. Register only
         # the scoped command used by this scheduler.
         setattr(EngineCore, "xinference_kv_overlap", _kv_operation)
         if len(specs) > 1:
-            self._geometry["groups"] = [[s.block_size, s.sliding_window] for s in specs]
+            self._geometry["groups"] = [
+                [s.block_size, getattr(s, "sliding_window", None)] for s in specs
+            ]
+        if any(
+            type(s)
+            in (MambaSpec, MLAAttentionSpec, SlidingWindowMLASpec, CircularBufferSpec)
+            for s in specs
+        ):
+            self._geometry["group_types"] = [type(s).__name__ for s in specs]
+        # Compressor rings and bounded-replay windows belong to the
+        # request. vLLM reconstructs them from the committed prefix.
+        private = [i for i, s in enumerate(specs) if not s.prefix_cacheable]
+        if private:
+            self._geometry["private_groups"] = private
         # Full groups hold the context. Sliding groups recycle old pages
         # and account for the scheduler's in-flight batches separately.
         self._group_capacities = tuple(

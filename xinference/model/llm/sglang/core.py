@@ -85,6 +85,7 @@ from ..utils import (
     continuous_usage_requested,
     generate_completion_chunk,
     with_continuous_usage,
+    with_prompt_reasoning,
 )
 from ..weight_cache import WeightCachedModel
 from .gc_lifecycle import InitializationGCFreeze
@@ -258,8 +259,6 @@ def _image_data_url(path: str) -> str:
 
 
 def _qwen4_runtime_error() -> Optional[str]:
-    if sys.version_info < (3, 11):
-        return "Qwen4's SGLang build requires Python 3.11 or newer."
     if _virtual_env_allows_missing_sglang():
         # The built-in model pins the upstream day-zero source build.
         return None
@@ -294,8 +293,6 @@ def _kimi_k31_runtime_error(family: "LLMFamilyV2") -> Optional[str]:
 
 
 def _minicpm5_moe_runtime_error(*, allow_virtual_env: bool = True) -> Optional[str]:
-    if sys.version_info < (3, 11):
-        return "MiniCPM5 MoE requires Python 3.11 or newer for SGLang."
     if allow_virtual_env and _virtual_env_allows_missing_sglang():
         return None
     try:
@@ -313,7 +310,7 @@ def _minicpmv47_compatibility_error(
 ) -> Optional[str]:
     if not llm_family.has_architecture("MiniCPMV4_7ForConditionalGeneration"):
         return None
-    if not (3, 11) <= sys.version_info[:2] < (3, 14):
+    if sys.version_info >= (3, 14):
         return (
             "MiniCPM-V-4.7 SGLang requires Python 3.11-3.13; "
             f"found {sys.version_info[0]}.{sys.version_info[1]}"
@@ -1642,7 +1639,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             stream_ctx = with_continuous_usage(context, continuous_usage)
             if should_parse_tools:
                 chunks = self._async_to_tool_completion_chunks(
-                    completion, stream_ctx, tools
+                    completion, with_prompt_reasoning(stream_ctx, prompt, parser), tools
                 )
             else:
                 chunks = self._async_to_chat_completion_chunks(
@@ -1658,9 +1655,13 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             )
         assert not isinstance(completion, AsyncGenerator)
         if should_parse_tools:
-            result = self._post_process_completion(
-                self.model_family, self.model_uid, completion, tools
-            )
+            token = chat_context_var.set(with_prompt_reasoning(context, prompt, parser))
+            try:
+                result = self._post_process_completion(
+                    self.model_family, self.model_uid, completion, tools
+                )
+            finally:
+                chat_context_var.reset(token)
         else:
             result = self._to_chat_completion(completion, parser)
         transfer = cast(Dict[str, Any], completion).get("_pd_kv_transfer_params")

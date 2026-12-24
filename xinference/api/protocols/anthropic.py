@@ -893,7 +893,9 @@ async def anthropic_stream_events(
     output_tokens = 0
     total_usage: Dict[str, Any] = {"prompt_tokens": input_tokens}
     thinking_text = ""
-    tool_buffers: Dict[int, Dict[str, Any]] = {}
+    tool_buffers: Dict[int, List[Dict[str, Any]]] = {}
+    tool_calls_by_id: Dict[tuple[int, str], Dict[str, Any]] = {}
+    latest_tool_call: Dict[int, Dict[str, Any]] = {}
 
     def block_stop(index: int) -> Dict[str, str]:
         return {
@@ -1052,14 +1054,26 @@ async def anthropic_stream_events(
                     source_index = int(tool_call.get("index") or 0)
                 except (TypeError, ValueError):
                     source_index = 0
-                state = tool_buffers.setdefault(
-                    source_index,
-                    {"id": None, "name": "", "argument_fragments": []},
-                )
-                if tool_call.get("id"):
-                    state["id"] = tool_call["id"]
+                raw_id = tool_call.get("id")
+                upstream_id = raw_id if isinstance(raw_id, str) and raw_id else None
+                # Parallel calls can share an index (often 0). An explicit ID
+                # resumes the matching call at that index, while a missing or
+                # empty ID continues the latest call seen for that index.
+                state = latest_tool_call.get(source_index)
+                if upstream_id and state is not None and state["id"]:
+                    state = tool_calls_by_id.get((source_index, upstream_id))
+                if state is None:
+                    state = {"id": None, "name": "", "argument_fragments": []}
+                    tool_buffers.setdefault(source_index, []).append(state)
+                latest_tool_call[source_index] = state
+                if upstream_id:
+                    # Keep the first explicit ID if later fragments repeat it,
+                    # and bind late IDs so subsequent fragments can resume.
+                    if not state["id"]:
+                        state["id"] = upstream_id
+                    tool_calls_by_id[(source_index, upstream_id)] = state
                 function = tool_call.get("function") or {}
-                if function.get("name"):
+                if function.get("name") and not state["name"]:
                     state["name"] = function["name"]
                 arguments = function.get("arguments")
                 if isinstance(arguments, str) and arguments:
@@ -1079,39 +1093,39 @@ async def anthropic_stream_events(
             yield event
 
     for source_index in sorted(tool_buffers):
-        state = tool_buffers[source_index]
-        block_index = next_index
-        next_index += 1
-        yield {
-            "event": "content_block_start",
-            "data": json.dumps(
-                {
-                    "type": "content_block_start",
-                    "index": block_index,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": state["id"] or f"toolu_{uuid.uuid4().hex}",
-                        "name": state["name"],
-                        "input": {},
-                    },
-                }
-            ),
-        }
-        for arguments in state["argument_fragments"]:
+        for state in tool_buffers[source_index]:
+            block_index = next_index
+            next_index += 1
             yield {
-                "event": "content_block_delta",
+                "event": "content_block_start",
                 "data": json.dumps(
                     {
-                        "type": "content_block_delta",
+                        "type": "content_block_start",
                         "index": block_index,
-                        "delta": {
-                            "type": "input_json_delta",
-                            "partial_json": arguments,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": state["id"] or f"toolu_{uuid.uuid4().hex}",
+                            "name": state["name"],
+                            "input": {},
                         },
                     }
                 ),
             }
-        yield block_stop(block_index)
+            for arguments in state["argument_fragments"]:
+                yield {
+                    "event": "content_block_delta",
+                    "data": json.dumps(
+                        {
+                            "type": "content_block_delta",
+                            "index": block_index,
+                            "delta": {
+                                "type": "input_json_delta",
+                                "partial_json": arguments,
+                            },
+                        }
+                    ),
+                }
+            yield block_stop(block_index)
 
     stop_sequence = _sanitize_stop_sequence(
         stop_sequence, stop_sequences, finish_reason

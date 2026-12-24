@@ -25,10 +25,7 @@ from ..f5tts import F5TTSModel
 
 
 def _model(monkeypatch, calls):
-    # speech() imports f5_tts and tomli; stand in for them so no model or
-    # optional dependency is needed.
-    for name in ("f5_tts", "tomli"):
-        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setitem(sys.modules, "f5_tts", ModuleType("f5_tts"))
     model = F5TTSModel("f5", "/nonexistent", None)  # type: ignore[arg-type]
     model._model = object()
 

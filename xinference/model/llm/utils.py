@@ -65,6 +65,7 @@ from .reasoning_parser import MuseReasoningParser, ReasoningParser
 from .tool_controls import is_deepseek_v41_family
 from .tool_parsers.abstract_tool_parser import (
     ToolArgumentsDelta,
+    prompt_opens_reasoning_var,
     request_tool_state_var,
     request_tools_var,
 )
@@ -394,6 +395,41 @@ def with_continuous_usage(
     entry of the same name can never enable it.
     """
     return {**(ctx or {}), CONTINUOUS_USAGE_CONTEXT_KEY: requested}
+
+
+PROMPT_OPENS_REASONING_CONTEXT_KEY = "_prompt_opens_reasoning"
+
+
+def prompt_opens_reasoning(
+    prompt: Any, reasoning_parser: Optional[ReasoningParser]
+) -> bool:
+    """Return True when the rendered prompt ends inside an open reasoning tag."""
+    if not reasoning_parser or not reasoning_parser.reasoning_start_tag:
+        return False
+    if isinstance(prompt, dict):
+        prompt = prompt.get("prompt")
+    if not isinstance(prompt, str):
+        return False
+    start = reasoning_parser.reasoning_start_tag.rstrip()
+    return bool(start) and prompt.rstrip().endswith(start)
+
+
+def with_prompt_reasoning(
+    ctx: Optional[Dict[str, Any]],
+    prompt: Any,
+    reasoning_parser: Optional[ReasoningParser],
+) -> Dict[str, Any]:
+    """Mark a chat context with whether the rendered prompt opened reasoning.
+
+    The key is always written so a client-supplied ``chat_template_kwargs``
+    entry cannot spoof prompt state.
+    """
+    return {
+        **(ctx or {}),
+        PROMPT_OPENS_REASONING_CONTEXT_KEY: prompt_opens_reasoning(
+            prompt, reasoning_parser
+        ),
+    }
 
 
 class ChatModelMixin:
@@ -1548,6 +1584,13 @@ class ChatModelMixin:
         finish_reason = None
         token = request_tools_var.set(tools)
         state_token = request_tool_state_var.set(tool_call_state)
+        reasoning_stripped = bool(
+            self.reasoning_parser and self.reasoning_parser.check_content_parser()
+        )
+        prompt_reasoning_token = prompt_opens_reasoning_var.set(
+            not reasoning_stripped
+            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+        )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
                 tool_result = self.tool_parser.extract_tool_calls_streaming(
@@ -1663,6 +1706,7 @@ class ChatModelMixin:
                             tool_result = late
                 previous_texts[-1] = current_text
         finally:
+            prompt_opens_reasoning_var.reset(prompt_reasoning_token)
             request_tool_state_var.reset(state_token)
             request_tools_var.reset(token)
         if tool_result is None and not finish_reason:
@@ -1894,10 +1938,18 @@ class ChatModelMixin:
         text = choice["text"]
         parser = self.reasoning_parser
         show_reasoning = parser and parser.check_content_parser()
-        if parser and (
-            show_reasoning
-            or (parse_tools_after_reasoning and tools and parser.is_enable_thinking())
-        ):
+        reasoning_stripped = bool(
+            parser
+            and (
+                show_reasoning
+                or (
+                    parse_tools_after_reasoning
+                    and tools
+                    and parser.is_enable_thinking()
+                )
+            )
+        )
+        if reasoning_stripped:
             reasoning, final_text = parser.extract_reasoning_content(text)
             final_text = final_text or ""
             if show_reasoning:
@@ -1910,12 +1962,17 @@ class ChatModelMixin:
         tool_calls = []
         failed_contents = []
         token = request_tools_var.set(tools)
+        prompt_reasoning_token = prompt_opens_reasoning_var.set(
+            not reasoning_stripped
+            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+        )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
                 tool_result = self.tool_parser.extract_tool_calls(c)
             else:
                 tool_result = self.tool_parser.extract_tool_calls(text)
         finally:
+            prompt_opens_reasoning_var.reset(prompt_reasoning_token)
             request_tools_var.reset(token)
 
         # Process tool results

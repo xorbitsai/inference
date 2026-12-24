@@ -2,20 +2,17 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import AsyncIterator
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from ...core.exceptions import RequestQueueFullError
 from ...core.tests.test_chat_routing_capacity import _reservation_supervisor
-from ..llm.vllm.prefill import (
-    EnginePressure,
-    PrefillAdmission,
-    PrefillPolicy,
-    prefix_keys,
-)
+from ..llm.vllm.prefill import EnginePressure, PrefillAdmission, PrefillPolicy
 
 
 def output(tokens=(1,), cached=0):
@@ -42,7 +39,7 @@ async def test_elastic_prefill_borrow_drain_share_and_recover(busy):
         yield output()
 
     def long(name, scope=b"heavy"):
-        return gate.submit(name, 40000, [], hold, scope=scope)
+        return gate.submit(name, 40000, hold, scope=scope)
 
     active = [long(str(i)) for i in range(6)]
     for item in active:
@@ -56,7 +53,7 @@ async def test_elastic_prefill_borrow_drain_share_and_recover(busy):
     await asyncio.sleep(0)
     assert gate.active == 6 and len(gate.waiting) == 2
     assert gate.snapshot()["prefill_budget_tokens"] == 0
-    short = gate.submit("short", 512, [], generate)
+    short = gate.submit("short", 512, generate)
     await anext(short)
     await short.aclose()
     for item in active[:-1]:
@@ -93,8 +90,8 @@ async def test_waiter_wakes_with_fresh_signals_without_arrivals_or_output():
     async def hold():
         yield output(())
 
-    first = gate.submit("first", 20000, [], hold)
-    second = gate.submit("second", 20000, [], hold)
+    first = gate.submit("first", 20000, hold)
+    second = gate.submit("second", 20000, hold)
     await anext(first)
     task = asyncio.create_task(anext(second))
     await asyncio.sleep(0)
@@ -184,17 +181,17 @@ async def test_recovery_uses_fair_heads_uncached_cost(monkeypatch):
         yield output(cached=640)
 
     # Warm the throughput estimate at 80k tokens/s, then force a backlog.
-    seed = gate.submit("seed", 40640, [], hold)
+    seed = gate.submit("seed", 40640, hold)
     await anext(seed)
     now += 0.5
     await anext(seed)
     await seed.aclose()
     assert gate._rate == 80000
-    first = gate.submit("first", 40055, [], hold, resident=640, scope=b"busy")
+    first = gate.submit("first", 40055, hold, resident=640, scope=b"busy")
     await anext(first)
     pressure = EnginePressure(waiting=1)
-    same = gate.submit("same", 70000, [], hold, scope=b"busy")
-    other = gate.submit("other", 40055, [], hold, resident=640, scope=b"other")
+    same = gate.submit("same", 70000, hold, scope=b"busy")
+    other = gate.submit("other", 40055, hold, resident=640, scope=b"other")
     tasks = [asyncio.create_task(anext(item)) for item in (same, other)]
     await asyncio.sleep(0)
     assert gate._window(now) == 0
@@ -289,8 +286,8 @@ async def test_recovery_releases_only_the_departing_fixed_share(
     cache.num_gpu_blocks, cache.kv_cache_size_tokens = 25000, 400000
     gate = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
     recovery_clock.now = 8
-    a = gate.submit("a", 100000, [], _hold_prefill)
-    b = gate.submit("b", 39415, [], _hold_prefill)
+    a = gate.submit("a", 100000, _hold_prefill)
+    b = gate.submit("b", 39415, _hold_prefill)
     try:
         await anext(a)
         gate._record_long(39415, 9)
@@ -382,7 +379,7 @@ async def test_cancellation_cannot_reuse_pre_grant_sample(recovery_clock, case):
     deliver = _native_samples(model)
     recovery_clock.now = 8
     streams = [
-        gate.submit(name, n, [], _hold_prefill)
+        gate.submit(name, n, _hold_prefill)
         for name, n in (("a", 16384), ("c", 40000), ("b", 30000), ("d", 16384))
     ]
     a, c, b, d = streams
@@ -436,7 +433,7 @@ async def test_fast_recovery_requires_gate_owned_native_ids(recovery_clock, acti
     gate = model._prefill = PrefillAdmission(PrefillPolicy(), model._prefill_pressure)
     deliver = _native_samples(model)
     recovery_clock.now = 8
-    a = gate.submit("a", 40000, [], _hold_prefill)
+    a = gate.submit("a", 40000, _hold_prefill)
     try:
         await anext(a)
         gate._record_long(39415, 9)
@@ -501,8 +498,8 @@ async def test_frontend_cap_preserves_short_admission(
         model._active_request_ids.add(request_id)
         yield output(())
 
-    long = gate.submit("b", 39415, [], lambda: frontend("b", 1))
-    short = gate.submit("short", 128, [], lambda: frontend("short", short_n))
+    long = gate.submit("b", 39415, lambda: frontend("b", 1))
+    short = gate.submit("short", 128, lambda: frontend("short", short_n))
     task = asyncio.create_task(anext(long))
     try:
         await asyncio.sleep(0)
@@ -538,8 +535,8 @@ async def test_active_cap_does_not_delay_ordinary_submit_without_stats(recovery_
     async def hold():
         yield output(())
 
-    first = gate.submit("a", 40000, [], hold)
-    second = gate.submit("b", 40000, [], hold)
+    first = gate.submit("a", 40000, hold)
+    second = gate.submit("b", 40000, hold)
     try:
         await anext(first)
         await anext(second)
@@ -566,9 +563,9 @@ async def test_fast_credit_requires_previous_grant_to_be_visible(
         yield output(())
 
     # The initial head cannot use the entire 32,768-token probe yet.
-    big = gate.submit("big", 39000, [], lambda: hold("big"), scope=b"busy")
-    first = gate.submit("one", 16384, [], lambda: hold("one"), scope=b"one")
-    second = gate.submit("two", 16384, [], lambda: hold("two"), scope=b"two")
+    big = gate.submit("big", 39000, lambda: hold("big"), scope=b"busy")
+    first = gate.submit("one", 16384, lambda: hold("one"), scope=b"one")
+    second = gate.submit("two", 16384, lambda: hold("two"), scope=b"two")
     tasks = []
     try:
         for stream in (big, first, second):
@@ -585,7 +582,7 @@ async def test_fast_credit_requires_previous_grant_to_be_visible(
         else:
             assert gate.active == 2
             assert not gate.waiting["two"].ready.done()
-        short = gate.submit("short", 128, [], lambda: hold("short"))
+        short = gate.submit("short", 128, lambda: hold("short"))
         await anext(short)
         await short.aclose()
         assert entered[-1] == "short"
@@ -662,8 +659,8 @@ async def test_unverified_waiter_does_not_disable_other_scopes(recovery_clock):
     async def hold():
         yield output(())
 
-    multi = gate.submit("multi", 39415, [], hold, scope=b"a", allow_fast=False)
-    single = gate.submit("single", 39415, [], hold, scope=b"b")
+    multi = gate.submit("multi", 39415, hold, scope=b"a", allow_fast=False)
+    single = gate.submit("single", 39415, hold, scope=b"b")
     pending = asyncio.create_task(anext(multi))
     await asyncio.sleep(0)
     assert not gate.waiting["multi"].ready.done()
@@ -723,7 +720,7 @@ async def test_fast_kv_guard_includes_unpinned_cached_prefix(recovery_clock, que
 
     if queued:
         load.waiting = 1
-    stream = gate.submit("b", 75776, [], hold, resident=40960)
+    stream = gate.submit("b", 75776, hold, resident=40960)
     task = asyncio.create_task(anext(stream))
     try:
         await asyncio.sleep(0)
@@ -836,8 +833,8 @@ async def test_decoding_request_cannot_be_hidden_by_a_new_claim(recovery_clock, 
         final.finished = True
         yield final
 
-    first = gate.submit("a", 40000, [], engine)
-    second = gate.submit("b", 40000, [], engine)
+    first = gate.submit("a", 40000, engine)
+    second = gate.submit("b", 40000, engine)
     await anext(first)
     recovery_clock.now += 1
     await anext(first)  # A releases prefill but is still decoding.
@@ -905,13 +902,13 @@ async def test_recovery_defers_to_a_waiter_that_just_became_short(monkeypatch):
     async def hold():
         yield output(())
 
-    first = gate.submit("first", 40000, [], hold)
+    first = gate.submit("first", 40000, hold)
     await anext(first)
     now += 1
     gate._record_long(40000, now)
     pressure = EnginePressure(waiting=1)
-    warm = gate.submit("warm", 40000, [], hold)
-    cold = gate.submit("cold", 40000, [], hold)
+    warm = gate.submit("warm", 40000, hold)
+    cold = gate.submit("cold", 40000, hold)
     tasks = [asyncio.create_task(anext(item)) for item in (warm, cold)]
     await asyncio.sleep(0)
     pressure = _clear_pressure()
@@ -974,7 +971,7 @@ async def test_engine_queue_samples_are_optional_and_counted_once(timing):
                 [
                     out
                     async for out in gate.submit(
-                        str(idx), 40000, [], engine, resident=cached
+                        str(idx), 40000, engine, resident=cached
                     )
                 ]
             )
@@ -1036,16 +1033,16 @@ async def test_long_fifo_short_bypass_release_before_decode():
         yield output()
         yield output((1, 2))
 
-    first = gate.submit("1", 40000, [], empty_then_token)
+    first = gate.submit("1", 40000, empty_then_token)
     await anext(first)
     assert gate.active == 1
-    second = gate.submit("2", 40000, [], empty_then_token)
-    third = gate.submit("3", 40000, [], generate)
+    second = gate.submit("2", 40000, empty_then_token)
+    third = gate.submit("3", 40000, generate)
     waiting = [asyncio.create_task(anext(it)) for it in (second, third)]
     await asyncio.sleep(0)
     assert gate.snapshot()["pending_prefill_tokens"] == 120000
     assert gate.snapshot()["waiting_long_prefills"] == 2
-    short = gate.submit("4", 512, [], generate)
+    short = gate.submit("4", 512, generate)
     await anext(short)
     assert all(not t.done() for t in waiting)
     await anext(first)
@@ -1066,26 +1063,27 @@ async def test_error_abort_timeout_and_cancellation_racing_grant():
         yield output(())
         raise RuntimeError("engine")
 
-    first = gate.submit("1", 40000, [], slow)
+    first = gate.submit("1", 40000, slow)
     await anext(first)
 
     def unexpected_submit():
         pytest.fail("Cancelled or rejected work reached the engine")
 
     def waiting():
-        return anext(gate.submit("2", 40000, [], unexpected_submit))
+        return anext(gate.submit("2", 40000, unexpected_submit))
 
     waiter = asyncio.create_task(waiting())
     await asyncio.sleep(0)
     with pytest.raises(ValueError, match="Duplicate"):
         await waiting()
     with pytest.raises(RequestQueueFullError, match="full"):
-        await anext(gate.submit("overflow", 40000, [], generate))
+        await anext(gate.submit("overflow", 40000, generate))
     assert gate.abort("2")
     with pytest.raises(asyncio.CancelledError):
         await waiter
     with pytest.raises(RequestQueueFullError, match="timed out"):
         await waiting()
+    assert gate.snapshot()["long_prefill_queue_timeouts"] == 1
     waiter = asyncio.create_task(waiting())
     await asyncio.sleep(0)
     with pytest.raises(RuntimeError, match="engine"):
@@ -1108,9 +1106,9 @@ async def test_same_length_charged_by_uncached_remainder(cached, expected):
         yield output(())
         yield output(cached=cached)
 
-    first = gate.submit("blocker", 40000, [], hold)
+    first = gate.submit("blocker", 40000, hold)
     await anext(first)
-    item = gate.submit("item", 40000, [], hold, resident=cached)
+    item = gate.submit("item", 40000, hold, resident=cached)
     task = asyncio.create_task(anext(item))
     await asyncio.sleep(0)
     assert gate.pending == 40000 + expected
@@ -1142,9 +1140,12 @@ async def test_observed_cache_reclassifies_feedback(estimated, hit, bucket):
     async def engine():
         yield output(cached=hit)
 
-    async for _ in gate.submit("r", 40000, [], engine, resident=estimated):
+    async for _ in gate.submit("r", 40000, engine, resident=estimated):
         pass
     assert gate.last_ttft[bucket] > 0
+    assert gate.snapshot()["long_prefill_reclassified_short"] == int(
+        estimated == 0 and hit == 36000
+    )
     # A surprise hit still held a long claim during this sample.
     assert bool(gate._baseline) == (bucket == "short" and estimated == 36000)
     assert not gate._service and not gate.active and not gate.short_pending
@@ -1154,20 +1155,21 @@ async def test_observed_cache_reclassifies_feedback(estimated, hit, bucket):
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_queued_work_repriced_when_another_request_populates_cache(cancel):
     gate = PrefillAdmission(PrefillPolicy(max_long=1))
-    keys = prefix_keys([1] * 40000, "one")
+    probe = AsyncMock(return_value=0)
 
     async def hold():
         yield output(())
         yield output()
 
-    first = gate.submit("first", 40000, keys, hold, scope=b"a")
+    first = gate.submit("first", 40000, hold, scope=b"a")
     await anext(first)
-    cold = gate.submit("cold", 40000, [], hold, scope=b"b")
-    hit = gate.submit("hit", 40000, keys, hold, scope=b"a")
+    cold = gate.submit("cold", 40000, hold, scope=b"b")
+    hit = gate.submit("hit", 40000, hold, scope=b"a", resident_probe=probe)
     cold_task = asyncio.create_task(anext(cold))
     hit_task = asyncio.create_task(anext(hit))
     await asyncio.sleep(0)
     assert gate.pending == 120000
+    probe.return_value = 39936
     await anext(first)
     if cancel:
         assert gate.abort("hit")
@@ -1205,9 +1207,9 @@ async def test_xavier_refresh_cannot_outlive_waiter(outcome):
         finally:
             stopped.set()
 
-    first = gate.submit("first", 40000, [], hold)
+    first = gate.submit("first", 40000, hold)
     await anext(first)
-    queued = gate.submit("next", 40000, [], hold, resident_probe=refresh)
+    queued = gate.submit("next", 40000, hold, resident_probe=refresh)
     task = asyncio.create_task(anext(queued))
     await asyncio.wait_for(probing.wait(), 2)
     assert gate.active_tokens == 40000 and gate.pending == 70000
@@ -1230,34 +1232,35 @@ async def test_xavier_refresh_cannot_outlive_waiter(outcome):
 
 
 @pytest.mark.asyncio
-async def test_prefix_is_scoped_and_requires_exact_history():
-    gate = PrefillAdmission(PrefillPolicy(max_long=1, prefix_ttl_seconds=10))
-    ids = [5] * 40000
-    keys = prefix_keys(ids, "org A")
-    assert not set(keys).intersection(prefix_keys(ids, "org B"))
-    assert not set(keys).intersection(prefix_keys([6] + ids[1:], "org A"))
+async def test_previous_output_is_not_evidence_of_residency():
+    gate = PrefillAdmission(PrefillPolicy(max_long=1))
 
     async def warm():
         yield output(cached=39999)
 
-    async for _ in gate.submit("1", 40000, keys, warm):
+    async for _ in gate.submit("1", 40000, warm):
         pass
     assert gate.snapshot()["prefill_tokens_per_second"] == pytest.approx(1 / 30)
-
-    async def hold():
-        yield output(())
-
-    it = gate.submit("2", 40100, keys, hold)
+    it = gate.submit("2", 40000, _hold_prefill)
     await anext(it)
-    assert gate.pending == 40100 - 39 * 1024 and gate.active == 0
+    assert gate.pending == gate.active_tokens == 40000
     await it.aclose()
     assert not gate.pending
+
+
+@pytest.mark.parametrize("legacy", [0, 30])
+def test_obsolete_ttl_is_ignored(legacy):
+    raw = {"prefix_ttl_seconds": legacy, "max_long": 1}
+    with pytest.warns(FutureWarning, match="ignored"):
+        assert PrefillPolicy.parse(raw) == PrefillPolicy(max_long=1)
+    assert raw["prefix_ttl_seconds"] == legacy
 
 
 @pytest.mark.parametrize(
     "raw",
     [
         {"bad": 1},
+        {"prefix_ttl_seconds": -1},
         {"max_long": True},
         {"timeout_ms": 0},
         "[]",
@@ -1299,20 +1302,17 @@ async def test_prefill_load_routing_and_mixed_worker_fallback(monkeypatch):
     assert await rank() == [0, 1]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize(
-    "source", ["ids", "text", "native", "xavier", "busy_tokenizer"]
-)
-async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, source):
+@pytest.fixture
+def prefill_model(monkeypatch):
     import sys
 
     from ..llm.vllm import core
 
     class SamplingParams:
-        def __init__(self, *, max_tokens, n):
+        def __init__(self, *, max_tokens, n, prompt_logprobs=None):
             self.max_tokens = max_tokens
             self.n = n
+            self.prompt_logprobs = prompt_logprobs
 
     monkeypatch.setitem(
         sys.modules,
@@ -1321,6 +1321,33 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
     )
     monkeypatch.setattr(core, "VLLM_INSTALLED", True)
     monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
+    model = object.__new__(core.VLLMModel)
+    model.model_uid = "test"
+    model.reasoning_parser = None
+    model._nixl_config = model._xavier_config = None
+    model._model_config = {}
+    model._active_request_ids = set()
+    return model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "ids",
+        "text",
+        "native",
+        "XavierHybridGPUConnector",
+        "XavierHybridTieredConnector",
+        "busy_tokenizer",
+    ],
+)
+async def test_vllm_defers_submission_and_preserves_usage(
+    monkeypatch, prefill_model, stream, source
+):
+    from ..llm.vllm import core
+
     submitted = []
     blocked = asyncio.Event()
 
@@ -1341,12 +1368,7 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
             ],
         )
 
-    model = object.__new__(core.VLLMModel)
-    model.model_uid = "test"
-    model.reasoning_parser = None
-    model._nixl_config = model._xavier_config = None
-    model._model_config = {}
-    model._active_request_ids = set()
+    model = prefill_model
     model._engine = SimpleNamespace(generate=generate)
     if source == "text":
         model._engine.get_tokenizer = lambda: lambda text, **kwargs: SimpleNamespace(
@@ -1355,7 +1377,12 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
     if source == "busy_tokenizer":
         model._get_tokenizer = AsyncMock(side_effect=RuntimeError("Already borrowed"))
     model._prefill = PrefillAdmission(PrefillPolicy(max_long=1, long_tokens=3))
-    if source == "xavier":
+    hybrid = source.startswith("Xavier")
+    use_ids = source == "ids" or hybrid
+    if hybrid:
+        model._engine.vllm_config = SimpleNamespace(
+            kv_transfer_config=SimpleNamespace(kv_connector=source)
+        )
         model._xavier_config = {
             "block_tracker_uid": "b",
             "block_tracker_address": "host",
@@ -1370,12 +1397,12 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
 
     async def run(name, length):
         config = {"stream": stream, "max_tokens": 8, "n": 1}
-        if source in ("ids", "xavier"):
+        if use_ids:
             config["cache_salt"] = "scope-" + name
         result = await model.async_generate(
             (
                 "x" * length
-                if name == "second" and source not in ("ids", "xavier")
+                if name == "second" and not use_ids
                 else {"prompt_token_ids": [1] * length}
             ),
             config,
@@ -1397,7 +1424,7 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
             await asyncio.sleep(0.001)
 
     await asyncio.wait_for(enqueued(), 2)
-    if source in ("ids", "xavier"):
+    if use_ids:
         running = next(iter(model._prefill._running))
         waiting = model._prefill.waiting["second"].scope
         assert running and waiting and running != waiting
@@ -1405,7 +1432,7 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
     await run("short", 2)
     assert submitted == ["first", "short"]
     assert model.prefill_metrics()["waiting_long_prefills"] == 1
-    if source == "xavier":
+    if hybrid:
         # Only an offer on our own rank can bypass the unrelated holder.
         match.return_value = {2: 9}
         await asyncio.wait_for(second, 2)
@@ -1421,11 +1448,285 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
     assert not model._active_request_ids
 
 
+@asynccontextmanager
+async def _occupy_long_slot(gate: PrefillAdmission) -> AsyncIterator[None]:
+    async def hold():
+        yield output(())
+
+    busy = gate.submit("busy", 40000, hold)
+    await anext(busy)
+    try:
+        yield
+    finally:
+        await busy.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("world,tp,pp", [(2, 1, 1), (3, 2, 1), (3, 1, 2)])
+async def test_ordinary_xavier_warm_prefix_bypasses_busy_prefill(
+    monkeypatch, prefill_model, stream, world, tp, pp
+):
+    from ..llm.vllm import core
+
+    model = prefill_model
+    model._xavier_config = {
+        "block_tracker_uid": "b",
+        "block_tracker_address": "host",
+        "rank": 1,
+    }
+    from ..llm.vllm.prefill_cache import SnapshotPrefix
+    from ..llm.xavier.block_tracker import BlockTracker
+
+    model._xavier_config.update(
+        world_size=world,
+        rank_address="replica",
+        cache_backend={"name": "lmcache"},
+        gpu_cache_bytes=0,
+    )
+    directory = BlockTracker()
+    matches = AsyncMock(side_effect=directory.match_snapshot_prefix)
+    schema = AsyncMock(return_value=128)
+    tracker = SimpleNamespace(match_snapshot_prefix=matches)
+    transfer = SimpleNamespace(get_snapshot_block_size_v1=schema)
+
+    async def actor_ref(address, uid):
+        return tracker if address == "host" else transfer
+
+    monkeypatch.setattr(core.xo, "actor_ref", actor_ref)
+    gate = model._prefill = PrefillAdmission(PrefillPolicy(max_long=1))
+
+    async def generate(prompt, params, request_id, **kwargs):
+        if request_id == "repeat":
+            assert gate.pending == 40000 + 1088
+        else:
+            assert gate.active_tokens == len(prompt["prompt_token_ids"])
+        yield SimpleNamespace(
+            prompt_token_ids=prompt["prompt_token_ids"],
+            num_cached_tokens=38912 if request_id == "repeat" else 0,
+            finished=True,
+            outputs=[
+                SimpleNamespace(index=0, text="ok", token_ids=[4], finish_reason="stop")
+            ],
+        )
+
+    model._engine = SimpleNamespace(
+        generate=generate,
+        vllm_config=SimpleNamespace(
+            kv_transfer_config=SimpleNamespace(kv_connector="XavierConnector"),
+            parallel_config=SimpleNamespace(
+                tensor_parallel_size=tp, pipeline_parallel_size=pp
+            ),
+            cache_config=SimpleNamespace(enable_prefix_caching=True),
+        ),
+    )
+
+    async def run(name, length, salt, **options):
+        result = await model.async_generate(
+            {"prompt_token_ids": [1] * length},
+            {"stream": stream, "max_tokens": 8, "n": 1, "cache_salt": salt, **options},
+            request_id=name,
+        )
+        if stream:
+            chunks = [c async for c in result]
+            assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+            result = chunks[-1]
+        assert result["usage"]["prompt_tokens"] == length
+        if name == "repeat":
+            assert result["usage"]["prompt_tokens_details"]["cached_tokens"] == 38912
+
+    await run("warm", 38912, "tenant")
+    await run("unpublished", 40000, "tenant")
+    hashes = SnapshotPrefix([1] * 38913, "tenant")._build(128)
+    directory.register_snapshot_blocks(0, hashes, 1)
+    await run("other", 40000, "other-tenant")
+    await run("unsalted", 40000, None)
+    await run("unsalted-repeat", 40000, None)
+    async with _occupy_long_slot(gate):
+        await asyncio.wait_for(run("repeat", 40000, "tenant"), 2)
+        assert gate.active == 1 and not gate.waiting
+
+        # The same warm prefix must pay for every token when scoring the prompt.
+        scored = asyncio.create_task(run("scored", 40000, "tenant", prompt_logprobs=1))
+
+        async def enqueued():
+            while "scored" not in gate.waiting:
+                if scored.done():
+                    await scored
+                    pytest.fail("Prompt scoring bypassed the long prefill queue")
+                await asyncio.sleep(0.001)
+
+        await asyncio.wait_for(enqueued(), 2)
+        assert gate.waiting["scored"].cost == 40000
+        assert gate.pending == 80000
+    await asyncio.wait_for(scored, 2)
+    assert not gate.pending
+    directory.unregister_blocks(0, 1, hashes[:1])
+    await run("evicted", 40000, "tenant")
+    schema.assert_awaited_once()
+    matches.reset_mock()
+    model._engine.vllm_config.cache_config.enable_prefix_caching = False
+    await run("disabled", 40000, "tenant")
+    matches.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("salt", ["tenant", None])
+async def test_engine_event_reprices_queued_request_and_eviction_restores_limit(
+    monkeypatch, prefill_model, salt
+):
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.config.kv_events",
+        SimpleNamespace(KVEventsConfig=SimpleNamespace),
+    )
+    model = prefill_model
+    gate = model._prefill = PrefillAdmission(PrefillPolicy(max_long=1, timeout_ms=1000))
+    args = SimpleNamespace(kv_events_config=None, disable_log_stats=True)
+    monkeypatch.setattr(model, "_is_vllm_v1", lambda: True)
+    assert model._scheduler_stat_logger_options(args) == {}
+    events = model._prefill_events
+    assert events is not None
+
+    async def generate(prompt, params, request_id, **kwargs):
+        assert gate.active == 1 and gate.pending == 40000 + 64
+        yield SimpleNamespace(
+            prompt_token_ids=prompt["prompt_token_ids"],
+            num_cached_tokens=39936,
+            finished=True,
+            outputs=[
+                SimpleNamespace(index=0, text="ok", token_ids=[4], finish_reason="stop")
+            ],
+        )
+
+    model._engine = SimpleNamespace(
+        generate=generate,
+        engine_core=SimpleNamespace(
+            call_utility_async=AsyncMock(
+                return_value=[{"group_idx": 0, "block_size": 128}]
+            )
+        ),
+        vllm_config=SimpleNamespace(
+            cache_config=SimpleNamespace(enable_prefix_caching=True)
+        ),
+    )
+    ids = list(range(40000))
+    stored = dict(
+        type="BlockStored",
+        group_idx=0,
+        medium="GPU",
+        block_size=128,
+        token_ids=ids[:39936],
+        parent_block_hash=None,
+        block_hashes=list(range(312)),
+        extra_keys=[[salt]] + [None] * 311 if salt else None,
+    )
+    try:
+        async with _occupy_long_slot(gate):
+            waiting = asyncio.create_task(
+                model.async_generate(
+                    {"prompt_token_ids": ids},
+                    {"max_tokens": 8, "n": 1, "cache_salt": salt},
+                    request_id="warm",
+                )
+            )
+            for _ in range(200):
+                if gate.waiting or waiting.done():
+                    break
+                await asyncio.sleep(0.001)
+            assert "warm" in gate.waiting
+            events.blocks.apply(0, [stored])
+            result = await asyncio.wait_for(waiting, 2)
+            assert result["usage"]["prompt_tokens_details"]["cached_tokens"] == 39936
+            assert await model._resident_prefill_tokens(ids, "other") == 0
+            events.blocks.apply(
+                1,
+                [
+                    dict(
+                        type="BlockRemoved", group_idx=0, medium="GPU", block_hashes=[0]
+                    )
+                ],
+            )
+            assert await model._resident_prefill_tokens(ids, salt) == 0
+        assert gate.pending == 0 and not gate.waiting
+    finally:
+        model._close_prefill_events()
+    assert events._stop.is_set()
+    assert not hasattr(model, "_prefill_events")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt_logprobs", [0, None])
+async def test_cache_read_opt_out_skips_hybrid_probe(
+    monkeypatch, prefill_model, prompt_logprobs
+):
+    from vllm.sampling_params import SamplingParams
+
+    # Exercise the legacy prompt_logprobs guard and the native flag independently.
+    if prompt_logprobs is None:
+        monkeypatch.setattr(
+            SamplingParams, "skip_reading_prefix_cache", True, raising=False
+        )
+    model = prefill_model
+    model._prefill = PrefillAdmission(PrefillPolicy(max_long=1, timeout_ms=50))
+    model._xavier_config = {"block_tracker_uid": "b", "rank": 1}
+    model._resident_prefill_tokens = AsyncMock(return_value=38912)
+    model._engine = SimpleNamespace(
+        generate=Mock(side_effect=AssertionError("Uncached prompt bypassed the queue")),
+        vllm_config=SimpleNamespace(
+            kv_transfer_config=SimpleNamespace(kv_connector="XavierHybridGPUConnector")
+        ),
+    )
+    async with _occupy_long_slot(model._prefill):
+        with pytest.raises(RequestQueueFullError, match="Long prefill queue timed out"):
+            await model.async_generate(
+                {"prompt_token_ids": [1] * 40000},
+                {"max_tokens": 8, "n": 1, "prompt_logprobs": prompt_logprobs},
+                request_id="uncached",
+            )
+    model._resident_prefill_tokens.assert_not_awaited()
+    model._engine.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_prefill_timeout_does_not_stop_engine(monkeypatch, prefill_model, stream):
+    from ..llm.vllm import utils
+
+    # Older engines may lack a concrete EngineDeadError class.
+    monkeypatch.setattr(utils, "VLLM_ENGINE_DEAD_ERRORS", (RuntimeError,))
+    stop = Mock()
+    monkeypatch.setattr(utils, "_stop_after_engine_death", stop)
+    model = prefill_model
+    model._engine = SimpleNamespace(generate=Mock())
+    gate = model._prefill = PrefillAdmission(PrefillPolicy(max_long=1, timeout_ms=50))
+
+    async with _occupy_long_slot(gate):
+        with pytest.raises(RequestQueueFullError, match="Long prefill queue timed out"):
+            result = await model.async_generate(
+                {"prompt_token_ids": [1] * 40000},
+                {"stream": stream, "max_tokens": 8, "n": 1},
+                request_id="cold",
+            )
+            if stream:
+                await anext(result)
+        stop.assert_not_called()
+        model._engine.generate.assert_not_called()
+        assert not gate.waiting and gate.active == 1
+
+
 @pytest.mark.asyncio
 async def test_xavier_rank_salt_and_missing_signal(monkeypatch):
     from ..llm.vllm import core
 
     model = object.__new__(core.VLLMModel)
+    model._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            kv_transfer_config=SimpleNamespace(kv_connector="XavierHybridGPUConnector")
+        )
+    )
     model._xavier_config = {
         "block_tracker_uid": "b",
         "block_tracker_address": "host",
@@ -1446,7 +1747,7 @@ async def test_xavier_rank_salt_and_missing_signal(monkeypatch):
     async def empty():
         yield output(())
 
-    it = gate.submit("1", 40000, [], empty, 39000)
+    it = gate.submit("1", 40000, empty, 39000)
     await anext(it)
     assert not gate.active and gate.pending == 1000
     await it.aclose()
@@ -1457,6 +1758,11 @@ async def test_cancelling_xavier_refresh_cancels_tracker_rpc(monkeypatch):
     from ..llm.vllm import core
 
     model = object.__new__(core.VLLMModel)
+    model._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            kv_transfer_config=SimpleNamespace(kv_connector="XavierHybridGPUConnector")
+        )
+    )
     model._xavier_config = {
         "block_tracker_uid": "b",
         "block_tracker_address": "host",
@@ -1585,11 +1891,11 @@ async def test_request_limit_reserves_room_for_short_prompts():
     async def slow():
         yield output(())
 
-    first = gate.submit("long", 40000, [], slow)
+    first = gate.submit("long", 40000, slow)
     await anext(first)
     with pytest.raises(RequestQueueFullError, match="full"):
-        await anext(gate.submit("overflow", 40000, [], slow))
-    short = gate.submit("short", 512, [], generate)
+        await anext(gate.submit("overflow", 40000, slow))
+    short = gate.submit("short", 512, generate)
     await anext(short)
     await short.aclose()
     await first.aclose()
@@ -1608,13 +1914,13 @@ async def test_abort_during_grant_cannot_submit_or_remove_reused_id():
         submitted.append("aborted")
         yield output()
 
-    first = gate.submit("first", 40000, [], hold)
+    first = gate.submit("first", 40000, hold)
     await anext(first)
-    waiter = asyncio.create_task(anext(gate.submit("id", 40000, [], cancelled)))
+    waiter = asyncio.create_task(anext(gate.submit("id", 40000, cancelled)))
     await asyncio.sleep(0)
     await first.aclose()
     assert gate.abort("id")
-    replacement = gate.submit("id", 40000, [], generate)
+    replacement = gate.submit("id", 40000, generate)
     task = asyncio.create_task(anext(replacement))
     with pytest.raises(asyncio.CancelledError):
         await waiter

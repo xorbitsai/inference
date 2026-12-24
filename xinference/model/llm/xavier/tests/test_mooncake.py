@@ -3,7 +3,7 @@
 # CI: linux
 
 import sys
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +12,7 @@ import torch
 from ..backends import lmcache
 from ..backends.config import normalize_cache_backend
 from ..backends.torch.backend import create_snapshot_backend
+from ..backends.torch.snapshot import KVSnapshotStore
 
 
 def mooncake_options(**overrides):
@@ -166,8 +167,8 @@ def storage_runtime(monkeypatch):
     return pool, managers
 
 
-def make_storage(namespace="first"):
-    _, config = normalize_cache_backend("lmcache", mooncake_options())
+def make_storage(namespace="first", **overrides):
+    _, config = normalize_cache_backend("lmcache", mooncake_options(**overrides))
     return lmcache._LMCacheStorage(config, namespace, 16)
 
 
@@ -232,6 +233,47 @@ def test_store_finishes_write_with_installed_lmcache_api(
         storage.close()
 
 
+@pytest.mark.parametrize(
+    "cuda, cpu_bytes, private, size",
+    [
+        (False, 10**10, False, 10**10),
+        (True, 4096, False, 4096),
+        (True, 2 << 30, True, 2 << 30),
+        # The allocator would round this up and hand out unreported memory.
+        (True, 10**10, True, 149 * (64 << 20)),
+    ],
+)
+def test_large_l1_is_private_memory_with_cuda(
+    storage_runtime, monkeypatch, cuda, cpu_bytes, private, size
+):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    _, managers = storage_runtime
+    storage = make_storage(cpu_bytes=cpu_bytes)
+    try:
+        options = managers[0].options.l1_manager_config.args[0]
+        assert options.use_lazy is private
+        # All of it is usable at once, not after a background expansion.
+        assert options.init_size_in_bytes == options.size_in_bytes == size
+    finally:
+        storage.close()
+
+
+def test_l1_memory_is_settled_once_allocated(storage_runtime, monkeypatch):
+    memory = SimpleNamespace(ptr=1 << 20, size=1 << 30)
+    manager = sys.modules["lmcache.v1.distributed.storage_manager"].StorageManager
+    monkeypatch.setattr(manager, "l1_memory_desc", memory, raising=False)
+    calls = []
+    for name in ("stop_numa_balancing", "keep_from_children"):
+        monkeypatch.setattr(
+            lmcache, name, lambda *args, name=name: calls.append((name, *args))
+        )
+    make_storage().close()
+    assert calls == [
+        ("stop_numa_balancing", memory.ptr, memory.size),
+        ("keep_from_children", memory.ptr, memory.size),
+    ]
+
+
 def test_mooncake_uses_native_l2_without_requiring_filesystem_extension(
     storage_runtime, monkeypatch
 ):
@@ -244,7 +286,6 @@ def test_mooncake_uses_native_l2_without_requiring_filesystem_extension(
         assert len(pool) == 2
         adapter = managers[0].options.l2_adapter_config.args[0][0]
         assert adapter.setup_config["protocol"] == "tcp"
-        assert managers[0].options.l1_manager_config.args[0].use_lazy is False
         first.close()
         assert list(pool) == [second._key(1)]
         assert torch.equal(pool[second._key(1)], page + 1)
@@ -306,3 +347,20 @@ def test_failed_repeated_write_keeps_existing_remote_ownership(storage_runtime):
     finally:
         storage.close()
     assert not pool
+
+
+def test_eviction_does_not_walk_every_known_page():
+    class Known(OrderedDict):
+        def __iter__(self):
+            raise AssertionError("walked the whole directory")
+
+    store = lmcache.LMCacheSnapshotBackend.__new__(lmcache.LMCacheSnapshotBackend)
+    KVSnapshotStore.__init__(store, 2)
+    store._page_holds = {}
+    store._known = Known({1: object()})
+    page = torch.arange(16, dtype=torch.uint8)
+    for key in (1, 2, 3, 4):
+        store.stage_owned("kv", [key], [page], page.dtype)
+    assert list(store.blocks) == [3, 4]
+    # LMCache still has page 1, so only its read copy is gone.
+    assert store.take_evicted() == [2]

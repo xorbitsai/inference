@@ -81,7 +81,14 @@ class TimedPromptCache:
         expires = (now if started is None else started) + ttl
         if expires <= now:
             return False
-        size = sum(nbytes(entry.state) for entry in cache)
+        size = 0
+        for entry in cache:
+            # mlx-lm 0.31 slices state to the live tokens, but deepcopy retains
+            # the entire allocation. Use the cache's own accounting when available.
+            try:
+                size += entry.nbytes
+            except (AttributeError, NotImplementedError):
+                size += nbytes(entry.state)
         if self.max_bytes is not None and size > self.max_bytes:
             return False
         key = tuple(tokens)

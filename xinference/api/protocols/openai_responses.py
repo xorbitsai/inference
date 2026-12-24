@@ -685,6 +685,7 @@ async def responses_stream_events(
     """Chat-completion chunks to Responses SSE events."""
     sequence = 0
     output: Dict[int, Dict[str, Any]] = {}
+    next_done_index = 0
     active: Optional[Dict[str, Any]] = None
     calls: List[Dict[str, Any]] = []
     calls_by_id: Dict[tuple[int, str], Dict[str, Any]] = {}
@@ -698,6 +699,20 @@ async def responses_stream_events(
         data = {"type": event_type, "sequence_number": sequence, **payload}
         sequence += 1
         return {"event": event_type, "data": json.dumps(data, ensure_ascii=False)}
+
+    def item_done(index: int) -> Dict[str, str]:
+        return event(
+            "response.output_item.done", output_index=index, item=output[index]
+        )
+
+    def emit_ready_items() -> List[Dict[str, str]]:
+        nonlocal next_done_index
+        events = []
+        # A completed item may have to wait for an earlier call to finish.
+        while next_done_index in output:
+            events.append(item_done(next_done_index))
+            next_done_index += 1
+        return events
 
     def start() -> List[Dict[str, str]]:
         snapshot = _response_object(req, "in_progress", [])
@@ -765,7 +780,7 @@ async def responses_stream_events(
                 content_index=0,
                 part=part,
             ),
-            event("response.output_item.done", output_index=index, item=item),
+            *emit_ready_items(),
         ]
 
     def append(kind: str, delta: str) -> List[Dict[str, str]]:
@@ -870,12 +885,8 @@ async def responses_stream_events(
                         arguments=item["arguments"],
                     )
                 )
-            events.append(
-                event(
-                    "response.output_item.done", output_index=state["index"], item=item
-                )
-            )
             output[state["index"]] = item
+            events.extend(emit_ready_items())
         return events
 
     try:
@@ -889,10 +900,15 @@ async def responses_stream_events(
                 message = (
                     error.get("message") if isinstance(error, dict) else str(error)
                 ) or "Model stream failed"
+                # Open calls cannot resume after an error. Report only closed items.
+                closed = sorted(output)
+                for index in closed:
+                    if index >= next_done_index:
+                        yield item_done(index)
                 failed = _response_object(
                     req,
                     "failed",
-                    [output[i] for i in sorted(output)],
+                    [output[i] for i in closed],
                     error={
                         "code": responses_error_code(
                             message, error if isinstance(error, Exception) else None

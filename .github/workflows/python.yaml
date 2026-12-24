@@ -48,7 +48,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ "ubuntu-latest" ]
-        python-version: [ "3.10" ]
+        python-version: [ "3.11" ]
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -58,7 +58,7 @@ jobs:
       - name: Set up Python environment
         uses: actions/setup-python@v4
         with:
-          python-version: "3.10"
+          python-version: ${{ matrix.python-version }}
       - name: Install documentation check dependencies
         if: ${{ needs.changes.outputs.docs_only == 'true' }}
         run: |
@@ -172,12 +172,8 @@ jobs:
         run: |
           # Use the backend's supported FastAPI range for the static export smoke test.
           fastapi_requirement="$(python - <<'PY'
+          import tomllib
           from packaging.requirements import Requirement
-
-          try:
-              import tomllib
-          except ModuleNotFoundError:
-              import tomli as tomllib
 
           with open("pyproject.toml", "rb") as project:
               dependencies = tomllib.load(project)["project"]["dependencies"]
@@ -239,7 +235,7 @@ jobs:
             # identifies the exact merge commit that actually passed lint.
             gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=all&per_page=100" \
               --jq '.check_runs[]
-                    | select(.app.slug == "github-actions" and .name == "lint (ubuntu-latest, 3.10)")
+                    | select(.app.slug == "github-actions" and .name == "lint (ubuntu-latest, 3.11)")
                     | select(.status == "completed" and .conclusion == "success")
                     | . as $check
                     | (.details_url // "" | capture("/runs/(?<id>[0-9]+)/job/[0-9]+")?) as $run
@@ -569,12 +565,6 @@ jobs:
         run: |
           python -m pip install torch torchvision torchaudio
 
-      - name: Install NumPy 1.x where required
-        if: ${{ startsWith(matrix.os, 'windows') && matrix.python-version == '3.10' }}
-        run: |
-          python -m pip install "numpy<2"
-
-
       - name: Install dependencies
         env:
           MODULE: ${{ matrix.module }}
@@ -601,6 +591,8 @@ jobs:
             conda install -c conda-forge "ffmpeg<7"
             pip install "mlx>=0.22.0"
             pip install mlx-lm
+            # Keep the minimum supported mlx-lm isolated from the host stack.
+            pip install --no-deps --target "$RUNNER_TEMP/mlx-lm-min" "mlx-lm==0.31.3"
             pip install "mlx-vlm>=0.3.4"
             pip install mlx-whisper
             # F5-TTS owns a model-specific MLX pin in its virtualenv recipe.
@@ -739,6 +731,7 @@ jobs:
             benchmark/tests/test_benchmark_pd.py
             benchmark/tests/test_benchmark_sglang_pd.py
             benchmark/tests/test_analyze_pd_profile.py
+            benchmark/tests/test_xavier_local_handoff_probe.py
             xinference/model/audio/tests/test_ace_music.py
             xinference/model/audio/tests/test_ace_music_cache.py
             xinference/model/audio/tests/test_audio_batching.py
@@ -749,6 +742,7 @@ jobs:
             xinference/model/audio/tests/test_dots_tts.py
             xinference/model/audio/tests/test_fireredasr2.py
             xinference/model/audio/tests/test_kokoro.py::test_kokoro_dependencies_exclude_broken_preshed
+            xinference/model/audio/tests/test_confucius4_r2t2_runtime.py
             xinference/model/audio/tests/test_funasr_realtime.py
             xinference/model/audio/tests/test_funasr_realtime_probe.py
             xinference/model/audio/tests/test_funasr_realtime_sdk.py
@@ -831,7 +825,7 @@ jobs:
           # Collect coverage once; cross-platform and Metal jobs exercise
           # platform behavior without paying the tracing overhead again.
           coverage=()
-          if [ "$TEST_PLATFORM" == "ubuntu-latest" ] && [ "${{ matrix.python-version }}" == "3.10" ]; then
+          if [ "$TEST_PLATFORM" == "ubuntu-latest" ] && [ "${{ matrix.python-version }}" == "3.11" ]; then
             coverage=(--cov-config=pyproject.toml --cov-report=xml --cov=xinference)
           fi
           # Linux keeps the complete regression suite. Windows/macOS exercise
@@ -878,6 +872,13 @@ jobs:
               run_pytest --junitxml="test-results/$group.xml" "$test_file" || status=1
               echo "::endgroup::"
             done
+            echo "::group::Metal tests: minimum mlx-lm"
+            PYTHONPATH="$RUNNER_TEMP/mlx-lm-min${PYTHONPATH:+:$PYTHONPATH}" \
+              run_pytest --junitxml=test-results/metal-mlx-lm-min.xml \
+                xinference/model/llm/mlx/tests/test_mlx.py::test_prompt_cache_counts_retained_kv_buffers \
+                xinference/model/llm/mlx/tests/test_xavier.py \
+                xinference/model/llm/mlx/tests/test_distributed_model.py || status=1
+            echo "::endgroup::"
             [ "$status" -eq 0 ]
           elif [ "$SUITE" == "platform" ]; then
             read -r -a platform_tests <<< "$PLATFORM_TEST_PATHS"
@@ -1013,7 +1014,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ "ubuntu-latest" ]
-        python-version: [ "3.10", "3.11", "3.12", "3.13" ]
+        python-version: [ "3.11", "3.12", "3.13" ]
         module: [ "xinference" ]
     steps: *python-test-steps
 
@@ -1035,7 +1036,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ "macos-latest", "windows-latest" ]
-        python-version: [ "3.10" ]
+        python-version: [ "3.11" ]
         module: [ "xinference" ]
     steps: *python-test-steps
 
@@ -1052,7 +1053,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ "macos-latest" ]
-        python-version: [ "3.10" ]
+        python-version: [ "3.11" ]
         module: [ "metal" ]
     steps: *python-test-steps
 
