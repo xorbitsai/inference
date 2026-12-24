@@ -1144,6 +1144,7 @@ class ChatModelMixin:
                     choice.get("text", ""),
                     delta.get("content"),
                     stream_text,
+                    source=choice.get("logprobs"),
                 )
             if "stop_sequence" in choice:
                 choices_list[-1]["stop_sequence"] = choice["stop_sequence"]
@@ -1537,7 +1538,10 @@ class ChatModelMixin:
                 "logprobs"
             ):
                 choices[-1]["logprobs"] = reasoning_parser.visible_logprobs(
-                    choices[-1]["logprobs"], choice["text"], content
+                    choices[-1]["logprobs"],
+                    choice["text"],
+                    content,
+                    source=choice.get("logprobs"),
                 )
             if "stop_sequence" in choice:
                 choices[-1]["stop_sequence"] = choice["stop_sequence"]
@@ -2016,7 +2020,9 @@ class ChatModelMixin:
 
         logprobs = _completion_logprobs_to_chat_logprobs(choice.get("logprobs"))
         if isinstance(parser, MuseReasoningParser):
-            logprobs = parser.visible_logprobs(logprobs, choice["text"], content)
+            logprobs = parser.visible_logprobs(
+                logprobs, choice["text"], content, source=choice.get("logprobs")
+            )
         return {
             "index": index,
             "message": m,

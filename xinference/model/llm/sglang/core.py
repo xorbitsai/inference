@@ -59,6 +59,7 @@ from .. import LLMFamilyV2, LLMSpecV1
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import MINICPM5_MOE_ARCHITECTURE
 from ..media import materialize_messages_media, media_workspace
+from ..muse_logprobs import MuseSGLangStream, prepare_sglang_scores
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
@@ -74,7 +75,6 @@ from ..tool_parsers.muse_tool_parser import (
     muse_anthropic_config,
     muse_python_error,
     muse_sglang_stop_boundary,
-    trim_muse_stop_logprobs,
     validate_muse_response_format,
     validate_muse_tools,
 )
@@ -1854,13 +1854,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     ),
                     meta_info=state["meta_info"],
                 )
-                reason = state["meta_info"].get("finish_reason")
-                if (
-                    is_muse_family(getattr(self, "model_family", None))
-                    and isinstance(reason, dict)
-                    and reason.get("type") == "stop"
-                ):
-                    trim_muse_stop_logprobs(result["choices"][0], reason.get("matched"))
+                if is_muse_family(getattr(self, "model_family", None)):
+                    prepare_sglang_scores(
+                        result["choices"][0], state["meta_info"], self._get_tokenizer
+                    )
                 if prefill:
                     cast(Dict[str, Any], result)["_pd_kv_transfer_params"] = (
                         await pd.publish(pending_handoff)
@@ -1906,6 +1903,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 handoff_checked = False
                 saw_usage = False
                 muse = is_muse_family(getattr(self, "model_family", None))
+                scores = MuseSGLangStream() if muse else None
                 async for meta_info, out in self._stream_generate(
                     prompt,
                     image_data,
@@ -1923,19 +1921,14 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                         self.model_uid,
                         output_text=out,
                         meta_info=meta_info,
-                        text_offset_base=len(complete_response),
+                        text_offset_base=len(complete_response)
+                        + (scores.pending_chars if scores is not None else 0),
                     )
-                    complete_response += out
                     finish_reason = meta_info["finish_reason"]
                     terminal_ids = meta_info.get("_muse_output_ids")
-                    if (
-                        muse
-                        and isinstance(finish_reason, dict)
-                        and finish_reason.get("type") == "stop"
-                    ):
-                        trim_muse_stop_logprobs(
-                            new_chunk["choices"][0], finish_reason.get("matched")
-                        )
+                    if scores is not None:
+                        out = scores.process(new_chunk["choices"][0], finish_reason)
+                    complete_response += out
                     prompt_tokens = meta_info["prompt_tokens"]
                     completion_tokens = meta_info["completion_tokens"]
                     total_tokens = prompt_tokens + completion_tokens
@@ -1999,8 +1992,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     yield chunk
 
                 boundary = (
-                    muse_sglang_stop_boundary(finish_reason, terminal_ids)
-                    if tools and muse
+                    scores.finish(finish_reason, terminal_ids, tools)
+                    if scores is not None
                     else ""
                 )
                 if isinstance(finish_reason, dict):

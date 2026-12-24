@@ -3273,3 +3273,158 @@ def test_muse_interleaved_windows(size):
                 )
             finally:
                 request_tool_state_var.reset(token)
+
+
+@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+@pytest.mark.parametrize("stop", [True, False])
+@pytest.mark.asyncio
+async def test_muse_buffered_scores(engine, stop, monkeypatch):
+    from types import SimpleNamespace
+
+    from ..utils import ChatModelMixin
+    from ..vllm.tests.test_multiple_choices import _model, _sample
+
+    header = " to=user<|message|>"
+    first = [header, "A", "ST"]
+    last = ["OP" if stop else "X"]
+    if engine is VLLMMultiModel:
+        steps = []
+        for text, tokens, reason in [
+            (header + "A", first, None),
+            (header + ("A" if stop else "ASTX"), first + last, "stop"),
+        ]:
+            sample = _sample(0, text, reason)
+            sample.stop_reason = "STOP" if reason and stop else None
+            sample.token_ids = list(range(len(tokens)))
+            sample.logprobs = [
+                {i: SimpleNamespace(decoded_token=t, logprob=-1.0 - i)}
+                for i, t in enumerate(tokens)
+            ]
+            steps.append([sample])
+        model = _model(monkeypatch, steps)
+        model.model_family.model_name = "Muse-Spark-Open"
+    else:
+        model = _muse_engine(engine)
+        model._active_request_ids = set()
+
+        async def feed(*args, **kwargs):
+            yield dict(
+                prompt_tokens=1,
+                completion_tokens=3,
+                finish_reason=None,
+                output_token_logprobs=[(-1.0 - i, i, t) for i, t in enumerate(first)],
+            ), header + "A"
+            yield dict(
+                prompt_tokens=1,
+                completion_tokens=4,
+                finish_reason={"type": "stop", "matched": "STOP" if stop else None},
+                output_token_logprobs=[(-4.0, 3, last[0])],
+            ), ("" if stop else "STX")
+
+        model._stream_generate = feed
+    stream = await model.async_generate("prompt", {"stream": True, "max_tokens": 16})
+    rows = []
+    async for chunk in ChatModelMixin._async_to_chat_completion_chunks(
+        stream, MuseReasoningParser().for_request(None)
+    ):
+        for choice in chunk["choices"]:
+            entries = (choice.get("logprobs") or {}).get("content", [])
+            rows.extend((item["token"], item["logprob"]) for item in entries)
+    assert rows == [("A", -2.0)] + ([] if stop else [("ST", -3.0), ("X", -4.0)])
+
+
+def test_muse_partial_token_scores():
+    from ..muse_logprobs import MuseScoreBuffer
+
+    buf = MuseScoreBuffer()
+    scores = dict(
+        tokens=["A", "text"],
+        token_logprobs=[-1.0, -2.0],
+        top_logprobs=[{}, {"text": -2.0}],
+        text_offset=[0, 1],
+    )
+    first = dict(text="Ate", logprobs=scores)
+    buf.align(first, False)
+    last = dict(text="xt", logprobs=None)
+    buf.align(last, True)
+    assert first["text"] + last["text"] == "Atext"
+    for key in scores:
+        assert first["logprobs"][key] + last["logprobs"][key] == scores[key]
+
+
+@pytest.mark.parametrize("tools", [False, True])
+def test_muse_joint_unicode_and_missing_score(tools):
+    from unittest.mock import Mock
+
+    from ..muse_logprobs import group_unicode_scores
+    from ..utils import ChatModelMixin
+
+    tokens = [
+        " to=self<|message|>",
+        "private",
+        _SEP + " to=user<|message|>",
+        "A",
+        "�",
+        "�",
+        "�",
+        "?",
+        "B",
+    ]
+    raw = "".join(tokens).replace("���", "🫠")
+    meta = {
+        "output_token_logprobs": [
+            (None if i in (0, 7) else -float(i), i, t) for i, t in enumerate(tokens)
+        ]
+    }
+    c = _chunk((0, raw, "stop"))
+    c["usage"] = {}
+    choice = c["choices"][0]
+    choice["logprobs"] = SGLANGVisionModel._build_logprobs(meta)
+    tokenizer = Mock()
+    tokenizer.decode.return_value = "🫠"
+    group_unicode_scores(choice, meta, lambda: tokenizer)
+    tokenizer.decode.assert_called_once_with([4, 5, 6], skip_special_tokens=False)
+    model = _muse_engine(SGLANGVisionModel)
+    model.tool_parser = MuseToolParser()
+    response = (
+        model._post_process_completion(
+            model.model_family, "muse", c, tools=[{"function": {"name": "a"}}]
+        )
+        if tools
+        else ChatModelMixin._to_chat_completion(
+            c, model.reasoning_parser.for_request(None)
+        )
+    )
+    result = response["choices"][0]
+    assert result["message"]["content"] == "A🫠?B"
+    assert [e["logprob"] for e in result["logprobs"]["content"]] == [
+        -3.0,
+        -4.0,
+        -5.0,
+        -6.0,
+        -8.0,
+    ]
+
+
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_muse_missing_stream_score(tools, asynchronous):
+    parts = [
+        " to=self<|message|>",
+        "secret",
+        _SEP + " to=user<|message|>",
+        "A",
+        "?",
+        "B",
+    ]
+    chunk = _chunk((0, "".join(parts), None))
+    chunk["choices"][0]["logprobs"] = {
+        "tokens": parts,
+        "token_logprobs": [-1.0, -2.0, None, -4.0, None, -6.0],
+    }
+    choices = _stream([chunk, _chunk((0, "", "stop"))], asynchronous, use_tools=tools)
+    assert [
+        (e["token"], e["logprob"])
+        for choice in choices
+        for e in (choice.get("logprobs") or {}).get("content", [])
+    ] == [("A", -4.0), ("B", -6.0)]

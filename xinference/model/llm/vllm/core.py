@@ -95,6 +95,7 @@ from ..llm_family import (
     cache_model_tokenizer_and_config,
 )
 from ..media import materialize_messages_media, media_workspace, validate_messages_media
+from ..muse_logprobs import MuseVLLMStream, prepare_vllm_scores
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..reasoning_controls import active_guided_constraints, has_reasoning_controls
 from ..reasoning_parser import ReasoningParser
@@ -112,8 +113,6 @@ from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
     muse_anthropic_config,
     muse_python_error,
-    muse_vllm_stop_boundary,
-    trim_muse_stop_logprobs,
     validate_muse_response_format,
     validate_muse_tools,
 )
@@ -4278,6 +4277,11 @@ class VLLMModel(WeightCachedModel, LLM):
 
         async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
             previous_texts = [""] * sanitized_generate_config["n"]
+            muse_stream = (
+                MuseVLLMStream()
+                if is_muse_family(getattr(self, "model_family", None))
+                else None
+            )
             previous_logprobs_counts = [0] * sanitized_generate_config["n"]
             prompt_tokens, completion_tokens, total_tokens = 0, 0, 0
             usage = CompletionUsage(
@@ -4299,15 +4303,9 @@ class VLLMModel(WeightCachedModel, LLM):
                     include_stop_sequence=anthropic,
                 )
 
-                if is_muse_family(getattr(self, "model_family", None)):
-                    for sample, item in zip(_request_output.outputs, chunk["choices"]):
-                        if sample.finish_reason == "stop":
-                            trim_muse_stop_logprobs(
-                                item, getattr(sample, "stop_reason", None)
-                            )
-                        if tools:
-                            item["text"] += muse_vllm_stop_boundary(sample)
-                for choice in chunk["choices"]:
+                if muse_stream is not None:
+                    prepare_vllm_scores(_request_output, chunk["choices"])
+                for position, choice in enumerate(chunk["choices"]):
                     # Index by sample: vLLM V1 can return the n samples in
                     # separate outputs, in any order.
                     i = choice["index"]
@@ -4321,6 +4319,10 @@ class VLLMModel(WeightCachedModel, LLM):
                             logprobs, previous_logprobs_counts[i]
                         )
                         previous_logprobs_counts[i] = current_count
+                    if muse_stream is not None:
+                        delta = muse_stream.process(
+                            choice, _request_output, position, tools
+                        )
                     complete_response += delta
 
                 usage = self._get_completion_usage(
@@ -4476,13 +4478,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 include_stop_sequence=anthropic,
             )
             if is_muse_family(getattr(self, "model_family", None)):
-                for sample, item in zip(final_output.outputs, completion["choices"]):
-                    if sample.finish_reason == "stop":
-                        trim_muse_stop_logprobs(
-                            item, getattr(sample, "stop_reason", None)
-                        )
-                    if tools:
-                        item["text"] += muse_vllm_stop_boundary(sample)
+                prepare_vllm_scores(final_output, completion["choices"], tools)
             if diagnostics is not None:
                 diagnostics.vllm_output(final_output, completion["usage"])
             from .xavier.transport import uses_direct_handoff
