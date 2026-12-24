@@ -169,20 +169,13 @@ async def test_partial_termination_invalidates_support(cache_group):
     tracker.update_cache_session.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_success_expires_even_under_continuous_traffic(cache_group, monkeypatch):
-    owner, tracker, _, probe = cache_group
-    now = 100.0
+@pytest.fixture
+def clock(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
     monkeypatch.setattr(
-        supervisor_module, "time", SimpleNamespace(monotonic=lambda: now)
+        supervisor_module, "time", SimpleNamespace(monotonic=lambda: clock.now)
     )
-    assert await owner._supports_agent_cache_lifecycle("model")
-    probe.return_value = False
-    now += supervisor_module._CACHE_LIFECYCLE_PROBE_TTL - 1
-    assert await owner._supports_agent_cache_lifecycle("model")
-    now += 1
-    assert not await owner._supports_agent_cache_lifecycle("model")
-    assert tracker.get_cache_sessions.await_count == 2
+    return clock
 
 
 def _pause_tracker_probe(tracker):
@@ -195,6 +188,148 @@ def _pause_tracker_probe(tracker):
 
     tracker.get_cache_sessions.side_effect = delayed
     return started, release
+
+
+@pytest.mark.asyncio
+async def test_stalled_refresh_does_not_block_cache_updates(cache_group, clock):
+    owner, tracker, lookup, probe = cache_group
+    assert await owner._supports_agent_cache_lifecycle("model")
+    clock.now = 59
+    assert await owner._supports_agent_cache_lifecycle("model")
+    tracker.get_cache_sessions.assert_awaited_once()
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def stalled():
+        started.set()
+        await release.wait()
+        return True
+
+    probe.side_effect = stalled
+    clock.now = 60
+    sessions = [{"id": str(i)} for i in range(8)]
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*(owner.update_cache_session("model", s) for s in sessions)),
+            timeout=0.5,
+        )
+        assert all(results)
+        await asyncio.wait_for(started.wait(), 1)
+        tracker.update_cache_session.assert_has_awaits(
+            [call(s) for s in sessions], any_order=True
+        )
+        assert lookup.await_count == probe.await_count == 4
+        pending = owner._model_uid_to_replica_info["model"].cache_lifecycle.pending
+        assert not pending.done()
+    finally:
+        release.set()
+    assert await pending
+    clock.now = 119
+    assert await owner._supports_agent_cache_lifecycle("model")
+    assert owner._model_uid_to_replica_info["model"].cache_lifecycle.pending is None
+    assert tracker.get_cache_sessions.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["tracker", "replica"])
+async def test_refresh_retry_never_extends_hard_expiry(cache_group, clock, failure):
+    owner, tracker, _, probe = cache_group
+    assert await owner._supports_agent_cache_lifecycle("model")
+    state = owner._model_uid_to_replica_info["model"].cache_lifecycle
+    if failure == "tracker":
+        tracker.get_cache_sessions.side_effect = asyncio.TimeoutError()
+    else:
+        probe.side_effect = RuntimeError("temporarily unavailable")
+    clock.now = 60
+    assert await owner._supports_agent_cache_lifecycle("model")
+    await state.pending
+    clock.now = 64
+    assert await owner._supports_agent_cache_lifecycle("model")
+    assert state.pending is None
+    clock.now = 65
+    assert await owner._supports_agent_cache_lifecycle("model")
+    await state.pending
+    assert tracker.get_cache_sessions.await_count == 3
+    clock.now = 299
+    assert await owner._supports_agent_cache_lifecycle("model")
+    await state.pending
+    clock.now = 300
+    with pytest.raises(ValueError, match="does not support"):
+        await owner.update_cache_session("model", {"id": "expired"})
+    tracker.update_cache_session.assert_not_awaited()
+    assert tracker.get_cache_sessions.await_count == 5
+    probe.side_effect = tracker.get_cache_sessions.side_effect = None
+    assert await owner.update_cache_session("model", {"id": "recovered"})
+
+
+@pytest.mark.asyncio
+async def test_hard_expiry_waits_for_inflight_refresh(cache_group, clock):
+    owner, tracker, _, _ = cache_group
+    assert await owner._supports_agent_cache_lifecycle("model")
+    started, release = _pause_tracker_probe(tracker)
+    clock.now = 299.9
+    try:
+        assert await owner._supports_agent_cache_lifecycle("model")
+        await asyncio.wait_for(started.wait(), 1)
+        clock.now = 300
+        update = asyncio.create_task(
+            owner.update_cache_session("model", {"id": "late"})
+        )
+        await asyncio.sleep(0)
+        tracker.update_cache_session.assert_not_called()
+        assert not update.done()
+    finally:
+        release.set()
+    assert await update
+    tracker.update_cache_session.assert_awaited_once_with({"id": "late"})
+    assert tracker.get_cache_sessions.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_negative_refresh_revokes_previous_success(cache_group, clock):
+    owner, tracker, lookup, probe = cache_group
+    assert await owner._supports_agent_cache_lifecycle("model")
+    clock.now = 60
+    # The explicit rejection must survive the other replica timing out.
+    cancelled = asyncio.Event()
+
+    async def stalled():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    probe.return_value = False
+    lookup.side_effect = [
+        lookup.return_value,
+        SimpleNamespace(supports_agent_cache_lifecycle=stalled),
+    ]
+    assert await owner._supports_agent_cache_lifecycle("model")
+    await owner._model_uid_to_replica_info["model"].cache_lifecycle.pending
+    await asyncio.wait_for(cancelled.wait(), 1)
+    lookup.side_effect = None
+    with pytest.raises(ValueError, match="does not support"):
+        await owner.update_cache_session("model", {"id": "unsupported"})
+    tracker.update_cache_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_late_refresh_cannot_reinstate_support_after_replay(cache_group, clock):
+    owner, tracker, _, probe = cache_group
+    assert await owner._supports_agent_cache_lifecycle("model")
+    clock.now = 60
+    started, release = _pause_tracker_probe(tracker)
+    try:
+        assert await owner._supports_agent_cache_lifecycle("model")
+        await asyncio.wait_for(started.wait(), 1)
+        info = owner._model_uid_to_replica_info["model"]
+        pending = info.cache_lifecycle.pending
+        owner._refresh_replica_scheduler(info)
+    finally:
+        release.set()
+    assert not await pending
+    probe.return_value = False
+    assert not await owner._supports_agent_cache_lifecycle("model")
 
 
 @pytest.mark.asyncio
