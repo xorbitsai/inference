@@ -1608,7 +1608,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     async def install_controller_session(
         self, session, timeout=30, supervisor_address=None, custom_models=None
     ):
-        """Close old admission and acknowledge only after management is idle.
+        """Drain management and settle previous KV handoffs before admission.
+
+        The timeout bounds the management drain. KV settlement then uses its
+        own RPC and process timeouts. A pending or unconfirmed handoff leaves
+        the installed session closed for retry. A donor mismatch raises
+        DrainReplicaChanged.
 
         Caller cancellation cannot roll back an installed term. This does not
         elect or activate a controller. Native Worker/model replacement needs
@@ -1646,6 +1651,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         def retiring():
             return any(
                 len(tokens) == 1 for tokens in self._drained_model_terminations.values()
+            ) or any(
+                self._scale_in_drains.keys() & active
+                for active in self._recovering_models_by_pool.values()
             )
 
         # An admitted retirement can outlive its drain budget. Keep its
@@ -2042,11 +2050,20 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if addr == address and uid in self._model_uid_to_launch_args
                 },
             )
-        # Even the first removal can stall in sibling sync_config after
-        # detach. Ticketed donors use bounded, exact-handle settlement below.
+        # A failed rank has no primary fault record. Bound its sibling
+        # sync_config wait without removing a replacement at the same address.
         if not pending or not self._has_scale_in_fault(pending):
-            with suppress(Exception):
-                await self._main_pool.remove_sub_pool(address)
+            for uid in self._recovering_models_by_pool[address]:
+                drain = getattr(self, "_scale_in_drains", {}).get(uid)
+                if drain is not None and address in drain.pools:
+                    with suppress(Exception):
+                        await self._remove_scale_in_pool(
+                            address, drain.pools[address], force=False
+                        )
+                    break
+            else:
+                with suppress(Exception):
+                    await self._main_pool.remove_sub_pool(address)
         await check_control_session(self)
         failed_generations = set()
         for model_uid, addresses in list(self._model_uid_to_subpool_addresses.items()):
@@ -6986,7 +7003,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if cleanup_lock is None:
                 cleanup_lock = self._download_artifact_cleanup_lock = asyncio.Lock()
             async with cleanup_lock:
-                getattr(self, "_exited_scale_in_replicas", {}).pop(model_uid, None)
                 self._model_uid_launching_guard[model_uid] = launch_info = LaunchInfo(
                     payload=launch_args
                 )
@@ -7857,6 +7873,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         {"model_ability": abilities},
                     )
             await self._update_model_state(model_uid, "ready")
+            # Exit evidence lives on this Worker until a replacement is
+            # ready. A failed launch or a stale load reply cannot consume it.
+            if self._model_uid_to_model.get(model_uid) is model_ref:
+                getattr(self, "_exited_scale_in_replicas", {}).pop(model_uid, None)
             getattr(self, "_pending_replica_memory", {}).pop(model_uid, None)
         except Exception:
             await WorkerActor._finish_launch_progress(
@@ -8742,6 +8762,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
         await finish_before_cancelling(terminate())
 
+    async def _remove_scale_in_pool(
+        self, address: str, process: Any, *, force: bool
+    ) -> None:
+        async def remove() -> None:
+            # Check in the scheduled task, immediately before Xoscar detaches
+            # the handle. A replacement at the same address is unrelated.
+            if self._main_pool.sub_processes.get(address) is process:
+                await self._main_pool.remove_sub_pool(address, force=force)
+
+        await xo.wait_for(remove(), _SCALE_IN_POOL_TIMEOUT)
+
     async def _remove_scale_in_pools(
         self,
         model_uid: str,
@@ -8758,14 +8789,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             else {addr: pool.sub_processes[addr] for addr in addresses}
         )
 
-        async def remove(addr: str) -> None:
-            # Check in the scheduled task, immediately before Xoscar detaches
-            # the handle. A replacement at the same address is unrelated.
-            if pool.sub_processes.get(addr) is processes[addr]:
-                await pool.remove_sub_pool(addr, force=True)
-
         results = await asyncio.gather(
-            *(xo.wait_for(remove(addr), _SCALE_IN_POOL_TIMEOUT) for addr in addresses),
+            *(
+                self._remove_scale_in_pool(addr, processes[addr], force=True)
+                for addr in addresses
+            ),
             return_exceptions=True,
         )
         for addr, result in zip(addresses, results):

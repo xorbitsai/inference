@@ -3639,13 +3639,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if registration != await self.scale_in_registration():
             return False
         # Fence delayed begin/export calls even when begin has not arrived.
-        # Only the active ticket can clear the export marker.
+        # Only a matching rollback can clear the retained lease and ticket.
         self._scale_in_fenced = max(self.__dict__.get("_scale_in_fenced", 0), sequence)
         current = self.__dict__.get("_scale_in_ticket")
         if current != ticket:
             return current is None
         settled = self.__dict__.get("_scale_in_export")
         if settled is not None:
+            # Keep admission closed until the exporter stops using the lease.
             await settled.wait()
         if self._scale_in_ticket != current:
             return self._scale_in_ticket is None
