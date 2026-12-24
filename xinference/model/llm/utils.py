@@ -952,15 +952,12 @@ class ChatModelMixin:
         Handles messages with content list conversion, in order to support Cline, see GH#2659 .
         """
         for message in messages:
-            texts = ""
             msg_content = message.get("content")
-            if msg_content:
-                if isinstance(msg_content, str):
-                    texts = msg_content
-                elif isinstance(msg_content, list):
-                    texts = "\n".join(item.get("text", "") for item in msg_content)
-            if texts:
-                message["content"] = texts
+            if isinstance(msg_content, list):
+                texts = "\n".join(item.get("text", "") for item in msg_content)
+                # Text parts can all be empty, e.g. a tool that returned nothing.
+                if texts or all("text" in item for item in msg_content):
+                    message["content"] = texts
         return messages
 
     @staticmethod
