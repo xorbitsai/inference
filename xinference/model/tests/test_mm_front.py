@@ -80,6 +80,26 @@ def _model(monkeypatch, policy, prompt):
     return model
 
 
+@pytest.mark.parametrize("scheduler", [None, "existing.CustomScheduler"])
+def test_admission_preserves_engine_scheduler(monkeypatch, scheduler):
+    policy = dict(mm_inflight_tokens=32, mm_share_preflight=1, mm_reuse_token_ids=1)
+    model = _model(monkeypatch, policy, {})
+    model._prefill_events = None
+    monkeypatch.setattr(diagnostics, "MM_ADMISSION", True)
+    monkeypatch.setattr(diagnostics, "MM_SHADOW", True)
+    monkeypatch.setattr(core, "VLLM_VERSION", Version("0.34.0"))
+    monkeypatch.setattr(model, "_is_vllm_v1", lambda: True)
+    monkeypatch.setitem(sys.modules, "vllm.config.kv_events", NS(KVEventsConfig=NS))
+    args = NS(scheduler_cls=scheduler, kv_events_config=None, disable_log_stats=False)
+    try:
+        options = model._scheduler_stat_logger_options(args)
+        assert args.scheduler_cls == scheduler
+        assert args.kv_events_config.enable_kv_cache_events
+        assert options == {"stat_loggers": [model._scheduler_stat_logger]}
+    finally:
+        model._close_prefill_events()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "mode",
@@ -99,6 +119,8 @@ async def test_preflight_to_generation(monkeypatch, mode):
         policy["mm_reuse_token_ids"] = 1
     if mode in ("both", "share", "disabled"):
         policy["mm_share_preflight"] = 1
+    if mode == "both":
+        policy.update(long_tokens=4, mm_hot_inflight_tokens=2, mm_replay_tokens=1)
     image = dict(type="image_url", image_url={"url": "data:image/png;base64,AA=="})
     messages = [dict(role="user", content=[image, dict(type="text", text="ask")])]
     prompt = {"prompt": "ask", "multi_modal_data": {"image": [object()]}}
@@ -138,7 +160,8 @@ async def test_preflight_to_generation(monkeypatch, mode):
         try:
             result = await model.async_generate(prompt, config.copy())
             assert result["usage"]["prompt_tokens"] == 5
-            sent = engine.generate.call_args.args[0]
+            sent, params = engine.generate.call_args.args[:2]
+            assert not getattr(params, "extra_args", None)
             assert (
                 sent == dict(prompt, cache_salt="tenant")
                 and "prompt_token_ids" not in sent
@@ -147,6 +170,11 @@ async def test_preflight_to_generation(monkeypatch, mode):
             diagnostics.mm_handle.reset(ctx)
 
     assert not model._mm_shadow_pending and len(rows) == 2
+    if mode == "both":
+        assert model._prefill.pending == model._prefill._mm_admission.work.used == 0
+        assert all(
+            row["hot_work_tokens"] == row["hot_inflight_tokens"] == 2 for row in rows
+        )
     assert engine.get_tokenizer().call_count == counts + (0 if reused else 2)
     assert [row.get("mm_joined") for row in rows] == (
         [0, 1] if shared else [None, None]

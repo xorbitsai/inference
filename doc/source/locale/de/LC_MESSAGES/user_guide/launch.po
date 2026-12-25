@@ -1007,66 +1007,34 @@ msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_
 msgstr "Jede Replik erfasst Zeitüberschreitungen beim Warten auf die Zulassung in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` zählt als lang zugelassene Anfragen, bei denen nach Abzug der von vLLM gemeldeten Cache-Treffer weniger als ``long_tokens`` Eingabetokens übrig blieben."
 
 #: ../../source/user_guide/launch.rst:533
-msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens`` and releases each reservation at first output. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
-msgstr "Setzen Sie für lange multimodale Prompts mit geprüfter Cache-Schätzung ``XINFERENCE_MM_PREFILL_ADMISSION=1`` und geben Sie unter ``prefill_admission`` positive ganze Zahlen an. Diese optionalen Budgets sind standardmäßig deaktiviert. Jede Replik reserviert für heiße Anfragen in Eingangsreihenfolge Anteile von ``mm_hot_inflight_tokens`` und gibt sie bei der ersten Ausgabe frei. Bei Konkurrenz mit heißen Anfragen dient ``mm_inflight_tokens`` als weiche Grenze für den Gesamtaufwand bei der Zulassung weiterer kalter Anfragen und als Standardbudget für heiße Anfragen. Länger wartende kalte Anfragen kommen weiterhin zum Zug. Mit ``mm_replay_tokens`` schätzen Sie die Zahl der pro Treffer erneut zu verarbeitenden Token, höchstens jedoch die Zahl der im Cache gefundenen Token."
+msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
+msgstr "Setzen Sie für lange multimodale Prompts mit geprüfter Cache-Schätzung ``XINFERENCE_MM_PREFILL_ADMISSION=1`` und geben Sie unter ``prefill_admission`` positive ganze Zahlen an. Diese optionalen Budgets sind standardmäßig deaktiviert. Jede Replik reserviert für heiße Anfragen in Eingangsreihenfolge Anteile von ``mm_hot_inflight_tokens``. Bei Konkurrenz mit heißen Anfragen dient ``mm_inflight_tokens`` als weiche Grenze für den Gesamtaufwand bei der Zulassung weiterer kalter Anfragen und als Standardbudget für heiße Anfragen. Länger wartende kalte Anfragen kommen weiterhin zum Zug. Mit ``mm_replay_tokens`` schätzen Sie die Zahl der pro Treffer erneut zu verarbeitenden Token, höchstens jedoch die Zahl der im Cache gefundenen Token."
 
 #: ../../source/user_guide/launch.rst:535
+msgid "vLLM’s native scheduler handles batching and prefill chunking. Xinference releases the full reservation when the engine returns the first output token or the request ends, whichever comes first."
+msgstr "Der native Scheduler von vLLM stellt die Batches zusammen und teilt das Prefill in Blöcke auf. Xinference gibt die gesamte Reservierung frei, sobald die Engine das erste Ausgabetoken liefert oder die Anfrage vorher endet."
+
+#: ../../source/user_guide/launch.rst:537
 msgid "Set ``mm_hot_wait_ms`` to a positive integer to give hot requests a shared deadline for yielding to cold requests and waiting for budget. It runs in milliseconds from the start of admission. After expiry, requests may temporarily exceed the budget but still count against it. Cache rechecks and event loop delays can add time. The queue timeout still applies."
 msgstr "Setzen Sie ``mm_hot_wait_ms`` auf eine positive ganze Zahl. Für heiße Anfragen gilt dann eine gemeinsame Frist für den Vorrang kalter Anfragen und das Warten auf Budget. Sie läuft ab Beginn der Zulassungsprüfung in Millisekunden. Nach Ablauf dürfen Anfragen das Budget vorübergehend überschreiten, zählen aber weiterhin mit. Erneute Cache-Prüfungen und Verzögerungen der Ereignisschleife können die Wartezeit verlängern. Das Zeitlimit der Warteschlange gilt weiterhin."
 
-#: ../../source/user_guide/launch.rst:537
-msgid "Set ``mm_chunk_progress=1`` to release budget as the model finishes each prefill chunk. This requires vLLM V1 0.34 or later with the default scheduler and local KV events. Unconfirmed work stays reserved until first output. Both settings are off by default."
-msgstr "Mit ``mm_chunk_progress=1`` wird Budget frei, sobald das Modell einen Prefill-Abschnitt abgeschlossen hat. Dafür benötigen Sie vLLM V1 ab Version 0.34 mit dem Standard-Scheduler und lokalen KV-Ereignissen. Ohne Bestätigung bleibt das Budget bis zur ersten Ausgabe reserviert. Beide Einstellungen sind standardmäßig deaktiviert."
-
 #: ../../source/user_guide/launch.rst:539
-msgid "Both ``mm_hot_overflow_tokens`` and ``mm_progress_yield`` require a work budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``. Both options are off by default."
-msgstr "Sowohl ``mm_hot_overflow_tokens`` als auch ``mm_progress_yield`` erfordern ein mit ``mm_hot_inflight_tokens`` oder ``mm_inflight_tokens`` festgelegtes Arbeitsbudget. Beide Optionen sind standardmäßig deaktiviert."
+msgid "``mm_hot_overflow_tokens`` is off by default and requires a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "``mm_hot_overflow_tokens`` ist standardmäßig deaktiviert und erfordert ein mit ``mm_hot_inflight_tokens`` oder ``mm_inflight_tokens`` festgelegtes Budget."
 
 #: ../../source/user_guide/launch.rst:541
 msgid "Set ``mm_hot_overflow_tokens`` to a positive integer to cap the extra in-flight tokens available to hot requests after ``mm_hot_wait_ms`` expires. Requests that do not fit wait in FIFO order until capacity frees up or the queue times out. A single oversized request at the head can proceed when no hot work is in flight."
 msgstr "Setzen Sie ``mm_hot_overflow_tokens`` auf eine positive ganze Zahl, um die Zahl der zusätzlichen Token zu begrenzen, die nach Ablauf von ``mm_hot_wait_ms`` gleichzeitig für heiße Anfragen in Arbeit sein dürfen. Reicht die Kapazität nicht aus, warten die Anfragen in FIFO-Reihenfolge, bis Kapazität frei wird oder das Zeitlimit der Warteschlange abläuft. Ist keine heiße Anfrage in Arbeit, kann die erste Anfrage allein starten, auch wenn sie das Limit überschreitet."
 
 #: ../../source/user_guide/launch.rst:543
-msgid "With ``mm_chunk_progress=1``, enable ``mm_progress_yield=1`` to shorten or skip yielding when the engine reports prefill progress on backlogged cold requests. If feedback is missing or any multimodal cold leader has been queued for at least two yield intervals, new hot requests use the usual wait for the leader and the same deadline. Each interval lasts ``min(1500, timeout_ms / 8)`` milliseconds."
-msgstr "Aktivieren Sie bei ``mm_chunk_progress=1`` die Option ``mm_progress_yield=1``, damit heiße Anfragen kürzer oder gar nicht warten, sobald die Engine einen Fortschritt beim Prefill kalter Anfragen aus der Warteschlange bestätigt. Fehlt die Rückmeldung oder wartet eine führende kalte multimodale Anfrage seit mindestens zwei Vorrangintervallen in der Warteschlange, gelten für neue heiße Anfragen die übliche Wartezeit auf die führende Anfrage und dieselbe Frist. Ein Intervall dauert ``min(1500, timeout_ms / 8)`` Millisekunden."
-
-#: ../../source/user_guide/launch.rst:545
-msgid "Hot and cold limits per scheduling step are independent and off by default. Both require the local vLLM V1 0.34 default scheduler with chunked prefill, ``mm_chunk_progress=1`` and a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
-msgstr "Die Grenzen für heiße und kalte Anfragen pro Planungsschritt sind unabhängig und standardmäßig deaktiviert. Beide erfordern den lokalen Standard-Scheduler von vLLM V1 0.34 mit Chunked Prefill, ``mm_chunk_progress=1`` und ein über ``mm_hot_inflight_tokens`` oder ``mm_inflight_tokens`` festgelegtes Budget."
-
-#: ../../source/user_guide/launch.rst:547
-msgid "Set ``mm_step_hot_requests`` to cap how many tagged hot multimodal requests can start prefill per step. This limit excludes running requests and decoding."
-msgstr "Mit ``mm_step_hot_requests`` begrenzen Sie die Zahl der als heiß markierten multimodalen Anfragen, die pro Schritt mit dem Prefill beginnen können. Laufende Anfragen und die Dekodierung sind von dieser Grenze ausgenommen."
-
-#: ../../source/user_guide/launch.rst:549
-msgid "Set ``mm_step_cold_tokens`` and ``mm_step_cold_min_tokens`` together to bound the total cold prompt tokens per step during contention. The minimum must cover vLLM’s prefill lookahead and must not exceed the maximum. As estimated hot tokens in the queue and in flight increase, the cold budget falls toward the minimum. Actual scheduling still depends on remaining work, available slots, token budget, encoder capacity and KV space. Cold requests alone use the normal budget. The cold limit requires chunking of multimodal inputs and does not support Mamba aligned splits."
-msgstr "Setzen Sie ``mm_step_cold_tokens`` und ``mm_step_cold_min_tokens`` zusammen, um bei Konkurrenz die Gesamtzahl der Prompt-Token kalter Anfragen pro Schritt zu begrenzen. Das Minimum muss den Prefill-Lookahead von vLLM abdecken und darf das Maximum nicht überschreiten. Je mehr Token für wartende und laufende heiße Anfragen geschätzt werden, desto weiter sinkt das Budget für kalte Anfragen in Richtung des Minimums. Die tatsächliche Zuteilung hängt von der verbleibenden Arbeit, freien Plätzen, dem Tokenbudget, der Encoder-Kapazität und dem freien KV-Speicher ab. Bei ausschließlich kalten Anfragen gilt das normale Budget. Diese Grenze erfordert die Aufteilung multimodaler Eingaben in Abschnitte und unterstützt keine an Mamba ausgerichteten Aufteilungen."
-
-#: ../../source/user_guide/launch.rst:551
-msgid "With both cold limits, chunk feedback and a work budget configured, you can enable either or both options below. They are off by default."
-msgstr "Wenn beide Grenzen für kalte Anfragen, die Rückmeldung zum Fortschritt der Abschnitte und ein Arbeitsbudget eingerichtet sind, können Sie eine oder beide der folgenden Optionen aktivieren. Beide sind standardmäßig deaktiviert."
-
-#: ../../source/user_guide/launch.rst:553
-msgid "With ``mm_step_cold_ready=1``, only cold work scheduled by vLLM uses the minimum share. Hot requests can use spare capacity, including any remainder after the final cold chunk. The minimum is a best-effort target."
-msgstr "Mit ``mm_step_cold_ready=1`` beansprucht nur die von vLLM eingeplante Arbeit für kalte Anfragen den Mindestanteil. Heiße Anfragen können freie Kapazität nutzen, auch den Rest nach dem letzten Abschnitt einer kalten Anfrage. Der Mindestanteil ist ein Ziel ohne Garantie."
-
-#: ../../source/user_guide/launch.rst:555
-msgid "Set ``mm_step_cold_age_ms`` to a positive threshold in milliseconds, for example ``3000``. The scheduler may raise the usual ``mm_step_cold_tokens`` limit in mixed batches based on remaining work and chunks already scheduled. Once the time since admission began reaches the threshold, it targets one fewer chunk. Native vLLM constraints still apply."
-msgstr "Setzen Sie ``mm_step_cold_age_ms`` auf einen positiven Schwellenwert in Millisekunden, etwa ``3000``. Der Scheduler kann in gemischten Batches die übliche Grenze ``mm_step_cold_tokens`` je nach Restarbeit und bereits eingeplanten Abschnitten erhöhen. Sobald die Zeit seit Beginn der Zulassungsprüfung den Schwellenwert erreicht, versucht er, einen Abschnitt einzusparen. Die Vorgaben von vLLM gelten weiterhin."
-
-#: ../../source/user_guide/launch.rst:557
-msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
-msgstr "Wenn die Fortschrittsmeldungen für Prefill-Abschnitte aktiv sind, protokolliert ``XINFERENCE_MM_STEP_TRACE=1`` für isolierte Diagnosen die Tokenanzahl und die Hashwerte der Anfrage-IDs pro Engine-Schritt. Für eine Ausgabe im JSON-Lines-Format geben Sie mit ``XINFERENCE_MM_STEP_FILE`` pro Engine einen neuen Dateipfad an. Die Aufzeichnung ist standardmäßig deaktiviert. Lücken in der Schrittnummerierung zeigen fehlende Einträge an."
-
-#: ../../source/user_guide/launch.rst:559
 msgid "Multimodal admission also offers two independent CPU optimizations. Both are off by default."
 msgstr "Die multimodale Zulassungssteuerung bietet außerdem zwei unabhängige CPU-Optimierungen. Beide sind standardmäßig deaktiviert."
 
-#: ../../source/user_guide/launch.rst:561
+#: ../../source/user_guide/launch.rst:545
 msgid "Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing."
 msgstr "Mit ``mm_share_preflight=1`` können gleichzeitige DeepSeek-V4.1-Anfragen auf demselben Replikat eine laufende Tokenzählung gemeinsam nutzen. Jede Anfrage muss genau eine Benutzernachricht mit reinem Text und einem eingebetteten Bild enthalten. Nachrichten und Einstellungen einschließlich des nicht leeren Werts von ``cache_salt`` müssen exakt übereinstimmen. Bei Tools, LoRA oder eigenen Vorlagen entfällt die gemeinsame Zählung."
 
-#: ../../source/user_guide/launch.rst:563
+#: ../../source/user_guide/launch.rst:547
 msgid "With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt."
 msgstr "Mit ``mm_reuse_token_ids=1`` kann die Zulassungssteuerung die Text-Token-IDs aus der Vorprüfung derselben Anfrage wiederverwenden, wenn der gerenderte Prompt, der Tokenizer und die Optionen unverändert sind. Damit entfällt eine Tokenisierung zur Aufwandsschätzung. vLLM erhält weiterhin den ursprünglichen Prompt."
 

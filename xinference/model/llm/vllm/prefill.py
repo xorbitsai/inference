@@ -33,14 +33,7 @@ class PrefillPolicy:
     mm_hot_inflight_tokens: Optional[int] = None
     mm_replay_tokens: Optional[int] = None
     mm_hot_wait_ms: Optional[int] = None
-    mm_chunk_progress: Optional[int] = None
     mm_hot_overflow_tokens: Optional[int] = None
-    mm_progress_yield: Optional[int] = None
-    mm_step_hot_requests: Optional[int] = None
-    mm_step_cold_tokens: Optional[int] = None
-    mm_step_cold_min_tokens: Optional[int] = None
-    mm_step_cold_ready: Optional[int] = None
-    mm_step_cold_age_ms: Optional[int] = None
     mm_share_preflight: Optional[int] = None
     mm_reuse_token_ids: Optional[int] = None
 
@@ -66,28 +59,9 @@ class PrefillPolicy:
                 raise ValueError(f"Invalid prefill_admission.{key}")
         if raw.get("kv_high_percent", 90) > 100:
             raise ValueError("Invalid prefill_admission.kv_high_percent")
-        if raw.get("mm_chunk_progress", 1) != 1:
-            raise ValueError("Invalid prefill_admission.mm_chunk_progress")
-        if raw.get("mm_progress_yield", 1) != 1:
-            raise ValueError("Invalid prefill_admission.mm_progress_yield")
-        floor = raw.get("mm_step_cold_min_tokens", 0)
-        ceiling = raw.get("mm_step_cold_tokens", 0)
-        if bool(floor) != bool(ceiling) or floor > ceiling:
-            raise ValueError("Invalid prefill_admission cold step token range")
-        if raw.get("mm_step_cold_ready", 1) != 1:
-            raise ValueError("Invalid prefill_admission.mm_step_cold_ready")
         for flag in ("mm_share_preflight", "mm_reuse_token_ids"):
             if raw.get(flag, 1) != 1:
                 raise ValueError(f"Invalid prefill_admission.{flag}")
-        if not ceiling and (
-            raw.get("mm_step_cold_ready") or raw.get("mm_step_cold_age_ms")
-        ):
-            raise ValueError("Cold step options require a cold step token range")
-        if (ceiling or raw.get("mm_step_hot_requests")) and not (
-            raw.get("mm_chunk_progress")
-            and (raw.get("mm_inflight_tokens") or raw.get("mm_hot_inflight_tokens"))
-        ):
-            raise ValueError("Step limits require chunk progress and a work budget")
         return cls(**raw)
 
 
@@ -139,7 +113,6 @@ class PrefillAdmission:
         pressure: Optional[Callable[[], EnginePressure]] = None,
     ):
         self.policy = policy
-        self._mm_progress: Any = None
         self.pressure = pressure or EnginePressure
         self.waiting: OrderedDict[str, _Waiter] = OrderedDict()
         self.max_long = policy.max_long
@@ -640,7 +613,6 @@ class PrefillAdmission:
         shadow: Optional[dict] = None,
         queued_at: Optional[float] = None,
         on_reprice: Optional[Callable[[int], None]] = None,
-        on_submit: Optional[Callable[[int], Callable[[], None]]] = None,
     ) -> AsyncGenerator[Any, None]:
         started = time.monotonic() if queued_at is None else queued_at
         cost = uncached_input_tokens(tokens, resident)
@@ -653,15 +625,12 @@ class PrefillAdmission:
         released = False
         decoding = False
         iterator: Optional[AsyncIterator[Any]] = None
-        stop_progress = None
 
         def release(*, progress: bool = False) -> None:
             nonlocal released
             if released:
                 return
             released = True
-            if stop_progress is not None:
-                stop_progress()
             self.pending -= cost
             if held:
                 self._submitted.discard(request_id)
@@ -704,8 +673,6 @@ class PrefillAdmission:
                     submitted - started
                 )
             need_queue_sample = held
-            if on_submit is not None:
-                stop_progress = on_submit(cost)
             iterator = generate()
             async for output in iterator:
                 # Some engines only attach queue timings to the final output.

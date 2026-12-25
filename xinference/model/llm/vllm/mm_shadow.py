@@ -469,10 +469,6 @@ class _HotWork:
             self._wake(limit)
 
 
-class _YieldEvent(asyncio.Event):
-    progress = False
-
-
 class _Admission:
     """Replica-local synchronization. Never share model outputs or KV claims."""
 
@@ -482,38 +478,8 @@ class _Admission:
         self.follower_bytes = 0
         self.probes = {}
         self.cold = {}
-        self.cold_completed = 0
-        self.last_cold_chunk = None
-        self.yield_event = _YieldEvent()
         self.warm = 0
         self.work = _HotWork()
-
-    def resume_yields(self, *, progress=False):
-        # Prefix followers must wait for the leader's output even when a
-        # partial cold chunk suffices to resume unrelated cached requests.
-        self.yield_event.progress = progress
-        self.yield_event.set()
-        self.yield_event = _YieldEvent()
-
-    def yield_signal(self, gate, queued_at, shadow, adaptive):
-        if not self.cold_backlog(gate, queued_at):
-            return None
-        leader = next(iter(self.leaders.values()))
-        if not adaptive:
-            return leader
-        # Progress on one running prompt may hide a starving cold queue.
-        # If a leader has already missed two intervals, retain the ordinary
-        # yield until first output or expiry, including for later chunks.
-        now = time.monotonic()
-        if self.cold_backlog(gate, now, intervals=2):
-            shadow["yield_cold_aged"] = True
-            return leader
-        if self.last_cold_chunk is not None:
-            age = now - self.last_cold_chunk
-            if age < self.yield_interval(gate):
-                shadow["yield_progress_skip"] = True
-                return None
-        return self.yield_event
 
     def defer_cold(self, gate, request_id, cost):
         # Only restrict *additional* cold claims during hot contention.
@@ -523,7 +489,7 @@ class _Admission:
         item = gate.waiting.get(request_id)
         if item and time.monotonic() - item.since >= self.yield_interval(gate):
             return False
-        projected = gate.active_tokens - self.cold_completed + self.work.used + cost
+        projected = gate.active_tokens + self.work.used + cost
         if projected <= gate.policy.mm_inflight_tokens:
             return False
         self.cold[request_id][1]["work_deferred"] = True
@@ -559,10 +525,10 @@ class _Admission:
     def yield_interval(gate):
         return min(1.5, gate.policy.timeout_ms / 8000)
 
-    def cold_backlog(self, gate, now, *, intervals=1):
+    def cold_backlog(self, gate, now):
         # An in-flight prefill alone is normal during a burst. Only defer
         # hits if a cold leader is still queued after one yield interval.
-        delay = intervals * self.yield_interval(gate)
+        delay = self.yield_interval(gate)
         return any(
             rid in self.cold
             and not item.ready.done()
@@ -670,7 +636,6 @@ async def _submit_once(
     deadline = queued_at + gate.policy.timeout_ms / 1000
     wait_ms = gate.policy.mm_hot_wait_ms
     overflow = gate.policy.mm_hot_overflow_tokens
-    adaptive = gate.policy.mm_progress_yield and gate.policy.mm_chunk_progress
     hot_deadline = queued_at + wait_ms / 1000 if wait_ms else None
     leader = None
     warm = False
@@ -682,79 +647,6 @@ async def _submit_once(
     def work_cost(hit: int) -> int:
         replay = min(hit, gate.policy.mm_replay_tokens or 0)
         return max(1, tokens - hit + replay)
-
-    def watch_work(cost):
-        # Start after final repricing, immediately before engine submission.
-        # Only this soft work ledger can be reduced. Keep the full cold claim
-        # for KV capacity, fairness and rate accounting until first output.
-        hot_work = ticket is not None
-        reserved = charge if hot_work else cost
-        live = True
-        credited = last_done = 0
-
-        def advance(done, remaining):
-            nonlocal charge, credited, last_done
-            if (
-                not live
-                or type(done) is not int
-                or type(remaining) is not int
-                or not last_done < done <= tokens
-                or not 0 <= remaining <= tokens - done
-            ):
-                return
-            last_done = done
-            shadow["work_chunks"] = shadow.get("work_chunks", 0) + 1
-            # Missing chunks or a changed cache estimate must not give
-            # credit for unconfirmed work, even when remaining reaches zero.
-            delta = min(done, reserved - remaining) - credited
-            if delta <= 0:
-                return
-            credited += delta
-            shadow["work_released_tokens"] = credited
-            if remaining:
-                shadow["work_partial_tokens"] = credited
-            if hot_work:
-                charge -= delta
-                state.work.used -= delta
-                waiting = len(state.work.waiters)
-                state.work._wake(limit)
-                if waiting > len(state.work.waiters):
-                    shadow["work_hot_woken"] = (
-                        shadow.get("work_hot_woken", 0)
-                        + waiting
-                        - len(state.work.waiters)
-                    )
-            else:
-                state.cold_completed += delta
-                if adaptive:
-                    state.last_cold_chunk = time.monotonic()
-                    state.resume_yields(progress=True)
-            if gate.waiting and gate.policy.mm_inflight_tokens:
-                active = gate.active
-                gate._wake()
-                if gate.active > active:
-                    shadow["work_long_woken"] = (
-                        shadow.get("work_long_woken", 0) + gate.active - active
-                    )
-
-        try:
-            unwatch = gate._mm_progress.watch(request_id, advance)
-        except Exception:
-            # Optional telemetry is never a prerequisite to generation.
-            live = False
-            return lambda: None
-
-        def stop():
-            nonlocal live
-            live = False
-            if not hot_work:
-                state.cold_completed -= credited
-            try:
-                unwatch()
-            except Exception:
-                pass
-
-        return stop
 
     def release_work():
         nonlocal ticket
@@ -768,11 +660,7 @@ async def _submit_once(
         nonlocal leader, warm
         if leader is not None:
             state.cold.pop(request_id, None)
-            if adaptive and leader is next(iter(state.leaders.values())):
-                state.resume_yields()
             state.leaders.pop(key, None)
-            if not state.leaders:
-                state.last_cold_chunk = None
             leader.set()
             leader = None
         if warm:
@@ -807,8 +695,9 @@ async def _submit_once(
                     and gate.policy.short_ttft_target_ms is None
                     and "prefix_wait_ms" not in shadow
                     and "yield_ms" not in shadow
+                    and state.cold_backlog(gate, queued_at)
                 ):
-                    event = state.yield_signal(gate, queued_at, shadow, adaptive)
+                    event = next(iter(state.leaders.values()))
                 if event is None:
                     if not limit or tokens < gate.policy.long_tokens:
                         break
@@ -876,8 +765,6 @@ async def _submit_once(
                             await asyncio.wait_for(event.wait(), delay)
                     except asyncio.TimeoutError:
                         pass
-                    if isinstance(event, _YieldEvent) and event.progress:
-                        shadow["yield_progress_wake"] = True
                     if hot_deadline is not None:
                         now = time.monotonic()
                         if (
@@ -961,12 +848,6 @@ async def _submit_once(
         if limit:
             shadow["hot_work_tokens"] = charge if ticket is not None else 0
             shadow["hot_inflight_tokens"] = state.work.used
-            if (
-                gate.policy.mm_chunk_progress
-                and gate._mm_progress is not None
-                and (ticket is not None or leader is not None)
-            ):
-                kwargs["on_submit"] = watch_work
         stream = gate.submit(
             request_id,
             tokens,
