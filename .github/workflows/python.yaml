@@ -743,6 +743,8 @@ jobs:
             xinference/model/audio/tests/test_fireredasr2.py
             xinference/model/audio/tests/test_kokoro.py::test_kokoro_dependencies_exclude_broken_preshed
             xinference/model/audio/tests/test_megatts.py::test_megatts_pcm_response_format_returns_raw_s16le
+            xinference/model/audio/tests/test_whisper.py::test_whisper_multilingual_language_checked
+            xinference/model/audio/tests/test_whisper.py::test_whisper_language_checked_against_checkpoint
             xinference/model/audio/tests/test_confucius4_r2t2_runtime.py
             xinference/model/audio/tests/test_funasr_realtime.py
             xinference/model/audio/tests/test_funasr_realtime_probe.py
