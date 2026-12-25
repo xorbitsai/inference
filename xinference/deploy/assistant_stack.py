@@ -116,11 +116,12 @@ class AssistantSettings(BaseModel):
                 model_format="ggufv2",
                 model_size_in_billions="0_8",
                 quantization="Q4_K_M",
-                n_gpu=None,
                 n_gpu_layers=-1 if sys.platform == "darwin" else 0,
                 enable_thinking=False,
                 n_parallel=1,
             )
+            if self.model.get("model_engine", "llama.cpp") == "llama.cpp":
+                launch["n_gpu"] = None
             if self.model.get("context_length") is None:
                 launch["n_ctx"] = 65536
         return normalize_launch_payload({**launch, **self.model})
