@@ -363,6 +363,7 @@ async def test_sglang_vision_tool_routing_and_cancel(monkeypatch):
 @pytest.mark.parametrize(
     "name,arguments",
     [
+        (None, "{}"),
         ("custom", "{}"),
         ("delegate", "{"),
         ("delegate", "[]"),

@@ -293,6 +293,7 @@ class OmniSession(DuplexInputSession):
             name = event.get("name")
             if (
                 not self.capabilities["tools"]
+                or not isinstance(name, str)
                 or name not in self.capabilities["tool_names"]
                 or not isinstance(key, str)
                 or not key
