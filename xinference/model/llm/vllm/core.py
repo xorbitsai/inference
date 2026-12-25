@@ -4784,7 +4784,9 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
         # Preprocess messages to ensure content is not None
         messages = self.prefill_messages(messages)
 
-        tools = list(generate_config.pop("tools", [])) if generate_config else None
+        tools = (
+            list(generate_config.pop("tools", None) or []) if generate_config else None
+        )
         model_family = self.model_family.model_family or self.model_family.model_name
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
@@ -5358,7 +5360,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     async def _prepare_chat_inputs(
         self, messages: List[ChatCompletionMessage], generate_config: Optional[Dict]
     ):
-        tools = list(generate_config.pop("tools", [])) if generate_config else None
+        tools = (
+            list(generate_config.pop("tools", None) or []) if generate_config else None
+        )
 
         model_family = self.model_family.model_family or self.model_family.model_name
         audios, images, videos, video_kwargs = None, None, None, None

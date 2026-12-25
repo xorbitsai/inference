@@ -2063,7 +2063,9 @@ class SGLANGChatModel(SGLANGModel):
         # content on a tool-call turn would fail to render.
         messages = self.prefill_messages(messages)
         # fix: Object of type list_iterator is not JSON serializable
-        tools = list(generate_config.pop("tools", [])) if generate_config else None
+        tools = (
+            list(generate_config.pop("tools", None) or []) if generate_config else None
+        )
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
                 generate_config, self.reasoning_parser
@@ -2315,7 +2317,9 @@ class SGLANGVisionModel(SGLANGModel):
         if video_inputs:
             raise ValueError("Not support video input now.")
 
-        tools = list(generate_config.pop("tools", [])) if generate_config else None
+        tools = (
+            list(generate_config.pop("tools", None) or []) if generate_config else None
+        )
         if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             chat_template_kwargs = qwen4_chat_context(
                 self._get_chat_template_kwargs_from_generate_config(generate_config)
