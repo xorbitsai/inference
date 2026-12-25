@@ -1004,15 +1004,22 @@ class DiffusersVideoModel:
         height, width = image.height, image.width
         self._process_progressor(generate_kwargs)
         pipeline = self._image_to_video_pipeline or self._model
-        output = pipeline(
-            image=image, prompt=prompt, height=height, width=width, **generate_kwargs
-        )
-        if pipeline is not self._model and self._cpu_offload:
-            # from_pipe shares the components but not the bookkeeping that
-            # enable_model_cpu_offload() installs, so the i2v pipeline cannot
-            # release the last-used component itself. Let the source pipeline
-            # run the cleanup it would otherwise do at the end of __call__.
-            self._model.maybe_free_model_hooks()
+        try:
+            output = pipeline(
+                image=image,
+                prompt=prompt,
+                height=height,
+                width=width,
+                **generate_kwargs,
+            )
+        finally:
+            if pipeline is not self._model and self._cpu_offload:
+                # from_pipe shares the components but not the bookkeeping that
+                # enable_model_cpu_offload() installs, so the i2v pipeline cannot
+                # release the last-used component itself. Let the source pipeline
+                # run the cleanup it would otherwise do at the end of __call__,
+                # even when the request fails (for example, on OOM).
+                self._model.maybe_free_model_hooks()
         return self._output_to_video(output, fps, response_format)
 
     def firstlastframe_to_video(

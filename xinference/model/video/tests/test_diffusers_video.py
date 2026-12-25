@@ -453,6 +453,9 @@ def test_wan_ti2v_image_request_releases_model_offload_hooks(monkeypatch, tmp_pa
             default_generate_config={},
         ),
         cpu_offload=True,
+        # Model-level offload is the only mode where the derived pipeline has to
+        # release hooks itself; sequential offload installs none.
+        sequential_cpu_offload=False,
     )
     monkeypatch.setattr(model, "_output_to_video", lambda output, *args: output)
     model.load()
