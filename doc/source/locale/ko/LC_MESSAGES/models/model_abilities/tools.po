@@ -216,6 +216,9 @@ msgstr "vLLM에서 DeepSeek V4.1 Flash(1017 및 1214 포함)를 사용할 때 ``
 msgid "To let the model think before calling the tool, include ``\"chat_template_kwargs\": {\"enable_thinking\": true}`` in the request. vLLM needs a reasoning parser that detects when thinking ends and ``enable_in_reasoning=false`` so that tool constraints apply only afterwards. If you omit thinking controls, Xinference disables thinking for that request."
 msgstr "모델이 도구를 호출하기 전에 추론하도록 하려면 요청에 ``\"chat_template_kwargs\": {\"enable_thinking\": true}`` 를 포함하세요. 추론이 끝난 후에만 도구 호출 제약 조건을 적용하려면 vLLM에 추론 종료를 감지하는 파서와 ``enable_in_reasoning=false`` 설정이 필요합니다. 추론 설정을 생략하면 Xinference는 해당 요청에서 추론을 비활성화합니다."
 
+msgid "On vLLM, GLM-5.3 supports ``tool_choice=\"required\"`` and named functions in both streaming and non-streaming Chat Completions requests. GLM-5.3 always thinks before calling a tool. Omit ``enable_thinking`` or set it to ``true``. Use the reasoning parser settings above. Forced tool choice is unavailable with prefill/decode disaggregation."
+msgstr "vLLM에서 GLM-5.3은 스트리밍 및 비스트리밍 Chat Completions 요청 모두에서 ``tool_choice=\"required\"`` 와 함수 이름 지정을 지원합니다. GLM-5.3은 도구를 호출하기 전에 항상 추론합니다. ``enable_thinking`` 을 생략하거나 ``true`` 로 설정하세요. 위에 설명한 추론 파서 설정을 사용하세요. 프리필과 디코딩을 분리한 구성에서는 도구 호출을 강제할 수 없습니다."
+
 msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
 msgstr "도구 호출을 강제하면 함수 이름만 제약되며, 인수는 JSON 객체여야 합니다. 매개변수 스키마는 ``tool_choice=\"auto\"``\\ 와 마찬가지로 프롬프트를 통해 모델에 전달되지만 디코딩을 제약하지는 않습니다. 따라서 인수는 순서와 관계없이 선언된 이름을 유지합니다."
 
