@@ -51,9 +51,13 @@ def resolve_whisper_timestamps(
 
 def apply_audio_seed(kwargs: dict) -> typing.Optional[int]:
     """Consume a generic audio seed and seed Python, NumPy, and Torch RNGs."""
+    from ...core.exceptions import InvalidModelRequestError
     from ..utils import resolve_media_seed, set_all_random_seed
 
-    seed = resolve_media_seed(kwargs.pop("seed", None))
+    try:
+        seed = resolve_media_seed(kwargs.pop("seed", None))
+    except ValueError as exc:
+        raise InvalidModelRequestError(str(exc)) from exc
     if seed is not None:
         set_all_random_seed(seed)
     return seed
@@ -374,7 +378,9 @@ def audio_to_bytes(response_format: str, sample_rate: int, tensor: "torch.Tensor
         # read-back below -- fails with ``PermissionError: [WinError 32]``.
         # Create the file, close our handle immediately, and clean it up
         # ourselves instead.
-        fd, temp_path = tempfile.mkstemp(suffix=f".{response_format}")
+        # TorchCodec picks the container from the suffix; PCM is read back from WAV.
+        suffix = ".wav" if response_pcm else f".{response_format}"
+        fd, temp_path = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         try:
             if response_pcm:

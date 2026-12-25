@@ -239,31 +239,29 @@ def test_history_device_metadata_does_not_corrupt_enabled_autostart(
     store, ui_n_gpu, launch_n_gpu
 ):
     launch = {
-        "model_name": "llama",
+        "model_name": "bge-small-en-v1.5",
         "model_uid": "uid-1",
         "model_type": "embedding",
+        "model_engine": "sentence_transformers",
         "n_gpu": launch_n_gpu,
     }
     store.upsert_autostart({"launch": launch}, username="alice")
 
     store.upsert(
-        "llama",
+        launch["model_name"],
         "uid-1",
         launch,
         username="alice",
         ui_data={"n_gpu": ui_n_gpu},
     )
 
-    row = store.list(model_name="llama", username="alice")[0]
+    row = store.list(model_name=launch["model_name"], username="alice")[0]
     assert row["data"]["n_gpu"] == launch_n_gpu
     assert row["ui_data"] == {"n_gpu": ui_n_gpu}
     autostart_entry = store.list_autostart()[0]
     assert autostart_entry["launch"]["n_gpu"] == launch_n_gpu
     normalized_launch = normalize_autostart_model_entry(autostart_entry)["launch"]
-    if launch_n_gpu is None:
-        assert "n_gpu" not in normalized_launch
-    else:
-        assert normalized_launch["n_gpu"] == launch_n_gpu
+    assert normalized_launch["n_gpu"] == launch_n_gpu
 
 
 def test_save_with_autostart_preserves_ui_metadata_in_either_write_order(store):

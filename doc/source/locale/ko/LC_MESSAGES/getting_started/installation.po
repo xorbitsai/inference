@@ -918,3 +918,11 @@ msgstr "Linux(x86-64 또는 ARM64)와 Apple Silicon에서는 Xinference가 워�
 #: ../../source/getting_started/installation.rst:232
 msgid "If model virtual environments are disabled or the worker is offline, install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ in advance. Run these checks as the worker's service account."
 msgstr "모델 가상 환경이 비활성화되어 있거나 워커가 오프라인이면 `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ 을 미리 설치하세요. 워커 서비스 계정으로 다음 명령을 실행하여 설치를 확인하세요."
+
+#: ../../source/getting_started/installation.rst:7
+msgid "Xinference requires Python 3.11 or later."
+msgstr "Xinference에는 Python 3.11 이상이 필요합니다."
+
+#: ../../source/getting_started/installation.rst:54
+msgid "If your installation uses Python 3.10, set ``XINFERENCE_PYTHON=3.12`` or ``XINFERENCE_PYTHON=3.11`` in your environment before rerunning the installer. After a successful upgrade, the installer reuses the selected Python version for future upgrades."
+msgstr "기존 설치 환경에서 Python 3.10을 사용 중이라면 설치 프로그램을 다시 실행하기 전에 환경 변수를 ``XINFERENCE_PYTHON=3.12`` 또는 ``XINFERENCE_PYTHON=3.11`` 로 설정하세요. 업그레이드에 성공하면 이후 업그레이드에도 선택한 Python 버전이 사용됩니다."

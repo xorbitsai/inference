@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import asyncio
+from concurrent.futures import Future
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -170,6 +171,14 @@ def test_get_token_from_batched_logits(
     assert token == 3
 
 
+@pytest.mark.parametrize("penalty, expected", [(0.0, 0), (0.8, 1), (1.0, 0), (1.1, 0)])
+def test_repetition_penalty_below_one_rewards_seen_tokens(penalty, expected):
+    # Token 1 occurs in the prompt. Only a penalty below one boosts it past 0.
+    logits = torch.tensor([[[4.5, 4.0, 0.0, 0.0]]])
+    token = _get_token_from_logits(_make_request(), 0, logits, 0.0, penalty, 1.0, -1)
+    assert token == expected
+
+
 def test_top_p_applies_to_the_tokens_top_k_keeps():
     # Probabilities 0.4/0.3/0.2/0.1. Top-k=2 keeps 0.4/0.3, renormalized to
     # 0.57/0.43, and top-p=0.5 of that keeps only the first token, as in
@@ -219,6 +228,27 @@ def test_logits_processor_matches_transformers_order(
 
     assert torch.equal(torch.isinf(processed), torch.isinf(reference))
     assert torch.allclose(torch.softmax(processed, -1), torch.softmax(reference, -1))
+
+
+@pytest.mark.parametrize("top_p", [1.0, 0.95])
+def test_get_token_from_fp16_logits_with_small_temperature(top_p: float):
+    # Only the second request's last position can produce token 2 or 3.
+    logits = torch.zeros((2, 2, 4), dtype=torch.float16)
+    logits[..., :2] = 1.0
+    logits[1, -1, 2:] = 8.0
+
+    token = _get_token_from_logits(_make_request(), 1, logits, 1e-4, 1.0, top_p, -1)
+    assert token in (2, 3)
+
+
+def test_get_token_from_fp16_logits_greedy_with_small_temperature():
+    # top_p=0 is greedy, but the temperature still scales the scores. Both
+    # 8.0 / 1e-4 and 7.9 / 1e-4 pass the fp16 maximum, so fp16 scores tie.
+    logits = torch.tensor([[[8.0, 7.9, 0.0, -1.0]]], dtype=torch.float16)
+
+    token = _get_token_from_logits(_make_request(), 0, logits, 1e-4, 1.0, 0.0, -1)
+
+    assert token == 0
 
 
 def _make_legacy_cache(batch_size: int, seq_len: int):
@@ -582,6 +612,35 @@ def test_stream_opens_once_while_stop_prefix_is_held(monkeypatch):
     assert request.finish_reason == "stop"
 
 
+class _Fp16TokenStreamModel(_TokenStreamModel):
+    def __call__(self, **kwargs):
+        out = super().__call__(**kwargs)
+        out.logits = out.logits.half()
+        return out
+
+
+def test_legacy_batch_keeps_the_neighbours_of_a_small_temperature_request():
+    # fp16 logits of 100 / 1e-4 are past the fp16 maximum. The three requests
+    # share one batch, and a failed sample fails every request in it.
+    requests = [_make_token_limit_request(3, stream=False) for _ in range(3)]
+    for request, temperature in zip(requests, (1e-4, 0.8, 0.0)):
+        request.sanitized_generate_config["temperature"] = temperature
+    runtime = _TokenStreamRuntime()
+
+    batch_utils.batch_inference_one_step(
+        runtime,
+        requests,
+        runtime.model_uid,
+        _Fp16TokenStreamModel(),
+        _TokenStreamTokenizer(),
+    )
+
+    assert [bool(request.error_msg) for request in requests] == [False] * 3
+    for request in requests:
+        assert request.finish_reason == "length"
+        assert request.completion[0]["choices"][0]["text"] == "522"
+
+
 def _chunk(text):
     return {
         "id": "test",
@@ -658,3 +717,156 @@ def test_chat_batch_formats_each_request_with_its_own_reasoning_context(
 
     assert split(zero) == ("", "It is 4.")
     assert split(default) == ("Two plus two.", "It is 4.")
+
+
+def _assert_legacy_stop(
+    request: InferenceRequest,
+    text: str,
+    completion_tokens: int,
+    stop_sequence: str | None = None,
+) -> None:
+    assert request.finish_reason == "stop"
+    completion = request.completion
+    if request.stream:
+        assert completion[0] == "<bos_stream>"
+        assert completion.count("<bos_stream>") == 1
+        assert completion[-2] == "<eos_stream>"
+        assert completion.count("<eos_stream>") == 1
+        assert completion[-1]["choices"] == []
+        chunks = completion[1:-2]
+    else:
+        assert len(completion) == 1
+        chunks = completion
+
+    choices = [chunk["choices"][0] for chunk in chunks]
+    assert "".join(choice["text"] for choice in choices) == text
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["stop"]
+    assert choices[-1]["finish_reason"] == "stop"
+    assert choices[-1].get("stop_sequence") == stop_sequence
+    assert completion[-1]["usage"] == {
+        "prompt_tokens": 14,
+        "completion_tokens": completion_tokens,
+        "total_tokens": 14 + completion_tokens,
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
+@pytest.mark.parametrize("max_tokens", [3, 1])
+@pytest.mark.parametrize("source", ["caller", "eos"])
+def test_legacy_stop_id_includes_prefill_token(monkeypatch, stream, max_tokens, source):
+    request = _make_token_limit_request(max_tokens, stream=stream, include_usage=stream)
+    if source == "eos":
+        monkeypatch.setattr(_TokenStreamTokenizer, "eos_token_id", 5)
+    else:
+        request.sanitized_generate_config["stop_token_ids"] = [5]
+
+    _run_step(monkeypatch, request, decode_round=3)
+
+    _assert_legacy_stop(request, "", int(stream))
+    assert request.visible_new_tokens_count == 1
+    assert request.new_tokens == [5, 2, 2, 2]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
+@pytest.mark.parametrize(
+    "stop_ids, text, stop_sequence", [([], "User", ":"), ([5], "", None)]
+)
+def test_legacy_stop_string_includes_prefill_token(
+    monkeypatch, stream, stop_ids, text, stop_sequence
+):
+    # The second token completes "er:,", which starts before the first match.
+    request = _make_token_limit_request(
+        3, stream=stream, include_usage=stream, stop=[":", "er:,"]
+    )
+    request.sanitized_generate_config["stop_token_ids"] = stop_ids
+    monkeypatch.setattr(
+        _TokenStreamTokenizer,
+        "decode",
+        lambda self, tokens, **kwargs: "".join(
+            "User:" if token == 5 else "," for token in tokens
+        ),
+    )
+
+    _run_step(monkeypatch, request, decode_round=3)
+
+    _assert_legacy_stop(request, text, int(stream), stop_sequence)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
+@pytest.mark.parametrize("stop, text", [(None, "5"), ("52", "")])
+def test_legacy_stop_id_on_second_token(monkeypatch, stream, stop, text):
+    # On later tokens a simultaneous string match still sets the text boundary.
+    request = _make_token_limit_request(
+        3, stream=stream, include_usage=stream, stop=stop
+    )
+    request.sanitized_generate_config["stop_token_ids"] = [2]
+
+    _run_step(monkeypatch, request, decode_round=3)
+
+    _assert_legacy_stop(request, text, 1 + int(stream), stop)
+
+
+@pytest.mark.asyncio
+async def test_legacy_prefill_stop_keeps_batch_peer(monkeypatch, tmp_path):
+    from transformers import LlamaConfig
+
+    from ....scheduler.batch import BatchScheduler
+    from ..core import PytorchChatModel
+
+    model = _load_token_stream_model(
+        monkeypatch,
+        tmp_path,
+        PytorchChatModel,
+        {"enable_chunked_prefill": False, "max_num_seqs": 2, "context_length": 64},
+    )
+    model._model.config = LlamaConfig(num_hidden_layers=1)
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, BatchScheduler)
+    peer = Future()
+    await scheduler.add_request(
+        "peer",
+        peer,
+        "generate",
+        {"max_tokens": 40, "temperature": 0.0, "repetition_penalty": 1.0},
+    )
+    await scheduler.step()
+
+    stream_queue = asyncio.Queue()
+    await scheduler.add_request(
+        [{"role": "user", "content": "hi"}],
+        stream_queue,
+        "chat",
+        {
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "max_tokens": 3,
+            "temperature": 0.0,
+            "repetition_penalty": 1.0,
+            "stop_token_ids": [5],
+        },
+    )
+    model._model.reset_mock()
+    await scheduler.step()
+
+    async def drain_stream():
+        return [chunk async for chunk in model._queue_to_async_generator(stream_queue)]
+
+    chunks = await asyncio.wait_for(drain_stream(), timeout=5)
+    choices = [chunk["choices"][0] for chunk in chunks if chunk["choices"]]
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["stop"]
+    assert [c["delta"]["role"] for c in choices if "role" in c["delta"]] == [
+        "assistant"
+    ]
+    assert "".join(c["delta"].get("content") or "" for c in choices) == ""
+    assert chunks[-1]["choices"] == []
+    assert chunks[-1]["usage"]["completion_tokens"] == 1
+
+    batch_sizes = [
+        call.kwargs["input_ids"].shape[0] for call in model._model.call_args_list
+    ]
+    assert batch_sizes == [1] + [2] * 16
+    assert not peer.done()
+    await scheduler.step()
+    result = peer.result(timeout=0)
+    assert result["choices"][0]["finish_reason"] == "length"
+    assert result["choices"][0]["text"] == "5" + "2" * 39

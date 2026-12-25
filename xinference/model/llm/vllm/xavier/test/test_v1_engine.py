@@ -878,3 +878,29 @@ def test_single_replica_zero_budget_accepts_supported_non_hybrid(engine, vllm_ve
         xavier_config=config,
     )
     factory.assert_called_once()
+
+
+def test_xavier_prebuilds_tokenizers_only_for_supported_tp_lmcache(engine, monkeypatch):
+    module, _ = engine
+    xavier = {"cache_backend": {"name": "lmcache"}}
+    config = {"tensor_parallel_size": 2}
+    module.configure_tokenizer_pool(config, xavier)
+    assert "renderer_num_workers" not in config  # Old vLLM.
+    monkeypatch.setattr(
+        module, "AsyncEngineArgs", SimpleNamespace(renderer_num_workers=1)
+    )
+    for changes in (
+        {"tensor_parallel_size": 1},
+        {"skip_tokenizer_init": True},
+        {"runner": "pooling"},
+    ):
+        other = dict(config, **changes)
+        module.configure_tokenizer_pool(other, xavier)
+        assert "renderer_num_workers" not in other
+    module.configure_tokenizer_pool(config, {})
+    assert "renderer_num_workers" not in config
+    module.configure_tokenizer_pool(config, xavier)
+    assert config["renderer_num_workers"] == 4
+    config["renderer_num_workers"] = 1
+    module.configure_tokenizer_pool(config, xavier)
+    assert config["renderer_num_workers"] == 1

@@ -48,10 +48,7 @@ from ..native import _NativeVideoModel
 
 @pytest.fixture(scope="module", autouse=True)
 def setup_builtin_models():
-    with (
-        patch.object(MLXVideoEngineModel, "_is_apple_silicon", return_value=True),
-        patch("xinference.model.video.engine.sys.version_info", (3, 11)),
-    ):
+    with patch.object(MLXVideoEngineModel, "_is_apple_silicon", return_value=True):
         _install()
         yield
     _install()
@@ -471,19 +468,6 @@ def test_mlx_video_engine_uses_virtualenv_when_dependency_is_missing():
         )
 
     assert params["MLX"][0]["virtualenv_required"] is True
-
-
-def test_mlx_video_engine_old_python_is_not_virtualenv_repairable():
-    with (
-        patch("xinference.model.utils.sys.platform", "darwin"),
-        patch.object(MLXVideoEngineModel, "_is_apple_silicon", return_value=True),
-        patch("xinference.model.video.engine.sys.version_info", (3, 10)),
-    ):
-        params = get_engine_params_by_name_with_virtual_env(
-            "video", "LTX-2-distilled", enable_virtual_env=True
-        )
-
-    assert params["MLX"] == "Blaizzy/mlx-video requires Python 3.11 or newer"
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])

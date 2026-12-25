@@ -770,3 +770,7 @@ msgstr "Dopo la conferma della registrazione, il sistema tenta di inviare la not
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
 msgstr "Al termine della sostituzione di API, Supervisor o Worker, l’interfaccia Web aggiorna le risorse del cluster. Consultare :ref:`cluster_information` per le metriche GPU e la navigazione."
+
+#: ../../user_guide/zero_downtime_upgrade.rst:277
+msgid "Use Python 3.11 or later for the target model environment. Xinference sets ``PYTHONSAFEPATH`` automatically and rejects the switch if the interpreter ignores it."
+msgstr "Usare Python 3.11 o versioni successive per l’ambiente di destinazione del modello. Xinference imposta automaticamente ``PYTHONSAFEPATH`` e rifiuta il cambio di ambiente se l’interprete ignora questa variabile."

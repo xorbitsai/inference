@@ -511,8 +511,13 @@ class EmbeddingModel(abc.ABC):
                 results_with_index.append((i, BatchRequestError(exc)))
                 continue
 
-            # Keep 256 and 256.0 separate for engines that require integer dimensions.
-            key = (type(extra_kwargs.get("dimensions")), make_hashable(extra_kwargs))
+            # Options that compare equal can differ in type (1, True, 1.0) and
+            # engines such as Mistral accept only an exact int, so group by name,
+            # type and value. This also keeps 256 and 256.0 apart.
+            key = tuple(
+                (name, type(value), make_hashable(value))
+                for name, value in sorted(extra_kwargs.items())
+            )
             group = grouped[key]
             group["kwargs"] = extra_kwargs
 

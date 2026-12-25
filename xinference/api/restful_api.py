@@ -196,6 +196,65 @@ from .utils import get_request_route_path, require_chat_model, require_model
 
 logger = logging.getLogger(__name__)
 
+INFERENCE_ADMISSION_VERSION = 1
+
+
+class _InferenceAdmissionReceiveError(Exception):
+    pass
+
+
+async def _await_admission(request: Request, model_uid: str, callback) -> Any:
+    """Run an optional middleware-installed callback until admission or disconnect."""
+    inference = asyncio.create_task(callback(request, model_uid))
+    listener = asyncio.create_task(_wait_for_disconnect(request))
+    try:
+        done, _ = await asyncio.wait(
+            {inference, listener}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if listener in done:
+            exc = listener.exception()
+            if exc is not None:
+                raise _InferenceAdmissionReceiveError() from exc
+            return Response(status_code=499)
+        return inference.result()
+    finally:
+        inference.cancel()
+        listener.cancel()
+        await asyncio.gather(inference, listener, return_exceptions=True)
+
+
+async def _run_inference_admission(
+    request: Request, model_uid: str
+) -> Optional[Response]:
+    """
+    Run the optional async admission hook installed by synchronous
+    ``configure_api`` middleware.  The hook is available to Completions, Chat
+    Completions, Responses, and Anthropic Messages after authorization and
+    before dispatch.  ``None`` proceeds unchanged; a Starlette ``Response``
+    is returned unchanged; ``HTTPException`` is handled by the route protocol;
+    other errors and invalid results fail closed with 500.  Disconnects cancel
+    pending admission work.
+    """
+    callback = getattr(request.state, "inference_admission", None)
+    if callback is None:
+        return None
+    try:
+        response = await _await_admission(request, model_uid, callback)
+    except _InferenceAdmissionReceiveError:
+        logger.exception(
+            "Inference admission receive/disconnect failed for model %s", model_uid
+        )
+        raise HTTPException(500, "Inference admission check failed")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Inference admission callback failed for model %s", model_uid)
+        raise HTTPException(500, "Inference admission check failed") from exc
+    if response is not None and not isinstance(response, Response):
+        raise HTTPException(500, "Inference admission check failed")
+    return response
+
+
 _PREFILL_CLEANUPS: set[asyncio.Task] = set()
 
 _MULTIMODAL_PREFLIGHT_OPERATIONS = frozenset(
@@ -243,6 +302,20 @@ def _check_image_response_format(response_format: Optional[str]) -> None:
         raise HTTPException(
             status_code=400, detail="response_format must be 'url' or 'b64_json'"
         )
+
+
+def _open_upload_image(fp: Any, field: str) -> Image.Image:
+    """Open and decode an uploaded image, treating bad data as a client error."""
+    try:
+        image = Image.open(fp)
+        # Image.open only reads the header; decode now so that truncated or
+        # corrupt pixel data fails here instead of inside the model.
+        image.load()
+    # UnidentifiedImageError is an OSError, and Pillow raises OSError for
+    # truncated or otherwise undecodable data.
+    except OSError as e:
+        raise InvalidModelRequestError(f"{field} must be a valid image file") from e
+    return image
 
 
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
@@ -1496,6 +1569,30 @@ def _validate_replica(value: Any) -> int:
             detail="Invalid input. The `replica` field must be at least 1.",
         )
     return replica
+
+
+def _validate_n_gpu(value: Any) -> Optional[Union[int, str]]:
+    """Validate the ``n_gpu`` field from a JSON launch payload.
+
+    Accepts ``None`` (CPU only), ``"auto"``, a non-negative ``int`` or a
+    string holding one. Anything else is rejected with a 400: the worker only
+    allocates GPUs for an ``int`` or ``"auto"``, so other values would launch
+    the model without restricting its visible devices.
+    """
+    if value is None or value == "auto":
+        return value
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            value = None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid input. The `n_gpu` field must be a non-negative "
+            "integer, 'auto' or null.",
+        )
+    return value
 
 
 def _parse_replica_config(payload: dict) -> Optional[List[ReplicaConfig]]:
@@ -2864,7 +2961,7 @@ class RESTfulAPI(CancelMixin):
         quantization = payload.get("quantization")
         model_type = payload.get("model_type", "LLM")
         replica = _validate_replica(payload.get("replica", 1))
-        n_gpu = payload.get("n_gpu", "auto")
+        n_gpu = _validate_n_gpu(payload.get("n_gpu", "auto"))
         request_limits = payload.get("request_limits", None)
         peft_model_config = payload.get("peft_model_config", None)
         worker_ip = payload.get("worker_ip", None)
@@ -2930,7 +3027,10 @@ class RESTfulAPI(CancelMixin):
                 )
 
         if peft_model_config is not None:
-            peft_model_config = PeftModelConfig.from_dict(peft_model_config)
+            try:
+                peft_model_config = PeftModelConfig.from_dict(peft_model_config)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
         else:
             peft_model_config = None
 
@@ -3279,7 +3379,7 @@ class RESTfulAPI(CancelMixin):
                 ),
             )
         replica = _validate_replica(payload.get("replica", 1))
-        n_gpu = payload.get("n_gpu", "auto")
+        n_gpu = _validate_n_gpu(payload.get("n_gpu", "auto"))
         replica_config = _parse_replica_config(payload)
         autoscaling = payload.get("autoscaling")
 
@@ -3771,7 +3871,9 @@ class RESTfulAPI(CancelMixin):
         self._check_model_access(request, model_uid, "LLM")
 
         self._apply_cache_salt(request, raw_body, kwargs, raw_kwargs)
-
+        admission_response = await _run_inference_admission(request, model_uid)
+        if admission_response is not None:
+            return admission_response
         model = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
         )
@@ -4204,6 +4306,14 @@ class RESTfulAPI(CancelMixin):
         model_uid = canonical.requested_model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("llm")
+        try:
+            admission_response = await _run_inference_admission(request, model_uid)
+        except HTTPException as exc:
+            return self._anthropic_error(
+                exc.status_code, str(exc.detail), request_id, headers=exc.headers
+            )
+        if admission_response is not None:
+            return admission_response
 
         token_router_runtime = None
         try:
@@ -4784,11 +4894,14 @@ class RESTfulAPI(CancelMixin):
         try:
             self._check_model_access(request, model_uid, "LLM")
             self._apply_cache_salt(request, raw_body, req.chat_body)
+            admission_response = await _run_inference_admission(request, model_uid)
         except HTTPException as exc:
             mark_inference_rejection(request, getattr(exc, "reason", "untagged"))
             return self._responses_error(
                 exc.status_code, str(exc.detail), headers=exc.headers
             )
+        if admission_response is not None:
+            return admission_response
 
         token_router_runtime = None
         try:
@@ -5521,6 +5634,23 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("audio")
         self._check_model_access(request, model_uid, "audio")
         parsed_kwargs = _parse_kwargs(body.kwargs)
+        if body.seed is not None:
+            if "seed" in parsed_kwargs:
+                raise HTTPException(
+                    status_code=400,
+                    detail="seed is specified in both the top-level field and kwargs; provide only one.",
+                )
+            seed = body.seed
+            if media_type == "multipart/form-data":
+                if not isinstance(seed, str) or not re.fullmatch(r"-?[0-9]+", seed):
+                    raise HTTPException(
+                        status_code=400, detail="Seed must be an integer"
+                    )
+                try:
+                    seed = int(seed)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="Invalid seed") from exc
+            parsed_kwargs["seed"] = seed
         parsed_kwargs.pop("_speech_call_id", None)
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
@@ -5815,10 +5945,10 @@ class RESTfulAPI(CancelMixin):
             # Handle single image or multiple images
             if len(image) == 1:
                 # Single image
-                image_data = Image.open(image[0].file)
+                image_data = _open_upload_image(image[0].file, "image")
             else:
                 # Multiple images - convert to list of PIL Images
-                image_data = [Image.open(img.file) for img in image]
+                image_data = [_open_upload_image(img.file, "image") for img in image]
 
             image_list = await model_ref.image_to_image(
                 image=image_data,
@@ -5876,8 +6006,8 @@ class RESTfulAPI(CancelMixin):
         try:
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
-            im = Image.open(image.file)
-            mask_im = Image.open(mask_image.file)
+            im = _open_upload_image(image.file, "image")
+            mask_im = _open_upload_image(mask_image.file, "mask_image")
             if not size:
                 w, h = im.size
                 size = f"{w}*{h}"
@@ -6038,7 +6168,7 @@ class RESTfulAPI(CancelMixin):
                             await asyncio.gather(listener, return_exceptions=True)
                 body = merge_ocr_page_results(page_results)
                 return Response(content=body, media_type="application/json")
-            with Image.open(image.file) as im:
+            with _open_upload_image(image.file, "image") as im:
                 return await ocr_page(im)
         except asyncio.CancelledError:
             err_str = f"The request has been cancelled: {request_id}"
@@ -6228,7 +6358,7 @@ class RESTfulAPI(CancelMixin):
             pil_images: list[Image.Image] = []
             for img_file in image_files:
                 image_content = await img_file.read()
-                pil_image = Image.open(io.BytesIO(image_content))
+                pil_image = _open_upload_image(io.BytesIO(image_content), "image")
 
                 if preserve_alpha:
                     pil_image = pil_image.convert("RGBA")
@@ -6279,6 +6409,12 @@ class RESTfulAPI(CancelMixin):
                 f"model_params: {model_params}"
             )
 
+            # Validate the mask before a streaming response is started.
+            mask_image: Optional[Image.Image] = None
+            if mask:
+                mask_content = await mask.read()
+                mask_image = _open_upload_image(io.BytesIO(mask_content), "mask")
+
             if stream:
                 return EventSourceResponse(
                     self._stream_image_edit(
@@ -6286,14 +6422,12 @@ class RESTfulAPI(CancelMixin):
                         model_ref,
                         primary_image,
                         reference_images,
-                        mask,
+                        mask_image,
                         model_params,
                     )
                 )
 
-            if mask:
-                mask_content = await mask.read()
-                mask_image = Image.open(io.BytesIO(mask_content))
+            if mask_image is not None:
                 result = await model_ref.inpainting(
                     image=primary_image,
                     mask_image=mask_image,
@@ -6331,11 +6465,10 @@ class RESTfulAPI(CancelMixin):
         model_ref,
         primary_image: Image.Image,
         reference_images: list,
-        mask: Optional[UploadFile],
+        mask_image: Optional[Image.Image],
         model_params: dict,
     ):
         """Stream image editing progress and results."""
-        import io
         import json
         from datetime import datetime
 
@@ -6352,9 +6485,7 @@ class RESTfulAPI(CancelMixin):
                 ),
             }
 
-            if mask:
-                mask_content = await mask.read()
-                mask_image = Image.open(io.BytesIO(mask_content))
+            if mask_image is not None:
                 yield {
                     "event": "processing",
                     "data": json.dumps(
@@ -6535,7 +6666,7 @@ class RESTfulAPI(CancelMixin):
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
             video_list = await model_ref.image_to_video(
-                image=Image.open(image.file),
+                image=_open_upload_image(image.file, "image"),
                 prompt=prompt,
                 negative_prompt=negative_prompt,
                 n=n,
@@ -6587,8 +6718,8 @@ class RESTfulAPI(CancelMixin):
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
             video_list = await model_ref.flf_to_video(
-                first_frame=Image.open(first_frame.file),
-                last_frame=Image.open(last_frame.file),
+                first_frame=_open_upload_image(first_frame.file, "first_frame"),
+                last_frame=_open_upload_image(last_frame.file, "last_frame"),
                 prompt=prompt,
                 negative_prompt=negative_prompt,
                 n=n,
@@ -6892,6 +7023,9 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("llm")
         if resolve_model is None:
             self._check_model_access(request, model_uid, "LLM")
+        admission_response = await _run_inference_admission(request, model_uid)
+        if admission_response is not None:
+            return admission_response
         try:
             expanded_messages = await expand_chat_pdfs(messages)
         except ValueError as exc:
@@ -7190,6 +7324,27 @@ class RESTfulAPI(CancelMixin):
                     reason="tool_messages_unsupported",
                 )
 
+        # Reject invalid Muse tools and response formats before opening the SSE response.
+        if (model_family or desc.get("model_name")) == "Muse-Spark-Open":
+            from ..model.llm.tool_parsers.muse_tool_parser import (
+                validate_muse_response_format,
+                validate_muse_tools,
+            )
+
+            try:
+                validate_muse_tools(kwargs)
+            except InvalidModelRequestError as exc:
+                raise InferenceRequestRejected(
+                    400, str(exc), reason="invalid_tools"
+                ) from exc
+
+            try:
+                validate_muse_response_format(dict(kwargs))
+            except InvalidModelRequestError as exc:
+                raise InferenceRequestRejected(
+                    400, str(exc), reason="invalid_response_format"
+                ) from exc
+
         # Reject misplaced ``system`` messages before entering the worker for
         # models whose chat template requires system-first ordering (Qwen3
         # family: Ornith-1.0-35B / qwen3.5 / qwen3.6). Placed before
@@ -7214,6 +7369,7 @@ class RESTfulAPI(CancelMixin):
                 reason="invalid_pdf_input",
             )
 
+        raw_kwargs.pop("_mm_shadow_handle", None)
         media_counts = {
             item_type: self._count_multimodal_items(messages or [], item_type)
             for item_type in ("image", "video", "audio")
@@ -7248,6 +7404,10 @@ class RESTfulAPI(CancelMixin):
                     preflight = self._handle_structured_preflight_error(operation_error)
                 else:
                     preflight = raw_preflight
+                    if "_mm_shadow_handle" in preflight:
+                        raw_kwargs["_mm_shadow_handle"] = preflight.pop(
+                            "_mm_shadow_handle"
+                        )
             except HTTPException:
                 raise
             except Exception as exc:

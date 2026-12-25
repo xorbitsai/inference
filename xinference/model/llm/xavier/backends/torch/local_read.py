@@ -175,6 +175,9 @@ class LocalReadBuffer:
     def close(self) -> None:
         if self._fd >= 0:
             self._payload = None
-            self._data.close()
+            # A background upload may still hold a slice after the peer
+            # restarts. torch.frombuffer retains the mmap until its last view
+            # dies. Explicitly unmapping here would invalidate that slice.
+            del self._data
             os.close(self._fd)
             self._fd = -1

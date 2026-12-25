@@ -640,3 +640,7 @@ msgstr "注册提交后，系统会尽力发送 ``worker_inventory_applied(addre
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
 msgstr "API、Supervisor 或 Worker 替换完成后，Web UI 会刷新集群资源数据。GPU 指标与页面操作说明见 :ref:`cluster_information`。"
+
+#: ../../user_guide/zero_downtime_upgrade.rst:277
+msgid "Use Python 3.11 or later for the target model environment. Xinference sets ``PYTHONSAFEPATH`` automatically and rejects the switch if the interpreter ignores it."
+msgstr "模型的目标环境应使用 Python 3.11 或更高版本。Xinference 会自动设置 ``PYTHONSAFEPATH``。如果解释器忽略该设置，Xinference 会拒绝切换环境。"

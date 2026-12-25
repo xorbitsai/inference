@@ -377,6 +377,68 @@ def _sampling_request(ids, **config):
     return req
 
 
+@pytest.mark.parametrize("rows", [1, 2])
+def test_fp16_small_temperature_sampling(sampling_engine, rows):
+    # 8 / 1e-4 exceeds the fp16 maximum. Either maximum is a valid draw.
+    params = dict(repetition_penalty=1.0, top_p=1.0, top_k=0)
+    requests = [_sampling_request([1], temperature=1e-4, **params)]
+    if rows == 2:
+        requests.append(_sampling_request([1], temperature=0.0, **params))
+
+    logits = torch.tensor([[8.0, 8.0, 0.0, -1.0]] * rows, dtype=torch.float16)
+    tokens = sampling_engine._sample_tokens(requests, logits)
+
+    assert len(tokens) == rows
+    assert all(token in (0, 1) for token in tokens)
+
+
+@pytest.mark.parametrize("top_p", [1.0, 0.95])
+def test_fp16_small_temperature_keeps_neighbours_and_order(sampling_engine, top_p):
+    # The penalty drops token 10 below each row's own pair of top tokens.
+    params = dict(repetition_penalty=1.1, top_p=top_p, top_k=2)
+    temperatures = [0.8, 1e-4, 0.0, 0.8, 1e-4]
+    reqs = [_sampling_request([10], temperature=t, **params) for t in temperatures]
+    logits = torch.zeros((len(reqs), 11), dtype=torch.float16)
+    logits[:, 10] = 8.5
+    for row in range(len(reqs)):
+        logits[row, 2 * row : 2 * row + 2] = 8.0
+
+    tokens = sampling_engine._sample_tokens(reqs, logits)
+
+    assert [token // 2 for token in tokens] == list(range(len(reqs)))
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_fp16_greedy_with_small_temperature_applies_penalty(sampling_engine, rows):
+    # In fp16, 8 / 1.0001 rounds back to 8 even before temperature scaling.
+    # In float32 the unseen token wins in each row.
+    params = dict(temperature=1e-4, top_p=0.0, repetition_penalty=1.0001)
+    reqs = [_sampling_request([i], **params) for i in (1, 0)[:rows]]
+    logits = torch.tensor([[8.0, 8.0, 0.0, -1.0]] * rows, dtype=torch.float16)
+
+    assert sampling_engine._sample_tokens(reqs, logits) == [0, 1][:rows]
+
+
+def test_repetition_penalty_below_one_rewards_history(sampling_engine):
+    params = dict(temperature=0.0, repetition_penalty=0.8)
+    first = _sampling_request([1], **params)
+    second = _sampling_request([0, 0], **params)
+    second.append_new_token(2)
+    reqs = [first, second]
+    # Reward the prompt token (4 / 0.8) and the generated token (-5 * 0.8).
+    logits = torch.tensor([[4.5, 4.0, 0.0], [-9.0, -4.5, -5.0]])
+    assert sampling_engine._sample_tokens(reqs, logits) == [1, 2]
+    assert sampling_engine._greedy_token_ids(reqs, logits) is None
+
+
+@pytest.mark.parametrize("penalty", [0.0, 1.0])
+def test_no_repetition_penalty_keeps_greedy_path(sampling_engine, penalty):
+    req = _sampling_request([1], temperature=0.0, repetition_penalty=penalty)
+    logits = torch.tensor([[4.5, 4.0]])
+    assert sampling_engine._greedy_token_ids([req], logits) == [0]
+    assert sampling_engine._sample_tokens([req], logits) == [0]
+
+
 def test_batched_penalty_uses_only_each_rows_history(sampling_engine, mocker):
     from .. import chunked_prefill
 
@@ -450,14 +512,15 @@ def test_sampling_releases_scores_between_windows(sampling_engine, monkeypatch):
 
 
 @pytest.mark.parametrize("temperature", [0.0, 0.8])
+@pytest.mark.parametrize("penalty", [0.8, 1.1])
 def test_sampling_isolates_long_penalty_histories(
-    sampling_engine, monkeypatch, temperature
+    sampling_engine, monkeypatch, temperature, penalty
 ):
     from ..utils import _get_token_from_logits
 
     # The longest row sits between two short rows with identical settings.
     reqs = [
-        _sampling_request([i] * n, temperature=temperature, repetition_penalty=1.1)
+        _sampling_request([i] * n, temperature=temperature, repetition_penalty=penalty)
         for i, n in enumerate([6, 32768, 8])
     ]
     shapes = []
@@ -484,8 +547,13 @@ def test_sampling_isolates_long_penalty_histories(
     assert sorted(shapes) == [(1, 32768), (2, 8)]
 
 
+@pytest.mark.parametrize(
+    "dtype", [torch.float32, torch.float16], ids=["float32", "float16"]
+)
 @pytest.mark.parametrize("max_rows", [1, 2, 16])
-def test_batched_sampling_preserves_draw_order(sampling_engine, monkeypatch, max_rows):
+def test_batched_sampling_preserves_draw_order(
+    sampling_engine, monkeypatch, max_rows, dtype
+):
     from .. import chunked_prefill
     from ..utils import _get_token_from_logits
 
@@ -497,7 +565,7 @@ def test_batched_sampling_preserves_draw_order(sampling_engine, monkeypatch, max
     monkeypatch.setattr(chunked_prefill, "_MAX_SAMPLING_ELEMENTS", 32 * max_rows)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(7)
-        logits = torch.randn(len(reqs), 2, 32)
+        logits = torch.randn(len(reqs), 2, 32).to(dtype)
         logits[2, -1].zero_()  # a tie must follow topk, not the argmax fast path
         for _ in range(5):
             state = torch.get_rng_state()
@@ -3150,3 +3218,71 @@ def test_sync_cleanup_late_success_after_timeout_removes_entry(monkeypatch, tmp_
             except Exception:  # pragma: no cover - defensive
                 pass
         model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+@pytest.mark.parametrize("stream", [False, True], ids=["nostream", "stream"])
+async def test_empty_stop_string_in_list_is_ignored(
+    monkeypatch, tmp_path, chunked, stream
+):
+    """stop=[""] should behave like stop="", which is ignored, instead of
+    ending generation before the first token."""
+    torch.manual_seed(2)
+    overrides = {"enable_chunked_prefill": chunked}
+    if chunked:
+        overrides["prefill_chunk_size"] = 2
+    model = _make_model(monkeypatch, tmp_path, _config(**overrides))
+    config = {"max_tokens": 8, "temperature": 0.0, "stream_interval": 1}
+
+    async def run(stop):
+        cfg = dict(config)
+        if stop is not None:
+            cfg["stop"] = stop
+        if stream:
+            text, chunks = await _stream_text(model, "stop test", cfg)
+            reasons = [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]]
+            return text, reasons[-1] if reasons else None
+        choice = (await _chat(model, "stop test", cfg))["choices"][0]
+        return choice["message"]["content"], choice["finish_reason"]
+
+    try:
+        baseline = await run(None)
+        assert baseline[0]
+        assert await run([""]) == baseline
+
+        # A real stop string next to the empty one still stops.
+        words = baseline[0].split()
+        stop_word = words[len(words) // 2]
+        assert await run(["", stop_word]) == await run([stop_word])
+        assert (await run([stop_word]))[1] == "stop"
+    finally:
+        await model.stop_scheduler()
+
+
+@pytest.mark.parametrize("stop,expected", [([""], []), (["", "end"], ["end"])])
+@pytest.mark.parametrize("endpoint", ["completions", "messages"])
+def test_generate_only_empty_stop(endpoint, stop, expected):
+    from .....api.restful_api import (
+        CreateCompletionRequest,
+        _parse_llm_request,
+        parse_anthropic_request,
+    )
+    from ..core import PytorchModel
+
+    if endpoint == "messages":
+        body = parse_anthropic_request(
+            {
+                "model": "test",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 4,
+                "stop_sequences": stop,
+            }
+        ).to_openai_body()
+    else:
+        body = _parse_llm_request(
+            CreateCompletionRequest, {"model": "test", "prompt": "hi", "stop": stop}
+        ).dict(exclude_unset=True)
+    model = types.SimpleNamespace(model_uid="generate-only")
+    config = PytorchModel._sanitize_generate_config(model, {"stop": body["stop"]})
+    assert config["stop"] == expected

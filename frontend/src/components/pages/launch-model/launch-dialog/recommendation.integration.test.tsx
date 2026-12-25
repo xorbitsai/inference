@@ -192,13 +192,13 @@ afterEach(async () => {
 });
 
 it('links to the exact hosted model and offers Cloud API when no deployment configuration fits', async () => {
-  await render({ ...model, model_name: 'DeepSeek-V4.1-Flash-1017' });
+  await render({ ...model, model_name: 'DeepSeek-V4.1-Flash-1214' });
   const cloud = () => document.querySelector<HTMLAnchorElement>('a[href*="hosted-models?"]');
   assert.equal(
     cloud()?.href,
     'https://cloud.xinference.co/en/hosted-models?model=deepseek-v4.1-flash'
   );
-  assert.match(cloud()!.getAttribute('aria-label')!, /DeepSeek V4.1 Flash 1017/);
+  assert.match(cloud()!.getAttribute('aria-label')!, /DeepSeek V4.1 Flash 1214/);
   assert.equal(cloud()!.target, '_blank');
   assert.equal(cloud()!.rel, 'noopener noreferrer');
   assert.match(document.body.textContent!, /Use this model via Model API without deploying it/);
@@ -298,6 +298,45 @@ it('applies atomically in the actual dialog, retaining linked selections and unr
   assert.equal(form.getFieldValue('n_gpu'), 2);
   assert.equal(form.getFieldValue('enable_virtual_env'), false);
   assert.deepEqual(form.getFieldValue('envs'), [{ key: 'TEST', value: 'yes' }]);
+});
+
+it('shows MLX environment defaults and preserves the selected download hub', async () => {
+  const variable = 'XINFERENCE_TRUST_REMOTE_CODE';
+  const spec = {
+    model_format: 'mlx',
+    model_size_in_billions: 35,
+    model_hub: 'modelscope',
+    model_uri: '',
+    quantization: 'oQ4e',
+    environment_variables: { [variable]: '1' },
+  };
+  const get = request.get;
+  request.get = ((url, config) =>
+    url.startsWith('/v1/engines/')
+      ? Promise.resolve({ MLX: [{ ...spec, quantizations: ['oQ4e'] }] })
+      : get(url, config)) as typeof request.get;
+  await render({
+    ...model,
+    model_name: 'qwen4-35b-a3b',
+    modelSpecs: [spec, { ...spec, model_hub: 'huggingface' }],
+  });
+  await act(async () => {
+    form.setFieldsValue({
+      model_engine: 'MLX',
+      model_format: 'mlx',
+      model_size_in_billions: 35,
+      quantization: 'oQ4e',
+      download_hub: 'huggingface',
+    });
+  });
+  assert.match(document.body.textContent || '', new RegExp(variable + '=1'));
+  assert.equal(transformFormToFetch(form.getFieldsValue()).download_hub, 'huggingface');
+  assert.equal(transformFormToFetch(form.getFieldsValue()).envs, undefined);
+
+  await act(async () => {
+    form.setFieldValue('model_path', '/custom/checkpoint');
+  });
+  assert.doesNotMatch(document.body.textContent || '', new RegExp(variable + '=1'));
 });
 
 it('does not apply a stale response after an edit, even when reverted', async () => {

@@ -81,11 +81,11 @@ def test_engine_discovery_reports_python_compatibility(
         else get_engine_params_by_name
     )
     result = query("audio", MODEL, enable_virtual_env=enable_virtual_env)
-    if python_version in {(3, 10), (3, 11), (3, 12)}:
+    if python_version in {(3, 11), (3, 12)}:
         assert isinstance(result["PyTorch"], list)
         assert "virtualenv_required" not in result["PyTorch"][0]
     else:
-        assert result["PyTorch"] == ("dots.tts.edit requires Python 3.10 through 3.12.")
+        assert result["PyTorch"] == "dots.tts.edit requires Python 3.11 or 3.12."
 
 
 @pytest.mark.parametrize("engine", ["PyTorch", "pytorch"])
@@ -380,7 +380,9 @@ def test_model_dispatch_can_use_a_compatible_interpreter(
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])
-@pytest.mark.parametrize("python_version", [(3, 9, 0), (3, 13, 0), (3, 14, 0)])
+@pytest.mark.parametrize(
+    "python_version", [(3, 9, 0), (3, 10, 0), (3, 13, 0), (3, 14, 0)]
+)
 @pytest.mark.parametrize("local_path", [False, True])
 def test_factory_checks_python_before_caching(
     monkeypatch, tmp_path, enable_virtual_env, python_version, local_path
@@ -388,7 +390,7 @@ def test_factory_checks_python_before_caching(
     monkeypatch.setattr(sys, "version_info", python_version)
     cache = Mock(return_value=str(tmp_path))
     monkeypatch.setattr(CacheManager, "cache", cache)
-    with pytest.raises(ValueError, match="Python 3.10 through 3.12"):
+    with pytest.raises(ValueError, match="Python 3.11 or 3.12"):
         create_audio_model_instance(
             "dots",
             MODEL,
@@ -424,13 +426,13 @@ def test_factory_downloads_for_selected_compatible_interpreter(
 
 
 def test_python_probe_reads_the_selected_interpreter(monkeypatch):
-    supported = (3, 10) <= sys.version_info[:2] < (3, 13)
+    supported = (3, 11) <= sys.version_info[:2] < (3, 13)
     monkeypatch.setattr(sys, "version_info", (3, 13, 0) if supported else (3, 12, 0))
     assert dots_tts_module.is_dots_tts_python_supported(sys.executable) is supported
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])
-@pytest.mark.parametrize("target_version", ["3 9", "3 13", "3 14"])
+@pytest.mark.parametrize("target_version", ["3 9", "3 10", "3 13", "3 14"])
 def test_factory_checks_selected_interpreter_before_caching(
     monkeypatch, tmp_path, enable_virtual_env, target_version
 ):
@@ -439,7 +441,7 @@ def test_factory_checks_selected_interpreter_before_caching(
     monkeypatch.setattr(subprocess, "run", probe)
     cache = Mock(return_value=str(tmp_path))
     monkeypatch.setattr(CacheManager, "cache", cache)
-    with pytest.raises(ValueError, match="Python 3.10 through 3.12"):
+    with pytest.raises(ValueError, match="Python 3.11 or 3.12"):
         create_audio_model_instance(
             "dots",
             MODEL,
@@ -524,10 +526,12 @@ def test_load_rejects_invalid_options(model, runtime_module, options, message):
     assert not runtime_module
 
 
-@pytest.mark.parametrize("python_version", [(3, 9, 0), (3, 13, 0), (3, 14, 0)])
+@pytest.mark.parametrize(
+    "python_version", [(3, 9, 0), (3, 10, 0), (3, 13, 0), (3, 14, 0)]
+)
 def test_load_rejects_unsupported_python(model, monkeypatch, python_version):
     monkeypatch.setattr(sys, "version_info", python_version)
-    with pytest.raises(RuntimeError, match="Python 3.10 through 3.12"):
+    with pytest.raises(RuntimeError, match="Python 3.11 or 3.12"):
         model.load()
 
 

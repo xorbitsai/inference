@@ -1771,6 +1771,94 @@ async def test_scale_in_rechecks_fenced_token_after_worker_replay(replace):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["live", "replaced", "rank_exit"])
+async def test_controlled_scale_in_uses_worker_ticket(monkeypatch, case):
+    from ..model import ModelActor
+    from .test_control_session import setup_fence
+
+    uid = "demo-rep0"
+    launch = {"xavier_config": {"autoscaling_lmcache": True}}
+    primary, rank = SimpleNamespace(returncode=None), SimpleNamespace(returncode=None)
+    pools = {"primary": primary, "rank": rank}
+
+    async def remove(address, *, force):
+        pools.pop(address).returncode = -9
+
+    runtime = WorkerActor(
+        "supervisor:1234",
+        None,
+        SimpleNamespace(sub_processes=pools, remove_sub_pool=remove),
+        [],
+    )
+    runtime.address, runtime.uid = "worker:1234", b"worker"
+    runtime._control_fence, authority = setup_fence()
+    runtime._lifecycle = runtime._control_fence.lifecycle
+    await runtime.install_controller_session(authority.owner.to_dict())
+    monkeypatch.setattr("xinference.core.worker._scale_in_children", lambda _: [])
+    monkeypatch.setattr(runtime, "_remove_persisted_launch_args", Mock())
+    runtime.get_launch_args = AsyncMock(return_value=launch)
+    runtime._model_uid_to_launch_args[uid] = launch
+    runtime._model_uid_to_addr[uid] = "primary"
+    runtime._model_uid_to_subpool_addresses[uid] = set(pools)
+    runtime._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    actor = runtime._model_uid_to_model[uid] = ModelActor.__new__(ModelActor)
+    actor._model = SimpleNamespace(
+        model_uid="demo", preserve_replica_prefix_cache=AsyncMock()
+    )
+    actor._model_state, actor._replica_idle_since = "ready", 0
+    actor._replica_concurrency, actor._serve_count = 1, 0
+    actor._request_limits = float("inf")
+    owner = _make_supervisor([runtime], launch)
+    control = owner._controller_control = SupervisorControl(
+        owner, SimpleNamespace(session=authority.owner, validate=AsyncMock())
+    )
+    control.fence.ready = True
+    owner._replica_model_uid_to_worker[uid] = control.worker(runtime)
+    cache = owner._xavier_cache_mapping["demo"] = AsyncMock()
+    cache.begin_scale_in.return_value = "lease"
+    if case == "replaced":
+        actor.scale_in_registration = AsyncMock(side_effect=["original", "replacement"])
+        with pytest.raises(DrainReplicaChanged):
+            await owner._reserve_replica_scale_in_drain("demo", uid, actor)
+        assert not runtime._scale_in_drains
+        cache.begin_scale_in.assert_not_awaited()
+        return
+    ticket = await owner._reserve_replica_scale_in_drain("demo", uid, actor)
+    assert await actor.begin_replica_drain(0, ticket)
+    handoff = await owner._prepare_replica_cache_for_scale_in(
+        "demo", uid, actor, ticket
+    )
+    handoff.termination_dispatched = True
+    assert not actor._can_accept_chat_request()
+    owner._restore_scale_in_route = AsyncMock()
+    owner._finalize_replica_termination = AsyncMock()
+    runtime._drained_model_terminations[uid] = {uid: handoff.token}
+    assert not await owner._reconcile_replica_cache_scale_in("demo", 0, actor, handoff)
+    cache.release_scale_in.assert_not_awaited()
+    owner._restore_scale_in_route.assert_not_awaited()
+    runtime._drained_model_terminations.clear()
+    if case == "rank_exit":
+        settle = actor.settle_scale_in_drain
+
+        async def lose_rank(ticket):
+            pools.pop("rank").returncode = 1
+            return await settle(ticket)
+
+        actor.settle_scale_in_drain = lose_rank
+    assert await owner._reconcile_replica_cache_scale_in("demo", 0, actor, handoff)
+    assert not runtime._scale_in_drains
+    cache.release_scale_in.assert_awaited_once_with("lease")
+    if case == "rank_exit":
+        assert primary.returncode is not None and not actor._can_accept_chat_request()
+        owner._finalize_replica_termination.assert_awaited_once_with("demo", 0)
+        owner._restore_scale_in_route.assert_not_awaited()
+    else:
+        assert actor._can_accept_chat_request()
+        owner._restore_scale_in_route.assert_awaited_once()
+        owner._finalize_replica_termination.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_lost_export_reply_leaves_the_lease_with_the_ticket_owner():
     uid, ticket = "demo-rep0", ("reg", 1)
     worker = _FakeScaleWorker("worker:1234", {})
@@ -1854,7 +1942,7 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
     assert uid not in supervisor._replica_model_uid_to_worker
     worker.release_scale_in_drain.assert_awaited_with(uid, model, ticket)
     assert await reconcile()
-    model.settle_scale_in_drain.assert_awaited_with(ticket)
+    model.settle_scale_in_drain.assert_not_awaited()
     worker.get_drain_replica_tokens.assert_awaited_with(
         {uid: model}, drain_ticket=ticket, validate_only=True
     )
@@ -1864,7 +1952,7 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
     supervisor._rebuild_worker_status_guard_state.assert_awaited_with(
         worker.address, [row], replica_count=2
     )
-    # The retained actor settles its own lease. There is no Supervisor release.
+    # The Worker owns the lease. There is no Supervisor release.
     cache.release_scale_in.assert_not_awaited()
 
 

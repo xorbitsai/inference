@@ -3142,6 +3142,28 @@ def test_prepare_virtual_env_direct_reference_disables_skip_installed(monkeypatc
 
 
 @pytest.mark.parametrize(
+    "model_engine,skip_installed", [("MLX", False), ("sglang", True)]
+)
+def test_prepare_virtual_env_resolves_mlx_torchvision_with_torch(
+    monkeypatch, model_engine, skip_installed
+):
+    manager = DummyVirtualEnvManager()
+    settings = VirtualEnvSettings(
+        packages=["mlx-vlm>=0.8.5", "torchvision>=0.22"],
+        inherit_pip_config=False,
+    )
+    monkeypatch.setattr(
+        "xinference.core.worker.XINFERENCE_VIRTUAL_ENV_SKIP_INSTALLED", True
+    )
+
+    WorkerActor._prepare_virtual_env(manager, settings, None, model_engine=model_engine)
+
+    packages, kwargs = manager.calls[0]
+    assert packages == settings.packages
+    assert kwargs["skip_installed"] is skip_installed
+
+
+@pytest.mark.parametrize(
     "direct_reference",
     [
         "package @ hg+https://example.invalid/repo",
@@ -6424,8 +6446,14 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exited", [True, False])
-async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited):
+@pytest.mark.parametrize("ticketed", [True, False])
+async def test_scale_in_bounds_sibling_config_sync(
+    monkeypatch, tmp_path, exited, ticketed
+):
     from tempfile import TemporaryDirectory
+
+    from ..control_session import CONTROL_CONTEXT_KEY
+    from .test_control_session import command, setup_fence
 
     uid = "demo-rep1"
     donor = SimpleNamespace(returncode=None, pid=os.getpid())
@@ -6467,7 +6495,6 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
     worker._model_uid_to_launch_args[uid] = {"model_uid": uid}
     worker._gpu_to_model_uids[0].update({uid, "survivor"})
     worker._gpu_to_model_uids[1].add(uid)
-    token = worker.get_drain_replica_tokens({uid: target})[uid]
     cache = SimpleNamespace(
         release_scale_in=AsyncMock(), renew_scale_in=AsyncMock(return_value=True)
     )
@@ -6482,13 +6509,44 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
         update_instance_info=AsyncMock(side_effect=no_reply),
     )
     target.stop.side_effect = asyncio.TimeoutError
+    context = {}
+    if ticketed:
+        fence, authority = setup_fence()
+        worker._control_fence, worker._lifecycle = fence, fence.lifecycle
+        await worker.install_controller_session(authority.owner.to_dict())
+        context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
+        target.scale_in_registration = AsyncMock(return_value="registration")
+        renewed = asyncio.Event()
+
+        def renew(lease):
+            assert lease == "lease"
+            if stopping.is_set() and not child_exited.is_set():
+                renewed.set()
+            return True
+
+        cache.renew_scale_in.side_effect = renew
+        renew_loop = Mock(wraps=worker_module._renew_scale_in_lease)
+        monkeypatch.setattr(worker_module, "_renew_scale_in_lease", renew_loop)
+        monkeypatch.setattr(worker_module, "_SCALE_IN_RENEW_INTERVAL", 0.01)
+        ticket = await worker.reserve_scale_in_drain(
+            uid, target, "registration", **context
+        )
+        token = await worker.prepare_scale_in_handoff(
+            uid, target, ticket, cache, "lease", **context
+        )
+        renewal = worker._scale_in_drains[uid].renewal
+        capture.reset_mock()
+    else:
+        token = worker.get_drain_replica_tokens({uid: target})[uid]
     monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=cache))
     monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
     monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
     monkeypatch.setattr(worker, "_remove_persisted_launch_args", lambda _: None)
     monkeypatch.setattr("xinference.core.worker._SCALE_IN_POOL_TIMEOUT", 0.01)
     terminate = asyncio.create_task(
-        worker.terminate_scaled_in_model(uid, token, "cache:1234", b"cache", "lease")
+        worker.terminate_scaled_in_model(
+            uid, token, "cache:1234", b"cache", "lease", **context
+        )
     )
     replacement = SimpleNamespace(returncode=None)
     try:
@@ -6499,19 +6557,28 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
             pool.sub_processes["target"] = replacement
             assert not terminate.done()
             cache.release_scale_in.assert_not_awaited()
-            cache.renew_scale_in.assert_awaited_once_with("lease")
             assert worker._drained_model_terminations[uid] == {uid: token}
-            assert await worker.reconcile_scaled_in_model(uid, token) == "retiring"
+            assert (
+                await worker.reconcile_scaled_in_model(uid, token, **context)
+                == "retiring"
+            )
             with pytest.raises(DrainReplicaChanged):
-                await worker.terminate_model(uid)
+                await worker.terminate_model(uid, **context)
             assert all(uid in worker._gpu_to_model_uids[dev] for dev in (0, 1))
         donor.returncode = -9
         assert await asyncio.to_thread(stopping.wait, 3)
-        capture.assert_called_once_with(donor)
+        if ticketed:
+            capture.assert_not_called()
+            # The pre-claim renewal predates the wait for the native child.
+            await asyncio.wait_for(renewed.wait(), 3)
+            renew_loop.assert_called_once_with(cache, "lease")
+            assert renewal is not None and not renewal.done()
+        else:
+            capture.assert_called_once_with(donor)
+            cache.renew_scale_in.assert_awaited_once_with("lease")
         assert marker.exists()
         assert not terminate.done() and uid in worker._drained_model_terminations
         assert all(uid in worker._gpu_to_model_uids[dev] for dev in (0, 1))
-        cache.renew_scale_in.assert_awaited_once_with("lease")
         cache.release_scale_in.assert_not_awaited()
     finally:
         child_exited.set()
@@ -6526,7 +6593,10 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
     cache.release_scale_in.assert_awaited_once_with("lease")
     assert worker._gpu_to_model_uids == {0: {"survivor"}}
     assert worker.controller_resource_state(uid)["empty"]
-    assert await worker.reconcile_scaled_in_model(uid, token) == "retired"
+    assert await worker.reconcile_scaled_in_model(uid, token, **context) == "retired"
+    if ticketed:
+        await asyncio.wait_for(asyncio.gather(renewal, return_exceptions=True), 3)
+        assert renewal.cancelled()
     assert not worker._drained_model_terminations
     assert not worker._lifecycle._tasks
     if not exited:

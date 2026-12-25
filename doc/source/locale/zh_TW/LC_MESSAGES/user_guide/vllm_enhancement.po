@@ -207,8 +207,8 @@ msgid "Storage backends"
 msgstr "儲存後端"
 
 #: source/user_guide/vllm_enhancement.rst:34
-msgid "``xavier_cache_backend=\"native\"`` is the default and keeps the existing CPU and GPU cache behavior. The optional ``lmcache`` backend adds external prefix-cache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas. Install ``xinference[xavier-lmcache]`` in the Linux environment hosting storage: each vLLM transfer actor's environment, or the supervisor environment for SGLang and TRT-LLM. Model environments can remain separate. This adapter targets LMCache >= ``0.5.6`` and < ``0.6`` with the native extension for the selected L2 backend, and Python 3.10 through 3.13."
-msgstr "``xavier_cache_backend=\"native\"`` 為預設值，維持現有 CPU 和 GPU 快取行為。可選的 ``lmcache`` 後端為一般 vLLM V1、SGLang 和 TRT-LLM 副本提供外部前綴快取儲存。在託管儲存的 Linux 環境安裝 ``xinference[xavier-lmcache]``：vLLM 使用各傳輸 actor 的環境，SGLang 和 TRT-LLM 使用 supervisor 環境。模型環境可以獨立設定。此介面卡支援具有所選 L2 後端的原生擴充的 LMCache >= ``0.5.6`` 且 < ``0.6``，以及 Python 3.10 至 3.13。"
+msgid "``xavier_cache_backend=\"native\"`` is the default and keeps the existing CPU and GPU cache behavior. The optional ``lmcache`` backend adds external prefix-cache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas. Install ``xinference[xavier-lmcache]`` in the Linux environment hosting storage: each vLLM transfer actor's environment, or the supervisor environment for SGLang and TRT-LLM. Model environments can remain separate. This adapter targets LMCache >= ``0.5.6`` and < ``0.6`` with the native extension for the selected L2 backend, and Python 3.11 through 3.13."
+msgstr "``xavier_cache_backend=\"native\"`` 為預設值，維持現有 CPU 和 GPU 快取行為。可選的 ``lmcache`` 後端為一般 vLLM V1、SGLang 和 TRT-LLM 副本提供外部前綴快取儲存。在託管儲存的 Linux 環境安裝 ``xinference[xavier-lmcache]``：vLLM 使用各傳輸 actor 的環境，SGLang 和 TRT-LLM 使用 supervisor 環境。模型環境可以獨立設定。此介面卡支援具有所選 L2 後端的原生擴充的 LMCache >= ``0.5.6`` 且 < ``0.6``，以及 Python 3.11 至 3.13。"
 
 #: source/user_guide/vllm_enhancement.rst:36
 msgid "Select the backend when launching the model:"

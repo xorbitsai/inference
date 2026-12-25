@@ -388,7 +388,7 @@ msgstr ""
 " prevenindo conflitos de dependência."
 
 #: ../../source/models/virtualenv.rst:248
-msgid "Manage Virtual Enviroments"
+msgid "Manage Virtual Environments"
 msgstr "Gerenciamento de ambiente virtual"
 
 #: ../../source/models/virtualenv.rst:252
@@ -409,12 +409,12 @@ msgstr "Funcionalidades principais"
 #: ../../source/models/virtualenv.rst:266
 msgid ""
 "**Multiple Python Version Support**: Each model can have virtual "
-"environments with different Python versions (e.g., Python 3.10.18, 3.11.5), "
+"environments with different Python versions (e.g., Python 3.11.5, 3.12.3), "
 "enabling compatibility with various model requirements."
 msgstr ""
 "**Suporte a Múltiplas Versões do Python**: Cada modelo pode ter ambientes "
-"virtuais com diferentes versões do Python (por exemplo, Python 3.10.18, "
-"3.11.5), garantindo compatibilidade com os requisitos de diversos modelos."
+"virtuais com diferentes versões do Python (por exemplo, Python 3.11.5, "
+"3.12.3), garantindo compatibilidade com os requisitos de diversos modelos."
 
 #: ../../source/models/virtualenv.rst:271
 msgid ""

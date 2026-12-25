@@ -3,13 +3,12 @@
 """Bound cold prefills before submission to vLLM. All state is replica-local."""
 
 import asyncio
-import hashlib
 import json
 import time
-from array import array
+import warnings
 from collections import OrderedDict, deque
 from dataclasses import dataclass, fields
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Optional
 
 from ....core.exceptions import RequestQueueFullError
 from ....inference_diagnostics import engine_timings
@@ -28,21 +27,41 @@ class PrefillPolicy:
     kv_high_percent: int = 90
     queue_capacity: int = 64
     timeout_ms: int = 30000
-    prefix_ttl_seconds: int = 30
+    # Opt-in replica-local work limits for verified multimodal prefixes.
+    # Replay is a scheduling estimate, never a change to the cache hit count.
+    mm_inflight_tokens: Optional[int] = None
+    mm_hot_inflight_tokens: Optional[int] = None
+    mm_replay_tokens: Optional[int] = None
+    mm_hot_wait_ms: Optional[int] = None
+    mm_hot_overflow_tokens: Optional[int] = None
+    mm_share_preflight: Optional[int] = None
+    mm_reuse_token_ids: Optional[int] = None
 
     @classmethod
     def parse(cls, raw: Any) -> "PrefillPolicy":
         if isinstance(raw, str):
             raw = json.loads(raw)
+        if isinstance(raw, dict) and "prefix_ttl_seconds" in raw:
+            raw = raw.copy()
+            legacy = raw.pop("prefix_ttl_seconds")
+            if type(legacy) is not int or legacy < 0:
+                raise ValueError("Invalid prefill_admission.prefix_ttl_seconds")
+            warnings.warn(
+                "prefill_admission.prefix_ttl_seconds is obsolete and ignored. "
+                "Admission now checks cache residency.",
+                FutureWarning,
+                stacklevel=2,
+            )
         if not isinstance(raw, dict) or raw.keys() - {f.name for f in fields(cls)}:
             raise ValueError("Invalid prefill_admission settings")
         for key, value in raw.items():
-            if type(value) is not int or value < (
-                0 if key == "prefix_ttl_seconds" else 1
-            ):
+            if type(value) is not int or value < 1:
                 raise ValueError(f"Invalid prefill_admission.{key}")
         if raw.get("kv_high_percent", 90) > 100:
             raise ValueError("Invalid prefill_admission.kv_high_percent")
+        for flag in ("mm_share_preflight", "mm_reuse_token_ids"):
+            if raw.get(flag, 1) != 1:
+                raise ValueError(f"Invalid prefill_admission.{flag}")
         return cls(**raw)
 
 
@@ -51,16 +70,6 @@ def uncached_input_tokens(total: int, cached: int) -> int:
     if type(cached) is not int or not 0 <= cached <= total:
         return total
     return total - cached
-
-
-def prefix_keys(ids: list[int], salt: str) -> list[bytes]:
-    """Only keep scoped digests of complete 1024-token blocks, never text."""
-    digest = hashlib.blake2b(salt.encode(), digest_size=16)
-    keys = []
-    for end in range(1024, len(ids) + 1, 1024):
-        digest.update(array("q", ids[end - 1024 : end]))
-        keys.append(digest.digest())
-    return keys
 
 
 @dataclass(frozen=True)
@@ -86,8 +95,8 @@ class _Waiter:
     scope: bytes
     ready: asyncio.Future[int]
     tokens: int
-    keys: list[bytes]
     allow_fast: bool
+    request_id: str = ""
 
 
 class PrefillAdmission:
@@ -138,6 +147,8 @@ class PrefillAdmission:
             "prefill_budget_fast_recoveries": 0,
             "long_prefill_admissions": 0,
             "long_prefill_admission_wait_seconds": 0,
+            "long_prefill_queue_timeouts": 0,
+            "long_prefill_reclassified_short": 0,
             "long_prefill_engine_queue_samples": 0,
             "long_prefill_engine_queue_seconds": 0,
         }
@@ -149,7 +160,6 @@ class PrefillAdmission:
         self._last_progress = 0.0
         self._timer: Optional[asyncio.TimerHandle] = None
         self._refresh_lock = asyncio.Lock()
-        self.recent: OrderedDict[bytes, float] = OrderedDict()
         self.completed: deque[tuple[float, int]] = deque()
         self.last_ttft = {"short": 0.0, "long": 0.0}
 
@@ -333,20 +343,6 @@ class PrefillAdmission:
             )
         return self._effective_budget
 
-    def _remaining(self, tokens: int, keys: list[bytes], now: float) -> int:
-        for i in range(len(keys), 0, -1):
-            if self.recent.get(keys[i - 1], 0) > now:
-                return uncached_input_tokens(tokens, i * 1024)
-        return tokens
-
-    def _refresh_waiting(self, now: float) -> None:
-        # Another request can populate a shared prefix after enqueue.
-        # Re-evaluate waiting work before the next capacity decision.
-        for item in self.waiting.values():
-            if item.ready.done() or not item.keys:
-                continue
-            self._reprice(item, self._remaining(item.tokens, item.keys, now))
-
     def _reprice(self, item: _Waiter, cost: int) -> None:
         self.pending += cost - item.cost
         item.cost = cost
@@ -358,7 +354,7 @@ class PrefillAdmission:
     async def _refresh_resident(
         self, item: _Waiter, probe: Callable[[], Awaitable[int]]
     ) -> None:
-        # Xavier can publish or evict a prefix without local engine progress.
+        # GPU blocks and external snapshots can change while waiting.
         # Serialize refresh RPCs per replica and back off for long waits.
         delay = min(0.1, self.policy.timeout_ms / 2000)
         while not item.ready.done():
@@ -422,12 +418,24 @@ class PrefillAdmission:
         self._forget(scope)
         self._wake(progress=progress)
 
-    def _fits(self, cost: int, window: Optional[int]) -> bool:
+    def _fits(
+        self, cost: int, window: Optional[int], request_id: Optional[str] = None
+    ) -> bool:
         if self.max_long is not None and self.active >= self.max_long:
             return False
         if self._max_sequences is not None and self.active >= self._max_sequences:
             return False
-        return not self.active or window is None or self.active_tokens + cost <= window
+        coordinator = getattr(self, "_mm_admission", None)
+        if (
+            self.active
+            and self.policy.mm_inflight_tokens
+            and coordinator is not None
+            and coordinator.defer_cold(self, request_id, cost)
+        ):
+            return False
+        if not self.active or window is None or self.active_tokens + cost <= window:
+            return True
+        return coordinator is not None and coordinator.reserve(self, request_id, cost)
 
     def _head(self, now: float) -> Optional[_Waiter]:
         # Choose the least-served scope. Stable iteration preserves FIFO
@@ -457,7 +465,7 @@ class PrefillAdmission:
             head_tokens=head.tokens if head else 0,
         )
         while head is not None:
-            if not self._fits(head.cost, window):
+            if not self._fits(head.cost, window, head.request_id):
                 # Telemetry may recover without a new arrival or completion.
                 if self.max_long is None or self.active < self.max_long:
                     self._timer = asyncio.get_running_loop().call_later(0.1, self._wake)
@@ -473,24 +481,29 @@ class PrefillAdmission:
         cost: int,
         scope: bytes,
         tokens: int,
-        keys: list[bytes],
         resident_probe: Optional[Callable[[], Awaitable[int]]],
         allow_fast: bool,
     ) -> tuple[int, int]:
         if request_id in self.waiting:
             raise ValueError("Duplicate queued request ID")
         queued = sum(not w.ready.done() for w in self.waiting.values())
-        if self._actor_limit is not None and self.active + queued >= self._actor_limit:
+        coordinator = getattr(self, "_mm_admission", None)
+        followers = len(coordinator.followers) if coordinator is not None else 0
+        if (
+            self._actor_limit is not None
+            and self.active + queued + followers >= self._actor_limit
+        ):
             raise RequestQueueFullError("Long prefill queue full")
         if not queued and self._fits(
             cost,
             self._window(now, head_cost=cost if allow_fast else 0, head_tokens=tokens),
+            request_id,
         ):
             return cost, self._claim(scope, cost, now, allow_fast=allow_fast)
         if queued >= self.policy.queue_capacity:
             raise RequestQueueFullError("Long prefill queue full")
         future = asyncio.get_running_loop().create_future()
-        waiter = _Waiter(now, cost, scope, future, tokens, keys, allow_fast)
+        waiter = _Waiter(now, cost, scope, future, tokens, allow_fast, request_id)
         self.waiting[request_id] = waiter
         self._wake()
         refresh = None
@@ -503,7 +516,10 @@ class PrefillAdmission:
             # the grant completes in the same turn. Keep the grant separate
             # so cleanup can tell whether it must return a claimed slot.
             done, _ = await asyncio.wait(
-                {future}, timeout=self.policy.timeout_ms / 1000
+                {future},
+                timeout=max(
+                    0, self.policy.timeout_ms / 1000 - (time.monotonic() - now)
+                ),
             )
             if not done:
                 raise asyncio.TimeoutError
@@ -528,6 +544,7 @@ class PrefillAdmission:
                 self._forget(scope)
                 self._wake()
             if isinstance(exc, asyncio.TimeoutError):
+                self._stats["long_prefill_queue_timeouts"] += 1
                 raise RequestQueueFullError("Long prefill queue timed out") from exc
             raise
         else:
@@ -540,6 +557,9 @@ class PrefillAdmission:
                 refresh.cancel()
 
     def abort(self, request_id: str) -> bool:
+        coordinator = getattr(self, "_mm_admission", None)
+        if coordinator is not None and coordinator.abort(request_id):
+            return True
         queued = self.waiting.pop(request_id, None)
         if queued is None:
             return False
@@ -585,20 +605,17 @@ class PrefillAdmission:
         self,
         request_id: str,
         tokens: int,
-        keys: list[bytes],
         generate: Callable[[], AsyncIterator[Any]],
         resident: int = 0,
         scope: bytes = b"",
         resident_probe: Optional[Callable[[], Awaitable[int]]] = None,
         allow_fast: bool = True,
-    ) -> AsyncIterator[Any]:
-        started = time.monotonic()
-        # Tracker hits and estimated prefix matches overlap. Never
-        # subtract them twice. A fully cached request carries no debt.
-        cost = min(
-            self._remaining(tokens, keys, started),
-            uncached_input_tokens(tokens, resident),
-        )
+        shadow: Optional[dict] = None,
+        queued_at: Optional[float] = None,
+        on_reprice: Optional[Callable[[int], None]] = None,
+    ) -> AsyncGenerator[Any, None]:
+        started = time.monotonic() if queued_at is None else queued_at
+        cost = uncached_input_tokens(tokens, resident)
         heavy = cost >= self.policy.long_tokens
         self.pending += cost
         if not heavy:
@@ -633,14 +650,21 @@ class PrefillAdmission:
                     cost,
                     scope,
                     tokens,
-                    keys,
                     resident_probe,
                     allow_fast,
                 )
                 heavy = held = cost >= self.policy.long_tokens
                 if not heavy:
                     self.short_pending += 1
+                    if on_reprice is not None:
+                        # Release queue bookkeeping before re-entering the
+                        # verified hot path. No engine request was submitted.
+                        on_reprice(tokens - cost)
+                        return
             submitted = time.monotonic()
+            if shadow is not None:
+                shadow["charged_tokens"] = cost
+                shadow["admission_wait_ms"] = round((submitted - started) * 1000, 3)
             if held:
                 self._submitted.add(request_id)
                 self._last_submission = submitted
@@ -667,6 +691,10 @@ class PrefillAdmission:
                     cached = getattr(output, "num_cached_tokens", None)
                     actual = getattr(output, "prompt_token_ids", None)
                     total = len(actual) if actual is not None else tokens
+                    if shadow is not None:
+                        from . import mm_shadow
+
+                        mm_shadow.finish(shadow, actual, cached)
                     count = (
                         uncached_input_tokens(total, cached)
                         if cached is not None
@@ -687,6 +715,12 @@ class PrefillAdmission:
                         if held:
                             self._record_long(count, now)
                     else:
+                        if (
+                            held
+                            and cached is not None
+                            and total >= self.policy.long_tokens
+                        ):
+                            self._stats["long_prefill_reclassified_short"] += 1
                         # A cache hit held behind heavy work must not teach
                         # the controller that the engine itself was slow.
                         self._record_short(now - submitted, now)
@@ -697,13 +731,6 @@ class PrefillAdmission:
                     self.completed.append((timestamp, count))
                     while self.completed[0][0] <= timestamp - 30:
                         self.completed.popleft()
-                    for key in keys:
-                        self.recent[key] = now + self.policy.prefix_ttl_seconds
-                        self.recent.move_to_end(key)
-                    while len(self.recent) > 8192:
-                        self.recent.popitem(last=False)
-                    if keys and self.waiting:
-                        self._refresh_waiting(now)
                     # A new claim can mask this decoder in the scheduler's
                     # running count. Mark it before release wakes the queue.
                     if not getattr(output, "finished", False):

@@ -187,6 +187,8 @@ class DiffusersVideoModel:
         self._model_spec = model_spec
         self._abilities = model_spec.model_ability or []  # type: ignore
         self._model = None
+        self._image_to_video_pipeline = None
+        self._cpu_offload = False
         self._kwargs = kwargs
         self._gguf_model_path = gguf_model_path
         self._lightning_version = lightning_version
@@ -761,6 +763,7 @@ class DiffusersVideoModel:
             )
         if kwargs.get("cpu_offload", False):
             logger.debug("CPU offloading model")
+            self._cpu_offload = True
             pipeline.enable_model_cpu_offload()
             if kwargs.get("sequential_cpu_offload", True):
                 pipeline.enable_sequential_cpu_offload()
@@ -809,6 +812,20 @@ class DiffusersVideoModel:
                 pipeline = move_model_to_available_device(self._model)
         # Recommended if your computer has < 64 GB of RAM
         pipeline.enable_attention_slicing()
+
+        if (
+            self.model_spec.model_family == "Wan"
+            and "text2video" in self._abilities
+            and "image2video" in self._abilities
+            and getattr(pipeline.config, "expand_timesteps", False)
+        ):
+            # Wan2.2 TI2V checkpoints expose text2video and image2video through
+            # one WanPipeline, but only WanImageToVideoPipeline accepts `image`.
+            # Reuse the loaded components instead of loading the weights twice.
+            # `torch_dtype=None` keeps from_pipe from casting them to float32.
+            self._image_to_video_pipeline = WanImageToVideoPipeline.from_pipe(
+                pipeline, torch_dtype=None
+            )
 
     @staticmethod
     def _process_progressor(kwargs: dict):
@@ -986,9 +1003,23 @@ class DiffusersVideoModel:
 
         height, width = image.height, image.width
         self._process_progressor(generate_kwargs)
-        output = self._model(
-            image=image, prompt=prompt, height=height, width=width, **generate_kwargs
-        )
+        pipeline = self._image_to_video_pipeline or self._model
+        try:
+            output = pipeline(
+                image=image,
+                prompt=prompt,
+                height=height,
+                width=width,
+                **generate_kwargs,
+            )
+        finally:
+            if pipeline is not self._model and self._cpu_offload:
+                # from_pipe shares the components but not the bookkeeping that
+                # enable_model_cpu_offload() installs, so the i2v pipeline cannot
+                # release the last-used component itself. Let the source pipeline
+                # run the cleanup it would otherwise do at the end of __call__,
+                # even when the request fails (for example, on OOM).
+                self._model.maybe_free_model_hooks()
         return self._output_to_video(output, fps, response_format)
 
     def firstlastframe_to_video(

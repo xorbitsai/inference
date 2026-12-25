@@ -14,7 +14,6 @@
 
 import importlib.util
 import platform
-import sys
 from typing import TYPE_CHECKING, Tuple, Union
 
 from ...utils import dependency_import_message
@@ -68,8 +67,6 @@ class MLXVideoEngineModel(MLXVideoModel, VideoEngineModel):
     def check_host(cls) -> Union[bool, Tuple[bool, str]]:
         if not cls._is_apple_silicon():
             return False, "The MLX video engine requires Apple Silicon"
-        if sys.version_info < (3, 11):
-            return False, "Blaizzy/mlx-video requires Python 3.11 or newer"
         return True
 
     @classmethod

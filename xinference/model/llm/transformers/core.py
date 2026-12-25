@@ -44,7 +44,11 @@ from ...utils import check_dependency_available, select_device
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE
-from ..utils import CHAT_TEMPLATE_TOOL_PARSER_GROUPS, ChatModelMixin
+from ..utils import (
+    CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
+    ChatModelMixin,
+    with_prompt_reasoning,
+)
 from .utils import (
     _get_pad_param,
     convert_to_cache_cls,
@@ -158,6 +162,10 @@ class PytorchModel(LLM):
             )
         if not generate_config.get("max_tokens") and XINFERENCE_MAX_TOKENS:
             generate_config["max_tokens"] = XINFERENCE_MAX_TOKENS  # type: ignore
+        # An empty stop matches every output at offset zero.
+        stop = generate_config.get("stop")
+        if isinstance(stop, list):
+            generate_config["stop"] = [item for item in stop if item != ""]
         generate_config["model"] = self.model_uid
         return generate_config
 
@@ -1268,6 +1276,8 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 False,
                 "Qwen3.8-Flash-Next requires a dedicated multimodal Transformers adapter; use vLLM",
             )
+        if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
+            return False, "Use vLLM or SGLang for Muse-Spark-Open"
         if llm_family.has_architecture(
             "KimiK3ForConditionalGeneration", "KimiK31ForConditionalGeneration"
         ):
@@ -1403,11 +1413,9 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
 
     def handle_chat_result_streaming(self, req: InferenceRequest):
         results = []
-        parse_tools = (
-            bool(req.tools)
-            and self.tool_parser is not None
-            and self._is_deepseek_v32_exp
-        )
+        # Every tool parser runs on streamed output, as it does without
+        # streaming and on the direct-chat path.
+        parse_tools = bool(req.tools) and self.tool_parser is not None
         tool_reasoning_parser = None
         inline_reasoning = False
         if parse_tools:
@@ -1456,14 +1464,28 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         delta["content"] = delta.pop("reasoning_content")
                     results.append(reasoning_chunk)
                 if tool_chunk is not None:
-                    parsed_chunks = self._post_process_completion_chunks(
-                        self.model_family,
-                        self.model_uid,
-                        tool_chunk,
-                        previous_texts=previous_tool_texts,
-                        tool_call_state=tool_call_state,
-                        tools=req.tools,
+                    context_token = (
+                        chat_context_var.set(
+                            {
+                                **chat_context_var.get({}),
+                                "_prompt_opens_reasoning": False,
+                            }
+                        )
+                        if tool_reasoning_parser is not None
+                        else None
                     )
+                    try:
+                        parsed_chunks = self._post_process_completion_chunks(
+                            self.model_family,
+                            self.model_uid,
+                            tool_chunk,
+                            previous_texts=previous_tool_texts,
+                            tool_call_state=tool_call_state,
+                            tools=req.tools,
+                        )
+                    finally:
+                        if context_token is not None:
+                            chat_context_var.reset(context_token)
                     if parsed_chunks and chunk.get("usage") is not None:
                         # The model actor reads the final chunk's usage for metrics.
                         parsed_chunks[-1]["usage"] = chunk["usage"]
@@ -1518,6 +1540,8 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         (parser.reasoning_end_tag, "<｜tool▁output▁end｜>")
                     ):
                         context["enable_thinking"] = False
+                if req.tools and self.tool_parser:
+                    context = with_prompt_reasoning(context, req.full_prompt, parser)
                 token = chat_context_var.set(context)
                 try:
                     if req.stream:

@@ -45,6 +45,10 @@ msgstr "Xinference は、保存済みの起動設定で ``false`` が指定さ�
 msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
 msgstr "引き継ぎ中に元の vLLM エンジンがすべての KV ランクを同期できない場合、キャッシュを保護するためにエンジンが停止します。処理中のリクエストは中断され、再読み込みの状態に ``restored=false`` と表示されます。"
 
+#: ../../user_guide/zero_downtime_upgrade.rst:277
+msgid "Use Python 3.11 or later for the target model environment. Xinference sets ``PYTHONSAFEPATH`` automatically and rejects the switch if the interpreter ignores it."
+msgstr "モデルの切り替え先の環境では Python 3.11 以降を使用してください。Xinference は ``PYTHONSAFEPATH`` を自動的に設定し、インタープリターがこの設定を無視した場合は環境を切り替えません。"
+
 #: user_guide/zero_downtime_upgrade.rst:33
 msgid "For Xavier scale-in with LMCache, the replica policy provider must set ``SUPPORTS_XAVIER_SCALE_IN = True``. If a Supervisor authority is configured, it must also set ``supports_model_service_recovery = True`` and be able to restore the shared cache service after failover. The authority must implement ``destroy_model_service(ref)`` and reject stale sessions when destroying the cache."
 msgstr "LMCache を使って Xavier をスケールインするには、レプリカポリシーのプロバイダーが ``SUPPORTS_XAVIER_SCALE_IN = True`` を設定する必要があります。Supervisor の制御権限プロバイダーを構成する場合は、そのプロバイダーも ``supports_model_service_recovery = True`` を設定し、フェイルオーバー後に共有キャッシュサービスを復元できる必要があります。制御権限プロバイダーは ``destroy_model_service(ref)`` を実装し、キャッシュの破棄時に無効なセッションを拒否する必要もあります。"

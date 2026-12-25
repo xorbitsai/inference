@@ -324,6 +324,17 @@ class BlockTracker(xo.StatelessActor):
             directory.close()
         self._snapshot_directories.clear()
 
+    def match_snapshot_prefix(
+        self, rank: int, hashes: list[int], own_snapshots: bool
+    ) -> int:
+        """Count contiguous readable snapshots without leases or KV transfers."""
+        snapshots = self._snapshot_ranks.get(0, {})
+        blocked = self._blocked_mask(None if own_snapshots else rank)
+        for index, key in enumerate(hashes):
+            if not snapshots.get(key, 0) & ~blocked:
+                return index
+        return len(hashes)
+
     def register_snapshot_blocks(self, virtual_engine: int, keys: List[int], rank: int):
         if self._rank_to_hash_and_block_id.get(virtual_engine, {}).get(rank):
             self.unregister_blocks(virtual_engine, rank, keys)

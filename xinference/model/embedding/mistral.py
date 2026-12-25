@@ -14,7 +14,6 @@
 
 """Shared input handling for the two Mistral Multimodal Embed engines."""
 
-import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
@@ -43,9 +42,6 @@ _INPUT_KEYS = _MODALITIES | {"messages", "content", "audio", "audio_url", "input
 
 
 def runtime_error() -> Optional[str]:
-    # The checkpoint's image_transforms.py imports enum.StrEnum.
-    if sys.version_info < (3, 11):
-        return f"{MODEL_NAME} requires Python >= 3.11."
     try:
         if Version(version("transformers")) < Version("4.57.0"):
             return f"{MODEL_NAME} requires transformers>=4.57.0."

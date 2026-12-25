@@ -662,3 +662,7 @@ msgstr "등록이 확정되면 ``worker_inventory_applied(address)`` 알림을 �
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
 msgstr "API, Supervisor 또는 Worker 교체가 끝나면 Web UI가 클러스터 리소스 데이터를 새로고침합니다. GPU 지표와 화면 사용법은 :ref:`cluster_information` 를 참조하세요."
+
+#: ../../user_guide/zero_downtime_upgrade.rst:277
+msgid "Use Python 3.11 or later for the target model environment. Xinference sets ``PYTHONSAFEPATH`` automatically and rejects the switch if the interpreter ignores it."
+msgstr "모델을 전환할 대상 환경에서는 Python 3.11 이상을 사용하세요. Xinference는 ``PYTHONSAFEPATH`` 를 자동으로 설정하며, 인터프리터가 이 설정을 무시하면 환경 전환을 거부합니다."

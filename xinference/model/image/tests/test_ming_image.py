@@ -457,6 +457,7 @@ def test_ming_image_edit_rejects_invalid_options(name, options, detail):
     "body, detail",
     [
         ({"prompt": ["a poster", "a flyer"]}, "exactly one prompt"),
+        ({"prompt": "a poster", "kwargs": '{"seed": -5}'}, "seed must be"),
         ({"prompt": "a poster", "n": 0}, "n must be a positive integer"),
         (
             {"prompt": "a poster", "kwargs": '{"negative_prompt": "blurry"}'},
@@ -485,3 +486,14 @@ def test_ming_image_vendored_inference_imports():
     assert callable(infer.load_checkpoint_capabilities)
     assert callable(infer.load_model_and_processor)
     assert callable(infer.run_generation)
+
+
+def test_ming_image_invalid_default_seed_remains_server_error():
+    model = _ming_image_for_size_test("Ming-Image-0.2-Design", (1, 1))
+    model._model_spec.default_generate_config = {"seed": -5}
+    with _ming_image_generation_client(model) as client:
+        response = client.post(
+            "/v1/images/generations", json={"model": "ming", "prompt": "a poster"}
+        )
+    assert response.status_code == 500
+    model._model.generate.assert_not_called()

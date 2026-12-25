@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import re
+import tomllib
 from io import BytesIO
 from typing import TYPE_CHECKING, Optional, Union
 
@@ -195,7 +196,6 @@ class F5TTSModel:
 
         import f5_tts
         import soundfile
-        import tomli
 
         from .utils import apply_audio_seed
 
@@ -212,7 +212,7 @@ class F5TTSModel:
             base = os.path.dirname(f5_tts.__file__)
             config = os.path.join(base, "infer/examples/basic/basic.toml")
             with open(config, "rb") as f:
-                config_dict = tomli.load(f)
+                config_dict = tomllib.load(f)
             ref_audio = os.path.join(base, config_dict["ref_audio"])
             prompt_text = config_dict["ref_text"]
         else:

@@ -64,6 +64,7 @@ from .utils import (
     KIMI_K3_TOOL_CALL_FAMILY,
     LLAMA3_TOOL_CALL_FAMILY,
     MINICPM5_TOOL_CALL_FAMILY,
+    MUSE_TOOL_CALL_FAMILY,
     QWEN_TOOL_CALL_FAMILY,
     TOOL_CALL_FAMILIES_BY_PARSER_GROUP,
     get_tool_parser_group,
@@ -255,6 +256,8 @@ def load_model_family_from_json(
             flattened.extend(flatten_quantizations(spec))
         json_obj["model_specs"] = flattened
         model_spec = LLMFamilyV2.parse_obj(json_obj)
+        # Only the packaged catalog caller can mark a family as bundled.
+        model_spec.is_builtin = False
         key = family_identity_key(model_spec)
         if key not in seen:
             target_families.append(model_spec)

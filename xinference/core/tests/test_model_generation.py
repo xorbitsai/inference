@@ -339,6 +339,20 @@ def test_prepared_environment_is_isolated_on_upgrade_and_recovery():
     assert original["PYTHONPATH"] == "/old/source"
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="PYTHONSAFEPATH requires 3.11")
+@pytest.mark.parametrize("args", [["-c", "import json"], ["-m", "json.tool", "--help"]])
+def test_prepared_python_ignores_worker_checkout(tmp_path, args):
+    import os
+
+    from ..utils import build_subpool_envs_for_python
+
+    # Model environment probes use -c and Xoscar starts a subpool with -m.
+    (tmp_path / "json.py").write_text("raise RuntimeError('loaded worker checkout')")
+    parent = dict(os.environ, PYTHONPATH=str(tmp_path), PYTHONSAFEPATH="")
+    env = build_subpool_envs_for_python(parent, sys.executable)
+    subprocess.run([sys.executable, *args], cwd=tmp_path, env=env, check=True)
+
+
 @pytest.mark.asyncio
 async def test_abort_reaches_new_generation_while_old_stream_is_still_serving():
     from ..model import ModelActor
@@ -954,6 +968,28 @@ async def test_active_abort_failure_does_not_hide_anchor_request(local_result):
 
 
 @pytest.mark.asyncio
+async def test_probe_rejects_ignored_safe_path_before_import(monkeypatch, tmp_path):
+    import os
+
+    from ..model_generation import probe_environment
+    from ..utils import build_subpool_envs_for_python
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "xinference.py").write_text("open('checkout-imported', 'w').close()")
+    spawn = asyncio.create_subprocess_exec
+
+    # -E reproduces an older interpreter ignoring PYTHONSAFEPATH.
+    def ignore_python_env(executable, *args, **kwargs):
+        return spawn(executable, "-E", "-S", *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", ignore_python_env)
+    env = build_subpool_envs_for_python(dict(os.environ), sys.executable)
+    with pytest.raises(ValueError, match=r"Python 3\.11.*PYTHONSAFEPATH"):
+        await probe_environment(sys.executable, "vllm", env)
+    assert not (tmp_path / "checkout-imported").exists()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "xoscar_version,protocol", [("0.12.1", 1), ("0.12.0", 1), ("0.12.1", 0)]
 )
@@ -1298,9 +1334,10 @@ async def test_snapshot_preserves_replica_uid_interpreter_and_assistant_owner(
     assert snapshot["model_engine"] == "vLLM"
     assert snapshot["assistant_setup_id"] == setup_id
     actor._generation_python_executable = "/explicit/python"
-    assert (await actor.export_model_generation({}))[
-        "model_python_executable"
-    ] == "/explicit/python"
+    monkeypatch.setenv("PYTHONSAFEPATH", "1")
+    explicit = await actor.export_model_generation({})
+    assert explicit["model_python_executable"] == "/explicit/python"
+    assert explicit["runtime_env"]["PYTHONSAFEPATH"] == "1"
     from .. import model_generation
     from ..model import ModelGenerationActor
 
@@ -1348,7 +1385,19 @@ async def test_kv_snapshot_probes_daemon_once_off_loop(monkeypatch):
     cache = model._weight_cache
     cache.client_config = MagicMock(side_effect=threading.get_ident)
     cache.export = lambda: {"thread": cache.client_config()}
+    options = dict(read_timeout=45, mooncake_config={"master_server_addr": "server"})
+    model._xavier_config = dict(
+        rank_address="replica",
+        rank=1,
+        cache_backend=dict(name="lmcache", config=options),
+    )
     snapshot = await actor.export_model_generation({})
+    assert snapshot["xavier_config"] == dict(
+        rank_address="replica",
+        rank=1,
+        cache_backend=dict(name="lmcache", config={"read_timeout": 45}),
+    )
+    assert "mooncake_config" in model._xavier_config["cache_backend"]["config"]
     cache.client_config.assert_called_once_with()
     assert snapshot["cache"]["thread"] != threading.get_ident()
     assert snapshot["kv_handoff_protocol"] == PROTOCOL
@@ -1551,7 +1600,11 @@ async def test_unsafe_replacement_rejected_before_handoff(monkeypatch, change):
     elif change == "no_pool":
         del snapshot["kv_source"]
     elif change != "capacity":
-        versions[change] = "changed"
+        versions[change] = {
+            "torch": "2.15.0",
+            "vllm": "0.35.0",
+            "kv_handoff_protocol": 0,
+        }[change]
     monkeypatch.setattr(
         model_generation, "probe_environment", AsyncMock(return_value=versions)
     )
@@ -1575,8 +1628,18 @@ async def test_unsafe_replacement_rejected_before_handoff(monkeypatch, change):
     reason = "Insufficient GPU memory" if change == "capacity" else "matching vLLM"
     if change == "no_pool":
         reason = "shared GPU KV pool"
-    with pytest.raises(ValueError, match=reason):
+    with pytest.raises(ValueError, match=reason) as exc:
         await replace_model_generation(worker, "model", {}, operation_id="job")
+    if change not in {"capacity", "no_pool"}:
+        message = str(exc.value)
+        assert "source vLLM 0.34.0, Torch 2.14.0" in message
+        source_protocol = snapshot.get("kv_handoff_protocol", "missing")
+        assert f"KV protocol {source_protocol}, worker KV protocol" in message
+        target = (
+            f"target vLLM {versions['vllm']}, Torch {versions['torch']}, "
+            f"KV protocol {versions['kv_handoff_protocol']}"
+        )
+        assert target in message
     if change == "capacity":
         anchor.check_generation_capacity.assert_awaited_once_with({}, True)
     else:
@@ -1903,6 +1966,8 @@ async def test_kv_stream_eof_allows_id_reuse_before_rest_cleanup(forwarded, limi
         owner = target if forwarded else anchor
         first = await anchor.chat(stream=True, request_id="same")
         first._gc_destroy = False
+        assert first._actor_ref.address == owner.address
+        assert first._actor_ref.uid == owner.uid
         assert len([chunk async for chunk in first]) == 3
         assert await owner.generation_serve_count() == 0
         second = await anchor.chat(stream=True, request_id="same")

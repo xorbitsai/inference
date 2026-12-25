@@ -20,6 +20,7 @@ from ...types import (
     CompletionChoice,
     CompletionChunk,
 )
+from . import muse_logprobs
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +334,10 @@ class ReasoningParser:
                 final_output,
             )
             return reasoning_content, final_output
+
+    def for_request(self, tools=None) -> "ReasoningParser":
+        """Select the parser for this request without mutating shared state."""
+        return self
 
     def check_content_parser(self) -> bool:
         """Check if the parser should extract reasoning content.
@@ -803,3 +808,218 @@ class KimiK3ReasoningParser(ReasoningParser):
             delta["content"] = None
 
         return delta
+
+
+class MuseReasoningParser(ReasoningParser):
+    def __init__(
+        self, reasoning_content: bool = False, *, preserve_tools: bool = True, **kwargs
+    ):
+        self._preserve_tools = preserve_tools
+        super().__init__(
+            reasoning_content=reasoning_content,
+            reasoning_start_tag=" to=self<|message|>",
+            reasoning_end_tag="<|eom|>",
+            enable_thinking=True,
+            auto_insert_start_tag=False,
+        )
+
+    def for_request(self, tools=None) -> "MuseReasoningParser":
+        if bool(tools) == self._preserve_tools:
+            return self
+        return MuseReasoningParser(self.reasoning_content, preserve_tools=bool(tools))
+
+    def check_content_parser(self) -> bool:
+        return True
+
+    def visible_logprobs(
+        self, logprobs, raw: str, visible, history: str = "", *, source=None
+    ):
+        return muse_logprobs.visible_logprobs(
+            logprobs,
+            raw,
+            visible,
+            history,
+            preserve_tools=self._preserve_tools,
+            source=source,
+        )
+
+    distribute_logprobs = staticmethod(muse_logprobs.distribute_logprobs)
+
+    def _split(self, text: str, streaming: bool = False):
+        from .core import chat_context_var
+        from .tool_parsers.muse_tool_parser import _EOM, _START, _channels
+
+        visible = chat_context_var.get({}).get(
+            "reasoning_content", self.reasoning_content
+        )
+        reasoning, content = [], []
+        for recipient, body, closed in _channels(text, streaming):
+            if recipient == "self":
+                if visible:
+                    reasoning.append(body)
+                continue
+            if recipient in {"user", "commentary"}:
+                if not self._preserve_tools:
+                    content.append(body)
+                    continue
+                # Only the first plain text channel can omit its header.
+                # Joining bodies before tool parsing can synthesize an EOM.
+                if not content and not body.startswith("<"):
+                    if body:
+                        content.append(body)
+                    continue
+            elif not self._preserve_tools:
+                continue
+            if content and content[-1] != _EOM:
+                content.append(_EOM)
+            content.append(f"{_START} to={recipient}<|message|>{body}")
+            if closed and recipient not in {"user", "commentary"}:
+                content.append(_EOM)
+        return "".join(reasoning), "".join(content)
+
+    def extract_reasoning_content(self, model_output):
+        if not isinstance(model_output, str):
+            model_output = model_output["text"]
+        reasoning, content = self._split(model_output)
+        return reasoning or None, content
+
+    def _stream_window(self, text: str) -> str:
+        """Keep the active channel, undecided suffix and preceding channel kind."""
+        # Amortize compaction over ordinary tokens.
+        if len(text) <= 128:
+            return text
+        from .tool_parsers.abstract_tool_parser import ToolParser
+        from .tool_parsers.muse_tool_parser import (
+            _BOUNDARIES,
+            _EOM,
+            _START,
+            _channels,
+            _pending_tool_header,
+        )
+
+        # The base parser independently holds a partial reasoning marker.
+        # Keep it outside the compacted portion, including its leading space.
+        original = text
+        if _EOM not in text:
+            text = self._hold_partial_marker(
+                text, (self.reasoning_start_tag, self.reasoning_end_tag)
+            )
+        prefix = _EOM if _EOM in text else ""
+        for recipient, body, closed in _channels(text, True):
+            if not closed:
+                # Only a leading '<' changes framing. Never end the compact
+                # body with '<' alone: it would become a held boundary.
+                if not body:
+                    return original
+                held = ToolParser._partial_marker_length(text, _BOUNDARIES)
+                if recipient == "self":
+                    held += _pending_tool_header(text[: len(text) - held])
+                tail = original[len(text) - held :]
+                lead = "<x" if body.startswith("<") else "x"
+                return f"{prefix}{_START} to={recipient}<|message|>{lead}{tail}"
+            if recipient in {"user", "commentary"}:
+                if body or prefix not in ("", _EOM):
+                    prefix = f"{_START} to=user<|message|>x{_EOM}"
+            elif recipient != "self":
+                prefix = f"{_START} to=tool<|message|>{_EOM}"
+        if text.endswith(_EOM):
+            return prefix or _EOM
+        return original
+
+    def extract_reasoning_content_for_stream(
+        self,
+        previous_texts: List[str],
+        text: str,
+        *,
+        finished: bool,
+        keep_tags: bool = False,
+    ) -> ChatCompletionChunkDelta:
+        # The converter reads the last entry for logprob alignment. Keep
+        # the parsing window beside it in the same per-choice history.
+        raw = previous_texts[-1]
+        window = [previous_texts[0]]
+        delta = super().extract_reasoning_content_for_stream(
+            window, text, finished=finished, keep_tags=keep_tags
+        )
+        previous_texts[:] = [self._stream_window(window[0]), raw + text]
+        return delta
+
+    extract_reasoning_content_for_tool_stream = extract_reasoning_content_for_stream
+
+    def extract_reasoning_content_streaming(
+        self, previous_text: str, current_text: str, delta_text: str
+    ) -> ChatCompletionChunkDelta:
+        before, old = self._split(previous_text, True)
+        after, new = self._split(current_text, True)
+        delta = ChatCompletionChunkDelta()
+        if len(after) > len(before):
+            delta["reasoning_content"] = after[len(before) :]
+        if len(new) > len(old):
+            delta["content"] = new[len(old) :]
+        return delta
+
+    def flush_streaming_content(
+        self, chunk: CompletionChunk, history: List[str]
+    ) -> Iterator[CompletionChunk]:
+        """Only inject a non-terminal chunk if the final boundary releases text."""
+        choices = chunk.get("choices")
+        if not choices or len(choices) != 1:
+            yield chunk
+            return
+
+        choice: Dict[str, Any] = dict(choices[0])
+        tail = (
+            choice["delta"].get("content") if "delta" in choice else choice.get("text")
+        ) or ""
+        if choice.get("finish_reason") is None:
+            if tail:
+                history.append(tail)
+            yield chunk
+            return
+
+        previous = "".join(history)
+        history.clear()
+        from .tool_parsers.muse_tool_parser import _channels
+
+        # A synthetic EOT may flush pending visible text, but must never
+        # certify that an unfinished tool parameter really ended.
+        boundary = tail + "<|eot|>"
+        if self._preserve_tools:
+            for recipient, _, closed in _channels(previous + tail, False):
+                if not closed and recipient not in {"user", "self", "commentary"}:
+                    boundary = tail
+        # The shared converter only parses non-terminal chunks. Check the
+        # actual channel delta so hidden reasoning and bare EOT emit nothing.
+        release = self.extract_reasoning_content_streaming(
+            previous, previous + boundary, boundary
+        )
+        pending: Dict[str, Any] = {
+            "index": choice.get("index", 0),
+            "finish_reason": None,
+            "logprobs": None,
+        }
+        if "delta" in choice:
+            delta = dict(choice["delta"])
+            delta.pop("content", None)
+            choice["delta"] = delta
+            pending["delta"] = {"content": boundary}
+        else:
+            choice["text"] = ""
+            pending["text"] = boundary
+
+        if release:
+            yield cast(CompletionChunk, {**chunk, "choices": [pending], "usage": None})
+        yield cast(CompletionChunk, {**chunk, "choices": [choice]})
+
+    def prepare_reasoning_content_sync(self, chunks: Iterator[CompletionChunk]):
+        history: List[str] = []
+        for chunk in chunks:
+            yield from self.flush_streaming_content(chunk, history)
+
+    async def prepare_reasoning_content_streaming(
+        self, chunks: AsyncGenerator[CompletionChunk, None]
+    ):
+        history: List[str] = []
+        async for chunk in chunks:
+            for part in self.flush_streaming_content(chunk, history):
+                yield part

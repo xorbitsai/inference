@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -140,4 +141,45 @@ async def test_close_before_read_releases_async_connection(handle_type):
             assert first_response.closed
         finally:
             finish.set()
+            await handle.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handle_type", [AsyncRESTfulGenerateModelHandle, AsyncRESTfulChatModelHandle]
+)
+async def test_large_stream_event(handle_type):
+    # A single tool argument or completion can exceed aiohttp's default line limit.
+    text = "x" * (600 * 1024)
+    choice: dict
+    if handle_type is AsyncRESTfulChatModelHandle:
+        function = {"name": "write", "arguments": json.dumps({"text": text})}
+        choice = {"delta": {"tool_calls": [{"index": 0, "function": function}]}}
+    else:
+        choice = {"text": text}
+    chunk = {"choices": [choice]}
+
+    async def stream_response(request):
+        await request.read()
+        return web.Response(
+            content_type="text/event-stream",
+            text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n",
+        )
+
+    app = web.Application()
+    app.router.add_post("/{path:.*}", stream_response)
+    async with TestServer(app) as server:
+        handle = handle_type("model", str(server.make_url("")).rstrip("/"), {})
+        try:
+            if handle_type is AsyncRESTfulChatModelHandle:
+                stream = await handle.chat(
+                    [{"role": "user", "content": "hello"}],
+                    generate_config={"stream": True},
+                )
+            else:
+                stream = await handle.generate(
+                    "hello", generate_config={"stream": True}
+                )
+            assert [event async for event in stream] == [chunk]
+        finally:
             await handle.close()

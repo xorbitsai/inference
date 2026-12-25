@@ -56,11 +56,17 @@ class RerankRequest(BaseModel):
     model: str
     query: Union[str, Dict[str, Any]]
     documents: List[Union[str, Dict[str, Any]]]
-    top_n: Optional[int] = None
+    top_n: Optional[StrictInt] = None
     return_documents: Optional[bool] = False
     return_len: Optional[bool] = False
     max_chunks_per_doc: Optional[int] = None
     kwargs: Optional[str] = None
+
+    @validator("top_n")
+    def validate_top_n(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and value < 0:
+            raise ValueError("ensure this value is greater than or equal to 0")
+        return value
 
 
 class TextToImageRequest(BaseModel):
@@ -165,7 +171,13 @@ class SpeechRequest(BaseModel):
     response_format: Optional[str] = "mp3"
     speed: float = 1.0
     stream: Optional[bool] = False
+    seed: Any = None  # Preserve JSON types for ModelActor.speech validation.
     kwargs: Optional[str] = None
+
+    @validator("response_format", pre=True, always=True)
+    def validate_response_format(cls, value: Any) -> Any:
+        # Clients that serialize unset fields send JSON null; use the default.
+        return "mp3" if value is None else value
 
     @validator("speed", pre=True)
     def validate_speed(cls, value: Any) -> float:

@@ -400,6 +400,14 @@ class ModelGenerationMixin:
                             leases = slots.setdefault(key, {})
                         if self.__dict__.get("_kv_slot_owner") is None:
                             result._xinference_kv_anchor = self.ref()
+                        # The iterator already came from a resolved actor. Avoid
+                        # resolving the same UID again on the first SSE read.
+                        owner = target if target is not None else self.ref()
+                        if (result._actor_addr, result._actor_uid) == (
+                            owner.address,
+                            owner.uid,
+                        ):
+                            result._actor_ref = owner
                         leases[result._uid] = request
                         request.lease = result._uid
                         result._xinference_kv_lease = result._uid
@@ -673,6 +681,7 @@ class ModelGenerationMixin:
                     "CONDA_DEFAULT_ENV",
                     "PYTHONPATH",
                     "PYTHONHOME",
+                    "PYTHONSAFEPATH",
                 )
                 if key in os.environ
             },
@@ -690,6 +699,14 @@ class ModelGenerationMixin:
             },
         }
 
+        if handoff and getattr(model, "_xavier_config", None) is not None:
+            # Keep the original rank address. Its TransferActor owns the
+            # snapshot store (including LMCache) across all generations.
+            snapshot["xavier_config"] = copy.deepcopy(model._xavier_config)
+            backend = snapshot["xavier_config"].get("cache_backend", {})
+            options = backend.pop("config", {})
+            if "read_timeout" in options:
+                backend["config"] = {"read_timeout": options["read_timeout"]}
         _require_kv_source(snapshot)
         return snapshot
 
@@ -1201,6 +1218,15 @@ async def probe_environment(executable: str, engine: str, env: Dict[str, str]):
         "v['kv_handoff_protocol']=getattr(g,'kv_handoff_protocol',0); "
         "v['generation_protocol']=g.model_generation_protocol(None); print(json.dumps(v))"
     )
+    if env.get("PYTHONSAFEPATH"):
+        # A manually selected interpreter may predate the Worker. Check the
+        # effective flag before importing anything from the target environment.
+        script = (
+            "import sys\n"
+            "if not getattr(sys.flags, 'safe_path', False):\n"
+            "    sys.exit('Switching model environments requires Python 3.11 or "
+            "later with PYTHONSAFEPATH enabled')\n" + script
+        )
     process = await asyncio.create_subprocess_exec(
         executable,
         "-c",
@@ -1349,7 +1375,11 @@ async def replace_model_generation(
                 or versions.get("kv_handoff_protocol") != protocol
             ):
                 raise ValueError(
-                    "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions"
+                    "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions "
+                    f"(source vLLM {snapshot['engine_version']}, Torch {snapshot['torch_version']}, "
+                    f"KV protocol {snapshot.get('kv_handoff_protocol', 'missing')}, "
+                    f"worker KV protocol {protocol}, target vLLM {versions['vllm']}, "
+                    f"Torch {versions['torch']}, KV protocol {versions.get('kv_handoff_protocol', 'missing')})"
                 )
             # Know the candidate's identity even if its actor dies during load.
             snapshot["kv_target"] = uuid.uuid4().hex
