@@ -399,6 +399,37 @@ async def test_vllm_rejects_turn_based_deploy(monkeypatch, tmp_path):
     engine.aclose.assert_awaited_once()
 
 
+def test_amphionlive_bundle_uses_native_voice_discovery(monkeypatch, tmp_path):
+    model = _gpu_model(SGLangAmphionLive)
+    model.model_path = str(tmp_path)
+    for name in ("amphionlive.json", "duplex_heads.safetensors"):
+        (tmp_path / name).touch()
+    (tmp_path / "talker").mkdir()
+    (tmp_path / "voices").mkdir()
+    (tmp_path / "voices" / "serena_en_ref_16k.wav").touch()
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang_omni.models.amphionlive.config",
+        SimpleNamespace(
+            DEFAULT_VOICE="serena",
+            AmphionLive4BPipelineConfig=SimpleNamespace,
+            AmphionLive9BPipelineConfig=SimpleNamespace,
+            AmphionLive17BPipelineConfig=SimpleNamespace,
+        ),
+    )
+    discover = MagicMock(return_value=("serena",))
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang_omni.models.amphionlive.realtime",
+        SimpleNamespace(discover_packaged_voices=discover),
+    )
+    assert model._pipeline().model_path == str(tmp_path)
+    discover.assert_called_once_with(str(tmp_path))
+    discover.return_value = ("ryan",)
+    with pytest.raises(ValueError, match="voices-dir"):
+        model._pipeline()
+
+
 @pytest.mark.asyncio
 async def test_sglang_pipeline_start_and_shutdown(monkeypatch):
     model = _gpu_model(SGLangAmphionLive, max_sessions=2, mode="delegation")

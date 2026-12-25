@@ -397,8 +397,8 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — áudio, texto e interrupção 
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "Os dois mecanismos aceitam instruções apenas no início da sessão. Consulte ``session.started.capabilities`` antes de enviar comandos. Leia a saída em paralelo. Texto, áudio, chamadas de ferramentas e confirmações ``unit_done`` podem chegar separadamente. Pare a reprodução ao receber ``response.interrupted``, ``yielded=true`` ou ``playback=\"stop\"``."
 
-msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient."
-msgstr "Para o AmphionLive, exporte o pacote de 1.7B, 4B ou 9B correspondente no worker. Inclua ``serena.wav`` no diretório de vozes. Apenas os pesos do Thinker são insuficientes."
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "Para o AmphionLive, exporte o pacote de 1.7B, 4B ou 9B correspondente no worker. Inclua ``serena_en_ref_16k.wav`` no diretório de vozes. Apenas os pesos do Thinker são insuficientes."
 
 msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
 msgstr "Aumente ``max_sessions`` somente após medir a latência sob carga. Limite ``--concurrency`` à capacidade configurada. O teste usa uma pergunta falada em um arquivo WAV PCM16 mono de 16 kHz e verifica se chega áudio antes do fim da entrada."

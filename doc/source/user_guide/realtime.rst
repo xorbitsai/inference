@@ -246,7 +246,7 @@ Both engines accept instructions only at session start. Read ``session.started.c
        enable_virtual_env=True, max_sessions=1,
    )
 
-For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient.
+For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient.
 
 .. code-block:: bash
 

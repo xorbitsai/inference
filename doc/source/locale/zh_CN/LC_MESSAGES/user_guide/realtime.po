@@ -344,8 +344,8 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — 音频、文本和语音打断
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "两个引擎都只在会话开始时接受指令。发送控制事件前请读取 ``session.started.capabilities``。在发送输入的同时读取输出。文本、音频、工具调用和 ``unit_done`` 回执可能分开发送。收到 ``response.interrupted``、``yielded=true`` 或 ``playback=\"stop\"`` 时停止播放。"
 
-msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient."
-msgstr "使用 AmphionLive 时，在 Worker 上导出对应的 1.7B、4B 或 9B 服务包。语音目录中应包含 ``serena.wav``。仅有 Thinker 权重无法启动服务。"
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "使用 AmphionLive 时，在 Worker 上导出对应的 1.7B、4B 或 9B 服务包。语音目录中应包含 ``serena_en_ref_16k.wav``。仅有 Thinker 权重无法启动服务。"
 
 msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
 msgstr "先在负载下测量延迟，再提高 ``max_sessions``。``--concurrency`` 不应超过配置容量。探测程序需要一段包含口头提问的 16 kHz 单声道 PCM16 WAV 录音，并会检查输入结束前是否有音频返回。"

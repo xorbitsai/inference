@@ -400,8 +400,8 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — audio, texto e interrupción p
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "Ambos motores solo aceptan instrucciones al iniciar la sesión. Consulte ``session.started.capabilities`` antes de enviar controles. Lea la salida en paralelo. El texto, el audio, las llamadas a herramientas y las confirmaciones ``unit_done`` pueden llegar por separado. Detenga la reproducción al recibir ``response.interrupted``, ``yielded=true`` o ``playback=\"stop\"``."
 
-msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient."
-msgstr "Para AmphionLive, exporte el paquete de 1.7B, 4B o 9B correspondiente en el nodo de trabajo. Incluya ``serena.wav`` en el directorio de voces. Los pesos de Thinker por sí solos no bastan."
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "Para AmphionLive, exporte el paquete de 1.7B, 4B o 9B correspondiente en el nodo de trabajo. Incluya ``serena_en_ref_16k.wav`` en el directorio de voces. Los pesos de Thinker por sí solos no bastan."
 
 msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
 msgstr "Aumente ``max_sessions`` solo después de medir la latencia bajo carga. Limite ``--concurrency`` a la capacidad configurada. La prueba usa una pregunta hablada en un archivo WAV PCM16 mono de 16 kHz y comprueba que llegue audio antes de finalizar la entrada."

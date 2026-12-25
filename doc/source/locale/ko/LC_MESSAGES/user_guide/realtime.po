@@ -360,8 +360,8 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — 오디오, 텍스트, 음성 �
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "두 엔진 모두 세션 시작 시에만 지시를 받습니다. 제어 이벤트를 보내기 전에 ``session.started.capabilities`` 를 확인하고 입력과 동시에 출력을 읽으세요. 텍스트, 오디오, 도구 호출 및 ``unit_done`` 응답이 따로 도착할 수 있습니다. ``response.interrupted``, ``yielded=true`` 또는 ``playback=\"stop\"`` 을 받으면 재생을 중지하세요."
 
-msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient."
-msgstr "AmphionLive는 워커에서 해당하는 1.7B, 4B 또는 9B 번들을 내보내세요. 음성 디렉터리에 ``serena.wav`` 를 포함하세요. Thinker 가중치만으로는 실행할 수 없습니다."
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "AmphionLive는 워커에서 해당하는 1.7B, 4B 또는 9B 번들을 내보내세요. 음성 디렉터리에 ``serena_en_ref_16k.wav`` 를 포함하세요. Thinker 가중치만으로는 실행할 수 없습니다."
 
 msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
 msgstr "부하 상태의 지연 시간을 측정한 후에만 ``max_sessions`` 를 늘리세요. ``--concurrency`` 는 설정된 용량 이내로 유지하세요. 테스트는 음성 질문이 담긴 16 kHz 모노 PCM16 WAV 파일을 사용하며 입력이 끝나기 전에 오디오가 반환되는지 확인합니다."

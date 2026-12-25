@@ -406,8 +406,8 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — Audio, Text und Unterbrechung 
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "Beide Engines akzeptieren Anweisungen nur beim Sitzungsstart. Prüfen Sie vor Steuerbefehlen ``session.started.capabilities``. Lesen Sie die Ausgabe parallel zur Eingabe. Text, Audio, Tool-Aufrufe und ``unit_done``-Bestätigungen können getrennt eintreffen. Stoppen Sie die Wiedergabe bei ``response.interrupted``, ``yielded=true`` oder ``playback=\"stop\"``."
 
-msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient."
-msgstr "Exportieren Sie für AmphionLive das passende Paket für 1.7B, 4B oder 9B auf dem Worker. Das Stimmenverzeichnis muss ``serena.wav`` enthalten. Die Thinker-Gewichte allein reichen nicht aus."
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "Exportieren Sie für AmphionLive das passende Paket für 1.7B, 4B oder 9B auf dem Worker. Das Stimmenverzeichnis muss ``serena_en_ref_16k.wav`` enthalten. Die Thinker-Gewichte allein reichen nicht aus."
 
 msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
 msgstr "Erhöhen Sie ``max_sessions`` erst nach Latenzmessungen unter Last. Begrenzen Sie ``--concurrency`` auf die konfigurierte Kapazität. Der Test erwartet eine gesprochene Frage als Mono-WAV mit 16 kHz und PCM16 und prüft, ob vor Eingabeende Audio eintrifft."

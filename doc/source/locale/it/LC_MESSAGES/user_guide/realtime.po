@@ -400,8 +400,8 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — audio, testo e interruzione vo
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "Entrambi i motori accettano istruzioni solo all’avvio della sessione. Controlla ``session.started.capabilities`` prima di inviare comandi. Leggi l’output in parallelo. Testo, audio, chiamate agli strumenti e conferme ``unit_done`` possono arrivare separatamente. Interrompi la riproduzione quando ricevi ``response.interrupted``, ``yielded=true`` o ``playback=\"stop\"``."
 
-msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient."
-msgstr "Per AmphionLive esporta sul worker il pacchetto corrispondente da 1.7B, 4B o 9B. Includi ``serena.wav`` nella directory delle voci. I soli pesi di Thinker non sono sufficienti."
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "Per AmphionLive esporta sul worker il pacchetto corrispondente da 1.7B, 4B o 9B. Includi ``serena_en_ref_16k.wav`` nella directory delle voci. I soli pesi di Thinker non sono sufficienti."
 
 msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
 msgstr "Aumenta ``max_sessions`` solo dopo aver misurato la latenza sotto carico. Limita ``--concurrency`` alla capacità configurata. Il test richiede una domanda vocale in un file WAV PCM16 mono a 16 kHz e verifica che arrivi audio prima della fine dell’input."

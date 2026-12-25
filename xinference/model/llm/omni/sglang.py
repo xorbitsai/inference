@@ -58,7 +58,8 @@ class SGLangOmniModel(OmniModel):
             raise ValueError("Incompatible SGLang-Omni native duplex deployment")
         self.output_rate = caps.output_sample_rate_hz
         self.interrupt = caps.supports_cancel
-        self.tools = self.tools and bool(caps.function_names)
+        if not caps.function_names:
+            self.tools = False
         if self.deployment.warmup:
             await asyncio.wait_for(self.deployment.warmup(600), 600)
 
@@ -102,19 +103,20 @@ class SGLangAmphionLive(SGLangOmniModel):
 
     def _pipeline(self):
         from sglang_omni.models.amphionlive.config import (
+            DEFAULT_VOICE,
             AmphionLive4BPipelineConfig,
             AmphionLive9BPipelineConfig,
             AmphionLive17BPipelineConfig,
         )
+        from sglang_omni.models.amphionlive.realtime import discover_packaged_voices
 
         bundle = Path(self.model_path)
-        if not all(
+        if DEFAULT_VOICE not in discover_packaged_voices(self.model_path) or not all(
             (bundle / part).exists()
             for part in (
                 "amphionlive.json",
                 "duplex_heads.safetensors",
                 "talker",
-                "voices/serena.wav",
             )
         ):
             raise ValueError(
