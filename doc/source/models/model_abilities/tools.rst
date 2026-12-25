@@ -66,6 +66,12 @@ vLLM needs a reasoning parser that detects when thinking ends and
 ``enable_in_reasoning=false`` so that tool constraints apply only afterwards.
 If you omit thinking controls, Xinference disables thinking for that request.
 
+On vLLM, GLM-5.3 supports ``tool_choice="required"`` and named functions
+in both streaming and non-streaming Chat Completions requests. GLM-5.3
+always thinks before calling a tool. Omit ``enable_thinking`` or set it to
+``true``. Use the reasoning parser settings above. Forced tool choice is
+unavailable with prefill/decode disaggregation.
+
 A forced tool call constrains only the function name and requires the
 arguments to be a JSON object. The parameter schema reaches the model
 through the prompt, as with ``tool_choice="auto"``, but does not constrain
