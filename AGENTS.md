@@ -25,6 +25,9 @@ Primary package and entry points:
 
 ## Working Rules
 
+- When adding **or editing** a `test_*.py` file under `xinference/`, verify
+  that CI runs the changed tests and run the
+  [test-platform-coverage hook](#test-platform-coverage) before pushing.
 - Prefer small, focused changes that match the current module's style.
 - Preserve backward compatibility. If a breaking change is unavoidable, document
   the reason and add deprecation behavior where practical.
@@ -80,12 +83,28 @@ Configured hooks include Black, end-of-file/trailing-whitespace checks, Ruff,
 isort, mypy with missing imports ignored, and codespell. Configuration lives in
 `.pre-commit-config.yaml` and `pyproject.toml`.
 
-The `test-platform-coverage` hook also checks changed tests against the CI
-platform scopes. Include tests in `PLATFORM_TEST_PATHS` or `LINUX_TEST_PATHS` in
-`.github/workflows/python.yaml`, use the existing macOS MLX scope, or declare
-`# CI: linux` for portable/Linux-only regressions. Local checks discover Git
-changes automatically and honor `--from-ref` / `--to-ref`; CI supplies the PR's
-base and head SHAs to check the same scope as the workflow tests.
+### Test platform coverage
+
+Stage new test files, then run `pre-commit run test-platform-coverage`.
+To check the committed PR diff against an up-to-date `upstream/main`, run
+
+```bash
+pre-commit run test-platform-coverage --from-ref upstream/main --to-ref HEAD
+```
+
+Check both file classification and test execution in
+[`python.yaml`](.github/workflows/python.yaml).
+
+- The hook recognizes whole files and directories in `PLATFORM_TEST_PATHS`
+  or `LINUX_TEST_PATHS`, plus the existing macOS MLX test scope.
+- For a portable or Linux-only regression outside those scopes, put
+  `# CI: linux` on its own line. This classifies the file. Verify that a
+  pytest job actually collects the test, especially in excluded directories.
+- For files mixing unit and GPU integration tests, follow the
+  [Kokoro example](xinference/model/audio/tests/test_kokoro.py). Keep
+  `# CI: linux` in the file and add the CPU test's full pytest node ID
+  (`path/test_file.py::test_name`) to `LINUX_TEST_PATHS`. A node ID alone
+  runs that test but leaves the file unclassified.
 
 ## Python Tests
 
