@@ -209,9 +209,12 @@ class MegaTTSModel:
         # Save the generated audio
         import soundfile
 
+        fmt = response_format.lower()
+        options = {"format": fmt.upper()}
+        if fmt == "pcm":
+            # SoundFile has no "PCM" format; return raw 16-bit little-endian samples.
+            options.update(format="RAW", subtype="PCM_16", endian="LITTLE")
         with BytesIO() as out:
-            with soundfile.SoundFile(
-                out, "w", self._model.sr, 1, format=response_format.upper()
-            ) as f:
+            with soundfile.SoundFile(out, "w", self._model.sr, 1, **options) as f:
                 f.write(wav_bytes)
             return out.getvalue()
