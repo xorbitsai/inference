@@ -159,7 +159,21 @@ const NavGroupSection: FC<NavGroup & { collapsed: boolean; showDivider: boolean 
 export function Sidebar() {
   const router = useRouter();
   const { t, locale } = useI18n();
-  const [collapsed, setCollapsed] = useState(false);
+  const modelDetail = usePathname().startsWith('/running-model/');
+  const [compact, setCompact] = useState(false);
+  const desktopState = useState(false);
+  const compactState = useState(true);
+  const [collapsed, setCollapsed] = modelDetail && compact ? compactState : desktopState;
+
+  useEffect(() => {
+    if (!modelDetail) return;
+    const media = window.matchMedia('(max-width: 767px)');
+    const update = () => setCompact(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, [modelDetail]);
+
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const branding = getBrandingFromEnv();

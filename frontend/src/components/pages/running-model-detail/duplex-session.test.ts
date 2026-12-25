@@ -110,7 +110,8 @@ it('authenticates before opening the mic, streams both ways, and releases playba
     activity() {},
     microphones() {},
     interrupted() {},
-    text: (chunk) => replies.push(chunk),
+    endReply() {},
+    reply: (chunk) => replies.push(chunk),
     closed() {},
   });
   await session.start('ws://localhost/live');
@@ -167,7 +168,8 @@ it('reports real audio progress and switches microphones without reopening or un
     activity: (value) => stats.push(value),
     microphones: (value) => inputs.push(value),
     interrupted() {},
-    text() {},
+    endReply() {},
+    reply() {},
     closed() {},
   });
   await session.start('ws://localhost/live');
@@ -232,4 +234,107 @@ it('keeps the PCM clock running through missing input channels', () => {
   assert.deepEqual(new Int16Array(sent[0]), new Int16Array(640));
   for (let i = 0; i < 5; i++) processor.process([[new Float32Array(128).fill(0.5)]], output);
   assert.deepEqual(new Int16Array(sent[1]), new Int16Array(640).fill(16384));
+});
+
+const { DuplexPlayback } = require('./duplex-playback') as typeof import('./duplex-playback');
+const { DuplexChat } = require('./duplex-chat') as typeof import('./duplex-chat');
+
+function playbackClock() {
+  const starts: number[] = [];
+  let cancelled = 0;
+  const clock = {
+    currentTime: 0,
+    createBuffer(_channels: number, length: number, rate: number) {
+      return { duration: length / rate, getChannelData: () => new Float32Array(length) };
+    },
+    createBufferSource() {
+      return {
+        connect() {},
+        start(at: number) {
+          starts.push(at);
+        },
+        stop() {
+          cancelled++;
+        },
+      };
+    },
+  };
+  const player = new DuplexPlayback(clock as unknown as AudioContext);
+  function enqueue(at: number, seconds: number, unit = 1000, rate = 24000) {
+    clock.currentTime = at;
+    player.enqueue(Buffer.alloc(Math.round(seconds * rate) * 2).toString('base64'), rate, unit);
+  }
+  return { clock, player, starts, enqueue, cancelled: () => cancelled };
+}
+
+it('bridges a short MiniCPM-o first packet and schedules subsequent audio sample-contiguously', () => {
+  const { player, starts, enqueue, clock } = playbackClock();
+  // Measured SGLang-Omni timing: 160 ms of audio, then a 1.08 s wait.
+  enqueue(6.052, 0.16);
+  assert.equal(player.playing, false);
+  enqueue(7.1364, 1);
+  assert.equal(player.playing, true);
+  enqueue(8.0552, 0.72);
+  assert.equal(starts[1], starts[0] + 0.16);
+  assert.equal(starts[2], starts[1] + 1);
+  assert.equal(player.underruns, 0);
+  player.endTurn();
+  clock.currentTime = 10;
+  assert.equal(player.playing, false);
+  enqueue(11, 0.84);
+  assert.ok(starts[3] - 11 < 0.4);
+  enqueue(12.05, 1);
+  assert.equal(starts[4], starts[3] + 0.84);
+  assert.equal(player.underruns, 0);
+});
+
+it('keeps the 80 ms clock responsive, recovers from starvation and cancels pending starts', () => {
+  const { player, enqueue, starts, cancelled } = playbackClock();
+  enqueue(1, 0.074, 80, 48000);
+  assert.ok(starts[0] < 1.1);
+  enqueue(1.13, 0.16, 80, 48000);
+  assert.equal(starts[1], starts[0] + 0.074);
+  enqueue(2, 0.16, 80, 48000);
+  assert.equal(player.underruns, 1);
+  player.stop();
+  assert.equal(cancelled(), 3);
+  assert.equal(player.queued, 0);
+  enqueue(2.01, 0.16, 80, 48000);
+  assert.ok(starts[3] < 2.1);
+  assert.equal(player.underruns, 1);
+});
+
+it('keeps overlapping speech and typed messages separate without fabricating microphone text', () => {
+  let items: import('./duplex-chat').DuplexMessage[] = [];
+  const chat = new DuplexChat((value) => {
+    items = value;
+  });
+  chat.microphone(0, 0.2);
+  assert.equal(items.length, 0);
+  chat.microphone(0.2, 0.2);
+  const first = items;
+  chat.append('one', 0);
+  chat.microphone(0.15, 0.2);
+  chat.send('switch');
+  chat.append(' two', 1);
+  chat.endReply();
+  chat.microphone(0, 0.6);
+  chat.microphone(0.2, 0.2);
+  chat.append('三', 0.8);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].seconds, 0.2);
+  assert.deepEqual(
+    items.map((m) => [m.role, m.text, m.seconds]),
+    [
+      ['user', '', 0.4],
+      ['assistant', 'one two', 1],
+      ['user', 'switch', 0],
+      ['user', '', 0.2],
+      ['assistant', '三', 0.8],
+    ]
+  );
+  for (let i = 0; i < 250; i++) chat.send(String(i));
+  assert.equal(items.length, 200);
+  chat.clear();
+  assert.deepEqual(items, []);
 });

@@ -1,17 +1,79 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Mic, MicOff, Send, Square, Hand } from 'lucide-react';
+import { memo, useEffect, useRef, useState } from 'react';
+import {
+  AudioLines,
+  BrushCleaning,
+  Hand,
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
+  Send,
+  SlidersHorizontal,
+  Volume2,
+} from 'lucide-react';
+
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Textarea } from '@/components/ui/textarea';
 import { useI18n } from '@/contexts/i18n-context';
 import { modelInstanceUrl } from '@/lib/model-instance-url';
-import { getApiUrl } from '@/lib/utils';
+import { cn, getApiUrl } from '@/lib/utils';
+import { ChatBubble } from '../components/chat-bubble';
+import { DuplexChat, type DuplexMessage } from '../duplex-chat';
 import { DuplexSession, type DuplexCapabilities, type Microphones } from '../duplex-session';
 
-const empty = { input: 0, processed: 0, output: 0, peak: 0, quiet: false };
+const empty = {
+  input: 0,
+  interval: 0,
+  processed: 0,
+  output: 0,
+  peak: 0,
+  rms: 0,
+  quiet: false,
+  playing: false,
+  queued: 0,
+  underruns: 0,
+};
 
-export function DuplexPanel({ modelUid }: { modelUid: string }) {
+const Message = memo(function Message({ item }: { item: DuplexMessage }) {
+  const { t } = useI18n();
+  return (
+    <ChatBubble role={item.role}>
+      {item.text && <div className="whitespace-pre-wrap px-1.5 leading-relaxed">{item.text}</div>}
+      {item.seconds > 0 && (
+        <div
+          className={cn(
+            'flex min-h-5 items-center gap-2 px-1 text-xs tabular-nums',
+            item.role === 'assistant' && 'text-muted-foreground',
+            item.text && 'mt-1'
+          )}
+        >
+          {item.levels ? (
+            <>
+              <Mic className="size-4" aria-label={t('runningModels.detail.duplexMic')} />
+              <div aria-hidden className="flex h-6 min-w-0 items-center gap-0.5 overflow-hidden">
+                {item.levels.map((level, i) => (
+                  <span
+                    key={i}
+                    className="w-0.5 rounded-full bg-current"
+                    style={{ height: 3 + Math.min(21, Math.sqrt(level) * 32) }}
+                  />
+                ))}
+              </div>
+            </>
+          ) : (
+            <Volume2 className="size-3.5" />
+          )}
+          {item.seconds.toFixed(1)} s
+        </div>
+      )}
+    </ChatBubble>
+  );
+});
+
+export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelName: string }) {
   const { t } = useI18n();
   const current = useRef<DuplexSession | null>(null);
   const [active, setActive] = useState(false);
@@ -22,21 +84,39 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
   const [stats, setStats] = useState(empty);
   const [draft, setDraft] = useState('');
   const [requestReply, setRequestReply] = useState(true);
-  const [lastSent, setLastSent] = useState('');
   const prefix = requestReply ? t('runningModels.detail.duplexPrefix') : '';
   const message = draft.trim().startsWith(prefix) ? draft.trim() : prefix + draft.trim();
-  const [text, setText] = useState('');
+  const [messages, setMessages] = useState<DuplexMessage[]>([]);
+  const [chat] = useState(() => new DuplexChat(setMessages));
   const [error, setError] = useState('');
   const [interrupting, setInterrupting] = useState(false);
   const output = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const canType = caps?.input.includes('text');
+  const canSend = !!draft.trim() && message.length <= 2048;
+  const settings = t('runningModels.detail.duplexSettings');
+  const status = caps
+    ? t(
+        muted
+          ? 'runningModels.detail.duplexMuted'
+          : stats.playing
+            ? 'runningModels.detail.duplexSpeaking'
+            : 'runningModels.detail.duplexLive'
+      )
+    : t(active ? 'runningModels.detail.duplexConnecting' : 'runningModels.detail.duplexReady');
+  const time = [Math.floor(stats.input / 60), Math.floor(stats.input % 60)]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':');
 
   const send = (value: string) => {
     if (!current.current?.sendText(value)) {
       setError(t('runningModels.detail.duplexSendError'));
-      return false;
+      return;
     }
-    setLastSent(value);
-    return true;
+    setError('');
+    follow.current = true;
+    chat.send(value);
+    setDraft('');
   };
 
   const selectMicrophone = async (deviceId: string) => {
@@ -54,9 +134,7 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
   };
 
   useEffect(() => {
-    const stop = () => {
-      current.current?.close();
-    };
+    const stop = () => current.current?.close();
     window.addEventListener('pagehide', stop);
     return () => {
       window.removeEventListener('pagehide', stop);
@@ -65,8 +143,8 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
   }, []);
   useEffect(() => {
     const element = output.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  }, [text]);
+    if (element && follow.current) element.scrollTop = element.scrollHeight;
+  }, [messages]);
 
   const connect = () => {
     if (current.current) return;
@@ -80,8 +158,6 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
     );
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     setError('');
-    setText('');
-    setLastSent('');
     setMics(undefined);
     setSwitching(false);
     setStats(empty);
@@ -89,14 +165,23 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
     setInterrupting(false);
     try {
       const session = new DuplexSession({
-        ready: setCaps,
-        text: (chunk) => setText((previous) => (previous + chunk).slice(-16000)),
-        activity: setStats,
+        ready: (capabilities) => {
+          follow.current = true;
+          chat.clear();
+          setCaps(capabilities);
+        },
+        reply: (text, seconds) => chat.append(text, seconds),
+        endReply: () => chat.endReply(),
+        activity: (stats) => {
+          chat.microphone(stats.rms, stats.interval);
+          setStats(stats);
+        },
         microphones: setMics,
         interrupted: () => setInterrupting(false),
         closed: (reason) => {
           current.current = null;
           setActive(false);
+          setStats((prev) => ({ ...prev, playing: false, queued: 0 }));
           setCaps(undefined);
           if (reason) setError(t('runningModels.detail.duplexError') + ' (' + reason + ')');
         },
@@ -110,188 +195,283 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
   };
 
   return (
-    <section className="space-y-5 rounded-xl border bg-card p-5 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <AudioLines className="size-5 text-primary" />
-          {t('launchModel.full_duplex')}
-        </h2>
-        <span role="status" className="flex items-center gap-2 text-muted-foreground">
-          <span
-            className={
-              'size-2 rounded-full ' +
-              (caps && !muted ? 'bg-emerald-500' : active ? 'bg-amber-500' : 'bg-muted-foreground')
-            }
-          />
-          {caps
-            ? t(muted ? 'runningModels.detail.duplexMuted' : 'runningModels.detail.duplexLive')
-            : t(
-                active
-                  ? 'runningModels.detail.duplexConnecting'
-                  : 'runningModels.detail.duplexReady'
-              )}
-        </span>
-      </div>
-      <p className="text-muted-foreground">{t('runningModels.detail.duplexHint')}</p>
-      <div className="flex flex-wrap items-center gap-3">
-        {!active ? (
-          <Button onClick={connect}>
-            <Mic />
-            {t('runningModels.detail.duplexStart')}
-          </Button>
-        ) : (
-          <Button onClick={() => current.current?.close()} variant="destructive">
-            <Square />
-            {t('runningModels.detail.duplexStop')}
-          </Button>
-        )}
-        {caps && (
-          <Button
-            variant="outline"
-            onClick={() => {
-              if (current.current) current.current.muted = !muted;
-              setMuted(!muted);
-            }}
-          >
-            {muted ? <Mic /> : <MicOff />}
-            {t(muted ? 'runningModels.detail.duplexUnmute' : 'runningModels.detail.duplexMute')}
-          </Button>
-        )}
-        {caps?.interrupt && (
-          <Button
-            variant="outline"
-            disabled={interrupting}
-            onClick={() => {
-              setInterrupting(true);
-              current.current?.interrupt();
-            }}
-          >
-            <Hand />
-            {t('runningModels.detail.duplexInterrupt')}
-          </Button>
-        )}
-        {caps && mics && (
-          <label className="flex min-w-0 items-center gap-2">
-            <span className="shrink-0">{t('runningModels.detail.duplexMic')}</span>
-            <select
-              className="h-9 min-w-0 max-w-xs truncate rounded-md border bg-background px-2"
-              value={mics.selected}
-              disabled={switching || mics.devices.length < 2}
-              onChange={(event) => void selectMicrophone(event.target.value)}
-            >
-              {mics.devices.map(({ deviceId, label }, index) => (
-                <option key={deviceId} value={deviceId}>
-                  {label || t('runningModels.detail.duplexMic') + ' ' + (index + 1)}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <div className="min-w-24 flex-1 rounded-full bg-muted">
-          <div
-            className="h-2 rounded-full bg-emerald-500 transition-[width]"
-            style={{
-              width: (caps && !muted ? Math.min(100, Math.sqrt(stats.peak) * 125) : 0) + '%',
-            }}
-          />
+    <section
+      aria-label={t('launchModel.full_duplex')}
+      className="flex h-[calc(100dvh-216px)] min-h-96 flex-col overflow-hidden rounded-xl border bg-card text-sm shadow-sm"
+    >
+      <div className="flex items-center justify-between gap-2 border-b px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <AudioLines className="size-4 shrink-0 text-primary" />
+          <span className="truncate font-medium">{modelName}</span>
+          <span className="hidden shrink-0 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground sm:inline">
+            {t('launchModel.full_duplex')}
+          </span>
         </div>
-        {caps && !muted && (
-          <span className="w-20 text-right text-xs tabular-nums text-muted-foreground">
-            {stats.peak ? Math.round(20 * Math.log10(stats.peak)) : '−∞'} dBFS
-          </span>
-        )}
+        <div className="flex items-center gap-1 text-muted-foreground">
+          {!active && messages.length > 0 && (
+            <span className="text-xs tabular-nums">
+              {t('runningModels.detail.duplexEnded')} · {time}
+            </span>
+          )}
+          {!active && messages.length > 0 && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8 rounded-full"
+              aria-label={t('runningModels.detail.duplexClear')}
+              title={t('runningModels.detail.duplexClear')}
+              onClick={() => chat.clear()}
+            >
+              <BrushCleaning className="rotate-45" />
+            </Button>
+          )}
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                aria-label={settings}
+                title={settings}
+                variant="ghost"
+                size="icon"
+                className="size-8 rounded-full"
+              >
+                <SlidersHorizontal />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              className="max-h-[75dvh] w-80 max-w-[90vw] space-y-4 overflow-auto text-sm"
+            >
+              <h3 className="font-semibold">{settings}</h3>
+              {caps && mics && (
+                <label className="grid gap-2">
+                  {t('runningModels.detail.duplexMic')}
+                  <select
+                    className="h-9 w-full min-w-0 truncate rounded-md border bg-background px-2"
+                    value={mics.selected}
+                    disabled={switching || mics.devices.length < 2}
+                    onChange={(event) => void selectMicrophone(event.target.value)}
+                  >
+                    {mics.devices.map(({ deviceId, label }, index) => (
+                      <option key={deviceId} value={deviceId}>
+                        {label || t('runningModels.detail.duplexMic') + ' ' + (index + 1)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {canType && (
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={requestReply}
+                      onChange={(event) => setRequestReply(event.target.checked)}
+                    />
+                    {t('runningModels.detail.duplexAddPrefix', {
+                      prefix: t('runningModels.detail.duplexPrefix').trim(),
+                    })}
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    {t('runningModels.detail.duplexTip')}
+                  </p>
+                </div>
+              )}
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t('runningModels.detail.duplexHint')}
+              </p>
+              <div className="space-y-2 border-t pt-3 text-xs tabular-nums text-muted-foreground">
+                {caps && (
+                  <div className="flex justify-between">
+                    <span>
+                      {caps.unit_ms} ms · {caps.output_audio_rate / 1000} kHz
+                    </span>
+                    <span>{stats.peak ? Math.round(20 * Math.log10(stats.peak)) : '−∞'} dBFS</span>
+                  </div>
+                )}
+                {[
+                  [t('runningModels.detail.duplexInput'), stats.input.toFixed(1) + ' s'],
+                  [t('runningModels.detail.duplexProcessed'), stats.processed.toFixed(1) + ' s'],
+                  [t('runningModels.detail.duplexOutput'), stats.output.toFixed(1) + ' s'],
+                  [t('runningModels.detail.duplexBuffer'), Math.round(stats.queued * 1000) + ' ms'],
+                  [t('runningModels.detail.duplexGaps'), stats.underruns],
+                ].map(([key, value]) => (
+                  <div className="flex justify-between" key={key}>
+                    <span>{key}</span>
+                    <span>{value}</span>
+                  </div>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
       </div>
-      {caps && !muted && stats.quiet && (
-        <p role="status" className="text-amber-700 dark:text-amber-400">
-          {t('runningModels.detail.duplexQuiet')}
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="break-words text-destructive">
-          {error}
-        </p>
-      )}
-      <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums text-muted-foreground">
-        <span>
-          {t('runningModels.detail.duplexInput')} {stats.input.toFixed(1)} s
-        </span>
-        <span>
-          {t('runningModels.detail.duplexProcessed')} {stats.processed.toFixed(1)} s
-        </span>
-        <span>
-          {t('runningModels.detail.duplexOutput')} {stats.output.toFixed(1)} s
-        </span>
-        {caps && (
-          <span>
-            {caps.unit_ms} ms · {caps.output_audio_rate / 1000} kHz
-          </span>
-        )}
-      </div>
-      {lastSent && (
-        <p role="status" className="max-h-24 overflow-y-auto break-words">
-          <span className="mr-2 font-medium text-primary">
-            {t('runningModels.detail.duplexSent')}
-          </span>
-          {lastSent}
-        </p>
-      )}
       <div
         ref={output}
-        className="max-h-64 min-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-4 leading-relaxed"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-3 py-4 sm:px-6 sm:py-6"
       >
-        {text.trim() ? (
-          text
+        {!messages.length ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+            <div className="flex size-14 items-center justify-center rounded-full bg-primary/10 text-primary">
+              <AudioLines className={cn('size-7', caps && !muted && 'motion-safe:animate-pulse')} />
+            </div>
+            <h2 className="text-lg font-medium">
+              {active ? status : t('runningModels.detail.duplexTitle')}
+            </h2>
+            <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
+              {t('runningModels.detail.duplexIntro')}
+            </p>
+            {canType && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="rounded-full"
+                onClick={() => send(t('runningModels.detail.duplexExample'))}
+              >
+                {t('runningModels.detail.duplexExample')}
+              </Button>
+            )}
+          </div>
         ) : (
-          <span className="text-muted-foreground">
-            {t('runningModels.detail.duplexTranscript')}
-          </span>
+          <div role="log" className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+            {messages.map((item) => (
+              <Message key={item.id} item={item} />
+            ))}
+          </div>
         )}
       </div>
-      {caps?.input.includes('text') && (
-        <form
-          className="space-y-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (draft.trim() && message.length <= 2048 && send(message)) setDraft('');
-          }}
-        >
-          <div className="flex items-center gap-2">
-            <Input
-              className="min-w-0"
+      <div className="border-t bg-card px-3 py-3 sm:px-5">
+        {error && (
+          <p role="alert" className="mb-3 break-words text-center text-destructive">
+            {error}
+          </p>
+        )}
+        {caps && !muted && stats.quiet && !messages.length && (
+          <p role="status" className="mb-3 text-center text-xs text-amber-700 dark:text-amber-400">
+            {t('runningModels.detail.duplexQuiet')}
+          </p>
+        )}
+        {canType && (
+          <form
+            className="mb-3 flex items-end gap-2 rounded-xl bg-muted/60 p-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (canSend) send(message);
+            }}
+          >
+            <Textarea
+              className="min-h-9 flex-1 border-0 px-2 text-sm shadow-none focus-visible:ring-0"
+              rows={1}
               maxLength={2048 - prefix.length}
               placeholder={t('runningModels.detail.duplexText')}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing &&
+                  e.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
             />
-            <Button type="submit" disabled={!draft.trim() || message.length > 2048}>
-              <Send />
-              {t('runningModels.detail.duplexSend')}
-            </Button>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-muted-foreground">
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={requestReply}
-                onChange={(event) => setRequestReply(event.target.checked)}
-              />
-              {t('runningModels.detail.duplexAddPrefix', {
-                prefix: t('runningModels.detail.duplexPrefix').trim(),
-              })}
-            </label>
             <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => send(t('runningModels.detail.duplexExample'))}
+              type="submit"
+              size="icon"
+              className="rounded-full"
+              aria-label={t('runningModels.detail.duplexSend')}
+              disabled={!canSend}
             >
               <Send />
-              {t('runningModels.detail.duplexExample')}
             </Button>
-            <span className="text-xs">{t('runningModels.detail.duplexTip')}</span>
+          </form>
+        )}
+        {!active ? (
+          <div className="flex justify-center">
+            <Button className="rounded-full" size="lg" onClick={connect}>
+              <Phone />
+              {t('runningModels.detail.duplexStart')}
+            </Button>
           </div>
-        </form>
-      )}
+        ) : (
+          <div className="flex flex-wrap items-center justify-center gap-3 sm:justify-between">
+            <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span
+                className={cn(
+                  'size-2 rounded-full',
+                  caps && !muted ? 'bg-emerald-500' : 'bg-amber-500'
+                )}
+              />
+              <span>{status}</span>
+              <span className="tabular-nums">{time}</span>
+              {caps && !muted && (
+                <div aria-hidden className="flex h-5 items-center gap-0.5">
+                  {[0.45, 0.8, 1, 0.75, 0.5].map((n) => (
+                    <span
+                      key={n}
+                      className="w-0.5 rounded-full bg-emerald-500 transition-[height]"
+                      style={{ height: 3 + n * Math.min(17, Math.sqrt(stats.peak) * 30) }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {caps && (
+                <Button
+                  className="rounded-full"
+                  variant={muted ? 'secondary' : 'outline'}
+                  aria-pressed={muted}
+                  aria-label={t(
+                    muted ? 'runningModels.detail.duplexUnmute' : 'runningModels.detail.duplexMute'
+                  )}
+                  onClick={() => {
+                    if (current.current) current.current.muted = !muted;
+                    setMuted(!muted);
+                  }}
+                >
+                  {muted ? <MicOff /> : <Mic />}
+                  <span className="hidden sm:inline">
+                    {t(
+                      muted
+                        ? 'runningModels.detail.duplexUnmute'
+                        : 'runningModels.detail.duplexMute'
+                    )}
+                  </span>
+                </Button>
+              )}
+              {caps?.interrupt && (
+                <Button
+                  className="rounded-full max-sm:px-2"
+                  variant="outline"
+                  disabled={interrupting}
+                  onClick={() => {
+                    setInterrupting(true);
+                    current.current?.interrupt();
+                  }}
+                >
+                  <Hand />
+                  {t('runningModels.detail.duplexInterrupt')}
+                </Button>
+              )}
+              <Button
+                className="rounded-full max-sm:px-2"
+                onClick={() => current.current?.close()}
+                variant="destructive"
+              >
+                <PhoneOff />
+                {t('runningModels.detail.duplexStop')}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

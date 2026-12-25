@@ -1,3 +1,4 @@
+import { DuplexPlayback } from './duplex-playback';
 import { NO_AUTH } from '@/constants';
 import { getAccessToken } from '@/lib/auth-storage';
 import { refreshAccessTokenIfExpiring } from '@/lib/request';
@@ -22,10 +23,15 @@ interface Output {
 
 export interface DuplexActivity {
   input: number;
+  interval: number;
   processed: number;
   output: number;
   peak: number;
+  rms: number;
   quiet: boolean;
+  playing: boolean;
+  queued: number;
+  underruns: number;
 }
 
 export interface Microphones {
@@ -35,7 +41,8 @@ export interface Microphones {
 
 export interface DuplexHandlers {
   ready: (caps: DuplexCapabilities) => void;
-  text: (chunk: string) => void;
+  reply: (chunk: string, seconds: number) => void;
+  endReply: () => void;
   activity: (stats: DuplexActivity) => void;
   microphones: (inputs: Microphones) => void;
   interrupted: () => void;
@@ -57,8 +64,7 @@ export class DuplexSession {
   private processed = 0;
   private quietFrames = 0;
   private received = 0;
-  private nextPlay = 0;
-  private sources = new Set<AudioBufferSourceNode>();
+  private player = new DuplexPlayback(this.playback);
   private interrupting = false;
   muted = false;
 
@@ -169,6 +175,8 @@ export class DuplexSession {
     });
     this.worklet = worklet;
     worklet.onprocessorerror = () => this.close('microphone');
+    let power = 0,
+      samples = 0;
     let frames = 0,
       peak = 0;
     worklet.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
@@ -176,7 +184,12 @@ export class DuplexSession {
       if (this.ws.bufferedAmount > 96000) return this.close('backpressure');
       const pcm = new Int16Array(data);
       if (this.muted) pcm.fill(0);
-      for (const sample of pcm) peak = Math.max(peak, Math.abs(sample) / 32768);
+      for (const sample of pcm) {
+        const value = sample / 32768;
+        peak = Math.max(peak, Math.abs(value));
+        power += value * value;
+      }
+      samples += pcm.length;
       this.ws.send(data);
       this.sent += pcm.length / 16000;
       if (++frames % 5 === 0) {
@@ -184,11 +197,18 @@ export class DuplexSession {
         this.quietFrames = this.muted || peak >= 0.00316 ? 0 : this.quietFrames + 1;
         this.handlers.activity({
           input: this.sent,
+          interval: samples / 16000,
+          rms: Math.sqrt(power / samples),
           processed: this.processed,
           output: this.received,
           peak,
           quiet: this.quietFrames >= 15,
+          playing: this.player.playing,
+          queued: this.player.queued,
+          underruns: this.player.underruns,
         });
+        samples = 0;
+        power = 0;
         peak = 0;
       }
     };
@@ -211,36 +231,24 @@ export class DuplexSession {
       data.yielded ||
       ['stop', 'pause'].includes(data.playback || '')
     ) {
-      this.stopPlayback();
-      if (data.type === 'response.interrupted') this.interrupting = false;
-      this.handlers.interrupted();
+      this.player.stop();
+      this.handlers.endReply();
+      if (data.type === 'response.interrupted') {
+        this.interrupting = false;
+        this.handlers.interrupted();
+      }
+      return;
     }
-    if (this.interrupting) return;
-    if (data.text) this.handlers.text(data.text);
-    if (data.end_of_turn) this.handlers.text('\n');
-    if (!data.audio || !this.caps) return;
-    const pcm = new Int16Array(Uint8Array.from(atob(data.audio), (c) => c.charCodeAt(0)).buffer);
-    if (!pcm.length) return;
-    const ctx = this.playback;
-    const buffer = ctx.createBuffer(1, pcm.length, this.caps.output_audio_rate);
-    const values = buffer.getChannelData(0);
-    for (let i = 0; i < pcm.length; i++) values[i] = pcm[i] / 32768;
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(ctx.destination);
-    this.sources.add(source);
-    source.onended = () => this.sources.delete(source);
-    const start = Math.max(ctx.currentTime + 0.02, this.nextPlay);
-    if (start - ctx.currentTime > 15) return this.close('backpressure');
-    source.start(start);
-    this.nextPlay = start + buffer.duration;
-    this.received += buffer.duration;
-  }
-
-  private stopPlayback() {
-    for (const source of this.sources) source.stop();
-    this.sources.clear();
-    this.nextPlay = 0;
+    if (this.interrupting || !this.caps) return;
+    const duration = data.audio
+      ? this.player.enqueue(data.audio, this.caps.output_audio_rate, this.caps.unit_ms)
+      : 0;
+    this.received += duration;
+    if (data.text || duration) this.handlers.reply(data.text || '', duration);
+    if (data.end_of_turn) {
+      this.player.endTurn();
+      this.handlers.endReply();
+    }
   }
 
   private send(event: object) {
@@ -256,7 +264,7 @@ export class DuplexSession {
   interrupt() {
     if (!this.caps?.interrupt || this.interrupting) return;
     this.interrupting = true;
-    this.stopPlayback();
+    this.player.stop();
     this.send({ event: 'response.interrupt' });
   }
 
@@ -264,7 +272,7 @@ export class DuplexSession {
     if (this.ended) return;
     this.ended = true;
     window.clearTimeout(this.deadline);
-    this.stopPlayback();
+    this.player.stop();
     navigator.mediaDevices.removeEventListener('devicechange', this.refreshMicrophones);
     this.source?.disconnect();
     this.mic?.getTracks().forEach((track) => track.stop());

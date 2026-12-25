@@ -28,7 +28,7 @@ export function LayoutContent({ children }: LayoutContentProps) {
         <main
           className={cn(
             'flex min-w-0 flex-1 flex-col overflow-hidden overflow-y-auto bg-background',
-            hiddenSidebar ? '' : 'p-8'
+            hiddenSidebar ? '' : pathname.startsWith('/running-model/') ? 'p-3 md:p-8' : 'p-8'
           )}
         >
           {hiddenSidebar ? (

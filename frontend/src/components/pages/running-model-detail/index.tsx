@@ -67,9 +67,11 @@ function ModelDetails({
           : t('runningModels.detail.modelDetails')
       }
       description={
-        tokenRouterModel
-          ? t('runningModels.detail.tokenRouterDescription')
-          : t('runningModels.detail.modelDetailsDescription')
+        <span className="hidden sm:inline">
+          {tokenRouterModel
+            ? t('runningModels.detail.tokenRouterDescription')
+            : t('runningModels.detail.modelDetailsDescription')}
+        </span>
       }
       icon={<Info className="size-5 text-primary" />}
       className="rounded-xl"
@@ -240,7 +242,9 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
     }
 
     if (selectAbility === ModelAbility.FullDuplex) {
-      return <DuplexPanel key={modelUid} modelUid={modelUid} />;
+      return (
+        <DuplexPanel key={modelUid} modelUid={modelUid} modelName={model.model_name || modelUid} />
+      );
     }
     if (selectAbility === ModelAbility.Audio2textStreamingOnly) {
       return <RealtimeSessionGuide modelUid={modelUid} duplex={false} />;
