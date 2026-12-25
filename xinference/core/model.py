@@ -3634,7 +3634,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             settled.set()
 
     async def settle_scale_in_drain(self, ticket: Tuple[str, int]) -> bool:
-        """Confirm rollback only for this registration and drain attempt."""
+        """Fence the attempt and wait for export, keeping admission closed."""
         registration, sequence = ticket
         if registration != await self.scale_in_registration():
             return False
@@ -3648,8 +3648,19 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if settled is not None:
             # Keep admission closed until the exporter stops using the lease.
             await settled.wait()
-        if self._scale_in_ticket != current:
-            return self._scale_in_ticket is None
+        return self._scale_in_ticket in (None, ticket)
+
+    async def resume_scale_in_drain(self, ticket: Tuple[str, int]) -> bool:
+        """Reopen only after the Worker rechecked the captured process group."""
+        if (
+            self.__dict__.get("_scale_in_registration") != ticket[0]
+            or self.__dict__.get("_scale_in_fenced") != ticket[1]
+            or self.__dict__.get("_scale_in_export") is not None
+        ):
+            return False
+        current = self.__dict__.get("_scale_in_ticket")
+        if current != ticket:
+            return current is None
         self.__dict__.pop("_scale_in_lease", None)
         self._scale_in_ticket = None
         self.cancel_replica_drain()

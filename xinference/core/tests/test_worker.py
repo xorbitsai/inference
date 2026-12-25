@@ -6506,7 +6506,9 @@ async def test_scale_in_bounds_sibling_config_sync(
         renew_loop = Mock(wraps=worker_module._renew_scale_in_lease)
         monkeypatch.setattr(worker_module, "_renew_scale_in_lease", renew_loop)
         monkeypatch.setattr(worker_module, "_SCALE_IN_RENEW_INTERVAL", 0.01)
-        ticket = await worker.reserve_scale_in_drain(uid, target, **context)
+        ticket = await worker.reserve_scale_in_drain(
+            uid, target, "registration", **context
+        )
         token = await worker.prepare_scale_in_handoff(
             uid, target, ticket, cache, "lease", **context
         )

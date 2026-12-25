@@ -1748,9 +1748,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         return result
 
     async def _settle_scale_in_drain(
-        self, uid: str, status: ModelStatus, *, fault: bool = False
+        self,
+        uid: str,
+        status: ModelStatus,
+        *,
+        fault: bool = False,
+        release_claim: Optional[Dict[str, str]] = None,
     ) -> None:
-        """Settle the captured registration under the install fence or its own monitor."""
+        """Settle the same donor on explicit release, takeover or process loss."""
         model = self._model_uid_to_model.get(uid)
         ticket = status.scale_in_ticket
         drain = self._scale_in_drains.get(uid)
@@ -1762,6 +1767,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         pending = self._pending_control_faults.get(primary, {}).get(uid)
 
         def check_registration():
+            if release_claim is not None:
+                claim = self._drained_model_terminations.get(uid)
+                if (
+                    status.model_state != "ready"
+                    or (claim is not None and claim is not release_claim)
+                    or self._is_model_recovering(uid)
+                ):
+                    raise ControlSessionRejected("scale_in_pending")
             if fault:
                 self._control_fence.check_cleanup()
             if (
@@ -1794,14 +1807,27 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return status.model_state == "ready" and drain.can_rollback(self._main_pool)
 
         check_registration()
+        # A delayed termination must be fenced before the actor can resume.
+        # The ticket still identifies the donor for same-session exit retries.
+        if release_claim is not None and status.drain_instance:
+            status.cancelled_scale_in_token = status.drain_instance
+            status.drain_instance = ""
         rollback = can_rollback()
         try:
-            if rollback and (
-                model is None
-                or not await xo.wait_for(model.settle_scale_in_drain(ticket), 130)
-            ):
-                raise DrainReplicaChanged()
-        except DrainReplicaChanged:
+            if rollback:
+                if model is None or not await xo.wait_for(
+                    model.settle_scale_in_drain(ticket), 130
+                ):
+                    raise DrainReplicaChanged()
+                # Export can take minutes. Never reopen the actor on the
+                # strength of the process check made before that wait.
+                check_registration()
+                rollback = can_rollback()
+                if rollback and not await xo.wait_for(
+                    model.resume_scale_in_drain(ticket), 5
+                ):
+                    raise DrainReplicaChanged()
+        except (DrainReplicaChanged, ControlSessionRejected):
             # A refusal invalidates this attempt. A retry can prove exit
             # independently from the captured handles.
             raise
@@ -1809,7 +1835,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # A closed actor connection can precede process reaping.
             # Neither a timeout nor an absent pool is exit evidence.
             check_registration()
-            if process is None:
+            if process is None or (
+                release_claim is not None and process.returncode is None
+            ):
                 raise
             if process.returncode is None:
                 raise ControlSessionRejected("scale_in_unconfirmed") from exc
@@ -1827,7 +1855,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # captured handle and reject additions that the ticket never owned.
             if not addresses.issubset(pools):
                 raise DrainReplicaChanged()
-            # The monitor and a successor must prove the same process exits.
+            # Only one release may retire the group and release its lease.
+            if release_claim is not None:
+                self._drained_model_terminations[uid] = release_claim
             await self._remove_scale_in_pools(uid, pools, wait=False)
             check_registration()
             if drain.children and not await asyncio.to_thread(
@@ -1835,15 +1865,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             ):
                 raise ControlSessionRejected("scale_in_pending")
             check_registration()
-            await drain.release_lease()
-            check_registration()
             shard = self._model_uid_to_launch_args[uid].get("shard", 0)
             self._release_virtual_env_usage(uid)
             handoff_dir = self._scale_in_directories.pop(uid, None)
             if handoff_dir is not None:
                 with suppress(OSError):
                     handoff_dir.cleanup()
-            self._discard_model_registration(uid, pre_ready=not fault)
+            self._discard_model_registration(
+                uid, pre_ready=not fault and release_claim is None
+            )
             self._model_uid_to_model_status.pop(uid, None)
             if fault and pending is not None:
                 # The ranks are gone, but the same session still owes a
@@ -1855,6 +1885,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 if not faults:
                     del self._pending_control_faults[primary]
             self._exited_scale_in_replicas[uid] = shard
+            # As on live rollback, detach before the cache RPC so a cancelled
+            # reply cannot let a retry release the same lease a second time.
+            if drain.handoff is not None:
+                await finish_before_cancelling(drain.release_lease())
             return
         await self._finish_scale_in_reservation(uid, status)
 
@@ -8475,9 +8509,16 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         return status
 
     async def reserve_scale_in_drain(
-        self, model_uid: str, expected_model: xo.ActorRefType
+        self,
+        model_uid: str,
+        expected_model: xo.ActorRefType,
+        expected_registration: str,
     ) -> Tuple[str, int]:
-        """Issue a registration-bound ticket before the first drain side effect."""
+        """Require the registration observed when selecting the donor.
+
+        An ActorRef only identifies an address and UID. Retries must keep
+        the original registration even if the address has been reused.
+        """
         fence = self._control_fence
         if fence is None:
             raise ControlSessionRejected("authority_not_configured")
@@ -8488,7 +8529,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             raise DrainReplicaChanged()
         registration = await xo.wait_for(model.scale_in_registration(), 3)
         if (
-            self._get_ready_drain_replica(model_uid) is not status
+            registration != expected_registration
+            or self._get_ready_drain_replica(model_uid) is not status
             or fence.session != command.session
             or not fence.ready
         ):
@@ -8557,43 +8599,27 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         """Fence delayed teardown and settle the donor before retiring its ticket."""
         status = self._model_uid_to_model_status.get(model_uid)
         donor = self._model_uid_to_model.get(model_uid)
-        if status is None or donor is None or donor != model or ticket is None:
+        if (
+            status is None
+            or donor is None
+            or donor != model
+            or ticket is None
+            or status.scale_in_ticket != ticket
+        ):
             return
-
-        def can_release() -> bool:
-            if (
-                self._model_uid_to_model_status.get(model_uid) is not status
-                or self._model_uid_to_model.get(model_uid) is not donor
-                or status.scale_in_ticket != ticket
-            ):
-                return False
-            # A stale release is a no-op. A matching ticket still owned by
-            # recovery or teardown needs a retry, even after the actor replied.
-            if (
-                status.model_state != "ready"
-                or model_uid in self._drained_model_terminations
-                or self._is_model_recovering(model_uid)
-            ):
-                raise ControlSessionRejected("scale_in_pending")
-            drain = self._scale_in_drains.get(model_uid)
-            if drain is None or not drain.can_rollback(self._main_pool):
-                raise ControlSessionRejected("scale_in_unconfirmed")
-            return True
-
-        if not can_release():
-            return
-        # Invalidate the teardown token before the actor reopens admission.
-        # A lost reply leaves the ticket and its renewer available for retry.
-        if status.drain_instance:
-            status.cancelled_scale_in_token = status.drain_instance
-            status.drain_instance = ""
+        if model_uid not in self._scale_in_drains:
+            raise ControlSessionRejected("scale_in_unconfirmed")
+        claim = {model_uid: status.drain_instance or status.cancelled_scale_in_token}
         self._scale_in_releases += 1
         try:
-            if not await xo.wait_for(donor.settle_scale_in_drain(ticket), 130):
-                raise DrainReplicaChanged()
-            if can_release():
-                await self._finish_scale_in_reservation(model_uid, status)
+            await self._settle_scale_in_drain(model_uid, status, release_claim=claim)
+        except DrainReplicaChanged:
+            # A competing release may have settled this exact ticket.
+            if status.settled_scale_in_ticket != ticket:
+                raise
         finally:
+            if self._drained_model_terminations.get(model_uid) is claim:
+                self._drained_model_terminations.pop(model_uid)
             self._scale_in_releases -= 1
 
     async def prepare_scale_in_handoff(
