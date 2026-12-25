@@ -32,6 +32,23 @@ from ..core.realtime.protocol import (
     validate_start,
 )
 
+BROWSER_PROTOCOL = "xinference.realtime.v1"
+
+
+async def _browser_token(websocket: WebSocket, timeout: float) -> str | None:
+    # Browsers cannot set Authorization during the WebSocket upgrade. Read
+    # credentials only at the gateway, never in a URL or a model event.
+    message = await asyncio.wait_for(websocket.receive(), timeout)
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect()
+    event = parse_event(message.get("text") or "", max_bytes=16384)
+    token = event.get("token")
+    if event["event"] != "session.authenticate" or (
+        token is not None and not isinstance(token, str)
+    ):
+        raise HTTPException(401, "Expected browser authentication")
+    return token
+
 
 async def realtime_session(api, websocket: WebSocket, model_uid: str) -> None:
     limits = RealtimeLimits()
@@ -48,20 +65,31 @@ async def realtime_session(api, websocket: WebSocket, model_uid: str) -> None:
             for x in os.getenv("XINFERENCE_REALTIME_ALLOWED_ORIGINS", "").split(",")
             if x.strip()
         }
-        if origin and origin not in allowed:
-            raise HTTPException(403, "Realtime Origin is not allowed")
-        # Reuse the complete HTTP credential policy (scope, live user state,
-        # expiry, bans), not a separate API-key-only validator.
-        scope = dict(websocket.scope, type="http", method="GET")
-        request = Request(scope)
-        subject = "anonymous"
-        if api.is_authenticated():
+        browser = BROWSER_PROTOCOL in websocket.scope.get("subprotocols", ())
+        if browser:
+            if not allowed:
+                scheme = "https" if websocket.url.scheme == "wss" else "http"
+                allowed.add(f"{scheme}://{websocket.headers.get('host')}")
+            if not origin or origin not in allowed:
+                raise HTTPException(403, "Realtime Origin is not allowed")
+            await websocket.accept(subprotocol=BROWSER_PROTOCOL)
+            accepted = True
+            token = await _browser_token(websocket, limits.start_timeout)
+        else:
+            if origin and origin not in allowed:
+                raise HTTPException(403, "Realtime Origin is not allowed")
             authorization = websocket.headers.get("authorization", "")
             token = (
                 authorization[7:].strip()
                 if authorization.lower().startswith("bearer ")
                 else None
             )
+        # Reuse the complete HTTP credential policy (scope, live user state,
+        # expiry, bans), not a separate API-key-only validator.
+        scope = dict(websocket.scope, type="http", method="GET")
+        request = Request(scope)
+        subject = "anonymous"
+        if api.is_authenticated():
             user = await api._auth_service(
                 request=request,
                 security_scopes=SecurityScopes(["models:read"]),
@@ -73,8 +101,9 @@ async def realtime_session(api, websocket: WebSocket, model_uid: str) -> None:
         # must be checked as well as UID permissions before routing.
         description = await supervisor.describe_model(model_uid)
         api._check_model_access(request, model_uid, description.get("model_type"))
-        await websocket.accept()
-        accepted = True
+        if not accepted:
+            await websocket.accept()
+            accepted = True
         message = await asyncio.wait_for(websocket.receive(), limits.start_timeout)
         if message["type"] == "websocket.disconnect":
             return

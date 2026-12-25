@@ -35,7 +35,9 @@ Send the configuration below, wait for ``session.started``, then send binary mon
      "parameters": {"language": "zh", "hotwords": []}
    }
 
-Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. Browser origins are rejected unless listed in ``XINFERENCE_REALTIME_ALLOWED_ORIGINS``; browser-native ticket authentication is not implemented.
+Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. The Web UI uses the same origin by default. Set ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` to restrict browsers to an explicit list of origins.
+
+To test voice interaction, open **Running Models**, select a full-duplex model and click **Connect microphone**. Use HTTPS or localhost. Speak while the model replies. The panel shows sent and received audio durations and enables text input and explicit interruption only when supported. End the call to release the microphone.
 
 The limits and locking below apply to Nano and VibeVoice. The Qwen3 engines use the separate defaults described later.
 

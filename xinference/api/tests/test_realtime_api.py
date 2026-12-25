@@ -364,3 +364,57 @@ async def test_ip_allowlist_through_real_api_stack(monkeypatch, tmp_path, allowe
                 service.supervisor.describe_model.assert_not_awaited()
                 service.supervisor.get_model.assert_not_awaited()
                 assert service.runtime.active_count == 0
+
+
+@pytest.mark.parametrize("authenticated", [True, False])
+async def test_browser_auth_before_session(monkeypatch, authenticated):
+    monkeypatch.delenv("XINFERENCE_REALTIME_ALLOWED_ORIGINS", raising=False)
+    async with serve_gateway(authenticated=authenticated) as service:
+        async with aiohttp.ClientSession() as client:
+            async with client.ws_connect(
+                service.url,
+                protocols=[gateway.BROWSER_PROTOCOL],
+                origin=service.url.replace("ws:", "http:").split("/v1/")[0],
+            ) as ws:
+                assert ws.protocol == gateway.BROWSER_PROTOCOL
+                await ws.send_json(
+                    {
+                        "event": "session.authenticate",
+                        "token": "test" if authenticated else None,
+                    }
+                )
+                await ws.send_json(CONFIG)
+                assert (await ws.receive_json())["event"] == "session.started"
+                if authenticated:
+                    assert service.api._auth_service.call_args.kwargs["token"] == "test"
+                else:
+                    service.api._auth_service.assert_not_awaited()
+                await ws.send_bytes(b"1234")
+                assert (await ws.receive_json())["data"]["received_bytes"] == 4
+        await wait_empty(service.runtime)
+
+
+async def test_browser_rejects_before_model_lookup(monkeypatch):
+    monkeypatch.setenv("XINFERENCE_REALTIME_ALLOWED_ORIGINS", "https://ui.test")
+    async with serve_gateway(authenticated=True) as service:
+        service.api._auth_service.side_effect = HTTPException(401, "denied")
+        async with aiohttp.ClientSession() as client:
+            for origin in (None, "https://other.test"):
+                with pytest.raises(aiohttp.WSServerHandshakeError):
+                    await client.ws_connect(
+                        service.url, protocols=[gateway.BROWSER_PROTOCOL], origin=origin
+                    )
+            for event in (
+                CONFIG,
+                {"event": "session.authenticate", "token": "invalid"},
+            ):
+                async with client.ws_connect(
+                    service.url,
+                    protocols=[gateway.BROWSER_PROTOCOL],
+                    origin="https://ui.test",
+                ) as ws:
+                    await ws.send_json(event)
+                    assert (await ws.receive(timeout=3)).data == 1008
+        service.api._auth_service.assert_awaited_once()
+        service.api._get_supervisor_ref.assert_not_awaited()
+        service.actor.get_realtime_endpoint.assert_not_awaited()

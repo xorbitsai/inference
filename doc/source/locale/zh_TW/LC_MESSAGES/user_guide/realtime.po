@@ -62,20 +62,11 @@ msgstr ""
 "``completed`` 的 ``session.closed``。"
 
 #: user_guide/realtime.rst:36
-msgid ""
-"Only connection initialization uses Actor routing. Media and results use an "
-"authenticated persistent connection to the model process. Configure "
-"``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST``"
-" when the Worker address is unsuitable. Keep internal ports on a trusted "
-"private network or encrypted tunnel; this endpoint does not provide TLS "
-"itself. Browser origins are rejected unless listed in "
-"``XINFERENCE_REALTIME_ALLOWED_ORIGINS``; browser-native ticket "
-"authentication is not implemented."
-msgstr ""
-"僅連線初始化透過 Actor 路由，媒體與結果透過經驗證的持續連線進入模型程序。Worker 位址不適用時，設定 "
-"``XINFERENCE_REALTIME_BIND_HOST`` 與 "
-"``XINFERENCE_REALTIME_ADVERTISE_HOST``。內部連接埠須位於可信任私有網路或加密通道，此端點本身不提供 "
-"TLS。瀏覽器來源預設拒絕，須列入 ``XINFERENCE_REALTIME_ALLOWED_ORIGINS``；尚未實作瀏覽器原生票證驗證。"
+msgid "Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. The Web UI uses the same origin by default. Set ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` to restrict browsers to an explicit list of origins."
+msgstr "僅連線初始化透過 Actor 路由，媒體與結果透過經驗證的持續連線進入模型程序。Worker 位址不適用時，設定 ``XINFERENCE_REALTIME_BIND_HOST`` 與 ``XINFERENCE_REALTIME_ADVERTISE_HOST``。內部連接埠須位於可信任私有網路或加密通道，此端點本身不提供 TLS。網頁介面預設使用同源連線。設定 ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` 可將瀏覽器限制在指定的來源清單中。"
+
+msgid "To test voice interaction, open **Running Models**, select a full-duplex model and click **Connect microphone**. Use HTTPS or localhost. Speak while the model replies. The panel shows sent and received audio durations and enables text input and explicit interruption only when supported. End the call to release the microphone."
+msgstr "在 **執行模型** 中開啟全雙工模型，按一下 **連線並開啟麥克風**。請使用 HTTPS 或本機位址。在模型回答時繼續說話。面板顯示收發音訊時長，並依模型能力啟用文字追加和手動打斷。結束通話即可釋放麥克風。"
 
 #: user_guide/realtime.rst:38
 msgid ""

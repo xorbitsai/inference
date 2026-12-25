@@ -15,6 +15,7 @@ import type { RunningModelDetail as RunningModelDetailType } from '@/types/servi
 
 import { CAPABILITY_CONFIGS } from './capability-config';
 import CapabilityTaskPanel, { CapabilityTaskPanelMethod } from './panels/capability-task-panel';
+import { DuplexPanel } from './panels/duplex-panel';
 import { ChatPanel } from './panels/chat-panel';
 import { Select } from '@/components/ui/select';
 import { useI18n } from '@/contexts/i18n-context';
@@ -238,16 +239,11 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       );
     }
 
-    if (
-      selectAbility === ModelAbility.Audio2textStreamingOnly ||
-      selectAbility === ModelAbility.FullDuplex
-    ) {
-      return (
-        <RealtimeSessionGuide
-          modelUid={modelUid}
-          duplex={selectAbility === ModelAbility.FullDuplex}
-        />
-      );
+    if (selectAbility === ModelAbility.FullDuplex) {
+      return <DuplexPanel key={modelUid} modelUid={modelUid} />;
+    }
+    if (selectAbility === ModelAbility.Audio2textStreamingOnly) {
+      return <RealtimeSessionGuide modelUid={modelUid} duplex={false} />;
     }
 
     if (!selectAbility || !CAPABILITY_CONFIGS[selectAbility]) {
