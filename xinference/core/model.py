@@ -1286,8 +1286,37 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if self._lock is None and not getattr(self._model, "allow_batch", False):
             self._lock = asyncio.locks.Lock()
 
-    async def load(self):
+    def needs_weight_cache_owner(self) -> bool:
+        # Resolve with the engine packages and devices of this model pool.
+        model = self._get_weight_cached_model()
+        model._resolve_weight_cache()
+        return model._enable_weight_cache
+
+    async def load(self, weight_owner=None, cache_directory=None):
         self._model_state = "loading"
+        if weight_owner is not None:
+            from ..model.llm.weight_cache import BorrowedWeightCache
+
+            self._weight_owner = weight_owner
+            loop = asyncio.get_running_loop()
+
+            async def acquire(engine, model_path, config):
+                if cache_directory is not None:
+                    return await weight_owner.borrow(
+                        cache_directory, engine, model_path
+                    )
+                return await weight_owner.prepare(
+                    engine, model_path, config, sys.executable, dict(os.environ)
+                )
+
+            def borrow(engine, model_path, config):
+                # load() runs in a thread. Xoscar RPCs belong to the pool loop.
+                future = asyncio.run_coroutine_threadsafe(
+                    acquire(engine, model_path, config), loop
+                )
+                return BorrowedWeightCache(future.result())
+
+            self._model._borrow_weights = borrow
         try:
             # Change process title for model
             import setproctitle
@@ -1319,6 +1348,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         # Batching capability is only known after the engine has loaded.
         self._ensure_serialization_lock()
         logger.info(f"{self} loaded")
+        if weight_owner is not None:
+            cache = self._model._weight_cache
+            if cache is None:
+                raise RuntimeError("The model did not attach its managed weight cache")
+            return str(cache.directory)
 
     def _load_with_redirect(self):
         from ..deploy.utils import redirect_streams_to_logger

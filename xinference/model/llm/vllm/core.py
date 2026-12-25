@@ -2129,14 +2129,15 @@ class VLLMModel(WeightCachedModel, LLM):
             self._get_native_mp_parallelism()
         self._prepare_weight_cache()
         if getattr(self, "_kv_handoff", False):
-            from ..weight_cache import BorrowedWeightCache
-            from .kv_handoff import KVPool, generation
+            from .kv_handoff import KVPool, generation, reset_retired_pool
 
             assert self._weight_cache is not None
             root = self._weight_cache.directory / "kv"
-            if self._kv_pool is None and not isinstance(
-                self._weight_cache, BorrowedWeightCache
-            ):
+            # An initial or recovered model borrows weights, but owns fresh
+            # KV allocations. Only an online replacement imports live KV.
+            if self._kv_source is None and self._kv_pool is None:
+                if self._borrow_weights is not None:
+                    reset_retired_pool(root)
                 self._kv_pool = KVPool(root, self._device_count)
             self._kv_generation = generation(
                 root, cast(dict, self._model_config), self._kv_source, self._kv_target

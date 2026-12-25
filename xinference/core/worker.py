@@ -44,6 +44,7 @@ from contextlib import (
     nullcontext,
     suppress,
 )
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from logging import getLogger
 from typing import (
@@ -160,6 +161,7 @@ from .metrics import (
     set_config_info,
     set_vllm_scheduler_gauges,
 )
+from .model_generation import _remove_unpublished_generation_pool
 from .resource import gather_node_info
 from .status_guard import StatusGuardActor
 from .utils import (
@@ -198,6 +200,14 @@ from .virtual_env_manager import (
     resolve_virtualenv_python_path,
     validate_virtual_env_find_links,
 )
+from .weight_cache import (
+    WeightCacheBinding,
+    cleanup_weights,
+    owner_pids,
+    start_owner,
+    stop_owner,
+    weight_owners,
+)
 from .worker_handoff import WorkerHandoffMixin
 
 try:
@@ -209,6 +219,13 @@ if TYPE_CHECKING:
     from .progress_tracker import Progressor
 
 logger = getLogger(__name__)
+
+# Share the existing recovery claim with the launch it admits. An explicit
+# delete can withdraw that claim while we wait for the GPU or Supervisor.
+# No recovery handles are accepted as public, persisted launch parameters.
+_recovery_claim: ContextVar[Optional[Set[str]]] = ContextVar(
+    "recovery_claim", default=None
+)
 
 _T = TypeVar("_T")
 
@@ -1063,7 +1080,7 @@ def _scale_in_children(process) -> List[Any]:
         raise DrainReplicaChanged() from exc
 
 
-def _stop_reload_children(processes: List[Any]) -> bool:
+def _stop_reload_children(processes: List[Any], *, wait_for_exit: bool = True) -> bool:
     """Reap retained process identities after force-removing their actor pool."""
     import psutil
 
@@ -1081,6 +1098,10 @@ def _stop_reload_children(processes: List[Any]) -> bool:
             return False
 
     def wait(processes: List[Any], timeout: float) -> List[Any]:
+        if not wait_for_exit:
+            # A deferred retry already spent the grace period on the first
+            # attempt. Check again on the next tick without holding up drain.
+            return [process for process in processes if live(process)]
         deadline = time.monotonic() + timeout
         while processes and time.monotonic() < deadline:
             processes = [process for process in processes if live(process)]
@@ -1509,6 +1530,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._model_uid_to_addr: Dict[str, str] = {}
         self._scale_in_directories: Dict[str, tempfile.TemporaryDirectory] = {}
         self._model_uid_to_recover_count: Dict[str, Optional[int]] = {}
+        # Weight owners survive model-pool removal and must never be included
+        # in the engine rank/generation teardown set.
+        self._weight_cache_owners: Dict[str, WeightCacheBinding] = {}
         self._model_uid_to_launch_args: Dict[str, Dict] = {}
         self._pending_recovery_launch_args: Dict[str, Dict] = {}
         self._startup_recovery_lock = asyncio.Lock()
@@ -1899,6 +1923,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 raise ControlSessionRejected("scale_in_pending")
             check_registration()
             shard = self._model_uid_to_launch_args[uid].get("shard", 0)
+            owner = weight_owners(self).get(uid)
+            if owner is not None:
+                await stop_owner(self, uid, owner)
+                check_registration()
             self._release_virtual_env_usage(uid)
             handoff_dir = self._scale_in_directories.pop(uid, None)
             if handoff_dir is not None:
@@ -2125,6 +2153,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         replay = recovering[address].intersection(getattr(self, "_scale_in_drains", ()))
         replay.update(uid for uid, fault in pending.items() if fault.settled_owner)
         try:
+            # A pool can exit after DELETE has already claimed the replica.
+            # An interrupted recovery, on the other hand, has a saved fault.
+            for uid in recovering[address] - pending.keys():
+                status = self.__dict__.get("_model_uid_to_model_status", {}).get(uid)
+                if status is not None and status.model_state == "stopping":
+                    return
             return await self._recover_sub_pool(address)
         finally:
             # A donor withheld during settlement needs a fresh report.
@@ -2144,6 +2178,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     async def _recover_sub_pool(self, address):
         logger.warning("Process %s is down.", address)
+        claim = self._recovering_models_by_pool[address]
         fence = getattr(self, "_control_fence", None)
         pending = None
         if fence is not None:
@@ -2177,12 +2212,31 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 with suppress(Exception):
                     await self._main_pool.remove_sub_pool(address)
         await check_control_session(self)
+        owners = weight_owners(self)
+        for uid, binding in owners.items():
+            if binding.ref is not None and binding.ref.address == address:
+                # No longer borrowable. Do not confuse the owner pool with a
+                # generation exit or revoke a still healthy engine's mappings.
+                logger.warning("Weight owner exited for %s", uid)
+                binding.directory = None
+                binding.ref = None
+                if pending is not None and not pending:
+                    self._pending_control_faults.pop(address, None)
+                return
         failed_generations = set()
         for model_uid, addresses in list(self._model_uid_to_subpool_addresses.items()):
             if (
                 address in addresses
                 and self._model_uid_to_addr.get(model_uid) != address
             ):
+                binding = owners.get(model_uid)
+                if binding is not None:
+                    try:
+                        await asyncio.to_thread(binding.reap, address)
+                    except Exception:
+                        # Keep the process identities for final cleanup. Still
+                        # tell the anchor so that it can restore a live route.
+                        logger.exception("Failed to reap generation %s", address)
                 try:
                     ref = self._model_uid_to_model.get(model_uid)
                     if ref is not None:
@@ -2207,7 +2261,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             models.update({uid: address for uid in pending})
         for model_uid, addr in list(models.items()):
             if addr == address or model_uid in failed_generations:
-                if model_uid in getattr(self, "_drained_model_terminations", ()):
+                if model_uid not in claim or model_uid in getattr(
+                    self, "_drained_model_terminations", ()
+                ):
                     # The admitted DELETE owns teardown of this target.
                     if pending is not None:
                         pending.pop(model_uid, None)
@@ -2281,19 +2337,68 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                     e,
                                 )
 
+                    original_owner = owners.get(model_uid)
+                    retained = original_owner
+                    if retained is not None:
+                        status = self._model_uid_to_model_status.get(model_uid)
+                        if (
+                            not retained.directory
+                            or model_uid in getattr(self, "_scale_in_drains", ())
+                            or (recover_count is not None and recover_count <= 0)
+                            or model_uid in getattr(self, "_model_reload_active", ())
+                            or status is None
+                            or (
+                                status.model_state != "ready"
+                                and not (saved is not None and current_ref is None)
+                            )
+                        ):
+                            retained = None
+                        elif not await retained.reusable(model_uid, recovery=True):
+                            retained = None
+                    if (
+                        model_uid not in claim
+                        or owners.get(model_uid) is not original_owner
+                    ):
+                        if pending is not None:
+                            pending.pop(model_uid, None)
+                        break
                     try:
-                        if current_ref is not None or saved is None:
-                            await self.terminate_model(model_uid, is_model_die=True)
+                        if (
+                            current_ref is not None
+                            or saved is None
+                            or (retained is None and model_uid in owners)
+                        ):
+                            if retained is not None:
+                                await self._terminate_model(
+                                    model_uid,
+                                    is_model_die=True,
+                                    retain_weights=retained,
+                                )
+                            else:
+                                await self.terminate_model(model_uid, is_model_die=True)
                     except ControlSessionRejected:
                         raise
                     except Exception:
-                        pass
+                        if model_uid not in claim:
+                            break
+                        if original_owner is not None:
+                            logger.exception(
+                                "Cannot confirm engine teardown for %s", model_uid
+                            )
+                            await self._evict_replica_from_supervisor(model_uid)
+                            if pending is not None:
+                                pending.pop(model_uid, None)
+                            break
                     await check_control_session(self)
 
                     # Wait for VRAM reclaim after terminate, then clean up
                     # any orphan GPU processes (e.g. spawn-created EngineCore
                     # that survived subpool removal).
-                    _recover_gpu_idx = _parse_gpu_indices(launch_args.get("gpu_idx"))
+                    _recover_gpu_idx = (
+                        [int(d) for d in original_owner.devices]
+                        if original_owner is not None
+                        else _parse_gpu_indices(launch_args.get("gpu_idx"))
+                    )
                     if not _recover_gpu_idx:
                         try:
                             import pynvml
@@ -2313,6 +2418,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if _recover_gpu_idx:
                         try:
                             await asyncio.sleep(1.0)
+                            if model_uid not in claim:
+                                break
                             _free_ratio = _snapshot_gpu_free_ratio(_recover_gpu_idx)
                             if 0 <= _free_ratio < _VRAM_READY_RATIO:
                                 _other_pids: set = {os.getpid()}
@@ -2321,6 +2428,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                     _pids,
                                 ) in self._model_uid_to_subpool_pids.items():
                                     _other_pids.update(_pids)
+                                _other_pids.update(_descendant_pids(owner_pids(self)))
                                 _killed = await _kill_orphan_gpu_pids(
                                     _recover_gpu_idx,
                                     _other_pids,
@@ -2337,6 +2445,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             # Poll the GPUs until they are ready or timeout
                             _vram_deadline = time.monotonic() + _VRAM_RECLAIM_TIMEOUT
                             while time.monotonic() < _vram_deadline:
+                                if model_uid not in claim:
+                                    break
                                 # The device-wide ratio also counts the VRAM
                                 # of other models on these GPUs. A GPU that
                                 # is left to them alone holds nothing of the
@@ -2350,6 +2460,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                     if _uid != model_uid
                                     for _pid in _pids
                                 }
+                                # Other weight ranks legitimately occupy VRAM.
+                                _other_model_pids.update(owner_pids(self))
                                 _gpus_ready, _free_ratio = await asyncio.to_thread(
                                     _poll_gpus_for_recover,
                                     _recover_gpu_idx,
@@ -2385,13 +2497,16 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 exc_info=True,
                             )
 
-                    if recover_count is not None:
-                        if recover_count > 0:
-                            logger.warning(
-                                "Recreating model actor %s, remain %s times ...",
-                                model_uid,
-                                recover_count - 1,
-                            )
+                    if model_uid not in claim or owners.get(model_uid) is not retained:
+                        # An explicit termination superseded this fault.
+                        if pending is not None:
+                            pending.pop(model_uid, None)
+                        break
+                    if recover_count is not None and recover_count <= 0:
+                        logger.warning("Stop recreating model actor.")
+                        await self._evict_replica_from_supervisor(model_uid)
+                    else:
+                        if recover_count is not None:
                             event_model_uid, _ = parse_replica_model_uid(model_uid)
                             try:
                                 if self._event_collector_ref is not None:
@@ -2409,54 +2524,57 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             finally:
                                 del event_model_uid
 
+                            if model_uid not in claim:
+                                break
                             self._model_uid_to_recover_count[model_uid] = (
                                 recover_count - 1
                             )
-                            # Symmetric to the unbounded branch below: if recreate
-                            # itself fails, evict the dead replica so it cannot sit
-                            # in a "stopping"/"error" state poisoning routing with
-                            # persistent 500s. Same launch_args would fail again, and
-                            # recover_model failure leaves no new subpool to retrigger
-                            # recover_sub_pool, so eviction (not retry) is the only
-                            # recovery. mark_replica_dead is idempotent (safe).
-                            try:
-                                await self.recover_model(launch_args)
-                            except ControlSessionRejected:
-                                raise
-                            except Exception:
-                                logger.warning(
-                                    "Recreate failed for %s, evicting dead replica "
-                                    "from supervisor",
-                                    model_uid,
-                                    exc_info=True,
-                                )
-                                await self._evict_replica_from_supervisor(model_uid)
-                        else:
-                            logger.warning("Stop recreating model actor.")
-
-                            # Bounded retries exhausted: evict the dead replica
-                            # from the supervisor's round-robin so traffic stops
-                            # routing to it. Failure/timeout is non-fatal -- the
-                            # next death detection / redeploy will reconcile.
-                            await self._evict_replica_from_supervisor(model_uid)
-                    else:
-                        logger.warning("Recreating model actor %s ...", model_uid)
-                        # Unbounded branch (default, recover_count is None). If
-                        # recreate itself fails, evict the dead replica so it
-                        # cannot poison routing as a permanent "loading" zombie.
-                        # mark_replica_dead is idempotent, so this is safe.
+                        # Both paths use one budget. A failed recreation leaves
+                        # no pool to monitor, so evict rather than retry in a loop.
+                        token = _recovery_claim.set(claim)
                         try:
+                            logger.warning(
+                                "Recreating model actor %s (retained=%s)",
+                                model_uid,
+                                retained is not None,
+                            )
                             await self.recover_model(launch_args)
                         except ControlSessionRejected:
                             raise
                         except Exception:
+                            if model_uid not in claim:
+                                break
                             logger.warning(
-                                "Recreate failed for %s, evicting dead replica "
-                                "from supervisor",
+                                "Recreate failed for %s, evicting dead replica from supervisor",
                                 model_uid,
                                 exc_info=True,
                             )
-                            await self._evict_replica_from_supervisor(model_uid)
+                            if (
+                                retained is not None
+                                and owners.get(model_uid) is retained
+                                and not retained.cleanup_pending
+                            ):
+                                try:
+                                    await self._terminate_model(
+                                        model_uid, is_model_die=True
+                                    )
+                                except ControlSessionRejected:
+                                    raise
+                                except Exception:
+                                    logger.exception(
+                                        "Failed warm launch cleanup for %s", model_uid
+                                    )
+                            elif (
+                                original_owner is not None
+                                and model_uid not in self._model_uid_to_model
+                            ):
+                                # A failed cold fallback has no registration
+                                # left to reset the previous attempt's budget.
+                                self._model_uid_to_recover_count.pop(model_uid, None)
+                            if model_uid in claim:
+                                await self._evict_replica_from_supervisor(model_uid)
+                        finally:
+                            _recovery_claim.reset(token)
                 # An ordinary sibling can relaunch after registration has
                 # already acknowledged an empty snapshot.
                 if (
@@ -3877,6 +3995,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         for index, explicit in self._user_specified_gpu_to_model_uids.items():
             for model_uid, model_type in explicit:
                 restore(index, model_uid, model_type)
+        # Pending cleanup has no launch arguments. Keep its devices out of
+        # new allocations, including shared placements after Worker handoff.
+        for uid, owner in weight_owners(self).items():
+            if owner.cleanup_pending:
+                exclusive.update(dict.fromkeys(map(int, owner.devices), uid))
         return exclusive
 
     @management_operation
@@ -4117,11 +4240,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         await self._main_pool.start_monitor()
 
     def _retained_subpool_pids(self) -> Set[int]:
-        return {
-            process.pid
-            for process in getattr(self._main_pool, "sub_processes", {}).values()
-            if process is not None and process.pid is not None
-        } | {pid for pids in self._model_uid_to_subpool_pids.values() for pid in pids}
+        return (
+            {
+                process.pid
+                for process in getattr(self._main_pool, "sub_processes", {}).values()
+                if process is not None and process.pid is not None
+            }
+            | {pid for pids in self._model_uid_to_subpool_pids.values() for pid in pids}
+            | _descendant_pids(owner_pids(self))
+        )
 
     async def _create_rank_pools(
         self,
@@ -4428,7 +4555,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # Release devices allocated above; otherwise the GPU allocation
             # table leaks and the next launch on the same GPUs reports them
             # as occupied. (Leftover-child kill is handled inside the helper.)
-            self.release_devices(model_uid=model_uid)
+            if model_uid not in weight_owners(self):
+                self.release_devices(model_uid=model_uid)
             raise
         await self._ensure_subpool_monitor()
         return subpool_address
@@ -7151,18 +7279,36 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     f"Invalid input. `model_path`: {model_path} File or directory does not exist."
                 )
 
+        retained = weight_owners(self).get(model_uid)
+        claim = _recovery_claim.get()
         assert model_uid not in self._model_uid_to_model
         self._check_model_is_valid(model_name, model_format)
 
-        if self.get_model_launch_status(model_uid) is not None:
-            raise ValueError(f"{model_uid} is running")
-
         _was_queued = False
+        launch_info = None
         try:
             cleanup_lock = getattr(self, "_download_artifact_cleanup_lock", None)
             if cleanup_lock is None:
                 cleanup_lock = self._download_artifact_cleanup_lock = asyncio.Lock()
             async with cleanup_lock:
+                if self.get_model_launch_status(model_uid) is not None:
+                    raise ValueError(f"{model_uid} is running")
+                # Another launch may have failed while this request waited for
+                # the lock. Its outstanding cleanup still owns the reservation.
+                current = weight_owners(self).get(model_uid)
+                if current is not None and current.cleanup_pending:
+                    raise RuntimeError(f"GPU cleanup is still pending for {model_uid}")
+                if current is not retained or (
+                    claim is not None and model_uid not in claim
+                ):
+                    raise RuntimeError("Replica recovery was superseded")
+                if claim is None:
+                    if retained is not None:
+                        raise ValueError(f"{model_uid} is recovering")
+                    for active in self.__dict__.get(
+                        "_recovering_models_by_pool", {}
+                    ).values():
+                        active.discard(model_uid)
                 self._model_uid_launching_guard[model_uid] = launch_info = LaunchInfo(
                     payload=launch_args
                 )
@@ -7296,7 +7442,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         if llm_admission is not None
                         else None
                     )
-                    if memory_mib is None:
+                    if retained is not None:
+                        # Keep the original reservation, including implicit GPU
+                        # placement. _spawn_subpool still rechecks resource policy.
+                        if self._weight_cache_owners.get(model_uid) is not retained:
+                            raise RuntimeError("Weight owner changed during recovery")
+                        devices = list(retained.devices)
+                        subpool_alloc_env = dict(subpool_envs)
+                        device_key = (
+                            get_available_device_env_name() or "CUDA_VISIBLE_DEVICES"
+                        )
+                        subpool_alloc_env[device_key] = ",".join(devices)
+                        subpool_alloc_env["XINFERENCE_MODEL_UID"] = model_uid
+                    elif memory_mib is None:
                         subpool_alloc_env, devices = (
                             await self._allocate_subpool_devices(
                                 model_uid,
@@ -7336,6 +7494,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     # model instantiation, so they still spawn immediately.
                     subpool_address: Optional[str] = None
                     all_subpool_addresses: List[str] = []
+                    binding = retained
                     handoff_dir = None
                     try:
                         # Multi-worker/sharded launches spawn the subpool up
@@ -7821,10 +7980,41 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         # when cancelled, all subpool addresses need to be destroyed
                         launch_info.sub_pools = all_subpool_addresses
 
+                        managed = False
+                        if (
+                            devices
+                            and getattr(model, "_weight_cache_option", None)
+                            is not False
+                            and getattr(model, "_weight_cache_engine", None)
+                            in ("vllm", "sglang")
+                        ):
+                            try:
+                                managed = await model_ref.needs_weight_cache_owner()
+                            except AttributeError:
+                                # An older model environment owns its own daemon.
+                                managed = False
+                            if managed and binding is None:
+                                binding = await start_owner(
+                                    self,
+                                    model_uid,
+                                    devices,
+                                    subpool_alloc_env,
+                                    subpool_python_path,
+                                )
+                        if binding is not None and not managed:
+                            raise RuntimeError(
+                                "Recovered engine cannot attach the original weight cache"
+                            )
+                        check_cancel()
                         with progressor:
                             try:
                                 _load_start = time.time()
-                                await model_ref.load()
+                                if binding is not None:
+                                    binding.directory = await model_ref.load(
+                                        binding.ref, binding.directory
+                                    )
+                                else:
+                                    await model_ref.load()
                                 await check_control_session(self)
                                 _load_duration = time.time() - _load_start
                                 from .metrics import model_last_load_duration_seconds
@@ -7845,13 +8035,27 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     except (Exception, asyncio.CancelledError):
                         logger.error(f"Failed to load model {model_uid}", exc_info=True)
                         await self._update_model_state(model_uid, "error")
-                        self._release_virtual_env_usage(model_uid)
-                        self.release_devices(model_uid=model_uid)
                         for addr in all_subpool_addresses:
                             try:
-                                await self._main_pool.remove_sub_pool(addr)
+                                if binding is not None:
+                                    await _remove_unpublished_generation_pool(
+                                        self, model_uid, addr
+                                    )
+                                else:
+                                    await self._main_pool.remove_sub_pool(addr)
                             except KeyError:
                                 continue
+                            except Exception:
+                                logger.exception(
+                                    "Failed to remove launch pool %s", addr
+                                )
+                        # A failed warm launch is finalized by the recovery
+                        # owner, including its persisted state and retry budget.
+                        if retained is None and await cleanup_weights(
+                            self, model_uid, binding
+                        ):
+                            self._release_virtual_env_usage(model_uid)
+                            self.release_devices(model_uid=model_uid)
                         if handoff_dir is not None:
                             with suppress(OSError):
                                 handoff_dir.cleanup()
@@ -7916,11 +8120,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         self._launch_waiting,
                     )
         finally:
-            if sys.exc_info()[0] is not None:
+            if launch_info is not None and sys.exc_info()[0] is not None:
                 await WorkerActor._finish_launch_progress(self, model_uid, False)
             if _was_queued:
                 self._launch_waiting -= 1
-            self._model_uid_launching_guard.pop(model_uid, None)
+            if self._model_uid_launching_guard.get(model_uid) is launch_info:
+                self._model_uid_launching_guard.pop(model_uid, None)
 
         # Record virtual environment information if applicable
         if virtual_env_manager is not None and virtual_env_path is not None:
@@ -7984,6 +8189,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             await WorkerActor._finish_launch_progress(
                 self, model_uid, False, progressor
             )
+        if (
+            model_ref is not None
+            and self._model_uid_to_model.get(model_uid) is not model_ref
+        ):
+            return
         try:
             fence = getattr(self, "_control_fence", None)
             if fence is None:
@@ -8006,7 +8216,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # for the auto-recovery path, which relaunches the same model_uid;
             # a failed launch has no relaunch, so drop it here to avoid leaking
             # a stale "loading" entry.
-            if fence is None or model_uid not in self._model_uid_to_model:
+            current = self._model_uid_to_model.get(model_uid)
+            if current is None or (fence is None and current is model_ref):
                 self._model_uid_to_model_status.pop(model_uid, None)
 
     @log_async(logger=logger, level=logging.INFO)
@@ -8014,8 +8225,20 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     async def wait_for_load(self, model_uid: str):
         model_ref = self._model_uid_to_model[model_uid]
         progressor = getattr(self, "_launch_progressors", {}).get(model_uid)
+        owner = weight_owners(self).get(model_uid)
         try:
             supports_decision = await model_ref.wait_for_load()
+            if self._model_uid_to_model.get(model_uid) is not model_ref:
+                raise RuntimeError("Model changed while waiting for load")
+            if owner is not None:
+                if not owner.directory or not await owner.reusable(model_uid):
+                    raise RuntimeError("Weight cache changed during engine startup")
+                process = self._main_pool.sub_processes[model_ref.address]
+                await asyncio.to_thread(owner.track, process, model_ref.address)
+                if self._model_uid_to_model.get(model_uid) is not model_ref:
+                    raise RuntimeError(
+                        "Model changed while registering weight borrowers"
+                    )
         except Exception:
             logger.error(f"Failed to load model {model_uid}", exc_info=True)
             await self._clean_up_failed_launch(model_uid, model_ref, progressor)
@@ -8064,7 +8287,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 logger.debug("Try to stop sub pools: %s", launch_info.sub_pools)
                 coros = []
                 for addr in launch_info.sub_pools:
-                    coros.append(self._main_pool.remove_sub_pool(addr, force=True))
+                    if model_uid in weight_owners(self):
+                        coros.append(
+                            _remove_unpublished_generation_pool(self, model_uid, addr)
+                        )
+                    else:
+                        coros.append(self._main_pool.remove_sub_pool(addr, force=True))
                 await asyncio.gather(*coros)
             if self._status_guard_ref is not None:
                 await self._status_guard_ref.update_instance_info(
@@ -8590,6 +8818,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     @log_async(logger=logger, level=logging.INFO)
     @management_operation
     async def terminate_model(self, model_uid: str, is_model_die=False):
+        if not is_model_die and model_uid in weight_owners(self):
+            # A disconnected caller must not strand the reservation between
+            # removing a pool and recording its cleanup. As for scale-in, the
+            # shielded task needs its own admission for controller fencing.
+            async def terminate():
+                async with self._lifecycle.operation():
+                    await self._terminate_model(model_uid)
+
+            return await finish_before_cancelling(terminate())
         return await self._terminate_model(model_uid, is_model_die)
 
     def _get_ready_drain_replica(self, model_uid: str) -> ModelStatus:
@@ -8966,7 +9203,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 await asyncio.sleep(0.2)
 
     def _discard_model_registration(
-        self, model_uid: str, *, keep_pending: bool = False, pre_ready: bool = False
+        self,
+        model_uid: str,
+        *,
+        keep_pending: bool = False,
+        pre_ready: bool = False,
+        keep_devices: bool = False,
+        keep_recovery: bool = False,
     ) -> None:
         """Forget a stopped registration without issuing controller callbacks."""
         self._model_uid_to_model.pop(model_uid, None)
@@ -8977,20 +9220,22 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if pre_ready:
             # The installation fence owns cleanup before command admission.
             self._release_devices(model_uid)
-        else:
+        elif not keep_devices:
             self.release_devices(model_uid)
         self._model_uid_to_addr.pop(model_uid, None)
         base_uid, replica_index = parse_replica_model_uid(model_uid)
         clear_vllm_scheduler_gauges(base_uid, replica_index, self.address)
         clear_replica_request_gauges(base_uid, replica_index, self.address)
-        self._model_uid_to_recover_count.pop(model_uid, None)
-        self._model_uid_to_launch_args.pop(model_uid, None)
+        if not keep_recovery:
+            self._model_uid_to_recover_count.pop(model_uid, None)
+            self._model_uid_to_launch_args.pop(model_uid, None)
         self._model_uid_to_pid.pop(model_uid, None)
         self._model_uid_to_subpool_pids.pop(model_uid, None)
         self._model_uid_to_subpool_addresses.pop(model_uid, None)
         if not keep_pending:
             self._pending_recovery_launch_args.pop(model_uid, None)
-        self._remove_persisted_launch_args(model_uid)
+        if not keep_recovery:
+            self._remove_persisted_launch_args(model_uid)
         self._persist_launch_args_dirty_uids.discard(model_uid)
         self._persist_retry_count.pop(model_uid, None)
 
@@ -9000,13 +9245,22 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         is_model_die=False,
         *,
         failed_launch_ref=None,
+        retain_weights: Optional[WeightCacheBinding] = None,
         drain_replica_tokens: Optional[Dict[str, str]] = None,
         cache_handoff: Optional[Tuple[xo.ActorRefType, str]] = None,
     ):
         fence = getattr(self, "_control_fence", None)
         cleanup_ref = failed_launch_ref
+        owner = weight_owners(self).get(model_uid)
+        if owner is not None and owner.cleanup_pending:
+            raise RuntimeError(f"GPU cleanup is still pending for {model_uid}")
 
         async def checkpoint():
+            if (
+                retain_weights is not None
+                and self._weight_cache_owners.get(model_uid) is not retain_weights
+            ):
+                raise RuntimeError("Weight cache ownership changed during recovery")
             if fence is None or cleanup_ref is None:
                 await check_control_session(self)
             else:
@@ -9026,7 +9280,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # The Supervisor removes the replica row and updates the remaining
             # instance after scale-in. Reporting whole-model termination here
             # can overwrite that state or stall the claim and cache release.
-            if failed_launch_ref is not None or cache_handoff is not None:
+            if (
+                retain_weights is not None
+                or failed_launch_ref is not None
+                or cache_handoff is not None
+            ):
                 return False
             if fence is not None:
                 try:
@@ -9056,10 +9314,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             raise ValueError(f"{model_uid} is launching")
         if fence is not None and failed_launch_ref is None:
             cleanup_ref = self._model_uid_to_model.get(model_uid)
-            if not is_model_die and drain_replica_tokens is None:
-                # A later explicit delete supersedes a deferred crash recovery.
-                for records in self._pending_control_faults.values():
-                    records.pop(model_uid, None)
+        if not is_model_die and drain_replica_tokens is None:
+            # Both cold and warm restarts can be between teardown and launch.
+            for active in self.__dict__.get("_recovering_models_by_pool", {}).values():
+                active.discard(model_uid)
+            for records in self.__dict__.get("_pending_control_faults", {}).values():
+                records.pop(model_uid, None)
         model_status = self._model_uid_to_model_status.get(model_uid)
         if is_model_die and model_uid in drains:
             # Ordinary fault cleanup would drop the ticket and its renewal
@@ -9078,7 +9338,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             model_status is not None and model_status.model_state == "reloading"
         ) or model_uid in self.__dict__.get("_model_reload_active", ())
         if failed_launch_ref is None and drain_replica_tokens is None:
-            await self._update_model_state(model_uid, "stopping")
+            await self._update_model_state(
+                model_uid, "loading" if retain_weights else "stopping"
+            )
         # In special cases, if the suffix is `-rank0`, this is the Xavier's rank 0 model actor.
         if model_uid.endswith("-rank0"):
             origin_uid = model_uid.removesuffix("-rank0")
@@ -9130,7 +9392,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if not pool_addresses and model_ref is not None and not was_reloading:
             try:
                 # pool addresses if model.need_create_pools()
-                if cache_handoff is None:
+                if cache_handoff is None and owner is None:
                     pool_addresses = await model_ref.get_pool_addresses()
                 else:
                     pool_addresses = await xo.wait_for(
@@ -9142,18 +9404,31 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
         reload_children = []
         reload_parents = []
+        # Async engine initialization can fail before wait_for_load records
+        # the native ranks. Keep their identities across model pool removal.
+        if owner is not None and not was_reloading:
+            import psutil
+
+            for addr in pool_addresses:
+                process = self._main_pool.sub_processes.get(addr)
+                if addr not in owner.children and process is not None:
+                    with suppress(psutil.NoSuchProcess):
+                        await asyncio.to_thread(owner.track, process, addr)
         if was_reloading:
             import psutil
 
             # Capture before killing the pool: reparented SGLang/native-MP
             # children cannot reliably be found by model UID in their cmdline.
-            addresses = {self._model_uid_to_addr.get(model_uid), *pool_addresses}
+            primary_address = self._model_uid_to_addr.get(model_uid)
+            addresses = {primary_address, *pool_addresses}
             for address in addresses:
                 process = self._main_pool.sub_processes.get(address)
                 if process is not None and process.pid is not None:
                     try:
                         parent = psutil.Process(process.pid)
                         reload_parents.append(parent)
+                        if owner is not None:
+                            owner.remember(address, [parent])
                         # Freeze each generation before capturing native
                         # children, so preparation cannot fork another engine.
                         parent.suspend()
@@ -9260,7 +9535,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             logger.debug("Start to destroy model actor: %s", model_ref)
             if model_ref is not None and not was_reloading:
                 try:
-                    if cache_handoff is None:
+                    if cache_handoff is None and owner is None:
                         await model_ref.stop()
                     else:
                         await xo.wait_for(model_ref.stop(), 30)
@@ -9317,12 +9592,22 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 raise DrainReplicaChanged()
         try:
             if cache_handoff is None:
-                addresses = removal_addresses()
-                logger.debug("Remove sub pools: %s", addresses)
+                # A dead replica can already be between teardown and
+                # recreation when deletion or a failed warm load gets here.
+                remove_addresses = (
+                    removal_addresses() if model_uid in self._model_uid_to_addr else []
+                )
+                if owner is not None:
+                    remove_addresses = [
+                        addr
+                        for addr in remove_addresses
+                        if addr in self._main_pool.sub_processes
+                    ]
+                logger.debug("Remove sub pools: %s", remove_addresses)
                 await asyncio.gather(
                     *(
                         self._main_pool.remove_sub_pool(addr, force=True)
-                        for addr in addresses
+                        for addr in remove_addresses
                     )
                 )
         except Exception as e:
@@ -9336,7 +9621,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
             if reload_children:
-                await asyncio.to_thread(_stop_reload_children, reload_children)
+                confirmed = await asyncio.to_thread(
+                    _stop_reload_children, reload_children
+                )
+                if not confirmed and owner is not None and primary_address is not None:
+                    owner.remember(primary_address, reload_children)
             if (
                 handoff_dir is not None
                 and self._scale_in_directories.get(model_uid) is handoff_dir
@@ -9344,12 +9633,23 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 del self._scale_in_directories[model_uid]
                 with suppress(OSError):
                     handoff_dir.cleanup()
-            self._release_virtual_env_usage(model_uid)
+            cleanup_done = await cleanup_weights(
+                self, model_uid, owner, retain=retain_weights is not None
+            )
+            if cleanup_done and retain_weights is None:
+                self._release_virtual_env_usage(model_uid)
             await WorkerActor._finish_launch_progress(self, model_uid, False)
 
             WorkerActor._discard_model_registration(
-                self, model_uid, keep_pending=failed_launch_ref is not None
+                self,
+                model_uid,
+                keep_pending=failed_launch_ref is not None,
+                keep_devices=not cleanup_done or retain_weights is not None,
+                keep_recovery=cleanup_done and retain_weights is not None,
             )
+            if not cleanup_done:
+                self._model_uid_to_model_status.pop(model_uid, None)
+                raise RuntimeError(f"GPU cleanup is still pending for {model_uid}")
 
             if is_model_die:
                 status = LaunchStatus.ERROR.name
@@ -9390,6 +9690,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     _exclude_pids: set = {os.getpid()}
                     for _uid, _pids in self._model_uid_to_subpool_pids.items():
                         _exclude_pids.update(_pids)
+                    _exclude_pids.update(_descendant_pids(owner_pids(self)))
                     _killed = await _kill_orphan_gpu_pids(
                         _gpu_indices_for_terminate,
                         _exclude_pids,
@@ -9478,6 +9779,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         from .model_reload import normalize_reload_config
 
         config = await self._model_uid_to_model[model_uid].get_reload_config()
+        owner = weight_owners(self).get(model_uid)
+        # The actual replacement validates the checkpoint and physical GPUs.
+        if owner is not None and not owner.directory:
+            config["enabled"] = False
         return normalize_reload_config(
             config, worker_protocol=ModelGenerationMixin.kv_handoff_protocol
         )
@@ -9493,6 +9798,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             **snapshot["config"],
             "model_python_executable": snapshot.get("model_python_executable"),
         }
+        binding = weight_owners(self).get(model_uid)
+        if binding is not None:
+            binding.directory = snapshot["cache"]["directory"]
         launch_args = self._model_uid_to_launch_args[model_uid]
         launch_args.update(config)
         if config["model_python_executable"] is None:
@@ -9541,6 +9849,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if address in addresses:
             with suppress(KeyError):
                 await self._main_pool.remove_sub_pool(address, force=True)
+            owner = weight_owners(self).get(model_uid)
+            if owner is not None:
+                await asyncio.to_thread(owner.reap, address)
             addresses.discard(address)
 
     @management_operation
@@ -9593,6 +9904,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             result: Union[bool, Dict[str, Any]] = weights_reused
             if replacing:
                 observed = await model_ref.get_reload_status()
+                if self._model_uid_to_model.get(model_uid) is not model_ref:
+                    raise ModelReloadError(
+                        "Model was terminated or recovered during reload"
+                    )
                 if (
                     observed.get("operation_id") == operation_id
                     and observed.get("restored")
@@ -9615,6 +9930,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         "kv_cache_reused_blocks": observed["kv_cache_reused_blocks"],
                         "kv_cache_ranks": observed["kv_cache_ranks"],
                     }
+                if model_uid in weight_owners(self):
+                    # The managed generation committed its launch args with
+                    # the owner directory, before the status RPC above.
+                    return result
             self._model_uid_to_launch_args[model_uid].update(config)
             if python_executable is not None:
                 self._model_uid_to_launch_args[model_uid][
@@ -9746,6 +10065,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             set(self._model_uid_to_pid)
             | set(self._model_uid_to_subpool_pids)
             | set(self._model_uid_to_subpool_addresses)
+            | set(weight_owners(self))
         )
         process_errors = (
             psutil.NoSuchProcess,
@@ -9758,6 +10078,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 for pid in self._model_uid_to_subpool_pids.get(model_uid, set())
                 if pid is not None
             }
+            pids.update(owner_pids(self, model_uid))
             own_pid = self._model_uid_to_pid.get(model_uid)
             if own_pid is not None:
                 pids.add(own_pid)

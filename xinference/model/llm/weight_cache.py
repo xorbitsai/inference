@@ -336,7 +336,10 @@ def validate_reload_patch(engine: str, patch: Dict[str, Any]) -> None:
 
 
 def _watcher_command(
-    parent_pid: int, command: list[str], python_executable: Optional[str] = None
+    parent_pid: int,
+    command: list[str],
+    python_executable: Optional[str] = None,
+    directory: Optional[Path] = None,
 ) -> list[str]:
     # Running with -m imports xinference.model.llm before the watcher can start.
     # That loads engine registries and heavyweight libraries such as torch even
@@ -345,16 +348,15 @@ def _watcher_command(
         python_executable or sys.executable,
         str(Path(__file__).resolve()),
         str(parent_pid),
+        str(directory) if directory else "",
         *command,
     ]
 
 
 class WeightCacheDaemon:
-    """Keep GPU weights alive across engine restarts within one ModelActor.
+    """Keep GPU weights alive until their owning process releases them.
 
-    The actor and its GPU reservation outlive reload. Full model stop releases
-    the engine's IPC mappings before terminating the daemon. A parent watcher
-    also releases the daemon group if the actor process dies unexpectedly.
+    A watcher also tears down the daemon group if its owner exits unexpectedly.
     """
 
     def __init__(self, engine: str, model_path: str, config: Dict[str, Any]):
@@ -425,11 +427,12 @@ class WeightCacheDaemon:
                 ("SGLANG_WEIGHT_CACHE_SOCKET_TEMPLATE", ".sock"),
                 ("SGLANG_WEIGHT_CACHE_READY_TEMPLATE", ".ready"),
             ):
-                self._saved_env[name] = os.environ.get(name)
                 env[name] = str(self.directory / ("{device_uuid}" + suffix))
-                # This subprocess serves one ModelActor. Engine children inherit
-                # the same private socket namespace as the standalone daemon.
-                os.environ[name] = env[name]
+                if environment is None:
+                    # A legacy in-process owner also launches the engine.
+                    # Managed owners never change their own environment.
+                    self._saved_env[name] = os.environ.get(name)
+                    os.environ[name] = env[name]
             # SGLang's config merger emits keys directly as CLI flags.
             config = {key.replace("_", "-"): value for key, value in config.items()}
         # JSON is a YAML subset, preserving nested engine configs and booleans.
@@ -450,6 +453,7 @@ class WeightCacheDaemon:
                     os.getpid(),
                     [*command, "--config", str(config_path)],
                     python_executable,
+                    self.directory,
                 ),
                 env=env,
                 stdout=self._log,
@@ -621,6 +625,7 @@ class BorrowedWeightCache(WeightCacheDaemon):
 class WeightCachedModel:
     _enable_weight_cache: bool = False
     _weight_cache: Optional[WeightCacheDaemon] = None
+    _borrow_weights: Optional[Callable[..., BorrowedWeightCache]] = None
     _weight_cache_engine: str
     _model_config: Any
     _n_worker: int
@@ -733,9 +738,14 @@ class WeightCachedModel:
             daemon_config = copy.deepcopy(config)
             # This is an engine process routing option, not a weight layout.
             daemon_config.pop("distributed_executor_backend", None)
-            daemon = WeightCacheDaemon(engine, self.model_path, daemon_config)
-            daemon.start()
-            self._weight_cache = daemon
+            if self._borrow_weights is not None:
+                self._weight_cache = self._borrow_weights(
+                    engine, self.model_path, daemon_config
+                )
+            else:
+                daemon = WeightCacheDaemon(engine, self.model_path, daemon_config)
+                daemon.start()
+                self._weight_cache = daemon
         assert self._weight_cache is not None
         config.update(self._weight_cache.client_config())
         # Publish a separate immutable snapshot. load() continues mutating the
@@ -997,7 +1007,7 @@ def _terminate_process_group(
     raise RuntimeError("Weight cache process group did not terminate")
 
 
-def _run_watched(parent_pid: int, command: list) -> int:
+def _run_watched(parent_pid: int, directory: str, command: list) -> int:
     stopping = False
 
     def request_stop(signum, frame):
@@ -1014,8 +1024,26 @@ def _run_watched(parent_pid: int, command: list) -> int:
     finally:
         _terminate_process_group(os.getpgrp(), exclude_pid=os.getpid(), reap=child.poll)
         child.wait(timeout=5)
+        if (
+            directory
+            and Path(directory).name.startswith("xinfw-")
+            and os.getppid() != parent_pid
+        ):
+            # SIGKILL bypasses the owner's TemporaryDirectory finalizer. A
+            # live vLLM importer may still need its private KV records.
+            import fcntl
+            import shutil
+            from contextlib import ExitStack, suppress
+
+            root = Path(directory)
+            with ExitStack() as stack:
+                for path in (root / "kv").glob("*.ipc"):
+                    with suppress(FileNotFoundError):
+                        lease = stack.enter_context(path.open("rb"))
+                        fcntl.flock(lease, fcntl.LOCK_EX)
+                shutil.rmtree(root, ignore_errors=True)
     return child.returncode
 
 
 if __name__ == "__main__":
-    sys.exit(_run_watched(int(sys.argv[1]), sys.argv[2:]))
+    sys.exit(_run_watched(int(sys.argv[1]), sys.argv[2], sys.argv[3:]))
