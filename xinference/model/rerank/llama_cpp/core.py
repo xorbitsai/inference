@@ -24,6 +24,7 @@ from typing import Any, List, Optional
 
 from packaging import version
 
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....types import Document, DocumentObj, Meta, Rerank, RerankTokens
 from ....utils import dependency_import_guard
@@ -204,6 +205,10 @@ class XllamaCppRerankModel(RerankModel):
     ) -> Rerank:
         if kwargs:
             raise RuntimeError("Unexpected keyword arguments: {}".format(kwargs))
+        if max_chunks_per_doc is not None:
+            raise InvalidModelRequestError(
+                "rerank hasn't support `max_chunks_per_doc` parameter."
+            )
         assert self._llm is not None
         documents, query = self._unwrap_text_inputs(documents, query)
         load = self._scheduler_load
