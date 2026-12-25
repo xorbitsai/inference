@@ -103,6 +103,7 @@ def test_f5tts_mlx_pcm_response_format_returns_raw_s16le(monkeypatch):
     from types import ModuleType, SimpleNamespace
 
     import numpy as np
+
     sf = pytest.importorskip("soundfile")
 
     from .. import utils as audio_utils
