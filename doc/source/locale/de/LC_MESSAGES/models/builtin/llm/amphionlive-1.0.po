@@ -23,9 +23,6 @@ msgstr "**Sprachen:** en, zh"
 msgid "**Abilities:** full_duplex, audio"
 msgstr "**Fähigkeiten:** full_duplex, audio"
 
-msgid "**Description:** Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
-msgstr "**Beschreibung:** Vollduplex-Sprachdialog mit Texteingabe und asynchronen Werkzeugaufrufen im Delegationsmodus. Erfordert die MLX-Laufzeit von AmphionLive."
-
 msgid "Specifications"
 msgstr "Spezifikationen"
 
@@ -76,3 +73,42 @@ msgstr "**Modell-ID:** AmphionLive/AmphionLive-1.0-9B-MLX-4bit"
 
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit>`__"
 msgstr "**Modellplattformen**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit>`__"
+
+msgid "**Description:** Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode."
+msgstr "**Beschreibung:** Vollduplex-Sprachdialog mit Texteingabe und asynchronen Werkzeugaufrufen im Delegationsmodus."
+
+msgid "Model Spec 4 (pytorch, 1_7 Billion)"
+msgstr "Modellspezifikation 4 (pytorch, 1_7 Milliarden)"
+
+msgid "**Model Format:** pytorch"
+msgstr "**Modellformat:** pytorch"
+
+msgid "**Quantizations:** none"
+msgstr "**Quantisierungen:** none"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**Engines**: SGLang-Omni"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-1.7B"
+msgstr "**Modell-ID:** AmphionLive/AmphionLive-1.0-1.7B"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B>`__"
+msgstr "**Modellplattformen**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B>`__"
+
+msgid "Model Spec 5 (pytorch, 4 Billion)"
+msgstr "Modellspezifikation 5 (pytorch, 4 Milliarden)"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-4B"
+msgstr "**Modell-ID:** AmphionLive/AmphionLive-1.0-4B"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-4B>`__"
+msgstr "**Modellplattformen**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-4B>`__"
+
+msgid "Model Spec 6 (pytorch, 9 Billion)"
+msgstr "Modellspezifikation 6 (pytorch, 9 Milliarden)"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-9B"
+msgstr "**Modell-ID:** AmphionLive/AmphionLive-1.0-9B"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B>`__"
+msgstr "**Modellplattformen**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B>`__"

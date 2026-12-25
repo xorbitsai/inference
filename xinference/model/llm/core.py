@@ -506,7 +506,7 @@ class LLM(abc.ABC):
     def match(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> bool:
-        if "full_duplex" in llm_family.model_ability and not cls.supports_full_duplex:
+        if ("full_duplex" in llm_family.model_ability) != cls.supports_full_duplex:
             return False
         lib_result = cls.check_lib()
         if lib_result != True:
@@ -751,6 +751,19 @@ def create_llm_model_instance(
         )
     logger.debug(f"Launching {model_uid} with {llm_cls.__name__}")
 
+    if (
+        getattr(llm_cls, "supports_full_duplex", False)
+        and kwargs.get("n_worker", 1) != 1
+    ):
+        raise ValueError("Native full-duplex sessions require one worker per replica")
+    if (
+        getattr(llm_cls, "requires_serving_bundle", False)
+        and not model_path
+        and not cache_only
+    ):
+        raise ValueError(
+            f"{model_engine} requires an exported {model_name} serving bundle via model_path"
+        )
     validate_launch = getattr(llm_cls, "validate_launch", None)
     if callable(validate_launch) and not cache_only:
         from ..utils import virtualenv_discovery_var

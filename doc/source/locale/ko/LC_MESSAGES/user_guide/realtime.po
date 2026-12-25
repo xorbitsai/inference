@@ -324,9 +324,6 @@ msgstr "각 ``output`` 의 ``data.sentences`` 에는 지금까지 확정된 모�
 msgid "Native full-duplex inference"
 msgstr "네이티브 전이중 추론"
 
-msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each replica serves one session at a time (default limit 30 minutes). The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
-msgstr "``GET /v1/models/families`` 에서 ``full_duplex`` 를 확인하세요. 복제본마다 한 번에 한 세션을 처리하며 기본 제한 시간은 30분입니다. 모델은 말하면서 들을 수 있습니다. 일반 채팅 모델의 ``stream=True`` 는 출력만 스트리밍합니다."
-
 msgid "On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend=\"none\"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio."
 msgstr "Apple Silicon에서는 워커 환경에 업스트림 MLX 엔진을 설치하세요. AmphionLive는 80밀리초 단위로 처리하고 48 kHz 오디오를 반환합니다. 텍스트만 출력하려면 ``talker_backend=\"none\"`` 을 사용하세요. CUDA에서 MiniCPM-o는 1초 분량의 오디오와 최신 정지 이미지 및 동영상 프레임을 처리하고 24 kHz 오디오를 반환합니다."
 
@@ -341,3 +338,33 @@ msgstr "MiniCPM-o는 ``input.image`` 및 ``input.video`` 의 ``data`` 에서 bas
 
 msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
 msgstr "AmphionLive의 ``mode`` 는 도구를 쓰려면 ``delegation`` 으로, 대화하려면 ``qa`` 로 설정하세요. 시작할 때 ``language`` 는 ``en`` 또는 ``zh`` 로 지정하세요. ``barge_in_ms`` 로 발화가 겹칠 때 발언권을 넘기기까지의 시간을 정합니다(0은 비활성화). 각 ``tool_calls`` 항목을 허용 목록과 대조하고 클라이언트에서 비동기로 실행한 뒤 ``call_id`` 당 한 번만 결과를 보내세요. 실행 중에도 오디오는 계속 흐릅니다."
+
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. By default each replica serves one session at a time for up to 30 minutes. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "``GET /v1/models/families`` 에서 ``full_duplex`` 를 확인하세요. 기본적으로 복제본 하나가 한 번에 한 세션을 최대 30분 동안 처리합니다. 모델은 말하면서 들을 수 있습니다. 일반 채팅 모델의 ``stream=True`` 는 출력만 스트리밍합니다."
+
+msgid "Linux GPU deployment"
+msgstr "Linux GPU 배포"
+
+msgid "Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference starts the native scheduler and shares it across sessions. Scale with replicas. Sharding a session across workers and disaggregated prefill/decode are unsupported."
+msgstr "Python 3.12와 CUDA 워커를 사용합니다. 복제본마다 엔진 하나를 선택하세요. Xinference가 네이티브 스케줄러를 시작하여 세션 간에 공유합니다. 복제본을 추가해 확장하세요. 여러 워커에 세션을 분할하거나 프리필과 디코딩을 분리하는 방식은 지원하지 않습니다."
+
+msgid "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``."
+msgstr "**vLLM-Omni** + **MiniCPM-o-4.5** — 오디오, 텍스트, 이미지, 비디오, ``response.interrupt``."
+
+msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``, ``delegate``."
+msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — 오디오, 이미지, 비디오, ``response.interrupt``, ``delegate``."
+
+msgid "**SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode=\"delegation\"`` and ``language=\"zh\"`` at launch for Chinese tool calls."
+msgstr "**SGLang-Omni** + **AmphionLive-1.0** — 오디오, 텍스트, 음성 끼어들기. 중국어 도구 호출은 모델을 시작할 때 ``mode=\"delegation\"`` 과 ``language=\"zh\"`` 를 설정하세요."
+
+msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
+msgstr "두 엔진 모두 세션 시작 시에만 지시를 받습니다. 제어 이벤트를 보내기 전에 ``session.started.capabilities`` 를 확인하고 입력과 동시에 출력을 읽으세요. 텍스트, 오디오, 도구 호출 및 ``unit_done`` 응답이 따로 도착할 수 있습니다. ``response.interrupted``, ``yielded=true`` 또는 ``playback=\"stop\"`` 을 받으면 재생을 중지하세요."
+
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "AmphionLive는 워커에서 해당하는 1.7B, 4B 또는 9B 번들을 내보내세요. 음성 디렉터리에 ``serena.wav`` 를 포함하세요. Thinker 가중치만으로는 실행할 수 없습니다."
+
+msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
+msgstr "부하 상태의 지연 시간을 측정한 후에만 ``max_sessions`` 를 늘리세요. ``--concurrency`` 는 설정된 용량 이내로 유지하세요. 테스트는 음성 질문이 담긴 16 kHz 모노 PCM16 WAV 파일을 사용하며 입력이 끝나기 전에 오디오가 반환되는지 확인합니다."
+
+msgid "MLX and Transformers"
+msgstr "MLX 및 Transformers"

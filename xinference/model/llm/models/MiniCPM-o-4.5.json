@@ -53,7 +53,10 @@
         "accelerate ; #engine# == \"Transformers\"",
         "torch>=2.3.0,<=2.8.0 ; #engine# == \"Transformers\"",
         "torchaudio<=2.8.0 ; #engine# == \"Transformers\"",
-        "minicpmo-utils[all]>=1.0.5,<=1.0.6 ; #engine# == \"Transformers\""
+        "minicpmo-utils[all]>=1.0.5,<=1.0.6 ; #engine# == \"Transformers\"",
+        "vllm==0.35.0 ; #engine# == \"vLLM-Omni\"",
+        "vllm-omni @ git+https://github.com/vllm-project/vllm-omni.git@6dc01707adfa3a936444a583317f7026bc1bfd2e ; #engine# == \"vLLM-Omni\"",
+        "sglang-omni[minicpm-o] @ https://github.com/sgl-project/sglang-omni/archive/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48.zip ; #engine# == \"SGLang-Omni\""
       ]
     }
   }

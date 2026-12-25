@@ -952,7 +952,7 @@ def check_engine_by_spec_parameters_with_virtual_env(
         duplex = "full_duplex" in getattr(family, "model_ability", ())
         if (
             duplex
-            or model_engine.lower() == "trt-llm"
+            or model_engine.lower() in ("trt-llm", "vllm-omni", "sglang-omni")
             or model_name in HY_MT3_MODEL_NAMES
             or family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
             or (

@@ -82,6 +82,9 @@ class DuplexSession(RealtimeSession):
 
     capabilities: Dict[str, Any]
 
+    async def start(self) -> None:
+        """Admit a native session before acknowledging session.start."""
+
     @abstractmethod
     async def receive_event(self, event: Dict[str, Any]) -> None:
         """Consume a task-specific event in order with binary media."""

@@ -96,8 +96,8 @@ def decode_image(data: str):
         ) from exc
 
 
-class ClockedSession(DuplexSession):
-    """One processor owns all native state. Microphone samples drive model time."""
+class DuplexInputSession(DuplexSession):
+    """Validate media and controls and frame PCM at the native unit size."""
 
     parameters = {"instructions"}
 
@@ -142,6 +142,12 @@ class ClockedSession(DuplexSession):
             # One still and the freshest camera frame per native unit.
             self.frames[kind] = event["data"]
             return
+        if kind == "input.text" and "text" not in self.capabilities["input"]:
+            raise RealtimeError("unsupported_modality", "No text input")
+        if kind == "session.update" and not self.capabilities["instructions"]:
+            raise RealtimeError(
+                "unsupported_control", "Instructions are fixed at session start"
+            )
         if kind == "input.text":
             role, field = "user", "text"
         elif kind == "session.update":
@@ -165,8 +171,14 @@ class ClockedSession(DuplexSession):
             if not isinstance(key, str) or key not in self.pending:
                 await self.emit({"type": "tool.rejected", "reason": "unknown_call"})
                 return
-            name = self.pending.pop(key)
-            text = f"result done\n{name}: {text}"
+            await self._answer(key, self.pending.pop(key), text)
+            return
+        await self._insert(role, text)
+
+    async def _answer(self, key: str, name: str, text: str) -> None:
+        await self._insert("tool", f"result done\n{name}: {text}")
+
+    async def _insert(self, role: str, text: str) -> None:
         if (
             len(self.inserts) >= 8
             or sum(len(s) for _, s in self.inserts) + len(text) > 4096
@@ -197,6 +209,25 @@ class ClockedSession(DuplexSession):
         async for item in super().iter_outputs():
             if item.get("epoch", self.epoch) == self.epoch:
                 yield item
+
+    @abstractmethod
+    async def _advance(self, block: bytes, final: bool) -> None:
+        """Submit one native input unit."""
+
+    async def _flush(self) -> None:
+        if self.pcm or self.inserts or self.frames:
+            await self._advance(bytes(self.pcm).ljust(self.unit_bytes, b"\0"), True)
+
+    def observations(self) -> Dict[str, Any]:
+        return {"units": self.units, "interrupts": self.epoch}
+
+
+class ClockedSession(DuplexInputSession):
+    """One processor owns all native state. Microphone samples drive model time."""
+
+    async def finish_input(self) -> None:
+        await self._flush()
+        await self.end_outputs()
 
     async def _advance(self, block: bytes, final: bool) -> None:
         epoch = self.epoch
@@ -240,11 +271,3 @@ class ClockedSession(DuplexSession):
         final: bool,
     ) -> Dict[str, Any]:
         """Execute on the runtime's serialized inference thread."""
-
-    async def finish_input(self) -> None:
-        if self.pcm or self.inserts or self.frames:
-            await self._advance(bytes(self.pcm).ljust(self.unit_bytes, b"\0"), True)
-        await self.end_outputs()
-
-    def observations(self) -> Dict[str, Any]:
-        return {"units": self.units, "interrupts": self.epoch}

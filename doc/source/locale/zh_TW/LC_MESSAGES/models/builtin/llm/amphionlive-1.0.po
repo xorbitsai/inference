@@ -23,9 +23,6 @@ msgstr "**語言:** en, zh"
 msgid "**Abilities:** full_duplex, audio"
 msgstr "**能力:** full_duplex, audio"
 
-msgid "**Description:** Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
-msgstr "**說明:** 支援鍵入文字的全雙工語音互動，委派模式下支援非同步工具呼叫。需要 AmphionLive MLX 執行環境。"
-
 msgid "Specifications"
 msgstr "規格"
 
@@ -76,3 +73,42 @@ msgstr "**模型 ID:** AmphionLive/AmphionLive-1.0-9B-MLX-4bit"
 
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit>`__"
 msgstr "**模型儲存庫**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit>`__"
+
+msgid "**Description:** Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode."
+msgstr "**說明:** 支援鍵入文字的全雙工語音互動，委派模式下支援非同步工具呼叫。"
+
+msgid "Model Spec 4 (pytorch, 1_7 Billion)"
+msgstr "模型規格 4 (pytorch, 1_7 十億參數)"
+
+msgid "**Model Format:** pytorch"
+msgstr "**模型格式:** pytorch"
+
+msgid "**Quantizations:** none"
+msgstr "**量化方式:** none"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**引擎**: SGLang-Omni"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-1.7B"
+msgstr "**模型 ID:** AmphionLive/AmphionLive-1.0-1.7B"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B>`__"
+msgstr "**模型儲存庫**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B>`__"
+
+msgid "Model Spec 5 (pytorch, 4 Billion)"
+msgstr "模型規格 5 (pytorch, 4 十億參數)"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-4B"
+msgstr "**模型 ID:** AmphionLive/AmphionLive-1.0-4B"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-4B>`__"
+msgstr "**模型儲存庫**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-4B>`__"
+
+msgid "Model Spec 6 (pytorch, 9 Billion)"
+msgstr "模型規格 6 (pytorch, 9 十億參數)"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-9B"
+msgstr "**模型 ID:** AmphionLive/AmphionLive-1.0-9B"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B>`__"
+msgstr "**模型儲存庫**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B>`__"

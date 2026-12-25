@@ -8,7 +8,7 @@ AmphionLive-1.0
 - **Model Name:** AmphionLive-1.0
 - **Languages:** en, zh
 - **Abilities:** full_duplex, audio
-- **Description:** Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime.
+- **Description:** Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode.
 
 
 Specifications
@@ -62,3 +62,51 @@ See :ref:`full_duplex` for worker setup and the realtime protocol.
 .. code-block:: bash
 
    xinference launch --model-engine MLX --model-name AmphionLive-1.0 --size-in-billions 9 --model-format mlx --quantization 4bit --disable-virtual-env
+
+Model Spec 4 (pytorch, 1_7 Billion)
+++++++++++++++++++++++++++++++++++++++++
+
+- **Model Format:** pytorch
+- **Model Size (in billions):** 1_7
+- **Quantizations:** none
+- **Engines**: SGLang-Omni
+- **Model ID:** AmphionLive/AmphionLive-1.0-1.7B
+- **Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B>`__
+
+See :ref:`full_duplex` for worker setup and the realtime protocol.
+
+.. code-block:: bash
+
+   xinference launch --model-engine SGLang-Omni --model-name AmphionLive-1.0 --size-in-billions 1_7 --model-format pytorch --quantization none --enable-virtual-env --model-path /srv/amphionlive-1_7b
+
+Model Spec 5 (pytorch, 4 Billion)
+++++++++++++++++++++++++++++++++++++++++
+
+- **Model Format:** pytorch
+- **Model Size (in billions):** 4
+- **Quantizations:** none
+- **Engines**: SGLang-Omni
+- **Model ID:** AmphionLive/AmphionLive-1.0-4B
+- **Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-4B>`__
+
+See :ref:`full_duplex` for worker setup and the realtime protocol.
+
+.. code-block:: bash
+
+   xinference launch --model-engine SGLang-Omni --model-name AmphionLive-1.0 --size-in-billions 4 --model-format pytorch --quantization none --enable-virtual-env --model-path /srv/amphionlive-4b
+
+Model Spec 6 (pytorch, 9 Billion)
+++++++++++++++++++++++++++++++++++++++++
+
+- **Model Format:** pytorch
+- **Model Size (in billions):** 9
+- **Quantizations:** none
+- **Engines**: SGLang-Omni
+- **Model ID:** AmphionLive/AmphionLive-1.0-9B
+- **Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B>`__
+
+See :ref:`full_duplex` for worker setup and the realtime protocol.
+
+.. code-block:: bash
+
+   xinference launch --model-engine SGLang-Omni --model-name AmphionLive-1.0 --size-in-billions 9 --model-format pytorch --quantization none --enable-virtual-env --model-path /srv/amphionlive-9b

@@ -41,9 +41,6 @@ msgstr "**模型大小（十億參數）:** 9"
 msgid "**Quantizations:** none"
 msgstr "**量化方式:** none"
 
-msgid "**Engines**: Transformers"
-msgstr "**引擎**: Transformers"
-
 msgid "**Model ID:** openbmb/MiniCPM-o-4_5"
 msgstr "**模型 ID:** openbmb/MiniCPM-o-4_5"
 
@@ -52,3 +49,6 @@ msgstr "**模型儲存庫**:  `Hugging Face <https://huggingface.co/openbmb/Mini
 
 msgid "See :ref:`full_duplex` for worker setup and the realtime protocol."
 msgstr "Worker 設定和即時協定請參閱 :ref:`full_duplex`。"
+
+msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
+msgstr "**引擎**: vLLM-Omni, Transformers, SGLang-Omni"

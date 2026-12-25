@@ -1,0 +1,446 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# CI: linux
+
+import asyncio
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import aiohttp
+import pytest
+
+from ....client.restful.restful_client import _duplex_start
+from ....core.realtime.protocol import RealtimeError
+from ....core.realtime.runtime import RealtimeRuntime
+from ...utils import get_engine_params_by_name_with_virtual_env
+from ..core import create_llm_model_instance
+from ..duplex import TASK
+from ..llm_family import check_engine_by_spec_parameters_with_virtual_env, match_llm
+from ..omni.core import OmniModel
+from ..omni.sglang import SGLangAmphionLive, SGLangMiniCPMO
+from ..omni.vllm import VLLMMiniCPMO
+from .test_full_duplex import _connection, _image
+
+
+def _gpu_model(cls, **options):
+    family = match_llm(
+        "AmphionLive-1.0" if cls is SGLangAmphionLive else "MiniCPM-o-4.5",
+        model_format="pytorch",
+    )
+    return cls("live-0", family, "/unused", options)
+
+
+def test_omni_engine_discovery(monkeypatch):
+    monkeypatch.setattr(OmniModel, "_supported_runtime", staticmethod(lambda: True))
+    for name, size, engines in [
+        (
+            "MiniCPM-o-4.5",
+            9,
+            {"vLLM-Omni": VLLMMiniCPMO, "SGLang-Omni": SGLangMiniCPMO},
+        ),
+        ("AmphionLive-1.0", "1_7", {"SGLang-Omni": SGLangAmphionLive}),
+        ("AmphionLive-1.0", 4, {"SGLang-Omni": SGLangAmphionLive}),
+        ("AmphionLive-1.0", 9, {"SGLang-Omni": SGLangAmphionLive}),
+        ("Qwen3-Omni-Instruct", 30, {}),
+    ]:
+        result = get_engine_params_by_name_with_virtual_env("LLM", name, True)
+        for engine in ("vLLM-Omni", "SGLang-Omni"):
+            params = result.get(engine)
+            if engine in engines:
+                assert all(p["model_format"] == "pytorch" for p in params)
+                assert any(p["model_size_in_billions"] == size for p in params)
+                assert (
+                    check_engine_by_spec_parameters_with_virtual_env(
+                        engine, name, "pytorch", size, "none"
+                    )
+                    is engines[engine]
+                )
+            else:
+                assert not isinstance(params, list)
+        for regular in ("vLLM", "SGLang"):
+            if engines:
+                assert not isinstance(result.get(regular), list)
+    with pytest.raises(ValueError, match="serving bundle"):
+        create_llm_model_instance(
+            "live-0",
+            "AmphionLive-1.0",
+            "SGLang-Omni",
+            "pytorch",
+            9,
+            "none",
+            enable_virtual_env=True,
+        )
+    for invalid in (0, 17, True, 1.5):
+        with pytest.raises(ValueError, match="max_sessions"):
+            _gpu_model(VLLMMiniCPMO, max_sessions=invalid)
+
+
+class _Handle:
+    def __init__(self):
+        self.incoming = asyncio.Queue()
+        self.close = AsyncMock()
+        self.append_audio = AsyncMock()
+        self.append_text = AsyncMock()
+        self.adapter = SimpleNamespace(
+            input_lock=asyncio.Lock(), insert_message=AsyncMock()
+        )
+        self.answer_call = AsyncMock()
+        self.state = "OPEN"
+        self.update = AsyncMock()
+        self.start = MagicMock()
+        self.mark_activity = MagicMock()
+        self.output_buffer = MagicMock()
+        self.append = AsyncMock()
+        self.append_image = AsyncMock()
+        self.cancel = AsyncMock()
+
+    def publish(self, kind, **data):
+        self.incoming.put_nowait({"type": kind, **data})
+
+    async def events(self):
+        while True:
+            event = await self.incoming.get()
+            yield SimpleNamespace(to_realtime=lambda: event)
+
+    async def outputs(self):
+        while True:
+            yield SimpleNamespace(
+                event=await self.incoming.get(), output_modalities=("audio",)
+            )
+
+    async def clear_output_audio(self):
+        self.publish("output_audio_buffer.cleared")
+
+    async def clear(self, event_id):
+        self.publish("input_audio_buffer.cleared")
+
+    async def end(self, event_id):
+        self.publish("sglang.input_audio.drained")
+
+
+def _vllm(monkeypatch, *handles):
+    preset = MagicMock()
+    preset.return_value.to_session_payload.return_value = {"model": "mini"}
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_omni.clients.minicpmo_4_5",
+        SimpleNamespace(create_duplex_session_config=preset),
+    )
+    model = _gpu_model(VLLMMiniCPMO, max_sessions=len(handles))
+    model.engine = SimpleNamespace(
+        open_session=AsyncMock(side_effect=handles), model="mini"
+    )
+    return model, preset
+
+
+def _sglang(monkeypatch, cls):
+    handle = _Handle()
+    for suffix, attrs in [
+        ("control", {"ControlEvent": str}),
+        (
+            "projection",
+            {"project_control": None, "project_output": lambda event, **kwargs: event},
+        ),
+        ("runtime", {"SessionRuntime": lambda *args: handle}),
+    ]:
+        monkeypatch.setitem(
+            sys.modules,
+            f"sglang_omni.serve.realtime.{suffix}",
+            SimpleNamespace(**attrs),
+        )
+    model = _gpu_model(cls)
+    model.engine = SimpleNamespace(fatal_error=None)
+    model.deployment = SimpleNamespace(
+        capabilities=None, adapter_factory=None, limits=None
+    )
+    return model, handle
+
+
+async def _receive(ws):
+    msg = await ws.receive_json(timeout=3)
+    assert msg["event"] == "output", msg
+    return msg["data"]
+
+
+@pytest.mark.asyncio
+async def test_live_vllm_overlap_and_final_receipt(monkeypatch):
+    handle = _Handle()
+    model, preset = _vllm(monkeypatch, handle)
+    async with _connection(model, instructions="watch") as (_, ws):
+        opts = preset.call_args.kwargs
+        assert opts["extra_body"] == {"unit_receipts": True}
+        assert opts["instructions"] == "watch"
+        frame = _image("red")
+        await ws.send_json({"event": "input.video", "data": frame})
+        await ws.send_bytes(bytes(32000))
+        handle.publish("response.created", response={"id": "first"})
+        handle.publish("response.output_audio.delta", response_id="first", delta="AAAA")
+        assert (await _receive(ws))["audio"] == "AAAA"
+        await ws.send_json({"event": "input.text", "text": "change"})
+        await ws.send_bytes(bytes(32000))
+        async with asyncio.timeout(3):
+            while handle.append_audio.await_count != 2:
+                await asyncio.sleep(0.005)
+        assert handle.append_audio.await_args_list[0].kwargs["video_frames"] == [frame]
+        handle.append_text.assert_awaited_once_with("change")
+        await ws.send_json({"event": "response.interrupt"})
+        assert await _receive(ws) == {"type": "response.interrupted", "epoch": 1}
+        handle.publish(
+            "response.output_audio.delta", response_id="first", delta="stale"
+        )
+        handle.publish("response.done", response={"id": "first", "status": "cancelled"})
+        await ws.send_bytes(bytes(40))
+        await ws.send_json({"event": "input.end"})
+        async with asyncio.timeout(3):
+            while handle.append_audio.await_count != 3:
+                await asyncio.sleep(0.005)
+        handle.publish("response.created", response={"id": "second"})
+        handle.publish(
+            "response.output_audio_transcript.delta",
+            response_id="second",
+            delta="fresh",
+        )
+        handle.publish(
+            "input_audio_buffer.unit_done", audio_end_us=3000000, decision="speak"
+        )
+        handle.publish(
+            "response.done", response={"id": "second", "status": "completed"}
+        )
+        assert (await _receive(ws))["text"] == "fresh"
+        assert (await _receive(ws))["unit_done"]
+        assert (await _receive(ws))["end_of_turn"]
+        assert (await ws.receive_json(timeout=3))["reason"] == "completed"
+    handle.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_resident_sessions_share_engine_but_not_turns(monkeypatch):
+    a, b = _Handle(), _Handle()
+    model, _ = _vllm(monkeypatch, a, b)
+    async with _connection(model) as (runtime, one):
+        ticket = runtime.issue_ticket("other", TASK, reserve=True)
+        async with aiohttp.ClientSession() as client:
+            async with client.ws_connect(
+                ticket["endpoint"],
+                headers={"Authorization": "Bearer " + ticket["ticket"]},
+            ) as two:
+                await two.send_json(_duplex_start({}))
+                assert (await two.receive_json(timeout=3))["event"] == "session.started"
+                with pytest.raises(RealtimeError, match="capacity"):
+                    runtime.issue_ticket("overflow", TASK, reserve=True)
+                b.publish("response.output_audio.delta", delta="two")
+                a.publish("response.output_audio.delta", delta="one")
+                assert (await _receive(one))["audio"] == "one"
+                assert (await _receive(two))["audio"] == "two"
+                await one.send_json({"event": "session.cancel"})
+                assert (await one.receive_json(timeout=3))["reason"] == "cancelled"
+                b.publish("error", error={"message": "sensitive upstream failure"})
+                failure = await two.receive_json(timeout=3)
+                assert failure["code"] == "inference_failed"
+                assert "sensitive" not in str(failure)
+    a.close.assert_awaited_once()
+    b.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sglang_vision_tool_routing_and_cancel(monkeypatch):
+    model, handle = _sglang(monkeypatch, SGLangMiniCPMO)
+    caps = model.get_realtime_capabilities()["tasks"][TASK]
+    assert caps["input"] == ["audio", "image", "video"]
+    assert not caps["instructions"]
+    async with _connection(model) as (_, ws):
+        await ws.send_json({"event": "input.image", "data": _image("red")})
+        await ws.send_bytes(bytes(32000))
+        handle.publish(
+            "response.function_call_arguments.done",
+            name="delegate",
+            arguments='{"task":"check"}',
+            call_id="c1",
+        )
+        call = (await _receive(ws))["tool_calls"][0]
+        assert call["arguments"] == {"task": "check"}
+        for _ in range(2):
+            await ws.send_json(
+                {"event": "tool.result", "call_id": call["call_id"], "result": "done"}
+            )
+        assert (await _receive(ws))["type"] == "tool.rejected"
+        handle.answer_call.assert_awaited_once_with("c1", "done")
+        handle.append_image.assert_awaited_once()
+        handle.append.assert_awaited_once_with(bytes(32000), 0, None, "audio-0")
+        await ws.send_json({"event": "response.interrupt"})
+        assert (await _receive(ws))["epoch"] == 1
+        handle.cancel.assert_awaited_once()
+        await ws.send_json({"event": "input.end"})
+        assert (await ws.receive_json(timeout=3))["reason"] == "completed"
+    handle.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sglang_ordered_text_and_unsupported_controls(monkeypatch):
+    model, handle = _sglang(monkeypatch, SGLangAmphionLive)
+    async with _connection(model) as (_, ws):
+        await ws.send_bytes(bytes(2560))
+        await ws.send_json({"event": "input.text", "text": "next"})
+        async with asyncio.timeout(3):
+            while not handle.append.await_count:
+                await asyncio.sleep(0.005)
+        handle.adapter.insert_message.assert_not_awaited()
+        handle.publish("sglang.unit.done", unit_id="unit_0")
+        assert (await _receive(ws))["unit_done"]
+        await ws.send_json({"event": "input.end"})
+        assert (await ws.receive_json(timeout=3))["reason"] == "completed"
+        assert handle.append.await_count == 2
+        handle.adapter.insert_message.assert_awaited_once_with(
+            {"role": "user", "text": "next", "spoken": None}
+        )
+    for command in (
+        {"event": "response.interrupt"},
+        {"event": "session.update", "instructions": "x"},
+    ):
+        async with _connection(model) as (_, ws):
+            await ws.send_json(command)
+            assert (await ws.receive_json(timeout=3))["code"] == "unsupported_control"
+    handle.cancel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_engine_admission_and_cleanup(monkeypatch):
+    model, handle = _sglang(monkeypatch, SGLangMiniCPMO)
+    handle.state = "CLOSING"
+    runtime = RealtimeRuntime(model, "live", "live-0")
+    await runtime.start("127.0.0.1")
+    try:
+        ticket = runtime.issue_ticket("test", TASK)
+        async with aiohttp.ClientSession() as client:
+            async with client.ws_connect(
+                ticket["endpoint"],
+                headers={"Authorization": "Bearer " + ticket["ticket"]},
+            ) as ws:
+                await ws.send_json(_duplex_start({}))
+                assert (await ws.receive_json(timeout=3))["code"] == "inference_failed"
+    finally:
+        await runtime.stop()
+    handle.close.assert_awaited_once()
+    model.engine.fatal_error = RuntimeError()
+    with pytest.raises(RealtimeError, match="pipeline"):
+        model.create_realtime_session(_duplex_start({}), runtime)
+
+
+@pytest.mark.asyncio
+async def test_partial_engine_start_stops_workers(monkeypatch):
+    model = _gpu_model(SGLangMiniCPMO)
+    loop = asyncio.get_running_loop()
+    model.set_loop(loop)
+    engine = SimpleNamespace(stop=AsyncMock())
+
+    async def start():
+        assert asyncio.get_running_loop() is loop
+        model.engine = engine
+        raise ValueError("warmup failed")
+
+    monkeypatch.setattr(model, "_start_engine", start)
+    with pytest.raises(ValueError, match="warmup"):
+        await asyncio.to_thread(model.load)
+    await asyncio.to_thread(model.stop)
+    engine.stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cls", [VLLMMiniCPMO, SGLangMiniCPMO, SGLangAmphionLive])
+def test_strict_discovery_needs_native_module(cls, monkeypatch, tmp_path):
+    import importlib.util
+
+    monkeypatch.setattr(cls, "_supported_runtime", staticmethod(lambda: True))
+    spec = SimpleNamespace(submodule_search_locations=[str(tmp_path)])
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec)
+    assert cls.check_lib()[0] is False
+    module = tmp_path / cls.native_module
+    module.parent.mkdir(parents=True)
+    module.touch()
+    assert cls.check_lib() is True
+    monkeypatch.setattr(cls, "_supported_runtime", staticmethod(lambda: False))
+    assert cls.check_lib()[0] is False
+
+
+@pytest.mark.asyncio
+async def test_vllm_rejects_turn_based_deploy(monkeypatch, tmp_path):
+    from ..omni import vllm
+
+    model = _gpu_model(VLLMMiniCPMO)
+    model.set_loop(asyncio.get_running_loop())
+    engine = SimpleNamespace(
+        check_health=AsyncMock(),
+        aclose=AsyncMock(),
+        duplex_capabilities=SimpleNamespace(supports_model_native_turn_policy=False),
+    )
+    constructor = MagicMock(return_value=engine)
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_omni.entrypoints.duplex_omni",
+        SimpleNamespace(DuplexOmni=constructor),
+    )
+    monkeypatch.setattr(vllm, "files", lambda package: tmp_path)
+    with pytest.raises(ValueError, match="native duplex"):
+        await asyncio.to_thread(model.load)
+    assert constructor.call_args.kwargs["deploy_config"].endswith("minicpmo_4_5.yaml")
+    engine.check_health.assert_awaited_once()
+    engine.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sglang_pipeline_start_and_shutdown(monkeypatch):
+    model = _gpu_model(SGLangAmphionLive, max_sessions=2, mode="delegation")
+    model.set_loop(asyncio.get_running_loop())
+    stage = MagicMock()
+    cfg = type(
+        "Pipeline", (), {"realtime_deployment_factory": "native", "stages": [stage]}
+    )()
+    runner = SimpleNamespace(start=AsyncMock(), coordinator=object(), stop=AsyncMock())
+    caps = SimpleNamespace(
+        interaction="native",
+        input_sample_rate_hz=16000,
+        native_unit_ms=80,
+        input_modalities=("audio",),
+        output_sample_rate_hz=48000,
+        supports_cancel=False,
+        function_names=("delegate",),
+    )
+    deployment = SimpleNamespace(
+        capabilities=caps, max_connections=2, warmup=AsyncMock()
+    )
+    factory = MagicMock(return_value=deployment)
+    monkeypatch.setattr(model, "_pipeline", lambda: cfg)
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang_omni.client",
+        SimpleNamespace(Client=lambda coordinator: coordinator),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang_omni.pipeline.mp_runner",
+        SimpleNamespace(MultiProcessPipelineRunner=lambda pipeline: runner),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang_omni.utils.imports",
+        SimpleNamespace(import_string=lambda path: factory),
+    )
+    await asyncio.to_thread(model.load)
+    stage.check_launch_inputs.assert_called_once()
+    runner.start.assert_awaited_once()
+    factory.assert_called_once_with(runner.coordinator, cfg)
+    deployment.warmup.assert_awaited_once()
+    await asyncio.to_thread(model.stop)
+    runner.stop.assert_awaited_once()

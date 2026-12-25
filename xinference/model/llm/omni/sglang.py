@@ -1,0 +1,233 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""SGLang-Omni native realtime deployments sharing one pipeline per replica."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from abc import abstractmethod
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from ....core.realtime.protocol import RealtimeError
+from .core import OmniModel, OmniSession
+
+
+class SGLangOmniModel(OmniModel):
+    package = "sglang_omni"
+    python_max = (3, 13)
+
+    @abstractmethod
+    def _pipeline(self):
+        """Build a model-specific realtime pipeline."""
+
+    async def _start_engine(self) -> None:
+        from sglang_omni.client import Client
+        from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
+        from sglang_omni.utils.imports import import_string
+
+        config = self._pipeline()
+        for stage in config.stages:
+            stage.check_launch_inputs()
+        self.engine = MultiProcessPipelineRunner(config)
+        await self.engine.start(timeout=600)
+        factory = import_string(type(config).realtime_deployment_factory)
+        self.deployment = factory(Client(self.engine.coordinator), config)
+        caps = self.deployment.capabilities
+        if (
+            caps.interaction != "native"
+            or caps.input_sample_rate_hz != 16000
+            or caps.native_unit_ms != self.unit_ms
+            or ("image" in caps.input_modalities) != self.vision
+            or self.deployment.max_connections < self.realtime_session_limit
+        ):
+            raise ValueError("Incompatible SGLang-Omni native duplex deployment")
+        self.output_rate = caps.output_sample_rate_hz
+        self.interrupt = caps.supports_cancel
+        self.tools = self.tools and bool(caps.function_names)
+        if self.deployment.warmup:
+            await asyncio.wait_for(self.deployment.warmup(600), 600)
+
+    async def _stop_engine(self) -> None:
+        await self.engine.stop()
+
+    def create_realtime_session(self, config, runtime):
+        if self.engine.fatal_error is not None:
+            raise RealtimeError("engine_unavailable", "Omni pipeline failed", 1013)
+        return SGLangSession(self, config, runtime)
+
+
+class SGLangMiniCPMO(SGLangOmniModel):
+    architecture = "MiniCPMO"
+    native_module = "models/minicpm_o/native_config.py"
+    text = False
+    vision = True
+    tools = True
+    unit_ms = 1000
+    output_rate = 24000
+
+    def _pipeline(self):
+        from sglang_omni.models.minicpm_o.native_config import (
+            MiniCPMODuplexPipelineConfig,
+        )
+
+        return MiniCPMODuplexPipelineConfig(
+            model_path=self.model_path,
+            reference_audio=str(Path(self.model_path) / "assets" / "HT_ref_audio.wav"),
+            max_sessions=self.realtime_session_limit,
+        )
+
+
+class SGLangAmphionLive(SGLangOmniModel):
+    architecture = "AmphionLive"
+    native_module = "models/amphionlive/realtime.py"
+    requires_serving_bundle = True
+    interrupt = False
+    unit_ms = 80
+    output_rate = 48000
+
+    def _pipeline(self):
+        from sglang_omni.models.amphionlive.config import (
+            AmphionLive4BPipelineConfig,
+            AmphionLive9BPipelineConfig,
+            AmphionLive17BPipelineConfig,
+        )
+
+        bundle = Path(self.model_path)
+        if not all(
+            (bundle / part).exists()
+            for part in (
+                "amphionlive.json",
+                "duplex_heads.safetensors",
+                "talker",
+                "voices/serena.wav",
+            )
+        ):
+            raise ValueError(
+                "Export an AmphionLive serving bundle with --voices-dir before launch"
+            )
+        pipeline = {
+            "1_7": AmphionLive17BPipelineConfig,
+            "4": AmphionLive4BPipelineConfig,
+            "9": AmphionLive9BPipelineConfig,
+        }[str(self.model_spec.model_size_in_billions)]
+        mode = self.config.get("mode", "qa")
+        self.tools = mode == "delegation"
+        return pipeline(
+            model_path=self.model_path,
+            max_sessions=self.realtime_session_limit,
+            default_mode=mode,
+            default_prompt_language=self.config.get("language", "en"),
+        )
+
+
+class SGLangSession(OmniSession):
+    clear_event = "input_audio_buffer.cleared"
+
+    def __init__(self, model, config, runtime):
+        super().__init__(model, config, runtime)
+        self.model = model
+        self._consumed = 0
+        self._progress = asyncio.Event()
+
+    async def _open(self) -> None:
+        from sglang_omni.serve.realtime.runtime import SessionRuntime
+
+        deployment = self.model.deployment
+        self.native = SessionRuntime(
+            self.model.model_family.model_name,
+            deployment.capabilities,
+            deployment.adapter_factory,
+            deployment.limits,
+        )
+        self.native.start()
+        patch: dict[str, Any] = {"output_modalities": ["audio"]}
+        if self.instructions:
+            patch["instructions"] = self.instructions
+        await self.native.update(patch, "start")
+        if self.native.state != "OPEN":
+            raise RuntimeError("SGLang-Omni admission failed")
+
+    async def _append(self, block: bytes, frames: list[str]) -> None:
+        for i, frame in enumerate(frames):
+            await self.native.append_image(
+                base64.b64decode(frame),
+                self.units * self.model.unit_ms,
+                f"image-{self.units}-{i}",
+            )
+        await self.native.append(block, self.units, None, f"audio-{self.units}")
+
+    async def _insert(self, role: str, text: str) -> None:
+        # AmphionLive uses a timed text chunk on its input sequence. Wait for
+        # prior PCM to reach the adapter; output generation continues meanwhile.
+        while self._consumed < self.units:
+            self._progress.clear()
+            await asyncio.wait_for(
+                self._progress.wait(), self.runtime.limits.queue_timeout
+            )
+        adapter = self.native.adapter
+        async with adapter.input_lock:
+            await adapter.insert_message({"role": role, "text": text, "spoken": None})
+        self._needs_clock = True
+        self.native.mark_activity()
+
+    async def _answer(self, key: str, name: str, text: str) -> None:
+        await self.native.answer_call(key, text)
+
+    async def _cancel_reply(self) -> None:
+        await self.native.cancel()
+        await self.native.clear(f"clear-{self.epoch}")
+
+    async def _events(self) -> AsyncIterator[dict]:
+        from sglang_omni.serve.realtime.control import ControlEvent
+        from sglang_omni.serve.realtime.projection import (
+            project_control,
+            project_output,
+        )
+
+        async for envelope in self.native.outputs():
+            control = isinstance(envelope.event, ControlEvent)
+            if control:
+                event = project_control(envelope.event)
+            else:
+                event = project_output(
+                    envelope.event, output_modalities=envelope.output_modalities
+                )
+            self.native.output_buffer.before_send(envelope)
+            yield event
+            if not control:
+                self.native.mark_activity()
+            self.native.output_buffer.sent(envelope)
+
+    async def _project(self, event: dict) -> None:
+        if event["type"] == "sglang.unit.done":
+            # Some pipelines report an extra empty EOS unit. Do not count
+            # it as a receipt for client audio.
+            if self._ending and self._consumed >= self.units:
+                return
+            self._consumed += 1
+            event["unit"] = self._consumed
+            self._progress.set()
+        elif event["type"] == "sglang.input_audio.drained" and self._ending:
+            self._drained.set()
+        await super()._project(event)
+
+    async def _end(self) -> None:
+        await self.native.end("end")
+
+    async def _close_native(self) -> None:
+        await self.native.close("client_closed")

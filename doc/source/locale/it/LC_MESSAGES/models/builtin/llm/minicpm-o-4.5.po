@@ -41,9 +41,6 @@ msgstr "**Dimensione del modello (in miliardi):** 9"
 msgid "**Quantizations:** none"
 msgstr "**Quantizzazioni:** none"
 
-msgid "**Engines**: Transformers"
-msgstr "**Motori**: Transformers"
-
 msgid "**Model ID:** openbmb/MiniCPM-o-4_5"
 msgstr "**ID del modello:** openbmb/MiniCPM-o-4_5"
 
@@ -52,3 +49,6 @@ msgstr "**Repository di modelli**:  `Hugging Face <https://huggingface.co/openbm
 
 msgid "See :ref:`full_duplex` for worker setup and the realtime protocol."
 msgstr "Consulta :ref:`full_duplex` per la configurazione del worker e il protocollo in tempo reale."
+
+msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
+msgstr "**Motori**: vLLM-Omni, Transformers, SGLang-Omni"

@@ -308,9 +308,6 @@ msgstr "每次 ``output`` 的 ``data.sentences`` 包含累计确认的文本片�
 msgid "Native full-duplex inference"
 msgstr "原生全双工推理"
 
-msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each replica serves one session at a time (default limit 30 minutes). The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
-msgstr "在 ``GET /v1/models/families`` 中查找 ``full_duplex``。每个副本同时服务一个会话，默认最长 30 分钟。模型可以边说边听。普通对话模型的 ``stream=True`` 仅提供流式输出。"
-
 msgid "On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend=\"none\"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio."
 msgstr "在 Apple 芯片上，请在 Worker 环境安装上游 MLX 引擎。AmphionLive 每次处理 80 毫秒，返回 48 kHz 音频。只需要文本输出时可设置 ``talker_backend=\"none\"``。在 CUDA 上，MiniCPM-o 每次处理一秒音频以及最新的静态图片和视频帧，返回 24 kHz 音频。"
 
@@ -325,3 +322,33 @@ msgstr "MiniCPM-o 支持 ``input.image`` 和 ``input.video``，在 ``data`` 中�
 
 msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
 msgstr "使用 AmphionLive 时，将 ``mode`` 设为 ``delegation`` 启用原生工具，或设为 ``qa`` 进行对话。启动时将 ``language`` 设为 ``en`` 或 ``zh``。可用 ``barge_in_ms`` 指定重叠说话持续多久后强制让出话轮，0 表示禁用。按允许列表校验每个 ``tool_calls`` 条目，在客户端异步执行工具，每个 ``call_id`` 只回传一次结果。执行期间音频流继续传输。"
+
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. By default each replica serves one session at a time for up to 30 minutes. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "在 ``GET /v1/models/families`` 中查找 ``full_duplex``。默认每个副本同时服务一个会话，每个会话最长 30 分钟。模型可以边说边听。普通对话模型的 ``stream=True`` 仅提供流式输出。"
+
+msgid "Linux GPU deployment"
+msgstr "在 Linux GPU 上部署"
+
+msgid "Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference starts the native scheduler and shares it across sessions. Scale with replicas. Sharding a session across workers and disaggregated prefill/decode are unsupported."
+msgstr "使用 Python 3.12 和配备 CUDA 的 Worker。每个副本选择一个引擎。Xinference 启动原生调度器，供多个会话共享。通过增加副本扩容。暂不支持将同一会话拆分到多个 Worker 或分离预填充与解码。"
+
+msgid "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``."
+msgstr "**vLLM-Omni** + **MiniCPM-o-4.5** — 音频、文本、图片、视频、``response.interrupt``."
+
+msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``, ``delegate``."
+msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — 音频、图片、视频、``response.interrupt``、``delegate``."
+
+msgid "**SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode=\"delegation\"`` and ``language=\"zh\"`` at launch for Chinese tool calls."
+msgstr "**SGLang-Omni** + **AmphionLive-1.0** — 音频、文本和语音打断。要用中文调用工具，请在启动模型时设置 ``mode=\"delegation\"`` 和 ``language=\"zh\"``。"
+
+msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
+msgstr "两个引擎都只在会话开始时接受指令。发送控制事件前请读取 ``session.started.capabilities``。在发送输入的同时读取输出。文本、音频、工具调用和 ``unit_done`` 回执可能分开发送。收到 ``response.interrupted``、``yielded=true`` 或 ``playback=\"stop\"`` 时停止播放。"
+
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "使用 AmphionLive 时，在 Worker 上导出对应的 1.7B、4B 或 9B 服务包。语音目录中应包含 ``serena.wav``。仅有 Thinker 权重无法启动服务。"
+
+msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
+msgstr "先在负载下测量延迟，再提高 ``max_sessions``。``--concurrency`` 不应超过配置容量。探测程序需要一段包含口头提问的 16 kHz 单声道 PCM16 WAV 录音，并会检查输入结束前是否有音频返回。"
+
+msgid "MLX and Transformers"
+msgstr "MLX 和 Transformers"

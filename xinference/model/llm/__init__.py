@@ -363,6 +363,8 @@ def _install(*, restore_custom: bool = True):
     from .llama_cpp.core import XllamaCppModel
     from .mlx.amphionlive import AmphionLiveModel
     from .mlx.core import MLXChatModel, MLXModel, MLXVisionModel
+    from .omni.sglang import SGLangAmphionLive, SGLangMiniCPMO
+    from .omni.vllm import VLLMMiniCPMO
     from .sglang.core import SGLANGChatModel, SGLANGModel, SGLANGVisionModel
     from .strata.core import StrataChatModel
     from .transformers.core import PytorchChatModel, PytorchModel
@@ -384,6 +386,8 @@ def _install(*, restore_custom: bool = True):
     # Register built-in engines.
     SUPPORTED_ENGINES["vLLM"] = VLLM_CLASSES
     SUPPORTED_ENGINES["SGLang"] = SGLANG_CLASSES
+    SUPPORTED_ENGINES["vLLM-Omni"] = [VLLMMiniCPMO]
+    SUPPORTED_ENGINES["SGLang-Omni"] = [SGLangMiniCPMO, SGLangAmphionLive]
     SUPPORTED_ENGINES["Transformers"] = TRANSFORMERS_CLASSES
     SUPPORTED_ENGINES["llama.cpp"] = LLAMA_CLASSES
     SUPPORTED_ENGINES["MLX"] = MLX_CLASSES

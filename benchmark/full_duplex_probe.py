@@ -35,7 +35,7 @@ CLOCK = {
 }
 
 
-async def run(args):
+async def run_session(args, ready: asyncio.Barrier):
     async with AsyncExitStack() as stack:
         client = AsyncClient(args.endpoint, api_key=os.getenv("XINFERENCE_API_KEY"))
         stack.push_async_callback(client.close)
@@ -43,7 +43,7 @@ async def run(args):
         stack.push_async_callback(model.close)
         options = {"mode": "delegation", "session_tools": [CLOCK]} if args.clock else {}
         ws = await stack.enter_async_context(model.connect(**options))
-        start = await ws.receive_json(timeout=30)
+        start = await ws.receive_json(timeout=75)
         if start["event"] != "session.started":
             raise RuntimeError(start)
         unit = start["capabilities"]["unit_ms"] / 1000
@@ -62,7 +62,14 @@ async def run(args):
             if args.clock
             else args.prompt
         )
-        await ws.send_json({"event": "input.text", "text": prompt})
+        caps = start["capabilities"]
+        if not args.observe and "text" not in caps["input"]:
+            raise ValueError("This engine requires --observe --wav speech.wav")
+        if not args.observe and not args.clock and not caps["interrupt"]:
+            raise ValueError("No explicit interrupt. Use --observe --wav speech.wav")
+        await ready.wait()
+        if not args.observe:
+            await ws.send_json({"event": "input.text", "text": prompt})
 
         async def send_image(kind: str, path: Path) -> None:
             if kind not in start["capabilities"]["input"]:
@@ -131,6 +138,9 @@ async def run(args):
         async def read():
             nonlocal interrupted, acknowledged, post_interrupt_text, post_result_text
             seq = 0
+            first_audio = None
+            receipts = 0
+            late = 0
             while True:
                 msg = await ws.receive_json(timeout=45)
                 if msg["event"] == "session.closed" and msg["reason"] == "completed":
@@ -149,6 +159,13 @@ async def run(args):
                     continue
                 if acknowledged and data["epoch"] == 0:
                     raise RuntimeError("Output from the interrupted response")
+                if data.get("audio") and first_audio is None and not sent_end:
+                    first_audio = time.monotonic() - started
+                if data.get("unit_done"):
+                    receipts += 1
+                    late += time.monotonic() - started > receipts * unit
+                if args.observe:
+                    continue
                 if args.clock:
                     for call in data.get("tool_calls", []):
                         group.create_task(get_time(call))
@@ -159,19 +176,28 @@ async def run(args):
                         continue
                     if acknowledged:
                         post_interrupt_text = True
-                    if not interrupted and not sent_end and not data["end_of_turn"]:
+                    if not interrupted and not sent_end and not data.get("end_of_turn"):
                         interrupted = True
                         await ws.send_json({"event": "response.interrupt"})
-                        await ws.send_json(
-                            {
-                                "event": "session.update",
-                                "instructions": "Answer in one word.",
-                            }
-                        )
+                        if caps["instructions"]:
+                            await ws.send_json(
+                                {
+                                    "event": "session.update",
+                                    "instructions": "Answer in one word.",
+                                }
+                            )
                         await ws.send_json(
                             {"event": "input.text", "text": args.correction}
                         )
-            if args.clock:
+            if args.observe:
+                if first_audio is None or receipts < round(args.seconds / unit):
+                    raise RuntimeError(
+                        f"Missing live audio or unit receipts ({receipts})"
+                    )
+                print(
+                    f"First audio {first_audio:.3f}s, {late}/{receipts} receipts later than the next input deadline"
+                )
+            elif args.clock:
                 if not (result_sent and post_result_text):
                     raise RuntimeError("Expected a clock call and a follow-up answer")
             elif not (sent_end and acknowledged and post_interrupt_text):
@@ -185,12 +211,29 @@ async def run(args):
             group.create_task(read())
 
 
+async def run(args):
+    if args.concurrency < 1 or args.seconds < 1:
+        raise ValueError("Use at least one session and one second")
+    if args.observe and (not args.wav or args.clock):
+        raise ValueError("--observe requires --wav and excludes --clock")
+    ready = asyncio.Barrier(args.concurrency)
+    async with asyncio.TaskGroup() as group:
+        for _ in range(args.concurrency):
+            group.create_task(run_session(args, ready))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--endpoint", default="http://127.0.0.1:9997")
     parser.add_argument("--model", required=True)
     parser.add_argument("--seconds", type=float, default=15)
     parser.add_argument("--wav")
+    parser.add_argument("--concurrency", type=int, default=1)
+    parser.add_argument(
+        "--observe",
+        action="store_true",
+        help="Measure live Omni audio and native receipts using a voice recording",
+    )
     parser.add_argument("--image", type=Path, help="JPEG or PNG for the first unit")
     parser.add_argument(
         "--frames",

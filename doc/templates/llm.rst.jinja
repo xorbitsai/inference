@@ -108,7 +108,8 @@ See :ref:`full_duplex` for worker setup and the realtime protocol.
 
 .. code-block:: bash
 
-   xinference launch --model-engine {{ spec.engines[0] }} --model-name {{ model_name }} --size-in-billions {{ spec.model_size_in_billions }} --model-format {{ spec.model_format }} --quantization {{ spec.quantizations[0] }} {% if spec.model_format == 'mlx' %}--disable-virtual-env{% else %}--enable-virtual-env{% endif %}
+{% for engine in spec.engines %}   xinference launch --model-engine {{ engine }} --model-name {{ model_name }} --size-in-billions {{ spec.model_size_in_billions }} --model-format {{ spec.model_format }} --quantization {{ spec.quantizations[0] }} {% if spec.model_format == 'mlx' %}--disable-virtual-env{% else %}--enable-virtual-env{% endif %}{% if model_name == 'AmphionLive-1.0' and engine == 'SGLang-Omni' %} --model-path /srv/amphionlive-{{ spec.model_size_in_billions }}b{% endif %}{% if not loop.last %}
+{% endif %}{% endfor %}
 {%- else -%}
 Execute the following command to launch the model, remember to replace ``${{ '{' }}quantization{{ '}' }}`` with your
 chosen quantization method from the options listed above::

@@ -96,6 +96,10 @@ def mock_platform_checks():
     """Mock platform and hardware checks for documentation generation"""
     # Import and mock engine checks without modifying system-wide platform settings
     try:
+        from xinference.model.llm.omni.core import OmniModel
+        OmniModel._supported_runtime = staticmethod(lambda: True)
+        OmniModel.check_lib = classmethod(lambda cls: True)
+
         # Mock vLLM platform checks
         import xinference.model.llm.vllm.core as vllm_core
         vllm_core.VLLMModel._is_linux = lambda: True

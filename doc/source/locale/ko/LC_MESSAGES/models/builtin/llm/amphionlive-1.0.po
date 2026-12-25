@@ -23,9 +23,6 @@ msgstr "**언어:** en, zh"
 msgid "**Abilities:** full_duplex, audio"
 msgstr "**기능:** full_duplex, audio"
 
-msgid "**Description:** Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
-msgstr "**설명:** 텍스트 입력과 위임 모드의 비동기 도구 호출을 지원하는 전이중 음성 대화입니다. AmphionLive MLX 런타임이 필요합니다."
-
 msgid "Specifications"
 msgstr "사양"
 
@@ -76,3 +73,42 @@ msgstr "**모델 ID:** AmphionLive/AmphionLive-1.0-9B-MLX-4bit"
 
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit>`__"
 msgstr "**모델 허브**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit>`__"
+
+msgid "**Description:** Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode."
+msgstr "**설명:** 텍스트 입력과 위임 모드의 비동기 도구 호출을 지원하는 전이중 음성 대화입니다."
+
+msgid "Model Spec 4 (pytorch, 1_7 Billion)"
+msgstr "모델 사양 4 (pytorch, 1_7 십억 매개변수)"
+
+msgid "**Model Format:** pytorch"
+msgstr "**모델 형식:** pytorch"
+
+msgid "**Quantizations:** none"
+msgstr "**양자화:** none"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**엔진**: SGLang-Omni"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-1.7B"
+msgstr "**모델 ID:** AmphionLive/AmphionLive-1.0-1.7B"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B>`__"
+msgstr "**모델 허브**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B>`__"
+
+msgid "Model Spec 5 (pytorch, 4 Billion)"
+msgstr "모델 사양 5 (pytorch, 4 십억 매개변수)"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-4B"
+msgstr "**모델 ID:** AmphionLive/AmphionLive-1.0-4B"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-4B>`__"
+msgstr "**모델 허브**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-4B>`__"
+
+msgid "Model Spec 6 (pytorch, 9 Billion)"
+msgstr "모델 사양 6 (pytorch, 9 십억 매개변수)"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-9B"
+msgstr "**모델 ID:** AmphionLive/AmphionLive-1.0-9B"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B>`__"
+msgstr "**모델 허브**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B>`__"

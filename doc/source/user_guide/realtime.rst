@@ -222,7 +222,62 @@ Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`
 Native full-duplex inference
 ----------------------------
 
-Look for ``full_duplex`` in ``GET /v1/models/families``. Each replica serves one session at a time (default limit 30 minutes). The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output.
+Look for ``full_duplex`` in ``GET /v1/models/families``. By default each replica serves one session at a time for up to 30 minutes. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output.
+
+Linux GPU deployment
+~~~~~~~~~~~~~~~~~~~~
+
+Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference starts the native scheduler and shares it across sessions. Scale with replicas. Sharding a session across workers and disaggregated prefill/decode are unsupported.
+
+* **vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``.
+* **SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``, ``delegate``.
+* **SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode="delegation"`` and ``language="zh"`` at launch for Chinese tool calls.
+
+Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback="stop"``.
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997")
+   uid = client.launch_model(
+       model_name="MiniCPM-o-4.5", model_engine="vLLM-Omni",  # or SGLang-Omni
+       model_format="pytorch", model_size_in_billions=9, quantization="none",
+       enable_virtual_env=True, max_sessions=1,
+   )
+
+For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient.
+
+.. code-block:: bash
+
+   git clone https://github.com/sgl-project/sglang-omni.git
+   git -C sglang-omni checkout a75eaf948027a14a34fbf9a7766bf1a8d9d06a48
+   git clone https://github.com/AmphionTeam/AmphionLive.git
+   python -m pip install ./sglang-omni
+   python sglang-omni/scripts/export_amphionlive.py \
+       --thinker AmphionLive/AmphionLive-1.0-9B \
+       --voices-dir "$PWD/AmphionLive/model_serving/voices" \
+       --output /srv/amphionlive-9b --copy-assets
+   python sglang-omni/scripts/export_amphionlive.py --verify --output /srv/amphionlive-9b
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="AmphionLive-1.0", model_engine="SGLang-Omni",
+       model_format="pytorch", model_size_in_billions=9, quantization="none",
+       model_path="/srv/amphionlive-9b", enable_virtual_env=True,
+       mode="delegation", language="zh", max_sessions=1,
+   )
+
+Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends.
+
+.. code-block:: bash
+
+   python benchmark/full_duplex_probe.py --model "<model_uid>" --observe \
+       --wav microphone.wav --seconds 30 --concurrency 1
+
+MLX and Transformers
+~~~~~~~~~~~~~~~~~~~~
 
 On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend="none"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio.
 

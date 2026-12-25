@@ -364,9 +364,6 @@ msgstr "Cada evento ``output`` contiene todos los fragmentos confirmados en ``da
 msgid "Native full-duplex inference"
 msgstr "Inferencia nativa en dúplex completo"
 
-msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each replica serves one session at a time (default limit 30 minutes). The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
-msgstr "Busque ``full_duplex`` en ``GET /v1/models/families``. Cada réplica atiende una sesión a la vez (límite predeterminado de 30 minutos). El modelo escucha mientras habla. En modelos de chat normales, ``stream=True`` solo transmite la salida."
-
 msgid "On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend=\"none\"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio."
 msgstr "En Apple Silicon, instale el motor MLX del proyecto en el entorno del worker. AmphionLive procesa unidades de 80 ms y devuelve audio a 48 kHz. Use ``talker_backend=\"none\"`` para obtener solo texto. En CUDA, MiniCPM-o procesa un segundo de audio junto con la última imagen fija y el último fotograma y devuelve audio a 24 kHz."
 
@@ -381,3 +378,33 @@ msgstr "MiniCPM-o admite ``input.image`` e ``input.video`` con un JPEG o PNG en 
 
 msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
 msgstr "En AmphionLive, ajuste ``mode`` a ``delegation`` para herramientas nativas o ``qa`` para conversar. Al iniciar, elija ``en`` o ``zh`` en ``language``. Con ``barge_in_ms`` se fuerza la cesión del turno si se solapan las voces (0 lo desactiva). Compruebe cada entrada de ``tool_calls`` con su lista de permitidos. Ejecute las herramientas de forma asíncrona en el cliente y responda una vez por ``call_id``. El audio continúa durante la ejecución."
+
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. By default each replica serves one session at a time for up to 30 minutes. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "Busque ``full_duplex`` en ``GET /v1/models/families``. Por defecto, cada réplica atiende una sesión a la vez durante un máximo de 30 minutos. El modelo escucha mientras habla. En modelos de chat normales, ``stream=True`` solo transmite la salida."
+
+msgid "Linux GPU deployment"
+msgstr "Despliegue con GPU en Linux"
+
+msgid "Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference starts the native scheduler and shares it across sessions. Scale with replicas. Sharding a session across workers and disaggregated prefill/decode are unsupported."
+msgstr "Use Python 3.12 y un nodo de trabajo con CUDA. Elija un motor por réplica. Xinference inicia el planificador nativo y lo comparte entre sesiones. Añada réplicas para ampliar la capacidad. No se admite dividir una sesión entre nodos ni separar el prellenado de la decodificación."
+
+msgid "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``."
+msgstr "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, texto, imágenes, vídeo, ``response.interrupt``."
+
+msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``, ``delegate``."
+msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, imágenes, vídeo, ``response.interrupt``, ``delegate``."
+
+msgid "**SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode=\"delegation\"`` and ``language=\"zh\"`` at launch for Chinese tool calls."
+msgstr "**SGLang-Omni** + **AmphionLive-1.0** — audio, texto e interrupción por voz. Para llamar a herramientas en chino, configure ``mode=\"delegation\"`` y ``language=\"zh\"`` al iniciar el modelo."
+
+msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
+msgstr "Ambos motores solo aceptan instrucciones al iniciar la sesión. Consulte ``session.started.capabilities`` antes de enviar controles. Lea la salida en paralelo. El texto, el audio, las llamadas a herramientas y las confirmaciones ``unit_done`` pueden llegar por separado. Detenga la reproducción al recibir ``response.interrupted``, ``yielded=true`` o ``playback=\"stop\"``."
+
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "Para AmphionLive, exporte el paquete de 1.7B, 4B o 9B correspondiente en el nodo de trabajo. Incluya ``serena.wav`` en el directorio de voces. Los pesos de Thinker por sí solos no bastan."
+
+msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
+msgstr "Aumente ``max_sessions`` solo después de medir la latencia bajo carga. Limite ``--concurrency`` a la capacidad configurada. La prueba usa una pregunta hablada en un archivo WAV PCM16 mono de 16 kHz y comprueba que llegue audio antes de finalizar la entrada."
+
+msgid "MLX and Transformers"
+msgstr "MLX y Transformers"

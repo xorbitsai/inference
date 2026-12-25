@@ -41,9 +41,6 @@ msgstr "**모델 크기(십억 단위):** 9"
 msgid "**Quantizations:** none"
 msgstr "**양자화:** none"
 
-msgid "**Engines**: Transformers"
-msgstr "**엔진**: Transformers"
-
 msgid "**Model ID:** openbmb/MiniCPM-o-4_5"
 msgstr "**모델 ID:** openbmb/MiniCPM-o-4_5"
 
@@ -52,3 +49,6 @@ msgstr "**모델 허브**:  `Hugging Face <https://huggingface.co/openbmb/MiniCP
 
 msgid "See :ref:`full_duplex` for worker setup and the realtime protocol."
 msgstr "워커 설정과 실시간 프로토콜은 :ref:`full_duplex` 을 참조하세요."
+
+msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
+msgstr "**엔진**: vLLM-Omni, Transformers, SGLang-Omni"

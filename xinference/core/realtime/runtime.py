@@ -309,6 +309,9 @@ class RealtimeRuntime:
                 "task": config["task"],
             }
             if isinstance(session, DuplexSession):
+                await asyncio.wait_for(
+                    session.start(), self.limits.session_open_timeout
+                )
                 ready["capabilities"] = session.capabilities
             await self._send(ws, ready)
             await asyncio.wait_for(
@@ -442,6 +445,10 @@ class RealtimeRuntime:
                         not in ("input.end", "session.cancel", "session.start")
                     ):
                         if event == {"event": "response.interrupt"}:
+                            if not session.capabilities.get("interrupt", False):
+                                raise RealtimeError(
+                                    "unsupported_control", "Interrupt is unavailable"
+                                )
                             # Drop queued, unprocessed input from the old response.
                             # There is only one producer. The in-flight frame is
                             # still charged until processor returns from invoke().
