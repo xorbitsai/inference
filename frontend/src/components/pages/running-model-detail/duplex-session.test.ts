@@ -338,3 +338,65 @@ it('keeps overlapping speech and typed messages separate without fabricating mic
   chat.clear();
   assert.deepEqual(items, []);
 });
+
+for (const hidden of [false, true]) {
+  it(
+    'opens the system input ahead of virtual devices ' +
+      (hidden ? 'after permission' : 'on first request'),
+    async (t) => {
+      const systemId = hidden ? 'opaque-alias' : 'default';
+      const list = [
+        { deviceId: 'lark', label: 'LarkAudioDevice (Virtual)' },
+        { deviceId: 'airpods', label: 'AirPods (Bluetooth)' },
+        { deviceId: systemId, label: 'Default - AirPods (Bluetooth)' },
+      ].map((d) => ({ ...d, kind: 'audioinput' }));
+      const opened: string[] = [];
+      const stopped: string[] = [];
+      const inputs: Microphones[] = [];
+      t.mock.method(mediaDevices, 'enumerateDevices', async () =>
+        hidden && !opened.length ? [] : list
+      );
+      t.mock.method(mediaDevices, 'getUserMedia', async ({ audio }: MediaStreamConstraints) => {
+        const id =
+          ((audio as MediaTrackConstraints).deviceId as ConstrainDOMStringParameters)?.exact ??
+          'lark';
+        assert.ok(typeof id === 'string');
+        opened.push(id);
+        const track = { getSettings: () => ({ deviceId: id }), stop: () => stopped.push(id) };
+        return { getAudioTracks: () => [track], getTracks: () => [track] };
+      });
+      const source = t.mock.method(FakeAudio.prototype, 'createMediaStreamSource');
+      const session = new DuplexSession({
+        ready() {},
+        activity() {},
+        interrupted() {},
+        endReply() {},
+        reply() {},
+        closed() {},
+        microphones: (value) => inputs.push(value),
+      });
+      try {
+        await session.start('ws://localhost/mini');
+        const socket = sockets.at(-1)!;
+        socket.onopen();
+        await socket.message({
+          event: 'session.started',
+          capabilities: { input: ['audio'], unit_ms: 1000, output_audio_rate: 24000 },
+        });
+        assert.deepEqual(opened, hidden ? ['lark', systemId] : [systemId]);
+        assert.deepEqual(stopped, hidden ? ['lark'] : []);
+        assert.equal(source.mock.callCount(), 1);
+        assert.equal(inputs[0].selected, systemId);
+        assert.equal(inputs[0].devices[0].deviceId, systemId);
+        await session.selectMicrophone('airpods');
+        mediaDevices.dispatchEvent(new Event('devicechange'));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(inputs.at(-1)?.selected, 'airpods');
+        assert.equal(opened.at(-1), 'airpods');
+      } finally {
+        session.close();
+      }
+      assert.deepEqual(stopped, opened);
+    }
+  );
+}

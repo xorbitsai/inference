@@ -95,13 +95,17 @@ export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelNa
   const canType = caps?.input.includes('text');
   const canSend = !!draft.trim() && message.length <= 2048;
   const settings = t('runningModels.detail.duplexSettings');
+  const micLabel = caps && mics?.devices.find((d) => d.deviceId === mics.selected)?.label;
+  const waiting = messages.at(-1)?.role === 'user';
   const status = caps
     ? t(
         muted
           ? 'runningModels.detail.duplexMuted'
           : stats.playing
             ? 'runningModels.detail.duplexSpeaking'
-            : 'runningModels.detail.duplexLive'
+            : waiting
+              ? 'runningModels.detail.duplexWaiting'
+              : 'runningModels.detail.duplexLive'
       )
     : t(active ? 'runningModels.detail.duplexConnecting' : 'runningModels.detail.duplexReady');
   const time = [Math.floor(stats.input / 60), Math.floor(stats.input % 60)]
@@ -229,11 +233,17 @@ export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelNa
             <PopoverTrigger asChild>
               <Button
                 aria-label={settings}
-                title={settings}
+                title={micLabel || settings}
                 variant="ghost"
-                size="icon"
-                className="size-8 rounded-full"
+                size="sm"
+                className="rounded-full"
               >
+                {micLabel && (
+                  <>
+                    {muted ? <MicOff /> : <Mic />}
+                    <span className="max-w-[29vw] truncate sm:max-w-60">{micLabel}</span>
+                  </>
+                )}
                 <SlidersHorizontal />
               </Button>
             </PopoverTrigger>

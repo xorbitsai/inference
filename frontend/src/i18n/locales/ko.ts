@@ -1076,6 +1076,7 @@ const ko = {
       duplexStart: '음성 대화 시작',
       duplexSettings: '통화 설정',
       duplexClear: '대화 지우기',
+      duplexWaiting: '전송 완료, 응답 대기 중',
       duplexSpeaking: '모델이 말하는 중',
       duplexBuffer: '재생 버퍼',
       duplexGaps: '재생 끊김 횟수',

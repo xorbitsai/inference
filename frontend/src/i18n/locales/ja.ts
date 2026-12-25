@@ -1080,6 +1080,7 @@ const ja = {
       duplexStart: '音声チャットを開始',
       duplexSettings: '通話設定',
       duplexClear: 'チャットをクリア',
+      duplexWaiting: '送信済み、応答待ち',
       duplexSpeaking: 'モデルが発話中',
       duplexBuffer: '再生バッファ',
       duplexGaps: '再生の途切れ回数',

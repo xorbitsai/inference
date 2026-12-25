@@ -1044,6 +1044,7 @@ const zh = {
       duplexStart: '开始语音对话',
       duplexSettings: '通话设置',
       duplexClear: '清空对话',
+      duplexWaiting: '已发送，等模型回应',
       duplexSpeaking: '模型正在说话',
       duplexBuffer: '播放缓冲',
       duplexGaps: '播放断流次数',

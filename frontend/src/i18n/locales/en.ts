@@ -1095,6 +1095,7 @@ const en = {
       duplexStart: 'Start voice chat',
       duplexSettings: 'Call settings',
       duplexClear: 'Clear chat',
+      duplexWaiting: 'Sent, waiting for a reply',
       duplexSpeaking: 'Model speaking',
       duplexBuffer: 'Playback buffer',
       duplexGaps: 'Audio underruns',

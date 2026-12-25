@@ -1056,6 +1056,7 @@ const zhTW = {
       duplexStart: '開始語音對話',
       duplexSettings: '通話設定',
       duplexClear: '清除對話',
+      duplexWaiting: '已送出，等待模型回應',
       duplexSpeaking: '模型正在說話',
       duplexBuffer: '播放緩衝',
       duplexGaps: '播放中斷次數',

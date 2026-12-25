@@ -39,6 +39,33 @@ export interface Microphones {
   devices: { deviceId: string; label: string }[];
 }
 
+async function microphoneInputs() {
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  const inputs = devices.filter((device) => device.kind === 'audioinput' && device.deviceId);
+  // Some browsers expose the system alias with an opaque device ID.
+  const preferred =
+    inputs.find((d) => d.deviceId === 'default') ??
+    inputs.find((d) =>
+      /^(?:default|系统默认|默认|系統預設|預設|デフォルト|기본값)\s*[-–—]\s*/i.test(d.label)
+    );
+  return {
+    preferred: preferred?.deviceId,
+    inputs: preferred ? [preferred, ...inputs.filter((d) => d !== preferred)] : inputs,
+  };
+}
+
+function openMicrophone(deviceId?: string) {
+  return navigator.mediaDevices.getUserMedia({
+    audio: {
+      deviceId: deviceId ? { exact: deviceId } : { ideal: 'default' },
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  });
+}
+
 export interface DuplexHandlers {
   ready: (caps: DuplexCapabilities) => void;
   reply: (chunk: string, seconds: number) => void;
@@ -54,6 +81,7 @@ export class DuplexSession {
   private playback = new AudioContext();
   private ws?: WebSocket;
   private mic?: MediaStream;
+  private micId?: string;
   private source?: MediaStreamAudioSourceNode;
   private micRequest = 0;
   private worklet?: AudioWorkletNode;
@@ -115,10 +143,9 @@ export class DuplexSession {
   private refreshMicrophones = async () => {
     const track = this.mic?.getAudioTracks()[0];
     if (!track || this.ended) return;
-    const selected = track.getSettings().deviceId ?? '';
-    const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    const { inputs } = await microphoneInputs();
     if (this.ended || track !== this.mic?.getAudioTracks()[0]) return;
-    const inputs = devices.filter((device) => device.kind === 'audioinput' && device.deviceId);
+    const selected = track.getSettings().deviceId || this.micId || '';
     this.handlers.microphones({
       selected,
       devices: inputs.some((device) => device.deviceId === selected)
@@ -130,16 +157,25 @@ export class DuplexSession {
   async selectMicrophone(deviceId?: string) {
     if (this.ended || !this.worklet) return;
     const request = ++this.micRequest;
-    const mic = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        ...(deviceId && { deviceId: { exact: deviceId } }),
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-    if (this.ended || request !== this.micRequest) {
+    const stale = () => this.ended || request !== this.micRequest;
+    let target = deviceId || (await microphoneInputs()).preferred;
+    if (stale()) return;
+    let mic = await openMicrophone(target);
+    if (!target && !stale()) {
+      // Permission can reveal the alias for the first time. Resolve it before
+      // attaching any microphone to the worklet, even for the first frame.
+      const { preferred } = await microphoneInputs();
+      if (preferred && !stale() && mic.getAudioTracks()[0].getSettings().deviceId !== preferred) {
+        const initial = mic;
+        target = preferred;
+        try {
+          mic = await openMicrophone(target);
+        } finally {
+          initial.getTracks().forEach((track) => track.stop());
+        }
+      }
+    }
+    if (stale()) {
       mic.getTracks().forEach((track) => track.stop());
       return;
     }
@@ -156,6 +192,7 @@ export class DuplexSession {
     this.mic?.getTracks().forEach((track) => track.stop());
     this.source = source;
     this.mic = mic;
+    this.micId = target;
     this.quietFrames = 0;
     mic.getAudioTracks()[0].onended = () => {
       if (this.mic === mic) this.close('microphone');
