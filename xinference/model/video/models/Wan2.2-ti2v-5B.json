@@ -15,7 +15,7 @@
     "default_generate_config": {},
     "virtualenv": {
       "packages": [
-        "diffusers==0.35.2 ; #engine# == \"diffusers\"",
+        "diffusers==0.36.0 ; #engine# == \"diffusers\"",
         "ftfy",
         "imageio-ffmpeg",
         "imageio",
@@ -32,7 +32,7 @@
         "model_revision": "master"
       }
     },
-    "updated_at": 1766385310,
+    "updated_at": 1798179965,
     "featured": true
   },
   {

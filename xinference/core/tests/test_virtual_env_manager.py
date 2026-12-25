@@ -117,6 +117,9 @@ PINNED_DIFFUSERS_MODELS = [
     ("video", "Wan2.2-ti2v-5B"),
 ]
 
+# Wan2.2 TI2V tiles the VAE, which diffusers only handles from 0.36.0 onward.
+DIFFUSERS_PIN_OVERRIDES = {("video", "Wan2.2-ti2v-5B"): "0.36.0"}
+
 
 def _load_diffusers_model_records(kind: str, model_name: str) -> list:
     path = Path(__file__).parents[2] / "model" / kind / "models" / f"{model_name}.json"
@@ -137,8 +140,9 @@ def test_pinned_diffusers_model_packages(kind, model_name):
         packages = UVVirtualEnvManager.process_packages(
             record["virtualenv"]["packages"], engine="diffusers"
         )
+        expected = DIFFUSERS_PIN_OVERRIDES.get((kind, model_name), "0.35.2")
         assert [p for p in packages if p.startswith("diffusers==")] == [
-            "diffusers==0.35.2"
+            f"diffusers=={expected}"
         ]
         assert not any("0.35.1" in p for p in packages)
 
