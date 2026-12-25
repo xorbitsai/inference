@@ -52,14 +52,12 @@ class VLLMMiniCPMO(OmniModel):
             and caps.supports_barge_in
             and caps.supports_input_append
             and {"text", "audio", "video"} <= caps.optional_input_modalities
-            and self.realtime_session_limit
-            <= self.engine.duplex_session_config.max_sessions
-            and (
-                self.realtime_session_limit == 1
-                or caps.supports_multi_session_same_replica
-            )
         ):
             raise ValueError("Incompatible vLLM-Omni native duplex deployment")
+        slots = self.engine.duplex_session_config.max_sessions
+        if not getattr(caps, "supports_multi_session_same_replica", False):
+            slots = min(slots, 1)
+        self._bind_session_capacity(slots)
 
     async def _stop_engine(self) -> None:
         await self.engine.aclose()

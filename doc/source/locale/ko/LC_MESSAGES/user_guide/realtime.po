@@ -328,8 +328,11 @@ msgstr "MiniCPM-o는 ``input.image`` 및 ``input.video`` 의 ``data`` 에서 bas
 msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
 msgstr "AmphionLive의 ``mode`` 는 도구를 쓰려면 ``delegation`` 으로, 대화하려면 ``qa`` 로 설정하세요. 시작할 때 ``language`` 는 ``en`` 또는 ``zh`` 로 지정하세요. ``barge_in_ms`` 로 발화가 겹칠 때 발언권을 넘기기까지의 시간을 정합니다(0은 비활성화). 각 ``tool_calls`` 항목을 허용 목록과 대조하고 클라이언트에서 비동기로 실행한 뒤 ``call_id`` 당 한 번만 결과를 보내세요. 실행 중에도 오디오는 계속 흐릅니다."
 
-msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. By default each replica serves one session at a time for up to 30 minutes. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
-msgstr "``GET /v1/models/families`` 에서 ``full_duplex`` 를 확인하세요. 기본적으로 복제본 하나가 한 번에 한 세션을 최대 30분 동안 처리합니다. 모델은 말하면서 들을 수 있습니다. 일반 채팅 모델의 ``stream=True`` 는 출력만 스트리밍합니다."
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each session lasts up to 30 minutes by default. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "``GET /v1/models/families`` 에서 ``full_duplex`` 를 확인하세요. 기본 세션 시간은 최대 30분입니다. 모델은 말하면서 들을 수 있습니다. 일반 채팅 모델의 ``stream=True`` 는 출력만 스트리밍합니다."
+
+msgid "SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica."
+msgstr "SGLang-Omni와 vLLM-Omni는 기본적으로 엔진의 세션 용량을 사용합니다. 시작할 때 복제본별로 ``max_sessions`` 를 설정하세요. SGLang-Omni는 이 값에 맞춰 파이프라인 크기를 정합니다. vLLM-Omni에는 호환되는 프리셋이 필요합니다. 예를 들어 두 GPU가 부하를 감당하고 요청이나 워커에 더 낮은 제한이 없다면 ``replica=2, max_sessions=8`` 로 최대 16개 세션을 처리할 수 있습니다. 새 통화는 여유가 있는 복제본에 배정되며 종료될 때까지 해당 복제본을 사용합니다."
 
 msgid "Linux GPU deployment"
 msgstr "Linux GPU 배포"

@@ -77,13 +77,26 @@ class OmniModel(FullDuplexModel):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        limit = self.config.get("max_sessions", 1)
-        if isinstance(limit, str) and limit.isdecimal():
-            limit = int(limit)
-        if type(limit) is not int or not 1 <= limit <= self.capacity:
-            raise ValueError(f"max_sessions must be in [1, {self.capacity}]")
-        self.realtime_session_limit = self.realtime_max_sessions = limit
         self.engine: Any = None
+        if "max_sessions" in self.config:
+            limit = self.config["max_sessions"]
+            if isinstance(limit, str) and limit.isdecimal():
+                limit = int(limit)
+            if type(limit) is not int or not 1 <= limit <= self.capacity:
+                raise ValueError(f"max_sessions must be in [1, {self.capacity}]")
+            self.realtime_session_limit = self.realtime_max_sessions = limit
+
+    def _bind_session_capacity(self, available: int) -> None:
+        """Resolve admission after engine startup, before the WS runtime starts."""
+        if type(available) is not int or available < 1:
+            raise ValueError("Invalid native duplex session capacity")
+        if "max_sessions" in self.config:
+            if self.realtime_session_limit > available:
+                raise ValueError(f"max_sessions exceeds native capacity ({available})")
+        else:
+            self.realtime_session_limit = self.realtime_max_sessions = min(
+                available, self.capacity
+            )
 
     def get_realtime_capabilities(self):
         capabilities = super().get_realtime_capabilities()

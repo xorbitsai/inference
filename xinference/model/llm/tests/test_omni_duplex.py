@@ -16,6 +16,7 @@
 
 import asyncio
 import sys
+from itertools import cycle
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -23,8 +24,10 @@ import aiohttp
 import pytest
 
 from ....client.restful.restful_client import _duplex_start
-from ....core.realtime.protocol import RealtimeError
+from ....core.model import ModelActor
+from ....core.realtime.protocol import RealtimeError, RealtimeLimits
 from ....core.realtime.runtime import RealtimeRuntime
+from ....core.supervisor import ReplicaInfo, SupervisorActor
 from ...utils import get_engine_params_by_name_with_virtual_env
 from ..core import create_llm_model_instance
 from ..duplex import TASK
@@ -380,6 +383,8 @@ def test_minicpmo_native_stage_placement(monkeypatch):
         SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 2)),
     )
     default = _gpu_model(SGLangMiniCPMO)._pipeline()
+    assert not hasattr(default, "max_sessions")
+    assert _gpu_model(SGLangMiniCPMO, max_sessions="8")._pipeline().max_sessions == 8
     assert not hasattr(default, "stages")
     assert not hasattr(default, "speech")
     assert not hasattr(default, "sampling")
@@ -521,8 +526,9 @@ def test_amphionlive_bundle_uses_native_voice_discovery(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_sglang_pipeline_start_and_shutdown(monkeypatch):
-    model = _gpu_model(SGLangAmphionLive, max_sessions=2, mode="delegation")
+@pytest.mark.parametrize("options,expected", [({}, 8), ({"max_sessions": 2}, 2)])
+async def test_sglang_pipeline_start_and_shutdown(monkeypatch, options, expected):
+    model = _gpu_model(SGLangAmphionLive, mode="delegation", **options)
     model.set_loop(asyncio.get_running_loop())
     stage = MagicMock()
     cfg = type(
@@ -539,7 +545,7 @@ async def test_sglang_pipeline_start_and_shutdown(monkeypatch):
         function_names=("delegate",),
     )
     deployment = SimpleNamespace(
-        capabilities=caps, max_connections=2, warmup=AsyncMock()
+        capabilities=caps, max_connections=8, warmup=AsyncMock()
     )
     factory = MagicMock(return_value=deployment)
     monkeypatch.setattr(model, "_pipeline", lambda: cfg)
@@ -559,9 +565,144 @@ async def test_sglang_pipeline_start_and_shutdown(monkeypatch):
         SimpleNamespace(import_string=lambda path: factory),
     )
     await asyncio.to_thread(model.load)
+    assert model.realtime_max_sessions == model.realtime_session_limit == expected
     stage.check_launch_inputs.assert_called_once()
     runner.start.assert_awaited_once()
     factory.assert_called_once_with(runner.coordinator, cfg)
     deployment.warmup.assert_awaited_once()
     await asyncio.to_thread(model.stop)
     runner.stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "multi,options,expected",
+    [
+        (True, {}, 16),
+        (True, {"max_sessions": 8}, 8),
+        (False, {}, 1),
+        (False, {"max_sessions": 2}, None),
+    ],
+)
+async def test_vllm_native_concurrency(monkeypatch, tmp_path, multi, options, expected):
+    from ..omni import vllm
+
+    model = _gpu_model(VLLMMiniCPMO, **options)
+    engine = SimpleNamespace(
+        check_health=AsyncMock(),
+        aclose=AsyncMock(),
+        duplex_session_config=SimpleNamespace(max_sessions=16),
+        duplex_capabilities=SimpleNamespace(
+            supports_model_native_turn_policy=True,
+            supports_input_processing_ack=True,
+            supports_barge_in=True,
+            supports_input_append=True,
+            supports_multi_session_same_replica=multi,
+            optional_input_modalities={"text", "audio", "video"},
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_omni.entrypoints.duplex_omni",
+        SimpleNamespace(DuplexOmni=MagicMock(return_value=engine)),
+    )
+    monkeypatch.setattr(vllm, "files", lambda _: tmp_path)
+    if expected is None:
+        with pytest.raises(ValueError, match="native capacity"):
+            await model._start_engine()
+    else:
+        await model._start_engine()
+        assert model.realtime_session_limit == model.realtime_max_sessions == expected
+    await model._stop_engine()
+
+
+@pytest.mark.asyncio
+async def test_fixed_duplex_replicas_reserve_and_route_before_handshake(monkeypatch):
+    # Two replicas with unequal free capacity. All 16 tickets are issued
+    # before opening any WebSocket, just as in a burst of simultaneous calls.
+    models = [_sglang(monkeypatch, SGLangMiniCPMO)[0] for _ in range(2)]
+    native = sys.modules["sglang_omni.serve.realtime.runtime"]
+
+    def new_handle(*args):
+        handle = _Handle()
+
+        async def echo(block, *unused):
+            handle.publish("response.output_text.delta", delta=str(block[0]))
+
+        handle.append = echo
+        return handle
+
+    monkeypatch.setattr(native, "SessionRuntime", new_handle)
+    actors = []
+    for idx, model in enumerate(models):
+        model._bind_session_capacity((4, 12)[idx])
+        actor = ModelActor("127.0.0.1:1", "127.0.0.1:2", model, f"live-rep{idx}")
+        actor._model_state = "ready"
+        actor._realtime_runtime = RealtimeRuntime(
+            model,
+            "live",
+            f"live-rep{idx}",
+            limits=RealtimeLimits(max_sessions=model.realtime_max_sessions),
+        )
+        actors.append(actor)
+
+    replicas = [
+        SimpleNamespace(
+            get_realtime_endpoint=AsyncMock(side_effect=a.get_realtime_endpoint)
+        )
+        for a in actors
+    ]
+    supervisor = SimpleNamespace(
+        _replica_autoscalers={},
+        _model_uid_to_replica_info={
+            "live": ReplicaInfo(2, cycle([0, 1]), active_replica_ids=[0, 1])
+        },
+        _get_replica_model=AsyncMock(side_effect=lambda uid, i: replicas[i]),
+    )
+
+    async def ticket():
+        return await SupervisorActor.get_realtime_endpoint(
+            supervisor, "live", "user", TASK
+        )
+
+    runtimes = [a._realtime_runtime for a in actors]
+    try:
+        for runtime in runtimes:
+            await runtime.start("127.0.0.1")
+        descriptors = await asyncio.gather(*(ticket() for _ in range(16)))
+        assert [r.pending_admissions for r in runtimes] == [4, 12]
+        with pytest.raises(RealtimeError) as exc:
+            await ticket()
+        assert exc.value.code == "capacity_exceeded"
+
+        async with aiohttp.ClientSession() as client:
+
+            async def connect(desc):
+                ws = await client.ws_connect(
+                    desc["endpoint"],
+                    headers={"Authorization": "Bearer " + desc["ticket"]},
+                )
+                await ws.send_json(_duplex_start({}))
+                assert (await ws.receive_json(timeout=5))["event"] == "session.started"
+                return ws
+
+            sockets = await asyncio.gather(*(connect(d) for d in descriptors))
+            assert [r.active_count for r in runtimes] == [4, 12]
+            assert not any(r.pending_admissions for r in runtimes)
+
+            async def roundtrip(i, ws):
+                await ws.send_bytes(bytes([i]) * 32000)
+                assert (await _receive(ws))["text"] == str(i)
+
+            await asyncio.gather(*(roundtrip(i, ws) for i, ws in enumerate(sockets)))
+            await sockets[-1].send_json({"event": "session.cancel"})
+            await sockets[-1].close()
+            async with asyncio.timeout(5):
+                while runtimes[1].active_count == 12:
+                    await asyncio.sleep(0.01)
+            replacement = await ticket()
+            assert replacement["replica_model_uid"] == "live-rep1"
+            await roundtrip(77, sockets[0])
+            await asyncio.gather(*(ws.close() for ws in sockets))
+    finally:
+        await asyncio.gather(*(r.stop() for r in runtimes))

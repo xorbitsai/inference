@@ -31,6 +31,12 @@ class SGLangOmniModel(OmniModel):
     package = "sglang_omni"
     python_max = (3, 13)
 
+    def _session_options(self) -> dict[str, int]:
+        # Leave preset sizing (KV and speech buffers) to the upstream scheduler.
+        if "max_sessions" not in self.config:
+            return {}
+        return {"max_sessions": self.realtime_session_limit}
+
     @abstractmethod
     def _pipeline(self):
         """Build a model-specific realtime pipeline."""
@@ -53,9 +59,9 @@ class SGLangOmniModel(OmniModel):
             or caps.input_sample_rate_hz != 16000
             or caps.native_unit_ms != self.unit_ms
             or ("image" in caps.input_modalities) != self.vision
-            or self.deployment.max_connections < self.realtime_session_limit
         ):
             raise ValueError("Incompatible SGLang-Omni native duplex deployment")
+        self._bind_session_capacity(self.deployment.max_connections)
         self.output_rate = caps.output_sample_rate_hz
         self.interrupt = caps.supports_cancel
         if not caps.function_names:
@@ -135,7 +141,7 @@ class SGLangMiniCPMO(SGLangOmniModel):
         return MiniCPMODuplexPipelineConfig(
             model_path=self.model_path,
             reference_audio=str(Path(self.model_path) / "assets" / "HT_ref_audio.wav"),
-            max_sessions=self.realtime_session_limit,
+            **self._session_options(),
             **options,
         )
 
@@ -178,7 +184,7 @@ class SGLangAmphionLive(SGLangOmniModel):
         self.tools = mode == "delegation"
         return pipeline(
             model_path=self.model_path,
-            max_sessions=self.realtime_session_limit,
+            **self._session_options(),
             default_mode=mode,
             default_prompt_language=self.config.get("language", "en"),
         )

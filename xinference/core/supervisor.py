@@ -9359,18 +9359,25 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self, model_uid: str, subject: str, task: str
     ) -> Dict[str, Any]:
         state = self._replica_autoscalers.get(model_uid)
-        if state is None:
+        info = getattr(self, "_model_uid_to_replica_info", {}).get(model_uid)
+        if state is None and (
+            task != "full_duplex" or info is None or len(info.active_replica_ids) <= 1
+        ):
             model = await self.get_model(model_uid)
             return await model.get_realtime_endpoint(subject, task)
-        info = self._model_uid_to_replica_info.get(model_uid)
         if info is None or not info.active_replica_ids:
             raise RealtimeError("endpoint_unavailable", "Model is not ready", 1013)
+        # Calls can last minutes. Try the other replicas when the first one
+        # has no free session slots, even when autoscaling is disabled.
         ids = list(info.active_replica_ids)
-        start = ids.index(next(info.scheduler))
-        candidates = sorted(ids[start:] + ids[:start], key=state.should_avoid)
+        first = next(info.scheduler)
+        start = ids.index(first) if first in ids else 0
+        candidates = ids[start:] + ids[:start]
+        if state is not None:
+            candidates.sort(key=state.should_avoid)
         busy = False
         for replica_id in candidates:
-            if replica_id in state.draining:
+            if SupervisorActor._replica_is_draining(self, model_uid, replica_id):
                 continue
             try:
                 model = await self._get_replica_model(model_uid, replica_id)

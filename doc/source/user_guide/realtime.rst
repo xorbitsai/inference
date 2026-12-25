@@ -224,12 +224,14 @@ Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`
 Native full-duplex inference
 ----------------------------
 
-Look for ``full_duplex`` in ``GET /v1/models/families``. By default each replica serves one session at a time for up to 30 minutes. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output.
+Look for ``full_duplex`` in ``GET /v1/models/families``. Each session lasts up to 30 minutes by default. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output.
 
 Linux GPU deployment
 ~~~~~~~~~~~~~~~~~~~~
 
 Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference starts the native scheduler and shares it across sessions. Scale with replicas. Sharding a session across workers and disaggregated prefill/decode are unsupported.
+
+SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica.
 
 * **vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``.
 * **SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``, ``delegate``.
@@ -245,7 +247,7 @@ Both engines accept instructions only at session start. Read ``session.started.c
    uid = client.launch_model(
        model_name="MiniCPM-o-4.5", model_engine="vLLM-Omni",  # or SGLang-Omni
        model_format="pytorch", model_size_in_billions=9, quantization="none",
-       enable_virtual_env=True, max_sessions=1,
+       enable_virtual_env=True, replica=2, max_sessions=8,
    )
 
 For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={"perception": 1, "talker": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={"dtype": "float16"}`` and ``mps="off"`` settings control speech precision and CUDA MPS.
@@ -261,7 +263,7 @@ For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ chec
    uid = client.launch_model(
        model_name="MiniCPM-o-4.5", model_engine="SGLang-Omni",
        model_format="gptq", model_size_in_billions=9, quantization="Int4",
-       enable_virtual_env=True, n_gpu=1, max_sessions=1, mps="off",
+       enable_virtual_env=True, n_gpu=1, mps="off",
        speech={"dtype": "float16", "enable_chunk_cuda_graph": False},
        cuda_ipc_pool_size_mb=128,
    )
@@ -286,7 +288,7 @@ For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Includ
        model_name="AmphionLive-1.0", model_engine="SGLang-Omni",
        model_format="pytorch", model_size_in_billions=9, quantization="none",
        model_path="/srv/amphionlive-9b", enable_virtual_env=True,
-       mode="delegation", language="zh", max_sessions=1,
+       mode="delegation", language="zh",
    )
 
 Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends.
@@ -294,7 +296,7 @@ Increase ``max_sessions`` only after measuring latency under load. Keep ``--conc
 .. code-block:: bash
 
    python benchmark/full_duplex_probe.py --model "<model_uid>" --observe \
-       --wav microphone.wav --seconds 30 --concurrency 1
+       --wav microphone.wav --seconds 30 --concurrency 8
 
 MLX and Transformers
 ~~~~~~~~~~~~~~~~~~~~

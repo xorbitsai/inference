@@ -314,8 +314,11 @@ msgstr "MiniCPM-o 支援 ``input.image`` 和 ``input.video``，在 ``data`` 傳�
 msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
 msgstr "使用 AmphionLive 時，將 ``mode`` 設為 ``delegation`` 啟用原生工具，或設為 ``qa`` 進行對話。啟動時將 ``language`` 設為 ``en`` 或 ``zh``。可用 ``barge_in_ms`` 指定重疊說話持續多久後強制讓出發言權，0 表示停用。依允許清單檢查每個 ``tool_calls`` 項目，在用戶端非同步執行工具，每個 ``call_id`` 只回傳一次結果。執行期間音訊串流持續傳輸。"
 
-msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. By default each replica serves one session at a time for up to 30 minutes. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
-msgstr "在 ``GET /v1/models/families`` 中尋找 ``full_duplex``。預設每個副本同時服務一個工作階段，每個工作階段最長 30 分鐘。模型能邊說邊聽。一般聊天模型的 ``stream=True`` 僅提供串流輸出。"
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each session lasts up to 30 minutes by default. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "在 ``GET /v1/models/families`` 中尋找 ``full_duplex``。每個工作階段預設最長 30 分鐘。模型能邊說邊聽。一般聊天模型的 ``stream=True`` 僅提供串流輸出。"
+
+msgid "SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica."
+msgstr "SGLang-Omni 和 vLLM-Omni 預設使用引擎的原生工作階段容量。啟動時可用 ``max_sessions`` 指定每個副本的並行工作階段數。SGLang-Omni 會據此配置管線資源，vLLM-Omni 需要相容的預設組態。例如，兩張 GPU 都能負荷且沒有更低的請求數或 Worker 限制時，``replica=2, max_sessions=8`` 最多允許 16 路工作階段。新通話會跳過已滿的副本。每路通話始終由原來的副本處理。"
 
 msgid "Linux GPU deployment"
 msgstr "在 Linux GPU 上部署"

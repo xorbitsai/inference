@@ -1424,7 +1424,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 "unsupported_task", "Model has no realtime input adapter"
             )
         return self._realtime_runtime.issue_ticket(
-            subject, task, reserve=self.__dict__.get("_replica_concurrency") is not None
+            subject,
+            task,
+            # Reserve before returning to the supervisor. Concurrent handshakes
+            # must see each other even on a fixed pool of duplex replicas.
+            reserve=task == "full_duplex"
+            or self.__dict__.get("_replica_concurrency") is not None,
         )
 
     async def get_runtime_context_length(self) -> Optional[int]:
