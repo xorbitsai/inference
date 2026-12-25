@@ -349,3 +349,6 @@ msgstr "先在负载下测量延迟，再提高 ``max_sessions``。``--concurren
 
 msgid "MLX and Transformers"
 msgstr "MLX 和 Transformers"
+
+msgid "For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights."
+msgstr "单卡部署时，SGLang-Omni 也支持官方 MiniCPM-o 4.5 GPTQ 权重。只有语言模型使用 4 位量化，语音和视觉模块保留原始权重。"

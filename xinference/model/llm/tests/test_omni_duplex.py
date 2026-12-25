@@ -35,10 +35,10 @@ from ..omni.vllm import VLLMMiniCPMO
 from .test_full_duplex import _connection, _image
 
 
-def _gpu_model(cls, **options):
+def _gpu_model(cls, model_format="pytorch", **options):
     family = match_llm(
         "AmphionLive-1.0" if cls is SGLangAmphionLive else "MiniCPM-o-4.5",
-        model_format="pytorch",
+        model_format=model_format,
     )
     return cls("live-0", family, "/unused", options)
 
@@ -60,7 +60,10 @@ def test_omni_engine_discovery(monkeypatch):
         for engine in ("vLLM-Omni", "SGLang-Omni"):
             params = result.get(engine)
             if engine in engines:
-                assert all(p["model_format"] == "pytorch" for p in params)
+                formats = {"pytorch"}
+                if engines[engine] is SGLangMiniCPMO:
+                    formats.add("gptq")
+                assert {p["model_format"] for p in params} == formats
                 assert any(p["model_size_in_billions"] == size for p in params)
                 assert (
                     check_engine_by_spec_parameters_with_virtual_env(
@@ -73,6 +76,21 @@ def test_omni_engine_discovery(monkeypatch):
         for regular in ("vLLM", "SGLang"):
             if engines:
                 assert not isinstance(result.get(regular), list)
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "SGLang-Omni", "MiniCPM-o-4.5", "gptq", 9, "Int4"
+        )
+        is SGLangMiniCPMO
+    )
+    for engine, quant in (
+        ("vLLM-Omni", "Int4"),
+        ("Transformers", "Int4"),
+        ("SGLang-Omni", "Int8"),
+    ):
+        with pytest.raises(ValueError):
+            check_engine_by_spec_parameters_with_virtual_env(
+                engine, "MiniCPM-o-4.5", "gptq", 9, quant
+            )
     with pytest.raises(ValueError, match="serving bundle"):
         create_llm_model_instance(
             "live-0",
@@ -342,7 +360,9 @@ async def test_engine_admission_and_cleanup(monkeypatch):
 def test_minicpmo_native_stage_placement(monkeypatch):
     def stages():
         return [
-            SimpleNamespace(name=name, gpu=0, process=name, comm=None)
+            SimpleNamespace(
+                name=name, gpu=0, process=name, comm=None, engine=SimpleNamespace()
+            )
             for name in ("perception", "thinker", "talker", "speech")
         ]
 
@@ -362,6 +382,13 @@ def test_minicpmo_native_stage_placement(monkeypatch):
     default = _gpu_model(SGLangMiniCPMO)._pipeline()
     assert not hasattr(default, "stages")
     assert not hasattr(default, "speech")
+    for options in ({}, {"cuda_ipc_pool_size_mb": 128}):
+        quant = _gpu_model(SGLangMiniCPMO, model_format="gptq", **options)._pipeline()
+        assert {
+            stage.name: stage.engine.json_model_override_args
+            for stage in quant.stages
+            if hasattr(stage.engine, "json_model_override_args")
+        } == {"talker": '{"quantization_config": null}'}
     model = _gpu_model(
         SGLangMiniCPMO,
         stage_gpus={"perception": 1, "talker": 1},
@@ -373,6 +400,7 @@ def test_minicpmo_native_stage_placement(monkeypatch):
     assert config.speech == {"dtype": "float16"}
     assert config.mps == "off"
     assert all(s.comm.cuda_ipc_pool_size_mb == 128 for s in config.stages)
+    assert not any(hasattr(s.engine, "json_model_override_args") for s in config.stages)
     with pytest.raises(ValueError, match="cuda_ipc_pool_size_mb"):
         _gpu_model(SGLangMiniCPMO, cuda_ipc_pool_size_mb=0)._pipeline()
     assert [(stage.process, stage.gpu) for stage in config.stages] == [

@@ -52,3 +52,21 @@ msgstr "워커 설정과 실시간 프로토콜은 :ref:`full_duplex` 을 참조
 
 msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
 msgstr "**엔진**: vLLM-Omni, Transformers, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 9 Billion)"
+msgstr "모델 사양 2 (gptq, 9 십억 매개변수)"
+
+msgid "**Model Format:** gptq"
+msgstr "**모델 형식:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**양자화:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+msgstr "**모델 ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+msgstr "**모델 허브**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**엔진**: SGLang-Omni"

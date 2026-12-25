@@ -52,3 +52,21 @@ msgstr "Worker-Einrichtung und Echtzeitprotokoll finden Sie unter :ref:`full_dup
 
 msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
 msgstr "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 9 Billion)"
+msgstr "Modellspezifikation 2 (gptq, 9 Milliarden)"
+
+msgid "**Model Format:** gptq"
+msgstr "**Modellformat:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**Quantisierungen:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+msgstr "**Modell-ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+msgstr "**Modellplattformen**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**Engines**: SGLang-Omni"

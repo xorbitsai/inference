@@ -406,3 +406,6 @@ msgstr "Erhöhen Sie ``max_sessions`` erst nach Latenzmessungen unter Last. Begr
 
 msgid "MLX and Transformers"
 msgstr "MLX und Transformers"
+
+msgid "For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights."
+msgstr "Auf einer einzelnen GPU unterstützt SGLang-Omni auch den offiziellen GPTQ-Checkpoint von MiniCPM-o 4.5. Nur das Sprachmodell verwendet 4-Bit-Gewichte. Die Audio- und Bildmodule behalten ihre ursprünglichen Gewichte."

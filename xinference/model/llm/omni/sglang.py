@@ -74,6 +74,7 @@ class SGLangOmniModel(OmniModel):
 
 class SGLangMiniCPMO(SGLangOmniModel):
     architecture = "MiniCPMO"
+    supported_weights = {**OmniModel.supported_weights, "gptq": ("Int4",)}
     native_module = "models/minicpm_o/native_config.py"
     text = False
     vision = True
@@ -103,12 +104,18 @@ class SGLangMiniCPMO(SGLangOmniModel):
             key: self.config[key] for key in ("speech", "mps") if key in self.config
         }
         pool_mb = self.config.get("cuda_ipc_pool_size_mb")
-        if "stage_gpus" in self.config or pool_mb is not None:
+        gptq = self.model_spec.model_format == "gptq"
+        if gptq or "stage_gpus" in self.config or pool_mb is not None:
             import torch
             from sglang_omni.models.minicpm_o.native_config import stages
 
             # Keep the upstream factories, routing and process boundaries.
             pipeline_stages = stages()
+            if gptq:
+                # Both stages read the root config. Only the Thinker has GPTQ
+                # tensors. Applying its quantization to the Talker drops weights.
+                talker = next(s for s in pipeline_stages if s.name == "talker")
+                talker.engine.json_model_override_args = '{"quantization_config": null}'
             self._place_stages(
                 pipeline_stages,
                 self.config.get("stage_gpus", {}),

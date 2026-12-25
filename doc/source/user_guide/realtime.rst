@@ -252,6 +252,18 @@ For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={"perception": 1
 
 Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage.
 
+For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights.
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="MiniCPM-o-4.5", model_engine="SGLang-Omni",
+       model_format="gptq", model_size_in_billions=9, quantization="Int4",
+       enable_virtual_env=True, n_gpu=1, max_sessions=1, mps="off",
+       speech={"dtype": "float16", "enable_chunk_cuda_graph": False},
+       cuda_ipc_pool_size_mb=128,
+   )
+
 For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient.
 
 .. code-block:: bash

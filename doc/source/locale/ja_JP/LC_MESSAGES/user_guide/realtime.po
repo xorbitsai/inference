@@ -364,3 +364,6 @@ msgstr "負荷時の遅延を測定してから ``max_sessions`` を増やして
 
 msgid "MLX and Transformers"
 msgstr "MLX と Transformers"
+
+msgid "For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights."
+msgstr "SGLang-Omni では、単一 GPU で公式の MiniCPM-o 4.5 GPTQ チェックポイントも使用できます。4 ビットの重みを使うのは言語モデルだけです。音声と視覚のモジュールは元の重みを保持します。"

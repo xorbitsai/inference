@@ -52,3 +52,21 @@ msgstr "Worker 配置和实时协议请参阅 :ref:`full_duplex`。"
 
 msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
 msgstr "**引擎**: vLLM-Omni, Transformers, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 9 Billion)"
+msgstr "模型规格 2 (gptq, 9 十亿参数)"
+
+msgid "**Model Format:** gptq"
+msgstr "**模型格式:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**量化方式:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+msgstr "**模型 ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+msgstr "**模型仓库**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**引擎**: SGLang-Omni"

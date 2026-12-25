@@ -52,3 +52,21 @@ msgstr "ワーカーの設定とリアルタイムプロトコルは :ref:`full_
 
 msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
 msgstr "**エンジン**: vLLM-Omni, Transformers, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 9 Billion)"
+msgstr "モデル仕様 2 (gptq, 9 十億パラメーター)"
+
+msgid "**Model Format:** gptq"
+msgstr "**モデル形式:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**量子化:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+msgstr "**モデル ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**エンジン**: SGLang-Omni"

@@ -48,11 +48,15 @@ class FullDuplexModel(LLM):
         self.config = config or {}
 
     @classmethod
+    def _supports_weights(cls, model_format: str, quantization: str | None) -> bool:
+        return model_format == cls.format_name
+
+    @classmethod
     def match_json(cls, llm_family, llm_spec, quantization):
         if (
             TASK not in llm_family.model_ability
             or not llm_family.has_architecture(cls.architecture)
-            or llm_spec.model_format != cls.format_name
+            or not cls._supports_weights(llm_spec.model_format, quantization)
         ):
             return False, "Requires a native full-duplex checkpoint and engine"
         return True

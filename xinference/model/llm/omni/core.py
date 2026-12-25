@@ -30,7 +30,7 @@ from ..duplex import TASK, DuplexInputSession, FullDuplexModel, decode_image
 
 
 class OmniModel(FullDuplexModel):
-    format_name = "pytorch"
+    supported_weights: dict[str, tuple[str | None, ...]] = {"pytorch": ("none", None)}
     realtime_native_async = True
     package: str
     native_module: str
@@ -63,14 +63,16 @@ class OmniModel(FullDuplexModel):
         return True
 
     @classmethod
+    def _supports_weights(cls, model_format: str, quantization: str | None) -> bool:
+        return quantization in cls.supported_weights.get(model_format, ())
+
+    @classmethod
     def match_json(cls, llm_family, llm_spec, quantization):
         if not cls._supported_runtime():
             return (
                 False,
                 f"{cls.package} requires Linux and Python 3.11 to 3.{cls.python_max[1] - 1}",
             )
-        if quantization not in ("none", None):
-            return False, "Expected unquantized PyTorch weights"
         return super().match_json(llm_family, llm_spec, quantization)
 
     def __init__(self, *args, **kwargs):

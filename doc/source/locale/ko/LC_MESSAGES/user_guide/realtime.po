@@ -363,3 +363,6 @@ msgstr "부하 상태의 지연 시간을 측정한 후에만 ``max_sessions`` �
 
 msgid "MLX and Transformers"
 msgstr "MLX 및 Transformers"
+
+msgid "For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights."
+msgstr "SGLang-Omni는 단일 GPU에서 공식 MiniCPM-o 4.5 GPTQ 체크포인트도 지원합니다. 언어 모델만 4비트 가중치를 사용합니다. 음성 및 비전 모듈은 원래 가중치를 유지합니다."

@@ -52,3 +52,21 @@ msgstr "Consultez :ref:`full_duplex` pour la configuration du worker et le proto
 
 msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
 msgstr "**Moteurs**: vLLM-Omni, Transformers, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 9 Billion)"
+msgstr "Spécification du modèle 2 (gptq, 9 milliards)"
+
+msgid "**Model Format:** gptq"
+msgstr "**Format du modèle:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**Quantifications:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+msgstr "**ID du modèle:** openbmb/MiniCPM-o-4_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+msgstr "**Dépôts de modèles**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**Moteurs**: SGLang-Omni"
