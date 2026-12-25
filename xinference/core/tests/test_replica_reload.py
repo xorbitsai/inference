@@ -776,6 +776,7 @@ async def test_bad_replica_environment_stops_before_first_cutover(
     assert reason in status["error"]
     assert status["completed_replicas"] == 0 and not status["partial"]
     assert [row["status"] for row in status["replicas"]] == ["skipped", "error"]
+    assert "restored" not in status and "restored" not in status["replicas"][1]
     for worker, actor, uid in zip(workers, actors, uids):
         worker._model_uid_to_model[
             uid
@@ -787,24 +788,63 @@ async def test_bad_replica_environment_stops_before_first_cutover(
 
 
 @pytest.mark.asyncio
-async def test_preflight_reports_each_incompatible_worker():
+@pytest.mark.parametrize(
+    "attribute_error, expected",
+    [
+        (
+            "Worker has no attribute 'preflight_model_reload'",
+            "Upgrade the Worker to support replica environment checks",
+        ),
+        ("unrelated", "unrelated"),
+    ],
+)
+async def test_preflight_reports_each_incompatible_worker(attribute_error, expected):
     owner, workers, actors, uids = make_replicas(3)
     workers[1].preflight_model_reload = AsyncMock(
-        side_effect=AttributeError("Worker has no attribute 'preflight_model_reload'")
+        side_effect=AttributeError(attribute_error)
     )
     workers[2].preflight_model_reload = AsyncMock(side_effect=asyncio.TimeoutError)
     await owner.reload_model("test", {}, python_executable="/new/python")
     await owner._model_reload_tasks["test"]
     status = await owner.get_model_reload_status("test")
-    assert status["status"] == "error" and uids[1] in status["error"]
+    assert status["status"] == "error"
+    assert status["error"] == f"Replica {uids[1]}: {expected}"
     assert [row["status"] for row in status["replicas"]] == [
         "skipped",
         "error",
         "error",
     ]
-    assert "Upgrade the Worker" in status["replicas"][1]["error"]
+    assert status["replicas"][1]["error"] == expected
     assert "timed out" in status["replicas"][2]["error"]
     assert all(actor._model.stops == 0 for actor in actors)
+
+
+@pytest.mark.asyncio
+async def test_placement_change_during_preflight_prevents_dispatch():
+    owner, workers, _, uids = make_replicas()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def probe(uid, python_executable):
+        entered.set()
+        await release.wait()
+
+    workers[1].preflight_model_reload = probe
+    for worker in workers:
+        worker.reload_model = AsyncMock()
+    await owner.reload_model("test", {"max_num_seqs": 32})
+    task = owner._model_reload_tasks["test"]
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        uids.pop(0)
+    finally:
+        release.set()
+        await task
+    status = await owner.get_model_reload_status("test")
+    assert status["status"] == "error" and "placement changed" in status["error"]
+    assert [row["status"] for row in status["replicas"]] == ["skipped", "skipped"]
+    for worker in workers:
+        worker.reload_model.assert_not_awaited()
+    owner._launch_history_store.update_autostart_launch_config.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1035,6 +1075,9 @@ async def test_placement_change_preserves_committed_rows_and_skips_untouched_rep
     if not after_commit:
         uids.pop(0)
     await task
+    if not after_commit:
+        for worker in workers:
+            worker.preflight_model_reload.assert_not_awaited()
     status = await owner.get_model_reload_status("test")
     assert status["status"] == "error" and "placement changed" in status["error"]
     assert [row["status"] for row in status["replicas"]] == [
