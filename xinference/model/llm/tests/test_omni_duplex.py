@@ -382,6 +382,14 @@ def test_minicpmo_native_stage_placement(monkeypatch):
     default = _gpu_model(SGLangMiniCPMO)._pipeline()
     assert not hasattr(default, "stages")
     assert not hasattr(default, "speech")
+    assert not hasattr(default, "sampling")
+    for model_format in ("pytorch", "gptq"):
+        model = _gpu_model(
+            SGLangMiniCPMO,
+            model_format=model_format,
+            sampling={"force_listen_count": 1},
+        )
+        assert model._pipeline().sampling == {"force_listen_count": 1}
     for options in ({}, {"cuda_ipc_pool_size_mb": 128}):
         quant = _gpu_model(SGLangMiniCPMO, model_format="gptq", **options)._pipeline()
         assert {

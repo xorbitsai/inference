@@ -405,3 +405,6 @@ msgstr "MLX et Transformers"
 
 msgid "For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights."
 msgstr "Sur un seul GPU, SGLang-Omni prend aussi en charge le point de contrôle GPTQ officiel de MiniCPM-o 4.5. Seul le modèle de langage utilise des poids sur 4 bits. Les modules de parole et de vision conservent leurs poids d’origine."
+
+msgid "For MiniCPM-o on SGLang-Omni, set ``sampling={\"force_listen_count\": 1}`` at launch to require only one second of listening at the start of a call. The engine defaults to three seconds. The model still decides when to reply."
+msgstr "Au lancement de MiniCPM-o avec SGLang-Omni, réglez ``sampling={\"force_listen_count\": 1}`` pour réduire la durée minimale d’écoute en début d’appel de trois secondes par défaut à une seconde. Le modèle décide toujours quand répondre."

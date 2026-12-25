@@ -101,7 +101,9 @@ class SGLangMiniCPMO(SGLangOmniModel):
         )
 
         options = {
-            key: self.config[key] for key in ("speech", "mps") if key in self.config
+            key: self.config[key]
+            for key in ("speech", "mps", "sampling")
+            if key in self.config
         }
         pool_mb = self.config.get("cuda_ipc_pool_size_mb")
         gptq = self.model_spec.model_format == "gptq"
