@@ -2604,7 +2604,12 @@ class VLLMModel(WeightCachedModel, LLM):
                 from .mm_progress import ChunkProgress
 
                 gate._mm_progress = ChunkProgress.configure(
-                    engine_args, self._prefill_events
+                    engine_args,
+                    self._prefill_events,
+                    step_limits=bool(
+                        getattr(gate.policy, "mm_step_hot_requests", None)
+                        or getattr(gate.policy, "mm_step_cold_tokens", None)
+                    ),
                 )
         self._scheduler_stats: Dict[int, Any] = {}
         self._scheduler_generation = self.__dict__.get("_scheduler_generation", 0) + 1
@@ -4182,7 +4187,7 @@ class VLLMModel(WeightCachedModel, LLM):
             assert self._engine is not None
             progress = getattr(admission, "_mm_progress", None)
             if progress is not None:
-                progress.tag(request_id, sampling_params)
+                progress.tag(request_id, sampling_params, admission.policy, shadow)
             stream = self._engine.generate(
                 prompt_or_token_ids,
                 sampling_params,

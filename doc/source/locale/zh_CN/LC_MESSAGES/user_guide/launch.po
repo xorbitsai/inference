@@ -935,6 +935,30 @@ msgid "With ``mm_chunk_progress=1``, enable ``mm_progress_yield=1`` to shorten o
 msgstr "开启 ``mm_chunk_progress=1`` 后，可设置 ``mm_progress_yield=1``，在引擎确认积压的冷请求已取得预填充进展时缩短或跳过热请求让行。没有进度反馈，或任一多模态冷请求组的首个请求已排队至少两个让行周期时，新到的热请求按原规则等待首个请求，截止时间不变。每个周期为 ``min(1500, timeout_ms / 8)`` 毫秒。"
 
 #: ../../source/user_guide/launch.rst:545
+msgid "Hot and cold limits per scheduling step are independent and off by default. Both require the local vLLM V1 0.34 default scheduler with chunked prefill, ``mm_chunk_progress=1`` and a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "每个调度步的冷热请求限制可分别启用，默认均关闭。两者都需要使用本地 vLLM V1 0.34 默认调度器，开启分块预填充和 ``mm_chunk_progress=1``，并用 ``mm_hot_inflight_tokens`` 或 ``mm_inflight_tokens`` 设置在途预算。"
+
+#: ../../source/user_guide/launch.rst:547
+msgid "Set ``mm_step_hot_requests`` to cap how many tagged hot multimodal requests can start prefill per step. This limit excludes running requests and decoding."
+msgstr "用 ``mm_step_hot_requests`` 限制每一步新开始预填充的多模态热请求数。只统计已标记为热请求的输入，正在执行的请求和解码不受此限制。"
+
+#: ../../source/user_guide/launch.rst:549
+msgid "Set ``mm_step_cold_tokens`` and ``mm_step_cold_min_tokens`` together to bound the total cold prompt tokens per step during contention. The minimum must cover vLLM’s prefill lookahead and must not exceed the maximum. As estimated hot tokens in the queue and in flight increase, the cold budget falls toward the minimum. Actual scheduling still depends on remaining work, available slots, token budget, encoder capacity and KV space. Cold requests alone use the normal budget. The cold limit requires chunking of multimodal inputs and does not support Mamba aligned splits."
+msgstr "冷热请求竞争时，同时设置 ``mm_step_cold_tokens`` 和 ``mm_step_cold_min_tokens``，可限制每一步所有冷请求的输入 token 总数。下限不能小于 vLLM 预填充所需的前瞻 token 数，也不能超过上限。排队和执行中的热请求预计消耗的 token 越多，冷请求预算就越接近下限。实际调度量仍取决于剩余工作量、可用槽位、token 预算、编码器容量和 KV 可用空间。只有冷请求时沿用常规预算。此限制要求允许多模态输入分块，不支持 Mamba 对齐切分。"
+
+#: ../../source/user_guide/launch.rst:551
+msgid "With both cold limits, chunk feedback and a work budget configured, you can enable either or both options below. They are off by default."
+msgstr "设置冷请求预算上下限、分块进度反馈和在途工作量预算后，可单独或同时启用以下两项设置，默认均关闭。"
+
+#: ../../source/user_guide/launch.rst:553
+msgid "With ``mm_step_cold_ready=1``, only cold work scheduled by vLLM uses the minimum share. Hot requests can use spare capacity, including any remainder after the final cold chunk. The minimum is a best-effort target."
+msgstr "设置 ``mm_step_cold_ready=1`` 后，只有 vLLM 实际调度的冷请求才占用保底额度。热请求可复用空余额度，包括冷请求最后一个分块用不完的部分。保底额度只作为调度目标。"
+
+#: ../../source/user_guide/launch.rst:555
+msgid "Set ``mm_step_cold_age_ms`` to a positive threshold in milliseconds, for example ``3000``. The scheduler may raise the usual ``mm_step_cold_tokens`` limit in mixed batches based on remaining work and chunks already scheduled. Once the time since admission began reaches the threshold, it targets one fewer chunk. Native vLLM constraints still apply."
+msgstr "将 ``mm_step_cold_age_ms`` 设为正整数，单位为毫秒，例如 ``3000``。调度器可根据剩余工作量和已调度分块数，放宽冷热混批时的常规上限 ``mm_step_cold_tokens``。从准入开始计时，达到阈值后争取少分一块。实际分块数仍受 vLLM 调度约束。"
+
+#: ../../source/user_guide/launch.rst:557
 msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
 msgstr "在隔离环境中诊断时，开启分块进度反馈并设置 ``XINFERENCE_MM_STEP_TRACE=1``，可记录引擎每一步的 token 数和请求 ID 的哈希值。要将每一步写成一行 JSON，请为每个引擎单独指定一个新的 ``XINFERENCE_MM_STEP_FILE`` 文件路径。此功能默认关闭。步骤编号不连续表示有记录丢失。"
 

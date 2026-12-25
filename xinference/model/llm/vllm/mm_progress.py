@@ -32,7 +32,7 @@ def _ignore():
 
 class ChunkProgress:
     @classmethod
-    def configure(cls, args, events):
+    def configure(cls, args, events, *, step_limits=False):
         if (
             events is None
             or getattr(args, "scheduler_cls", False) is not None
@@ -44,10 +44,13 @@ class ChunkProgress:
         except OSError:
             logger.warning("Prefill chunk feedback unavailable", exc_info=True)
             return None
-        args.scheduler_cls = f"{__name__}.ProgressScheduler"
+        stream.step_limits = step_limits
+        scheduler = "StepScheduler" if step_limits else "ProgressScheduler"
+        args.scheduler_cls = f"{__name__}.{scheduler}"
         return stream
 
     def __init__(self, path: str) -> None:
+        self.step_limits = False
         self.trace = os.environ.get("XINFERENCE_MM_STEP_TRACE") == "1"
         self.pending: dict = {}
         self.tickets: dict = {}
@@ -83,7 +86,7 @@ class ChunkProgress:
 
         return unwatch
 
-    def tag(self, request_id: str, params: Any) -> None:
+    def tag(self, request_id: str, params: Any, policy=None, shadow=None) -> None:
         if self.trace:
             from ....inference_diagnostics import chat_inference_id
 
@@ -94,6 +97,28 @@ class ChunkProgress:
                 _TRACE: chat_inference_id(request_id)[:16],
             }
         key = self.tickets.get(request_id)
+        if self.step_limits:
+            from .mm_step import STEP_KEY
+
+            # Derive the class only from the final local admission, including
+            # any reprice. Never trust a caller-supplied scheduling hint.
+            extra = dict(params.extra_args or {})
+            extra.pop(STEP_KEY, None)
+            if key and shadow and "hot_work_tokens" in shadow and policy:
+                extra[STEP_KEY] = [
+                    shadow["hot_work_tokens"],
+                    policy.mm_step_hot_requests or 0,
+                    policy.mm_step_cold_tokens or 0,
+                    policy.mm_step_cold_min_tokens or 0,
+                ]
+                ready = policy.mm_step_cold_ready or 0
+                age = policy.mm_step_cold_age_ms or 0
+                if ready or age:
+                    # Both processes share the replica's monotonic clock.
+                    waited = int(shadow.get("admission_wait_ms", 0))
+                    since = max(0, int(time.monotonic() * 1000) - waited)
+                    extra[STEP_KEY].extend((ready, age, since))
+            params.extra_args = extra or None
         if key is not None:
             params.extra_args = {**(params.extra_args or {}), _KEY: key.hex()}
 
@@ -175,7 +200,7 @@ class _StepTrace:
         self.writer = threading.Thread(target=self._write, daemon=True)
         self.writer.start()
 
-    def emit(self, rows, scheduled):
+    def emit(self, rows, scheduled, limits=None):
         self.seq += 1
         try:
             self.events.put_nowait(
@@ -184,6 +209,7 @@ class _StepTrace:
                     ns=time.monotonic_ns(),
                     rows=rows,
                     excluded=scheduled - len(rows),
+                    limits=limits or {},
                 )
             )
         except queue.Full:
@@ -295,12 +321,15 @@ class _CompletedChunks:
             except OSError:
                 pass  # An overloaded or stopped actor must never stall the GPU.
         if self._trace is not None:
-            self._trace.emit(rows, scheduled)
+            limits = getattr(self, "_mm_plans", {}).pop(id(scheduler_output), None)
+            self._trace.emit(rows, scheduled, limits)
         return output
 
 
 class ProgressScheduler:
     """Let vLLM resolve automatic async scheduling before choosing the base."""
+
+    step_limits = False
 
     def __new__(cls, *, vllm_config, **kwargs):
         if vllm_config.scheduler_config.async_scheduling:
@@ -308,7 +337,19 @@ class ProgressScheduler:
         else:
             from vllm.v1.core.sched.scheduler import Scheduler as Base
 
-        class Scheduler(_CompletedChunks, Base):
-            pass
+        if cls.step_limits:
+            from .mm_step import StepLimits
+
+            class Scheduler(StepLimits, _CompletedChunks, Base):
+                pass
+
+        else:
+
+            class Scheduler(_CompletedChunks, Base):
+                pass
 
         return Scheduler(vllm_config=vllm_config, **kwargs)
+
+
+class StepScheduler(ProgressScheduler):
+    step_limits = True

@@ -912,6 +912,30 @@ msgid "With ``mm_chunk_progress=1``, enable ``mm_progress_yield=1`` to shorten o
 msgstr "``mm_chunk_progress=1`` 과 함께 ``mm_progress_yield=1`` 을 설정하면 엔진이 대기열에 있는 콜드 요청의 프리필 진행을 확인할 때 핫 요청의 양보 시간을 줄이거나 생략합니다. 진행 정보가 없거나 멀티모달 콜드 요청 그룹의 선두 요청이 하나라도 양보 간격의 두 배 이상 대기열에서 기다린 경우, 새 핫 요청에는 기존 선두 요청 대기 규칙과 동일한 기한이 적용됩니다. 양보 간격은 ``min(1500, timeout_ms / 8)`` 밀리초입니다."
 
 #: ../../source/user_guide/launch.rst:545
+msgid "Hot and cold limits per scheduling step are independent and off by default. Both require the local vLLM V1 0.34 default scheduler with chunked prefill, ``mm_chunk_progress=1`` and a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "스케줄링 단계마다 핫 요청과 콜드 요청의 한도를 독립적으로 설정할 수 있으며 두 한도 모두 기본적으로 꺼져 있습니다. 두 기능 모두 로컬 vLLM V1 0.34 기본 스케줄러에서 청크 단위 프리필을 활성화하고 ``mm_chunk_progress=1`` 과 ``mm_hot_inflight_tokens`` 또는 ``mm_inflight_tokens`` 를 통한 예산을 설정해야 합니다."
+
+#: ../../source/user_guide/launch.rst:547
+msgid "Set ``mm_step_hot_requests`` to cap how many tagged hot multimodal requests can start prefill per step. This limit excludes running requests and decoding."
+msgstr "``mm_step_hot_requests`` 로 각 단계에서 프리필을 새로 시작할 수 있는 핫 태그가 지정된 멀티모달 요청 수를 제한합니다. 실행 중인 요청과 디코딩은 이 한도에서 제외됩니다."
+
+#: ../../source/user_guide/launch.rst:549
+msgid "Set ``mm_step_cold_tokens`` and ``mm_step_cold_min_tokens`` together to bound the total cold prompt tokens per step during contention. The minimum must cover vLLM’s prefill lookahead and must not exceed the maximum. As estimated hot tokens in the queue and in flight increase, the cold budget falls toward the minimum. Actual scheduling still depends on remaining work, available slots, token budget, encoder capacity and KV space. Cold requests alone use the normal budget. The cold limit requires chunking of multimodal inputs and does not support Mamba aligned splits."
+msgstr "핫 요청과 경합할 때 단계별 콜드 요청의 입력 토큰 합계를 제한하려면 ``mm_step_cold_tokens`` 와 ``mm_step_cold_min_tokens`` 를 함께 설정하세요. 최솟값은 vLLM의 프리필 선행 토큰 수 이상이고 최댓값 이하여야 합니다. 대기 중이거나 실행 중인 핫 요청의 예상 토큰 수가 늘어나면 콜드 요청의 예산은 최솟값까지 줄어듭니다. 실제 할당량은 남은 작업량, 빈 슬롯, 토큰 예산, 인코더 용량 및 KV 여유 공간에 따라 달라집니다. 콜드 요청만 있으면 일반 예산을 사용합니다. 이 한도는 멀티모달 입력의 청크 분할이 필요하며 Mamba 정렬 분할은 지원하지 않습니다."
+
+#: ../../source/user_guide/launch.rst:551
+msgid "With both cold limits, chunk feedback and a work budget configured, you can enable either or both options below. They are off by default."
+msgstr "콜드 요청의 상한과 하한, 청크 진행 알림, 작업량 예산을 설정한 후 다음 두 옵션을 개별적으로 또는 함께 사용할 수 있습니다. 두 옵션 모두 기본적으로 꺼져 있습니다."
+
+#: ../../source/user_guide/launch.rst:553
+msgid "With ``mm_step_cold_ready=1``, only cold work scheduled by vLLM uses the minimum share. Hot requests can use spare capacity, including any remainder after the final cold chunk. The minimum is a best-effort target."
+msgstr "``mm_step_cold_ready=1`` 을 설정하면 vLLM이 실제로 스케줄링한 콜드 요청 작업만 최소 할당량을 사용합니다. 핫 요청은 콜드 요청의 마지막 청크를 처리하고 남은 용량을 포함한 여유 용량을 사용할 수 있습니다. 최소 할당량은 보장되지 않는 목표치입니다."
+
+#: ../../source/user_guide/launch.rst:555
+msgid "Set ``mm_step_cold_age_ms`` to a positive threshold in milliseconds, for example ``3000``. The scheduler may raise the usual ``mm_step_cold_tokens`` limit in mixed batches based on remaining work and chunks already scheduled. Once the time since admission began reaches the threshold, it targets one fewer chunk. Native vLLM constraints still apply."
+msgstr "``mm_step_cold_age_ms`` 에 ``3000`` 과 같은 양의 임계값을 밀리초 단위로 설정합니다. 스케줄러는 남은 작업량과 이미 스케줄링한 청크 수에 따라 혼합 배치의 일반 상한인 ``mm_step_cold_tokens`` 를 높일 수 있습니다. 수락 절차 시작부터 경과한 시간이 임계값에 도달하면 청크 수를 하나 줄이는 것을 목표로 합니다. vLLM의 제약은 계속 적용됩니다."
+
+#: ../../source/user_guide/launch.rst:557
 msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
 msgstr "격리 환경에서 진단하려면 청크 진행 알림을 활성화한 뒤 ``XINFERENCE_MM_STEP_TRACE=1`` 을 설정하여 엔진 단계별 토큰 수와 요청 ID의 해시값을 기록하세요. JSON Lines 형식으로 저장하려면 엔진마다 ``XINFERENCE_MM_STEP_FILE`` 에 새 파일 경로를 지정하세요. 추적은 기본적으로 꺼져 있습니다. 단계 번호가 건너뛴 경우 해당 기록이 누락된 것입니다."
 

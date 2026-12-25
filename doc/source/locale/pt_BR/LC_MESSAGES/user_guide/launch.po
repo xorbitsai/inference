@@ -1020,6 +1020,30 @@ msgid "With ``mm_chunk_progress=1``, enable ``mm_progress_yield=1`` to shorten o
 msgstr "Com ``mm_chunk_progress=1``, ative ``mm_progress_yield=1`` para reduzir ou pular a espera das solicitações quentes quando o mecanismo confirmar que o prefill das solicitações frias da fila está avançando. Se não houver informações de progresso ou se alguma solicitação multimodal fria que lidera seu grupo estiver na fila há pelo menos dois intervalos de prioridade, as novas solicitações quentes aguardam a líder como de costume e mantêm o mesmo prazo. Cada intervalo dura ``min(1500, timeout_ms / 8)`` milissegundos."
 
 #: ../../source/user_guide/launch.rst:545
+msgid "Hot and cold limits per scheduling step are independent and off by default. Both require the local vLLM V1 0.34 default scheduler with chunked prefill, ``mm_chunk_progress=1`` and a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "Os limites por etapa de agendamento para solicitações quentes e frias são independentes e ficam desativados por padrão. Ambos exigem o agendador local padrão do vLLM V1 0.34 com prefill em blocos, ``mm_chunk_progress=1`` e um orçamento definido com ``mm_hot_inflight_tokens`` ou ``mm_inflight_tokens``."
+
+#: ../../source/user_guide/launch.rst:547
+msgid "Set ``mm_step_hot_requests`` to cap how many tagged hot multimodal requests can start prefill per step. This limit excludes running requests and decoding."
+msgstr "Use ``mm_step_hot_requests`` para limitar quantas solicitações multimodais marcadas como quentes podem iniciar o prefill em cada etapa. Esse limite exclui solicitações em andamento e a decodificação."
+
+#: ../../source/user_guide/launch.rst:549
+msgid "Set ``mm_step_cold_tokens`` and ``mm_step_cold_min_tokens`` together to bound the total cold prompt tokens per step during contention. The minimum must cover vLLM’s prefill lookahead and must not exceed the maximum. As estimated hot tokens in the queue and in flight increase, the cold budget falls toward the minimum. Actual scheduling still depends on remaining work, available slots, token budget, encoder capacity and KV space. Cold requests alone use the normal budget. The cold limit requires chunking of multimodal inputs and does not support Mamba aligned splits."
+msgstr "Defina ``mm_step_cold_tokens`` e ``mm_step_cold_min_tokens`` juntos para limitar o total de tokens de entrada das solicitações frias por etapa quando competem com as quentes. O mínimo deve cobrir a antecipação de tokens no prefill do vLLM e não pode ultrapassar o máximo. À medida que a estimativa de tokens das solicitações quentes na fila e em andamento aumenta, o orçamento das frias cai em direção ao mínimo. A alocação efetiva depende do trabalho restante, das vagas disponíveis, do orçamento de tokens, da capacidade do codificador e do espaço KV livre. Quando há apenas solicitações frias, vale o orçamento normal. Esse limite exige a divisão das entradas multimodais em blocos e não oferece suporte a divisões alinhadas ao Mamba."
+
+#: ../../source/user_guide/launch.rst:551
+msgid "With both cold limits, chunk feedback and a work budget configured, you can enable either or both options below. They are off by default."
+msgstr "Depois de configurar os dois limites das solicitações frias, o acompanhamento de blocos e um orçamento de trabalho, você pode ativar uma ou ambas as opções a seguir. Elas ficam desativadas por padrão."
+
+#: ../../source/user_guide/launch.rst:553
+msgid "With ``mm_step_cold_ready=1``, only cold work scheduled by vLLM uses the minimum share. Hot requests can use spare capacity, including any remainder after the final cold chunk. The minimum is a best-effort target."
+msgstr "Com ``mm_step_cold_ready=1``, apenas o trabalho das solicitações frias efetivamente agendado pelo vLLM usa a cota mínima. As solicitações quentes podem aproveitar a capacidade livre, inclusive a que sobra após o último bloco de uma solicitação fria. O mínimo é uma meta sem garantia."
+
+#: ../../source/user_guide/launch.rst:555
+msgid "Set ``mm_step_cold_age_ms`` to a positive threshold in milliseconds, for example ``3000``. The scheduler may raise the usual ``mm_step_cold_tokens`` limit in mixed batches based on remaining work and chunks already scheduled. Once the time since admission began reaches the threshold, it targets one fewer chunk. Native vLLM constraints still apply."
+msgstr "Defina ``mm_step_cold_age_ms`` como um limite positivo em milissegundos, por exemplo ``3000``. O agendador pode elevar o limite normal de ``mm_step_cold_tokens`` em lotes mistos conforme o trabalho restante e os blocos já agendados. Quando o tempo decorrido desde o início da admissão atinge esse valor, o agendador tenta economizar um bloco. As restrições do vLLM continuam valendo."
+
+#: ../../source/user_guide/launch.rst:557
 msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
 msgstr "Para diagnósticos em ambiente isolado com o acompanhamento de blocos ativo, defina ``XINFERENCE_MM_STEP_TRACE=1`` para registrar as contagens de tokens e os hashes dos IDs das solicitações a cada etapa do mecanismo. Para gravar uma linha JSON por etapa, atribua a ``XINFERENCE_MM_STEP_FILE`` um novo caminho de arquivo para cada mecanismo. O registro fica desativado por padrão. Saltos na numeração das etapas indicam registros descartados."
 

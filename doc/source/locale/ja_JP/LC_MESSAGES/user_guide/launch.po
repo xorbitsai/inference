@@ -170,6 +170,30 @@ msgid "With ``mm_chunk_progress=1``, enable ``mm_progress_yield=1`` to shorten o
 msgstr "``mm_chunk_progress=1`` と併せて ``mm_progress_yield=1`` を有効にすると、エンジンがキュー内のコールドリクエストのプリフィルの進捗を確認した時点で、ホットリクエストが順番を譲る時間を短縮または省略します。進捗通知がない場合や、マルチモーダルのコールドリクエストのグループの先頭がキューで順番を譲る間隔の 2 倍以上待っている間は、新着のホットリクエストに先頭のリクエストを待つ通常のルールと同じ期限が適用されます。順番を譲る間隔は ``min(1500, timeout_ms / 8)`` ミリ秒です。"
 
 #: ../../source/user_guide/launch.rst:545
+msgid "Hot and cold limits per scheduling step are independent and off by default. Both require the local vLLM V1 0.34 default scheduler with chunked prefill, ``mm_chunk_progress=1`` and a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "スケジューリングの各ステップで、ホットリクエストとコールドリクエストの制限を個別に設定できます。どちらも既定では無効です。両方とも、ローカルの vLLM V1 0.34 の既定のスケジューラでチャンク化プリフィルを有効にし、``mm_chunk_progress=1`` と ``mm_hot_inflight_tokens`` または ``mm_inflight_tokens`` による予算を設定する必要があります。"
+
+#: ../../source/user_guide/launch.rst:547
+msgid "Set ``mm_step_hot_requests`` to cap how many tagged hot multimodal requests can start prefill per step. This limit excludes running requests and decoding."
+msgstr "``mm_step_hot_requests`` は、ホットと判定されたマルチモーダルリクエストのうち、各ステップで新たにプリフィルを開始できる件数を制限します。処理中のリクエストとデコードは対象外です。"
+
+#: ../../source/user_guide/launch.rst:549
+msgid "Set ``mm_step_cold_tokens`` and ``mm_step_cold_min_tokens`` together to bound the total cold prompt tokens per step during contention. The minimum must cover vLLM’s prefill lookahead and must not exceed the maximum. As estimated hot tokens in the queue and in flight increase, the cold budget falls toward the minimum. Actual scheduling still depends on remaining work, available slots, token budget, encoder capacity and KV space. Cold requests alone use the normal budget. The cold limit requires chunking of multimodal inputs and does not support Mamba aligned splits."
+msgstr "ホットリクエストと競合するときに、各ステップでコールドリクエストの入力トークン総数を制限するには、``mm_step_cold_tokens`` と ``mm_step_cold_min_tokens`` を一緒に設定します。最小値は vLLM のプリフィルの先読みトークン数以上、最大値以下にします。待機中および処理中のホットリクエストの推定トークン数が増えると、コールドリクエストの予算は最小値に向かって減少します。実際の割り当ては、残りの処理量、空きスロット、トークン予算、エンコーダの処理能力、KV の空き容量に依存します。コールドリクエストだけの場合は通常の予算を使用します。この制限にはマルチモーダル入力のチャンク分割が必要で、Mamba のアラインメントに合わせた分割には対応していません。"
+
+#: ../../source/user_guide/launch.rst:551
+msgid "With both cold limits, chunk feedback and a work budget configured, you can enable either or both options below. They are off by default."
+msgstr "コールドリクエストの上限と下限、チャンクの進捗通知、作業量の予算を設定すると、次の 2 つのオプションを個別に、または組み合わせて使用できます。どちらも既定では無効です。"
+
+#: ../../source/user_guide/launch.rst:553
+msgid "With ``mm_step_cold_ready=1``, only cold work scheduled by vLLM uses the minimum share. Hot requests can use spare capacity, including any remainder after the final cold chunk. The minimum is a best-effort target."
+msgstr "``mm_step_cold_ready=1`` を設定すると、vLLM が実際にスケジュールしたコールドリクエストの処理だけが最小枠を使用します。最後のチャンクで余った分も含め、空き容量はホットリクエストが使用できます。最小枠はベストエフォートの目標です。"
+
+#: ../../source/user_guide/launch.rst:555
+msgid "Set ``mm_step_cold_age_ms`` to a positive threshold in milliseconds, for example ``3000``. The scheduler may raise the usual ``mm_step_cold_tokens`` limit in mixed batches based on remaining work and chunks already scheduled. Once the time since admission began reaches the threshold, it targets one fewer chunk. Native vLLM constraints still apply."
+msgstr "``mm_step_cold_age_ms`` には ``3000`` などの正のしきい値をミリ秒単位で設定します。スケジューラは残りの作業量と既にスケジュールしたチャンク数に応じて、混合バッチの通常の上限 ``mm_step_cold_tokens`` を引き上げることがあります。受付処理の開始からの経過時間がしきい値に達すると、チャンク数を 1 つ減らすことを目指します。vLLM の制約は引き続き適用されます。"
+
+#: ../../source/user_guide/launch.rst:557
 msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
 msgstr "隔離環境での診断では、チャンクの進捗通知を有効にして ``XINFERENCE_MM_STEP_TRACE=1`` を設定すると、エンジンのステップごとにトークン数とリクエスト ID のハッシュ値を記録できます。JSON Lines 形式でファイルに保存するには、エンジンごとに新しいファイルのパスを ``XINFERENCE_MM_STEP_FILE`` に指定します。記録は既定では無効です。ステップ番号の欠落は、記録が破棄されたことを示します。"
 

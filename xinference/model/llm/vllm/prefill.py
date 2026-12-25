@@ -36,6 +36,11 @@ class PrefillPolicy:
     mm_chunk_progress: Optional[int] = None
     mm_hot_overflow_tokens: Optional[int] = None
     mm_progress_yield: Optional[int] = None
+    mm_step_hot_requests: Optional[int] = None
+    mm_step_cold_tokens: Optional[int] = None
+    mm_step_cold_min_tokens: Optional[int] = None
+    mm_step_cold_ready: Optional[int] = None
+    mm_step_cold_age_ms: Optional[int] = None
 
     @classmethod
     def parse(cls, raw: Any) -> "PrefillPolicy":
@@ -63,6 +68,21 @@ class PrefillPolicy:
             raise ValueError("Invalid prefill_admission.mm_chunk_progress")
         if raw.get("mm_progress_yield", 1) != 1:
             raise ValueError("Invalid prefill_admission.mm_progress_yield")
+        floor = raw.get("mm_step_cold_min_tokens", 0)
+        ceiling = raw.get("mm_step_cold_tokens", 0)
+        if bool(floor) != bool(ceiling) or floor > ceiling:
+            raise ValueError("Invalid prefill_admission cold step token range")
+        if raw.get("mm_step_cold_ready", 1) != 1:
+            raise ValueError("Invalid prefill_admission.mm_step_cold_ready")
+        if not ceiling and (
+            raw.get("mm_step_cold_ready") or raw.get("mm_step_cold_age_ms")
+        ):
+            raise ValueError("Cold step options require a cold step token range")
+        if (ceiling or raw.get("mm_step_hot_requests")) and not (
+            raw.get("mm_chunk_progress")
+            and (raw.get("mm_inflight_tokens") or raw.get("mm_hot_inflight_tokens"))
+        ):
+            raise ValueError("Step limits require chunk progress and a work budget")
         return cls(**raw)
 
 
