@@ -1,0 +1,116 @@
+# zh_CN translations for the Xinference model catalog.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-16 15:43+0800\n"
+"PO-Revision-Date: 2026-12-16 15:43+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_CN\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: models/builtin/llm/muse-spark-open.rst:4
+msgid "Muse-Spark-Open"
+msgstr "Muse-Spark-Open"
+
+#: models/builtin/llm/muse-spark-open.rst:7
+msgid "**Context Length:** 1048576"
+msgstr "**上下文长度:** 1048576"
+
+#: models/builtin/llm/muse-spark-open.rst:8
+msgid "**Model Name:** Muse-Spark-Open"
+msgstr "**模型名称:** Muse-Spark-Open"
+
+#: models/builtin/llm/muse-spark-open.rst:9
+msgid "**Languages:** en"
+msgstr "**语言:** en"
+
+#: models/builtin/llm/muse-spark-open.rst:10
+msgid "**Abilities:** chat, vision, reasoning, hybrid, tools"
+msgstr "**能力:** 对话、视觉、推理、混合推理、工具调用"
+
+#: models/builtin/llm/muse-spark-open.rst:11
+msgid "**Description:** Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "**说明:** Meta Muse Spark Open 是多模态混合专家模型，总参数量为 8160 亿，每次激活 420 亿参数。"
+
+#: models/builtin/llm/muse-spark-open.rst:14
+msgid "Runtime requirements"
+msgstr "运行环境要求"
+
+#: models/builtin/llm/muse-spark-open.rst:17
+msgid "Use vLLM >= 0.33.0 with Python >= 3.11 or SGLang >= 0.5.23. The SGLang 0.5.23 Linux wheels support CPython 3.11, 3.12, and 3.13. For gated Hugging Face downloads, request access to the checkpoint and authenticate on the worker. Check the `deployment recipes <https://huggingface.co/blog/meta-muse-spark-open>`__ for GPU memory and parallelism requirements before downloading."
+msgstr "vLLM >= 0.33.0 (Python >= 3.11) / SGLang >= 0.5.23 (0.5.23 Linux wheels: CPython 3.11, 3.12, 3.13). 从 Hugging Face 下载受限模型前，请申请访问权限并在工作节点上完成认证。下载前请查阅部署指南，确认 GPU 显存和并行配置要求。 `Hugging Face <https://huggingface.co/blog/meta-muse-spark-open>`__"
+
+#: models/builtin/llm/muse-spark-open.rst:21
+msgid "For OpenAI requests, ``tool_choice`` supports only ``auto`` and ``none``. Active tools cannot use the reserved message channel names ``self``, ``user``, or ``commentary``."
+msgstr "OpenAI 请求的 ``tool_choice`` 仅支持 ``auto`` 和 ``none`` 。``self`` 、``user`` 和 ``commentary`` 是消息通道保留名，不能用作已启用的工具名称。"
+
+#: models/builtin/llm/muse-spark-open.rst:23
+msgid "For Anthropic requests with structured JSON output or a forced tool choice, omit ``thinking`` or set ``thinking.type`` to ``\"disabled\"``. Muse does not support adaptive or manual thinking with these options."
+msgstr "使用 Anthropic 接口请求结构化 JSON 输出或强制调用工具时，请省略 ``thinking`` 或将 ``thinking.type`` 设为 ``\"disabled\"``。此时 Muse 不支持自适应思考或手动设置思考预算。"
+
+#: models/builtin/llm/muse-spark-open.rst:26
+msgid "Specifications"
+msgstr "规格"
+
+#: models/builtin/llm/muse-spark-open.rst:30
+msgid "Model Spec 1 (pytorch, 816 Billion)"
+msgstr "Model Spec 1 (pytorch, 816 Billion)"
+
+#: models/builtin/llm/muse-spark-open.rst:33
+msgid "**Model Format:** pytorch"
+msgstr "**模型格式:** pytorch"
+
+#: models/builtin/llm/muse-spark-open.rst:34
+msgid "**Model Size (in billions):** 816"
+msgstr "**模型大小（十亿参数）:** 816"
+
+#: models/builtin/llm/muse-spark-open.rst:35
+msgid "**Quantizations:** none"
+msgstr "**量化方式:** none"
+
+#: models/builtin/llm/muse-spark-open.rst:36
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**推理引擎**: vLLM, SGLang"
+
+#: models/builtin/llm/muse-spark-open.rst:37
+msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B"
+msgstr "**模型 ID:** meta-models/Muse-Spark-Open-816B-A42B"
+
+#: models/builtin/llm/muse-spark-open.rst:38
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
+msgstr "**模型来源**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
+
+#: models/builtin/llm/muse-spark-open.rst:40 models/builtin/llm/muse-spark-open.rst:56
+msgid "For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP. Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::"
+msgstr "EP 和 TP 必须相等，且均为 256 的正因数。 使用 SGLang 时，Xinference 默认将专家并行度设为张量并行度（EP = TP）。请为模型权重和 KV 缓存预留足够显存，并根据工作节点和 GPU 数量同步调整 TP 和 EP。::"
+
+#: models/builtin/llm/muse-spark-open.rst:46
+msgid "Model Spec 2 (fp4, 816 Billion)"
+msgstr "Model Spec 2 (fp4, 816 Billion)"
+
+#: models/builtin/llm/muse-spark-open.rst:49
+msgid "**Model Format:** fp4"
+msgstr "**模型格式:** fp4"
+
+#: models/builtin/llm/muse-spark-open.rst:51
+msgid "**Quantizations:** FP4"
+msgstr "**量化方式:** FP4"
+
+#: models/builtin/llm/muse-spark-open.rst:53
+msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
+msgstr "**模型 ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
+
+#: models/builtin/llm/muse-spark-open.rst:54
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"
+msgstr "**模型来源**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"
+
+#: models/builtin/llm/muse-spark-open.rst:61
+msgid "On Blackwell GPUs (SM100+), you can append ``--moe_runner_backend flashinfer_trtllm`` for NVFP4. On Hopper, omit this flag and let SGLang select the backend."
+msgstr "在 Blackwell GPU（SM100+）上，使用 NVFP4 时可添加 ``--moe_runner_backend flashinfer_trtllm``。在 Hopper 上，请省略此参数，让 SGLang 自动选择后端。"

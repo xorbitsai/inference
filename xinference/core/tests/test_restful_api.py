@@ -4646,3 +4646,63 @@ async def test_malformed_budget_preflight_fails_before_generation(
         )
     assert exc.value.status_code == 503
     model.chat.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("engine", ["vLLM", "SGLang"])
+@pytest.mark.parametrize(
+    "name,choice,error",
+    [
+        ("time", "required", "forced tool_choice"),
+        (
+            "time",
+            {"type": "function", "function": {"name": "time"}},
+            "forced tool_choice",
+        ),
+        ("commentary", "auto", "reserves tool name"),
+    ],
+)
+async def test_muse_tool_preflight(monkeypatch, stream, engine, name, choice, error):
+    api, model = _build_mock_chat_api(
+        monkeypatch, {"model_family": "Muse-Spark-Open", "model_engine": engine}
+    )
+    model.is_vllm_backend.return_value = engine == "vLLM"
+    request = _DummyRequest(
+        {
+            "model": "muse",
+            "messages": [{"role": "user", "content": "What time is it?"}],
+            "stream": stream,
+            "tool_choice": choice,
+            "tools": [{"type": "function", "function": {"name": name}}],
+        }
+    )
+    with pytest.raises(HTTPException, match=error) as exc:
+        await api.create_chat_completion(request)
+    assert exc.value.status_code == 400
+    model.chat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("engine", ["vLLM", "SGLang"])
+async def test_muse_response_format_preflight(monkeypatch, stream, engine):
+    api, model = _build_mock_chat_api(
+        monkeypatch, {"model_family": "Muse-Spark-Open", "model_engine": engine}
+    )
+    model.is_vllm_backend.return_value = engine == "vLLM"
+    request = _DummyRequest(
+        {
+            "model": "muse",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "stream": stream,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "missing_schema"},
+            },
+        }
+    )
+    with pytest.raises(HTTPException, match="JSON schema object") as exc:
+        await api.create_chat_completion(request)
+    assert exc.value.status_code == 400
+    model.chat.assert_not_awaited()
