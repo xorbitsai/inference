@@ -483,7 +483,7 @@ def register_model(
     api_key: Optional[str],
 ):
     endpoint = get_endpoint(endpoint)
-    with open(file) as fd:
+    with open(file, encoding="utf-8") as fd:
         model = fd.read()
 
     client = RESTfulClient(base_url=endpoint, api_key=api_key)
