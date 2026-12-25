@@ -49,7 +49,7 @@ def test_pcm_response_format_returns_raw_s16le(tmp_path):
         model_name="Qwen3-TTS-12Hz-0.6B-CustomVoice", model_ability=["text2audio"]
     )
     model = Qwen3TTSModel("qwen3-tts", str(tmp_path), spec, device="cpu")
-    samples = np.array([0.0, 0.5, -0.5, 1.0], dtype=np.float32)
+    samples = np.array([0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5], dtype=np.float32)
     model._model = SimpleNamespace(
         get_supported_languages=lambda: ["chinese", "english"],
         get_supported_speakers=lambda: ["Vivian"],
@@ -58,4 +58,12 @@ def test_pcm_response_format_returns_raw_s16le(tmp_path):
 
     output = model.speech("Hello", voice="Vivian", response_format="pcm")
 
-    assert np.frombuffer(output, dtype="<i2").tolist() == [0, 16384, -16384, 32767]
+    assert np.frombuffer(output, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]

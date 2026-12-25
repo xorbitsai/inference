@@ -104,3 +104,31 @@ def test_speech_without_prompt_speech_is_invalid_audio_input(is_v2_5):
 def test_speech_with_invalid_speed_is_invalid_request():
     with pytest.raises(InvalidModelRequestError, match="speed must be between"):
         _model(True).speech("hello", voice="default", speed=5.0, prompt_speech=b"x")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_indextts2_pcm_response_format_returns_raw_s16le(stream):
+    import numpy as np
+
+    samples = np.array([0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5], dtype=np.float32)
+    model = _model(False)
+    model._model = SimpleNamespace(infer=lambda **kwargs: (22050, samples))
+
+    result = model.speech(
+        "hello",
+        voice="default",
+        response_format="pcm",
+        stream=stream,
+        prompt_speech=b"RIFF",
+    )
+    output = b"".join(result) if stream else result
+
+    assert np.frombuffer(output, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]

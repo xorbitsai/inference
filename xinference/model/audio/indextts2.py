@@ -157,9 +157,7 @@ class Indextts2:
         stream: bool = False,
         **kwargs,
     ):
-        from io import BytesIO
-
-        import soundfile
+        from .utils import encode_soundfile_audio
 
         # Streaming support is now implemented
 
@@ -226,8 +224,9 @@ class Indextts2:
             # torchaudio.save. torchaudio.save routes through TorchCodec, whose
             # FFmpeg shared libraries are missing / ABI-mismatched in some images
             # (see #5201), which made /v1/audio/speech fail at the save step even
-            # though inference had already succeeded. soundfile below performs the
-            # actual encoding, so the on-disk WAV round-trip is not needed.
+            # though inference had already succeeded. encode_soundfile_audio
+            # below performs the actual encoding, so the on-disk WAV round-trip
+            # is not needed.
             if self._is_v2_5:
                 sample_rate, audio = self._model.infer(
                     spk_audio_prompt=temp_prompt_path,
@@ -259,12 +258,9 @@ class Indextts2:
             if stream:
                 # Streaming mode - return generator that yields chunks
                 def audio_stream_generator():
-                    with BytesIO() as out:
-                        with soundfile.SoundFile(
-                            out, "w", sample_rate, 1, format=response_format.upper()
-                        ) as f:
-                            f.write(audio)
-                        complete_audio = out.getvalue()
+                    complete_audio = encode_soundfile_audio(
+                        audio, sample_rate, response_format
+                    )
 
                     # Yield the complete audio in chunks
                     chunk_size = 8192  # 8KB chunks
@@ -274,14 +270,7 @@ class Indextts2:
                 return audio_stream_generator()
             else:
                 # Non-streaming mode - return bytes directly
-                with BytesIO() as out:
-                    with soundfile.SoundFile(
-                        out, "w", sample_rate, 1, format=response_format.upper()
-                    ) as f:
-                        f.write(audio)
-                    result = out.getvalue()
-
-                return result
+                return encode_soundfile_audio(audio, sample_rate, response_format)
         finally:
             # Clean up temp files
             try:

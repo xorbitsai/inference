@@ -14,7 +14,6 @@
 import logging
 import math
 import os
-from io import BytesIO
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
@@ -47,17 +46,9 @@ def check_kokoro_speed(speed) -> float:
 
 def encode_kokoro_audio(audio, response_format: str) -> bytes:
     """Encode Kokoro's 24 kHz mono float samples as ``response_format``."""
-    import soundfile
+    from .utils import encode_soundfile_audio
 
-    fmt = response_format.lower()
-    options = {"format": fmt.upper()}
-    if fmt == "pcm":
-        # SoundFile has no "PCM" container; OpenAI's pcm is raw s16le.
-        options.update(format="RAW", subtype="PCM_16", endian="LITTLE")
-    with BytesIO() as out:
-        with soundfile.SoundFile(out, "w", 24000, 1, **options) as f:
-            f.write(audio)
-        return out.getvalue()
+    return encode_soundfile_audio(audio, 24000, response_format)
 
 
 class KokoroModel:
