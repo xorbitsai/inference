@@ -455,7 +455,7 @@ For the built-in Qwen4 model, :ref:`launch it directly <strata_backend>`.
 
       strata models list --installed --output json
 
-2. If ``source_config`` is ``/srv/strata/strata-qwen4-35b-a3b-compact.json``,
+2. If ``source_config`` points to a file in ``/srv/strata``,
    set the directory before starting the worker.
 
    .. code-block:: bash
