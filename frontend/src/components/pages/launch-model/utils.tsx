@@ -618,6 +618,8 @@ const AUTO_DEVICE_MODEL_TYPES: RequestModelType[] = [
 
 function restoreNGPU(value: null | string | number, modelType: RequestModelType) {
   if (value === null || value === 'CPU') return 'CPU';
+  // `--n-gpu none` in a pasted command.
+  if (typeof value === 'string' && value.toLowerCase() === 'none') return 'CPU';
   if (value === 'GPU') return 'GPU';
   if (value === 'auto') {
     return AUTO_DEVICE_MODEL_TYPES.includes(modelType) ? 'auto' : 'GPU';
@@ -661,6 +663,8 @@ export function transformFetchToForm(values: FormValues) {
   return nextValues;
 }
 
+// `xinference launch` forwards options it does not declare under the exact name
+// typed, so those must keep their underscores here.
 const commandLineKeyMap: Record<string, string> = {
   context_length: '--context-length',
   model_size_in_billions: '--size-in-billions',
@@ -670,6 +674,15 @@ const commandLineKeyMap: Record<string, string> = {
   lightning_version: '--lightning_version',
   lightning_model_path: '--lightning_model_path',
   runtime_precision: '--runtime_precision',
+  n_gpu_layers: '--n_gpu_layers',
+  request_limits: '--request_limits',
+  gguf_quantization: '--gguf_quantization',
+  gguf_model_path: '--gguf_model_path',
+  cpu_offload: '--cpu_offload',
+  enable_mtp: '--enable_mtp',
+  num_speculative_tokens: '--num_speculative_tokens',
+  draft_quantization: '--draft_quantization',
+  multimodal_projector: '--multimodal_projector',
 };
 
 const predefinedLaunchKeySet = new Set<string>(ALL_FORM_KEYS);
@@ -874,7 +887,10 @@ export function generateCommandLineStatement(params: FormValues) {
     commandParams = { ...params, replica };
   }
 
-  const entries = Object.entries(commandParams).filter(([, value]) => !isEmptyCommandValue(value));
+  // A null n_gpu means CPU, while a command without --n-gpu means auto.
+  const entries = Object.entries(commandParams).filter(
+    ([key, value]) => (key === 'n_gpu' && value === null) || !isEmptyCommandValue(value)
+  );
 
   const args = [
     ...commandLeadingKeys.flatMap((leadingKey) => entries.filter(([key]) => key === leadingKey)),
