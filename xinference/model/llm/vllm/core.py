@@ -95,8 +95,10 @@ from ..llm_family import (
     cache_model_tokenizer_and_config,
 )
 from ..media import materialize_messages_media, media_workspace, validate_messages_media
+from ..muse_logprobs import MuseVLLMStream, prepare_vllm_scores
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..reasoning_controls import active_guided_constraints, has_reasoning_controls
+from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
     convert_forced_completion,
     is_deepseek_v41_forced_tool_choice,
@@ -106,6 +108,13 @@ from ..tool_controls import (
     single_tool_stream,
     stream_forced_completion,
     validate_forced_tool_choice,
+)
+from ..tool_parsers.muse_tool_parser import (
+    is_muse_family,
+    muse_anthropic_config,
+    muse_python_error,
+    validate_muse_response_format,
+    validate_muse_tools,
 )
 from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
@@ -273,6 +282,7 @@ def _get_transformers_version() -> Optional[version.Version]:
 
 
 DEFAULT_VLLM_VERSION = version.parse("0.21.0")
+MUSE_MIN_VLLM_VERSION = version.parse("0.33.0")
 KIMI_K31_MIN_VLLM_VERSION = version.parse("0.35.0")
 HY_MT3_MIN_VLLM_VERSION = version.parse("0.21.0")
 MIN_VLLM_REQUEST_PRIORITY_VERSION = version.parse("0.6.3")
@@ -893,6 +903,8 @@ class VLLMModel(WeightCachedModel, LLM):
         return prompt
 
     async def async_prepare_anthropic_request(self, messages: List[Dict], config: Dict):
+        if is_muse_family(getattr(self, "model_family", None)):
+            config = muse_anthropic_config(config)
         self._validate_forced_tools(config)
         self._apply_thinking_budget(dict(config))
         prepared = super().prepare_anthropic_request(messages, config)
@@ -3923,7 +3935,12 @@ class VLLMModel(WeightCachedModel, LLM):
             elif not enable_thinking and self.reasoning_parser:
                 enable_thinking = self.reasoning_parser.is_enable_thinking()
 
-        if (enable_thinking or tools) and generate_config:
+        # Muse needs recipient delimiters even when only reasoning_effort is set.
+        if is_muse_family(getattr(self, "model_family", None)):
+            if generate_config is None:
+                generate_config = {}
+            generate_config["skip_special_tokens"] = False
+        elif (enable_thinking or tools) and generate_config:
             generate_config["skip_special_tokens"] = False
         if (
             _is_gpt_oss_model(getattr(self, "model_family", None))
@@ -4355,6 +4372,11 @@ class VLLMModel(WeightCachedModel, LLM):
 
         async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
             previous_texts = [""] * sanitized_generate_config["n"]
+            muse_stream = (
+                MuseVLLMStream()
+                if is_muse_family(getattr(self, "model_family", None))
+                else None
+            )
             previous_logprobs_counts = [0] * sanitized_generate_config["n"]
             prompt_tokens, completion_tokens, total_tokens = 0, 0, 0
             usage = CompletionUsage(
@@ -4376,7 +4398,9 @@ class VLLMModel(WeightCachedModel, LLM):
                     include_stop_sequence=anthropic,
                 )
 
-                for choice in chunk["choices"]:
+                if muse_stream is not None:
+                    prepare_vllm_scores(_request_output, chunk["choices"])
+                for position, choice in enumerate(chunk["choices"]):
                     # Index by sample: vLLM V1 can return the n samples in
                     # separate outputs, in any order.
                     i = choice["index"]
@@ -4390,6 +4414,10 @@ class VLLMModel(WeightCachedModel, LLM):
                             logprobs, previous_logprobs_counts[i]
                         )
                         previous_logprobs_counts[i] = current_count
+                    if muse_stream is not None:
+                        delta = muse_stream.process(
+                            choice, _request_output, position, tools
+                        )
                     complete_response += delta
 
                 usage = self._get_completion_usage(
@@ -4544,6 +4572,8 @@ class VLLMModel(WeightCachedModel, LLM):
                 request_output=final_output,
                 include_stop_sequence=anthropic,
             )
+            if is_muse_family(getattr(self, "model_family", None)):
+                prepare_vllm_scores(final_output, completion["choices"], tools)
             if diagnostics is not None:
                 diagnostics.vllm_output(final_output, completion["usage"])
             from .xavier.transport import uses_direct_handoff
@@ -5062,6 +5092,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
 
     @classmethod
     def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
+        error = muse_python_error(llm_family)
+        if error:
+            raise ValueError(error)
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             if not _virtual_env_allows_missing_vllm():
                 error = _qwen4_runtime_error()
@@ -5073,6 +5106,16 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
 
     def load(self):
+        if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
+            # The worker may have imported this module before activating the model virtualenv.
+            with dependency_import_guard("vllm"):
+                import vllm
+
+            installed = _get_vllm_runtime_version(vllm.__version__)
+            if installed < MUSE_MIN_VLLM_VERSION:
+                raise ValueError(
+                    f"Muse-Spark-Open requires vLLM >= {MUSE_MIN_VLLM_VERSION}; found {installed}"
+                )
         if self.model_family.has_architecture("KimiK31ForConditionalGeneration"):
             # A reused virtualenv can differ from the version declared by the family.
             with dependency_import_guard("vllm"):
@@ -5096,6 +5139,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     def match_json(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> Union[bool, Tuple[bool, str]]:
+        error = muse_python_error(llm_family)
+        if error:
+            return False, error
         if (
             not cls._has_cuda_device()
             and not cls._has_mlu_device()
@@ -5146,6 +5192,13 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     return False, error
             _append_unique(supported_architectures, QWEN4_MOE_ARCHITECTURE)
         effective_version = _get_effective_vllm_version_for_family(llm_family)
+        if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
+            if effective_version < MUSE_MIN_VLLM_VERSION:
+                return (
+                    False,
+                    f"Muse-Spark-Open requires vLLM >= {MUSE_MIN_VLLM_VERSION}",
+                )
+            _append_unique(supported_architectures, "MuseSparkForConditionalGeneration")
         if llm_family.has_architecture("Qwen4ExpForConditionalGeneration"):
             if effective_version < version.parse("0.30.0.dev0"):
                 return (
@@ -5514,7 +5567,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                             generate_config
                         )
                         or {},
-                        self.reasoning_parser.enable_thinking,
+                        cast(ReasoningParser, self.reasoning_parser).enable_thinking,
                     )
                     generate_config["chat_template_kwargs"] = chat_template_kwargs
                     chat_template = None
@@ -5676,6 +5729,21 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         generate_config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(generate_config)
         anthropic = generate_config.pop("_anthropic_request", False)
+        muse = is_muse_family(getattr(self, "model_family", None))
+        muse_json = muse and validate_muse_response_format(generate_config)
+        if muse:
+            # Explicit null/false defaults must not mask response_format in
+            # _sanitize_generate_config.
+            if muse_json:
+                if generate_config.get("guided_json") is None:
+                    generate_config.pop("guided_json", None)
+                if not generate_config.get("guided_json_object"):
+                    generate_config.pop("guided_json_object", None)
+            validate_muse_tools(generate_config, anthropic=anthropic)
+            if anthropic:
+                generate_config = cast(
+                    Dict[str, Any], muse_anthropic_config(generate_config)
+                )
         if (anthropic and is_forced_tool_choice(generate_config)) or (
             self._deepseek_v41_forces_tools(generate_config)
         ):
@@ -5684,6 +5752,18 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
         self._prepare_openai_json_thinking(generate_config, anthropic)
         plain_json = self._use_legacy_constraints(generate_config, anthropic)
+        # A grammar applied from token zero produces no Muse recipient header.
+        raw_muse_output = (
+            muse
+            and not anthropic
+            and not generate_config.get("_structured_reasoning")
+            and (muse_json or bool(active_guided_constraints(generate_config)))
+        )
+        anthropic_schema = (
+            muse
+            and anthropic
+            and (generate_config.get("_require_structured_output") or muse_json)
+        )
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
         (
@@ -5695,7 +5775,25 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         generate_config = generate_config or {}
         if anthropic:
             generate_config["_anthropic_request"] = True
-        parser = self.reasoning_parser
+        # With thinking disabled the grammar applies before any Muse header.
+        if (
+            anthropic_schema
+            and (chat_template_kwargs or {}).get("enable_thinking") is False
+        ):
+            raw_muse_output = True
+        if raw_muse_output:
+            structured = self._structured_outputs_config()
+            if getattr(structured, "reasoning_parser", None) and not getattr(
+                structured, "enable_in_reasoning", False
+            ):
+                raise InvalidModelRequestError(
+                    "Muse-Spark-Open structured output requires constraints from the first token. "
+                    "Remove the vLLM reasoning_parser or set enable_in_reasoning=True."
+                )
+        should_parse_tools = bool(tools) and not raw_muse_output
+        parser = None if raw_muse_output else self.reasoning_parser
+        if parser is not None:
+            parser = parser.for_request(tools)
         chat_template_kwargs = {
             **(chat_template_kwargs or {}),
             "_anthropic_request": anthropic,
@@ -5715,12 +5813,12 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             agen = await self.async_generate(
                 inputs,
                 generate_config,
-                tools=True if tools else False,
+                tools=should_parse_tools,
                 request_id=request_id,
             )
             assert isinstance(agen, AsyncGenerator)
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
-            if tools:
+            if should_parse_tools:
                 result_stream = self._async_to_tool_completion_chunks(
                     agen, with_prompt_reasoning(stream_ctx, inputs, parser), tools
                 )
@@ -5742,11 +5840,11 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             c = await self.async_generate(
                 inputs,
                 generate_config,
-                tools=True if tools else False,
+                tools=should_parse_tools,
                 request_id=request_id,
             )
             assert not isinstance(c, AsyncGenerator)
-            if tools:
+            if should_parse_tools:
                 token = chat_context_var.set(
                     with_prompt_reasoning(chat_template_kwargs, inputs, parser)
                 )
