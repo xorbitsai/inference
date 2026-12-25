@@ -1,3 +1,5 @@
+import { SPEECH_RMS } from './duplex-onset';
+
 export interface DuplexMessage {
   id: number;
   role: 'user' | 'assistant';
@@ -30,10 +32,9 @@ export class DuplexChat {
     this.publish({ id: ++this.id, role: 'user', text, seconds: 0 });
   }
 
-  // Level detection is for drawing voice messages only. Never gate audio sent
-  // to the model and never retain microphone audio or invent a transcription.
+  // Draw voice messages without storing recordings or inventing a transcript.
   microphone(rms: number, elapsed: number) {
-    if (rms < 0.005) {
+    if (rms < SPEECH_RMS) {
       this.silence += elapsed;
       if (this.silence >= 0.6) this.voice = undefined;
       return;

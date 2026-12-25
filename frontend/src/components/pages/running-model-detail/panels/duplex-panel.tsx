@@ -26,6 +26,7 @@ import { DuplexSession, type DuplexCapabilities, type Microphones } from '../dup
 
 const empty = {
   input: 0,
+  elapsed: 0,
   interval: 0,
   processed: 0,
   output: 0,
@@ -108,12 +109,15 @@ export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelNa
               : 'runningModels.detail.duplexLive'
       )
     : t(active ? 'runningModels.detail.duplexConnecting' : 'runningModels.detail.duplexReady');
-  const time = [Math.floor(stats.input / 60), Math.floor(stats.input % 60)]
+  const time = [Math.floor(stats.elapsed / 60), Math.floor(stats.elapsed % 60)]
     .map((n) => String(n).padStart(2, '0'))
     .join(':');
 
   const send = (value: string) => {
-    if (!current.current?.sendText(value)) {
+    // AmphionLive can ignore a short text insert at time zero. Give the first
+    // typed turn a two-second quiet lead-in without waiting in wall time.
+    const initialPauseMs = modelName === 'AmphionLive-1.0' ? 2000 : 0;
+    if (!current.current?.sendText(value, initialPauseMs)) {
       setError(t('runningModels.detail.duplexSendError'));
       return;
     }
@@ -177,7 +181,7 @@ export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelNa
         reply: (text, seconds) => chat.append(text, seconds),
         endReply: () => chat.endReply(),
         activity: (stats) => {
-          chat.microphone(stats.rms, stats.interval);
+          if (stats.input > 0) chat.microphone(stats.rms, stats.interval);
           setStats(stats);
         },
         microphones: setMics,

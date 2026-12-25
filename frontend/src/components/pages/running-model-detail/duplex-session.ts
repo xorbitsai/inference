@@ -1,3 +1,4 @@
+import { DuplexOnset } from './duplex-onset';
 import { DuplexPlayback } from './duplex-playback';
 import { NO_AUTH } from '@/constants';
 import { getAccessToken } from '@/lib/auth-storage';
@@ -23,6 +24,7 @@ interface Output {
 
 export interface DuplexActivity {
   input: number;
+  elapsed: number;
   interval: number;
   processed: number;
   output: number;
@@ -89,6 +91,8 @@ export class DuplexSession {
   private caps?: DuplexCapabilities;
   private ended = false;
   private sent = 0;
+  private elapsed = 0;
+  private onset = new DuplexOnset();
   private processed = 0;
   private quietFrames = 0;
   private received = 0;
@@ -193,6 +197,7 @@ export class DuplexSession {
     this.source = source;
     this.mic = mic;
     this.micId = target;
+    this.onset.resetPending();
     this.quietFrames = 0;
     mic.getAudioTracks()[0].onended = () => {
       if (this.mic === mic) this.close('microphone');
@@ -221,21 +226,34 @@ export class DuplexSession {
       if (this.ws.bufferedAmount > 96000) return this.close('backpressure');
       const pcm = new Int16Array(data);
       if (this.muted) pcm.fill(0);
+      let framePower = 0;
       for (const sample of pcm) {
         const value = sample / 32768;
         peak = Math.max(peak, Math.abs(value));
-        power += value * value;
+        framePower += value * value;
       }
       samples += pcm.length;
-      this.ws.send(data);
-      this.sent += pcm.length / 16000;
-      if (++frames % 5 === 0) {
+      power += framePower;
+      this.elapsed += pcm.length / 16000;
+      const rms = Math.sqrt(framePower / pcm.length);
+      const opening = !this.onset.started;
+      if (opening && this.muted) {
+        this.onset.resetPending();
+      } else {
+        for (const frame of this.onset.push(data, rms)) this.sendAudio(this.ws, frame);
+      }
+      // Publish the first voice bubble immediately, even when a short word
+      // straddles two activity updates and its average level is below threshold.
+      const firstVoice = opening && this.onset.started;
+      if (++frames === 5 || firstVoice) {
+        frames = 0;
         // Three seconds below -50 dBFS suggests a silent or very weak input.
         this.quietFrames = this.muted || peak >= 0.00316 ? 0 : this.quietFrames + 1;
         this.handlers.activity({
           input: this.sent,
+          elapsed: this.elapsed,
           interval: samples / 16000,
-          rms: Math.sqrt(power / samples),
+          rms: firstVoice ? rms : Math.sqrt(power / samples),
           processed: this.processed,
           output: this.received,
           peak,
@@ -294,8 +312,20 @@ export class DuplexSession {
     return true;
   }
 
-  sendText(text: string) {
-    return !!this.caps?.input.includes('text') && this.send({ event: 'input.text', text });
+  private sendAudio(ws: WebSocket, frame: ArrayBuffer) {
+    ws.send(frame);
+    this.sent += frame.byteLength / 32000;
+  }
+
+  sendText(text: string, initialPauseMs = 0) {
+    if (!this.caps?.input.includes('text') || this.ws?.readyState !== WebSocket.OPEN) return false;
+    // Only after the user submits text. Never flush unvoiced microphone data.
+    if (!this.onset.started && initialPauseMs > 0) {
+      this.sendAudio(this.ws, new ArrayBuffer(32 * Math.min(initialPauseMs, 2000)));
+    }
+    if (!this.send({ event: 'input.text', text })) return false;
+    this.onset.start();
+    return true;
   }
 
   interrupt() {
@@ -308,6 +338,7 @@ export class DuplexSession {
   close(reason?: string) {
     if (this.ended) return;
     this.ended = true;
+    this.onset.resetPending();
     window.clearTimeout(this.deadline);
     this.player.stop();
     navigator.mediaDevices.removeEventListener('devicechange', this.refreshMicrophones);

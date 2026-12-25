@@ -136,26 +136,26 @@ it('authenticates before opening the mic, streams both ways, and releases playba
   });
   assert.equal(ready, true);
   const [worklet] = worklets;
-  const pcm = new Int16Array([8, 16]);
-  worklet.port.onmessage({ data: pcm.buffer });
+  const pcm = new Int16Array(640).fill(4096);
+  for (let i = 0; i < 3; i++) worklet.port.onmessage({ data: pcm.buffer });
   assert.equal(socket.sent[2], pcm.buffer);
   await socket.message({ event: 'output', data: { audio: 'AAA=', text: 'hello' } });
   assert.equal(played, 1);
   assert.deepEqual(replies, ['hello']);
   session.interrupt();
-  assert.equal(socket.sent.length, 3);
+  assert.equal(socket.sent.length, 5);
   assert.equal(session.sendText('continue'), true);
-  assert.deepEqual(JSON.parse(socket.sent[3] as string), { event: 'input.text', text: 'continue' });
+  assert.deepEqual(JSON.parse(socket.sent[5] as string), { event: 'input.text', text: 'continue' });
   session.muted = true;
-  worklet.port.onmessage({ data: pcm.buffer });
-  assert.deepEqual([...new Int16Array(socket.sent[4] as ArrayBuffer)], [0, 0]);
+  worklet.port.onmessage({ data: new Int16Array([8, 16]).buffer });
+  assert.deepEqual([...new Int16Array(socket.sent[6] as ArrayBuffer)], [0, 0]);
   await socket.message({ event: 'output', data: { yielded: true } });
   assert.equal(stopped, 1);
   session.close();
   session.close();
   assert.equal(released, 1);
   assert.equal(socket.readyState, 3);
-  assert.equal(JSON.parse(socket.sent[5] as string).event, 'session.cancel');
+  assert.equal(JSON.parse(socket.sent[7] as string).event, 'session.cancel');
   assert.equal(session.sendText('after close'), false);
 });
 
@@ -192,6 +192,8 @@ it('reports real audio progress and switches microphones without reopening or un
     await socket.message({ event: 'output', data: { listening: false } });
     feed(0, 75);
     assert.equal(stats.at(-1)?.quiet, true);
+    assert.equal(stats.at(-1)?.input, 0);
+    assert.equal(socket.sent.length, 2);
     assert.equal(stats.at(-1)?.processed, 0.16);
     await assert.rejects(session.selectMicrophone('missing'), /missing/);
     assert.equal(released, initialReleased);
@@ -202,11 +204,15 @@ it('reports real audio progress and switches microphones without reopening or un
     assert.equal(inputs.at(-1)?.selected, 'built-in');
     assert.equal(stats.at(-1)?.quiet, false);
     assert.equal(stats.at(-1)?.peak, 0);
-    assert.equal(session.sendText('你好'), true);
+    assert.equal(socket.sent.length, 2);
+    assert.equal(session.sendText('你好', 2000), true);
+    assert.deepEqual(socket.sent[2], new ArrayBuffer(64000));
     assert.deepEqual(JSON.parse(socket.sent.at(-1) as string), {
       event: 'input.text',
       text: '你好',
     });
+    feed(16384);
+    assert.deepEqual(new Int16Array(socket.sent.at(-1) as ArrayBuffer), new Int16Array(640));
     session.muted = false;
     feed(16384);
     assert.equal(stats.at(-1)?.peak, 0.5);
@@ -400,3 +406,66 @@ for (const hidden of [false, true]) {
     }
   );
 }
+
+it('waits through opening silence and clicks, preserves onset and never gates the live clock', () => {
+  const { DuplexOnset } = require('./duplex-onset') as typeof import('./duplex-onset');
+  const onset = new DuplexOnset();
+  const blocks = Array.from({ length: 310 }, () => new ArrayBuffer(1280));
+  for (let i = 0; i < 300; i++) {
+    assert.deepEqual(onset.push(blocks[i], i === 12 ? 0.7 : 0.001), []);
+  }
+  assert.deepEqual(onset.push(blocks[300], 0.12), []);
+  assert.deepEqual(onset.push(blocks[301], 0.06), []);
+  const sent = onset.push(blocks[302], 0.05);
+  assert.equal(sent.length, 10);
+  sent.forEach((b, i) => assert.equal(b, blocks[293 + i]));
+  for (let i = 303; i < 310; i++) assert.equal(onset.push(blocks[i], 0)[0], blocks[i]);
+  onset.resetPending();
+  assert.equal(onset.push(blocks[0], 0)[0], blocks[0]);
+});
+
+it('publishes a quiet first word across meter updates and never prepends a pause after voice', async () => {
+  const stats: DuplexActivity[] = [];
+  const session = new DuplexSession({
+    ready() {},
+    activity: (value) => stats.push(value),
+    microphones() {},
+    interrupted() {},
+    endReply() {},
+    reply() {},
+    closed() {},
+  });
+  await session.start('ws://localhost/live');
+  const socket = sockets.at(-1)!;
+  socket.onopen();
+  await socket.message({
+    event: 'session.started',
+    capabilities: { input: ['audio', 'text'], unit_ms: 80, output_audio_rate: 48000 },
+  });
+  try {
+    for (const sample of [0, 0, 0, 170, 170, 170]) {
+      worklets.at(-1)!.port.onmessage({ data: new Int16Array(640).fill(sample).buffer });
+    }
+    assert.equal(stats[0].input, 0);
+    assert.ok(stats[1].input > 0 && stats[1].rms >= 0.005);
+    assert.equal(session.sendText('more', 2000), true);
+    assert.equal(socket.sent.length, 2 + 6 + 1);
+  } finally {
+    session.close();
+  }
+});
+
+it('discards the microphone prefix and voice evidence on mute or device change', () => {
+  const { DuplexOnset } = require('./duplex-onset') as typeof import('./duplex-onset');
+  const onset = new DuplexOnset();
+  const old = new ArrayBuffer(1280);
+  const current = new ArrayBuffer(1280);
+  onset.push(old, 0.1);
+  onset.push(old, 0.1);
+  onset.resetPending();
+  assert.deepEqual(onset.push(current, 0.1), []);
+  assert.deepEqual(onset.push(current, 0.1), []);
+  const sent = onset.push(current, 0.1);
+  assert.equal(sent.length, 3);
+  assert.ok(sent.every((frame) => frame === current));
+});
