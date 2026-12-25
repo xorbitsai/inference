@@ -1,30 +1,31 @@
 version: '3.8'
 
-services:
-  xinference: &xinference
-    image: xprobe/xinference:latest
-    environment:
-      # All supervisor and worker services inherit the same deployment secret.
-      XOSCAR_AUTH_KEY: ${XOSCAR_AUTH_KEY:-}
-      # Optional model download source:
-      # XINFERENCE_MODEL_SRC: modelscope
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - capabilities: [gpu]
-              driver: nvidia
-              count: all
-#    volumes:
-#      # Replace <xinference_home> with your xinference home path on the host machine
-#      - <xinference_home>:/root/.xinference
-#      # Replace <huggingface_cache_dir> with your huggingface cache path, default is
-#      # <home_path>/.cache/huggingface
-#      - <huggingface_cache_dir>:/root/.cache/huggingface
-#      # If models are downloaded from modelscope, replace <huggingface_cache_dir> with
-#      # your modelscope cache path, default is <home_path>/.cache/modelscope
-#      - <modelscope_cache_dir>:/root/.cache/modelscope
+# Settings shared by the supervisor and the workers. Not a service of its own.
+x-xinference: &xinference
+  image: xprobe/xinference:latest
+  environment:
+    # All supervisor and worker services inherit the same deployment secret.
+    XOSCAR_AUTH_KEY: ${XOSCAR_AUTH_KEY:-}
+    # Optional model download source:
+    # XINFERENCE_MODEL_SRC: modelscope
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - capabilities: [gpu]
+            driver: nvidia
+            count: all
+#  volumes:
+#    # Replace <xinference_home> with your xinference home path on the host machine
+#    - <xinference_home>:/root/.xinference
+#    # Replace <huggingface_cache_dir> with your huggingface cache path, default is
+#    # <home_path>/.cache/huggingface
+#    - <huggingface_cache_dir>:/root/.cache/huggingface
+#    # If models are downloaded from modelscope, replace <huggingface_cache_dir> with
+#    # your modelscope cache path, default is <home_path>/.cache/modelscope
+#    - <modelscope_cache_dir>:/root/.cache/modelscope
 
+services:
   xinference-supervisor:
     <<: *xinference
     ports:
