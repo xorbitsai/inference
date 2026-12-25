@@ -994,3 +994,164 @@ async def test_remove_sensenova_gguf_cache_reclaims_only_selected_weights(
         assert (Path(remaining_manager.get_cache_dir()) / name).read_text(
             encoding="utf-8"
         ) == name
+
+
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+@pytest.mark.parametrize(
+    "order", [("LTX-2.5", "LTX-2.5-Dev"), ("LTX-2.5-Dev", "LTX-2.5")]
+)
+@pytest.mark.parametrize("variant_to_remove", ["LTX-2.5", "LTX-2.5-Dev"])
+async def test_remove_ltx25_cache_reclaims_only_variant_exclusive_weights(
+    tmp_path, monkeypatch, hub, order, variant_to_remove
+):
+    """Two LTX-2.5 variants share the same Hub repo but select different
+    weights via ignore_patterns.  Each cache must only contain the files its
+    variant selected so that removing one variant reclaims its exclusive
+    weights instead of leaving them referenced by the other cache."""
+    import os
+    import shutil
+    from fnmatch import fnmatchcase
+
+    from ...model.video.cache_manager import VideoCacheManager
+    from ...model.video.core import match_diffusion
+
+    cache_root = str(tmp_path / "cache")
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", cache_root)
+    monkeypatch.setattr(constants, "XINFERENCE_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(worker_module, "XINFERENCE_CACHE_DIR", cache_root)
+    monkeypatch.setattr("xinference.model.utils.IS_NEW_HUGGINGFACE_HUB", True)
+
+    if hub == "huggingface":
+        hub_root = tmp_path / "huggingface"
+        monkeypatch.setenv("HUGGINGFACE_HUB_CACHE", str(hub_root))
+        repo_dir = hub_root / "models--Lightricks--LTX-2.5-Diffusers"
+        snapshot = repo_dir / "snapshots" / "revision"
+        blobs = repo_dir / "blobs"
+        download_module = "huggingface_hub"
+    else:
+        hub_root = tmp_path / "modelscope"
+        monkeypatch.setenv("MODELSCOPE_CACHE", str(hub_root))
+        snapshot = hub_root / "models" / "Lightricks" / "LTX-2.5-Diffusers"
+        blobs = snapshot
+        download_module = "modelscope.hub.snapshot_download"
+
+    shared_files = [
+        "model_index.json",
+        "scheduler/scheduling_flow_tex0.json",
+        "tokenizer/tokenizer_config.json",
+        "vae/diffusion_pytorch_model.safetensors",
+        "text_encoder/model.safetensors",
+    ]
+    distilled_only = [
+        "transformer/diffusion_pytorch_model-00001-of-00004.safetensors",
+        "transformer/diffusion_pytorch_model-00002-of-00004.safetensors",
+        "transformer/diffusion_pytorch_model-00003-of-00004.safetensors",
+        "transformer/diffusion_pytorch_model-00004-of-00004.safetensors",
+    ]
+    dev_only = [
+        "transformer_full/diffusion_pytorch_model-00001-of-00004.safetensors",
+        "transformer_full/diffusion_pytorch_model-00002-of-00004.safetensors",
+        "transformer_full/diffusion_pytorch_model-00003-of-00004.safetensors",
+        "transformer_full/diffusion_pytorch_model-00004-of-00004.safetensors",
+    ]
+    all_files = shared_files + distilled_only + dev_only
+
+    def _ensure_file(name):
+        """Create the file in the shared snapshot and its blob."""
+        file = snapshot / name
+        blob = blobs / name
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        if not blob.exists():
+            blob.write_text(name, encoding="utf-8")
+        # When blobs and snapshot share the same directory (ModelScope), the
+        # blob write already created the file and no link is needed.
+        if file == blob:
+            return
+        file.parent.mkdir(parents=True, exist_ok=True)
+        if file.exists() or file.is_symlink():
+            file.unlink()
+        try:
+            file.symlink_to(blob)
+        except OSError:
+            shutil.copy2(str(blob), str(file))
+
+    def download(_repo_id, **kwargs):
+        snapshot.mkdir(parents=True, exist_ok=True)
+        blobs.mkdir(parents=True, exist_ok=True)
+        # Create ALL files in the shared snapshot, simulating what happens
+        # when both variants download from the same Hub repo.
+        for name in all_files:
+            _ensure_file(name)
+        return str(snapshot)
+
+    monkeypatch.setattr(import_module(download_module), "snapshot_download", download)
+
+    managers = {}
+    expected_files = {}
+    for model_name in order:
+        spec = match_diffusion(model_name, hub)
+        manager = VideoCacheManager(spec)
+        manager.cache()
+        assert manager.get_cache_status()
+        managers[model_name] = manager
+        ignore = (spec.cache_config or {}).get("ignore_patterns", [])
+        expected_files[model_name] = {
+            f
+            for f in all_files
+            if not any(fnmatchcase(Path(f).as_posix(), pat) for pat in ignore)
+        }
+
+    # Each cache should only contain its variant's selected files (plus the
+    # internal cache source manifest, which is not a model file).
+    for model_name, manager in managers.items():
+        cache_dir = Path(manager.get_cache_dir())
+        cache_files = set()
+        for p in cache_dir.rglob("*"):
+            if p.is_file() or p.is_symlink():
+                rel = p.relative_to(cache_dir).as_posix()
+                if rel == "__cache_source_paths.json":
+                    continue
+                cache_files.add(rel)
+        assert cache_files == expected_files[model_name], (
+            f"{model_name} cache mismatch: "
+            f"got {sorted(cache_files)}, "
+            f"expected {sorted(expected_files[model_name])}"
+        )
+
+    # Remove one variant and verify its exclusive weights are reclaimed.
+    removed = managers[variant_to_remove]
+    removed_exclusive = distilled_only if variant_to_remove == "LTX-2.5" else dev_only
+    removed_blobs = [blobs / name for name in removed_exclusive]
+
+    tracker = SimpleNamespace(
+        list_deletable_models=AsyncMock(return_value=removed.get_cache_dir()),
+        confirm_and_remove_model=AsyncMock(),
+    )
+    worker = SimpleNamespace(_cache_tracker_ref=tracker, address="127.0.0.1:0")
+    worker.list_deletable_models = partial(WorkerActor.list_deletable_models, worker)
+
+    for blob in removed_blobs:
+        assert blob.is_file()
+
+    assert await WorkerActor.confirm_and_remove_model(worker, variant_to_remove)
+    assert not removed.get_cache_status()
+
+    # The removed variant's exclusive weights should be reclaimed because no
+    # other cache references them. On Windows, symlinks fall back to copies and
+    # the manifest paths may not resolve to managed Hub roots, so skip the blob
+    # check there. On Linux CI, symlinks resolve correctly and the blobs are
+    # deleted.
+    if os.name != "nt":
+        for blob in removed_blobs:
+            assert not blob.exists(), f"{blob} should have been reclaimed"
+    else:
+        # On Windows, at least verify the cache directory was removed.
+        assert not Path(removed.get_cache_dir()).exists()
+
+    # The remaining variant's cache should still work.
+    remaining_name = next(n for n in order if n != variant_to_remove)
+    remaining_manager = managers[remaining_name]
+    assert remaining_manager.get_cache_status()
+    for name in expected_files[remaining_name]:
+        path = Path(remaining_manager.get_cache_dir()) / name
+        assert path.exists(), f"{name} missing from remaining cache"
