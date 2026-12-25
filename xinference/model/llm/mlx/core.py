@@ -1005,6 +1005,17 @@ class MLXGenerateConfig(TypedDict, total=False):
     _require_structured_output: bool
 
 
+class _TokenizedPrompt(str):
+    """Keep token IDs local to one rendered text prompt, outside request options."""
+
+    tokens: List[int]
+
+    def __new__(cls, text: str, tokens: List[int]) -> "_TokenizedPrompt":
+        prompt = super().__new__(cls, text)
+        prompt.tokens = tokens
+        return prompt
+
+
 def _prompt_cache_key(
     model: Any, lora_name: Optional[str], salt: Optional[str]
 ) -> Tuple[Any, ...]:
@@ -1471,9 +1482,6 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
         boundaries: List[Tuple[int, int]],
         config: MLXGenerateConfig,
     ) -> Tuple[List[int], List[Any], int]:
-        import mlx.core as mx
-        from mlx_lm.models.cache import make_prompt_cache
-
         from .prompt_cache import TimedPromptCache
 
         started = time.monotonic()
@@ -1496,6 +1504,8 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
             tokens, [end for end, _ttl in boundaries], dict(boundaries)
         )
         if cache is None:
+            from mlx_lm.models.cache import make_prompt_cache
+
             cache = make_prompt_cache(language_model, self._max_kv_size)
         position = cached
         written = 0
@@ -1503,6 +1513,8 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
         for boundary, ttl in boundaries:
             if boundary <= cached:
                 continue
+            import mlx.core as mx
+
             if hasattr(language_model, "_rope_deltas"):
                 language_model._rope_deltas = mx.array(0) if position else None
                 language_model._position_ids = None
@@ -1578,7 +1590,11 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
                 if full_prompt_tokens is None
                 else full_prompt_tokens
             )
-            prefix_tokens = cache_tokenizer.encode(prefix_prompt)
+            prefix_tokens = (
+                prompt_tokens
+                if prefix_prompt == full_prompt
+                else cache_tokenizer.encode(prefix_prompt)
+            )
             prefix_len = 0
             for prompt_token, prefix_token in zip(prompt_tokens, prefix_tokens):
                 if prompt_token != prefix_token:
@@ -1933,12 +1949,12 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
         model: Any = None,
         cache_salt: Optional[str] = None,
     ):
-        from mlx_lm.models.cache import make_prompt_cache
-
         assert self._prompt_cache is not None
         cache_len = len(self._prompt_cache.tokens)
         model_key = _prompt_cache_key(self.model_path, lora_name, cache_salt)
         if not self._prompt_cache.matches(model_key, prompt):
+            from mlx_lm.models.cache import make_prompt_cache
+
             self._prompt_cache.model_key = model_key
             self._prompt_cache.cache = make_prompt_cache(
                 model or self._model, self._max_kv_size
@@ -2049,7 +2065,11 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
     def _prepare_inputs(
         self, prompt: Union[str, Dict[str, Any]], kwargs
     ) -> Tuple[Any, int, int]:
-        prompt_token_ids = self._tokenizer.encode(prompt)
+        prompt_token_ids = (
+            prompt.tokens
+            if isinstance(prompt, _TokenizedPrompt)
+            else self._tokenizer.encode(prompt)
+        )
         input_echo_len = len(prompt_token_ids)
         if self._context_length_limit is not None:
             self._get_max_tokens(input_echo_len, kwargs.get("max_tokens"))
@@ -2349,6 +2369,11 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
         cache = getattr(self, "_xavier", None)
         return cache is not None and cache.role is None
 
+    async def _encode_prompt(self, prompt: str) -> List[int]:
+        if isinstance(prompt, _TokenizedPrompt):
+            return prompt.tokens
+        return await asyncio.to_thread(self._tokenizer.encode, prompt)
+
     async def async_generate(
         self,
         prompt: Union[str, Dict[str, Any]],
@@ -2389,7 +2414,7 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
                     )
                 if not isinstance(prompt, str):
                     raise ValueError("MLX Xavier requires a text prompt")
-                tokens = self._tokenizer.encode(prompt)
+                tokens = await self._encode_prompt(prompt)
                 if self._context_length_limit is not None:
                     generate_config["max_tokens"] = self._get_max_tokens(
                         len(tokens), generate_config.get("max_tokens")
@@ -2437,7 +2462,7 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
                 )
             if not isinstance(prompt, str):
                 raise ValueError("MLX Xavier requires a text prompt")
-            tokens = self._tokenizer.encode(prompt)
+            tokens = await self._encode_prompt(prompt)
             from ..xavier.cache_lifecycle import CACHE_SESSION_ARG, bind_cache_session
 
             cache_session = cast(Dict[str, Any], generate_config).pop(
@@ -2469,15 +2494,17 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
 
         prompt_text = prompt.get("prompt", "") if isinstance(prompt, dict) else prompt
         prompt_tokens = xavier_inputs.get("prompt_token_ids")
+        if isinstance(prompt_text, _TokenizedPrompt):
+            prompt_tokens = prompt_text.tokens
         estimate = 0
         if self._prefill is not None and prompt_tokens is None:
             if len(prompt_text) * 4 + 8 < self._prefill.policy.long_tokens:
                 estimate = len(prompt_text.encode("utf-8", errors="replace")) + 8
             else:
-                prompt_tokens = self._tokenizer.encode(prompt_text)
+                prompt_tokens = await self._encode_prompt(prompt_text)
         if self._batch_model is None and self._context_length_limit is not None:
             if prompt_tokens is None:
-                prompt_tokens = self._tokenizer.encode(prompt_text)
+                prompt_tokens = await self._encode_prompt(prompt_text)
             generate_config["max_tokens"] = self._get_max_tokens(
                 len(prompt_tokens),
                 generate_config.get("max_tokens"),
@@ -2498,7 +2525,7 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
             max_tokens = generate_config.get("max_tokens")
             if max_tokens is None or self._context_length_limit is not None:
                 if prompt_tokens is None:
-                    prompt_tokens = self._tokenizer.encode(prompt_text)
+                    prompt_tokens = await self._encode_prompt(prompt_text)
                 max_tokens = self._get_max_tokens(len(prompt_tokens), max_tokens)
             if prompt_tokens is not None:
                 xavier_inputs["prompt_token_ids"] = prompt_tokens
@@ -2647,9 +2674,14 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
                 resident = self._fallback_resident_prefix(
                     prompt_tokens, generate_config
                 )
+            serial_prompt = prompt
+            if prompt_tokens is not None and not isinstance(prompt, _TokenizedPrompt):
+                serial_prompt = _TokenizedPrompt(prompt_text, prompt_tokens)
             async with (
                 self._admit_prefill(request_id, count, salt, resident) as observe,
-                aclosing(self._iterate_fallback(prompt, generate_config)) as chunks,
+                aclosing(
+                    self._iterate_fallback(serial_prompt, generate_config)
+                ) as chunks,
             ):
                 first = True
                 async for chunk, usage in chunks:
@@ -2810,29 +2842,35 @@ class MLXChatModel(MLXModel, ChatModelMixin):
         )
 
         full_prompt = self._prepare_reasoning_prompt(full_prompt, generate_config)
-        full_prompt_tokens = (
-            self._tokenizer.encode(full_prompt) if cache_control else None
-        )
-        self._set_explicit_cache_boundaries(
-            messages,
-            full_prompt,
-            chat_template,
-            tokenizer,
-            prefix_context_kwargs,
-            cache_control,
-            generate_config,
-            full_prompt_tokens,
-        )
 
-        prefix_len = self._get_reusable_prompt_prefix_len(
-            messages,
-            full_prompt,
-            chat_template,
-            tokenizer,
-            prefix_context_kwargs,
-            None,
-            full_prompt_tokens,
-        )
+        def prepare_prefixes() -> Tuple[Optional[List[int]], Optional[int]]:
+            tokens = (
+                self._tokenizer.encode(full_prompt)
+                if self._tokenizer is not None
+                else None
+            )
+            self._set_explicit_cache_boundaries(
+                messages,
+                full_prompt,
+                chat_template,
+                tokenizer,
+                prefix_context_kwargs,
+                cache_control,
+                generate_config,
+                tokens,
+            )
+            prefix_len = self._get_reusable_prompt_prefix_len(
+                messages,
+                full_prompt,
+                chat_template,
+                tokenizer,
+                prefix_context_kwargs,
+                None,
+                tokens,
+            )
+            return tokens, prefix_len
+
+        full_prompt_tokens, prefix_len = await asyncio.to_thread(prepare_prefixes)
         if prefix_len is not None:
             if generate_config is None:
                 generate_config = MLXGenerateConfig()
@@ -2840,10 +2878,15 @@ class MLXChatModel(MLXModel, ChatModelMixin):
 
         generate_config = self._sanitize_generate_config(generate_config)
 
+        prompt = (
+            _TokenizedPrompt(full_prompt, full_prompt_tokens)
+            if full_prompt_tokens is not None
+            else full_prompt
+        )
         stream = generate_config.get("stream", False)
         if stream:
             # Use async_generate for streaming
-            chunks = await self.async_generate(full_prompt, generate_config)
+            chunks = await self.async_generate(prompt, generate_config)
             assert hasattr(
                 chunks, "__aiter__"
             ), "async_generate should return AsyncGenerator for streaming"
@@ -2896,7 +2939,7 @@ class MLXChatModel(MLXModel, ChatModelMixin):
             )
         else:
             # Use async_generate for non-streaming
-            c = await self.async_generate(full_prompt, generate_config)
+            c = await self.async_generate(prompt, generate_config)
             assert not hasattr(
                 c, "__aiter__"
             ), "async_generate should return Completion for non-streaming"

@@ -454,9 +454,9 @@ msgstr ""
 msgid "LMCache"
 msgstr "LMCache"
 
-#: ../../source/user_guide/vllm_enhancement.rst:213
-msgid "TRT-LLM does not support ``cache_salt`` through this adapter."
-msgstr "此適配器的 TRT-LLM 尚不支援 ``cache_salt``。"
+#: ../../source/user_guide/vllm_enhancement.rst:362
+msgid "TRT-LLM rejects requests that specify ``cache_salt`` if the runtime lacks this parameter or the replica uses ``kv_connector_config``, Xavier or native P/D."
+msgstr "如果執行環境缺少 ``cache_salt`` 參數，或副本使用 ``kv_connector_config``、Xavier 或原生 P/D，TRT-LLM 會拒絕帶有此參數的請求。"
 
 
 #: source/user_guide/vllm_enhancement.rst:184
@@ -668,3 +668,7 @@ msgstr "縮減副本前，Xavier 會將共用 LMCache 中缺少的可重用 GPU 
 #: ../../source/user_guide/vllm_enhancement.rst:278
 msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
 msgstr "自動調整數量的副本需要使用檔案系統 L2 配接器和一致的前綴鍵設定。請選擇 ``sha256`` 或 ``sha256_cbor``，並在所有 Worker 上保持 ``PYTHONHASHSEED`` 未設定或將其設為相同的值。移除副本時，Worker 會持續為快取續租。若 Worker 無法存取快取，租約會在最後一次續租三分鐘後到期。若無法確認引擎暫停、複製或恢復作業的結果，Worker 會先復原來源副本，再讓它接收請求。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:340
+msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
+msgstr "當原生 ``generate_async`` 方法接受 ``cache_salt`` 參數時，一般 TRT-LLM 副本也支援此參數。"

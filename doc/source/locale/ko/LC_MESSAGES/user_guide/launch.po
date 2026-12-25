@@ -930,3 +930,11 @@ msgstr "일반 텍스트 복제본에서는 기본적으로 ``prefill_admission`
 #: ../../source/user_guide/launch.rst:558
 msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
 msgstr "SGLang은 복제본 부하 보고가 활성화된 경우에만 엔진 대기열의 길이를 고려합니다. SGLang과 TRT-LLM의 기본 요청 우선순위는 요청이 승인된 후에 적용됩니다. 우선순위가 높은 요청도 승인 대기열에서 시간이 초과될 수 있습니다."
+
+#: ../../source/user_guide/launch.rst:558
+msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
+msgstr "MLX 연속 배치 처리에서는 실행 중이거나 대기 중인 긴 프리필 요청을 합해 최대 ``batch_size - 1`` 개까지 허용합니다. ``batch_size`` 가 2 이상이면 짧은 요청에 한 자리를 남겨 둡니다. ``batch_size`` 가 1이면 긴 프리필 요청 하나를 실행할 수 있습니다. 한도에 도달하면 ``queue_capacity`` 에 여유가 있어도 추가 긴 요청에 즉시 HTTP 429를 반환합니다."
+
+#: ../../source/user_guide/launch.rst:562
+msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
+msgstr "이 엔진들은 ``xinference:vllm_*`` 게이지를 공유합니다. ``engine`` 및 ``engine_index=\"replica\"`` 로 필터링하세요. ``pending_prefill_tokens`` 는 처리 대기 중인 토큰 수, ``waiting_long_prefills`` 은 승인 대기 중인 긴 요청 수, ``long_prefill_queue_timeouts`` 는 승인 시간 초과 횟수를 나타냅니다. 엔진 내부 대기 시간을 보고하지 않으므로 ``long_prefill_engine_queue_*`` 값은 항상 0입니다."

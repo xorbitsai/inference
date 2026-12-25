@@ -1044,3 +1044,11 @@ msgstr "Le repliche di testo ordinarie abilitano ``prefill_admission`` per impos
 #: ../../source/user_guide/launch.rst:558
 msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
 msgstr "SGLang considera la lunghezza della coda interna solo quando le repliche segnalano il carico. SGLang e TRT-LLM applicano la priorità nativa delle richieste dopo l’ammissione. Anche le richieste ad alta priorità possono superare il tempo di attesa nella coda di ammissione."
+
+#: ../../source/user_guide/launch.rst:558
+msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
+msgstr "Con il batching continuo di MLX possono essere in esecuzione o in attesa al massimo ``batch_size - 1`` prefill lunghi in totale. Se ``batch_size`` è almeno 2, un posto resta disponibile per le richieste brevi. Se ``batch_size`` è 1, può essere eseguito un prefill lungo. Le ulteriori richieste lunghe ricevono subito HTTP 429 anche se ``queue_capacity`` ha ancora spazio."
+
+#: ../../source/user_guide/launch.rst:562
+msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
+msgstr "Questi motori condividono gli indicatori ``xinference:vllm_*``. Filtrare per ``engine`` e ``engine_index=\"replica\"``. ``pending_prefill_tokens`` indica i token in sospeso, ``waiting_long_prefills`` le richieste lunghe in attesa e ``long_prefill_queue_timeouts`` i timeout di ammissione. ``long_prefill_engine_queue_*`` resta a zero perché questi motori non riportano i tempi di attesa nella coda interna."

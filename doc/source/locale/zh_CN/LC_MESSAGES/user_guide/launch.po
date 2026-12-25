@@ -953,3 +953,11 @@ msgstr "普通文本副本默认启用 ``prefill_admission``，随处理进度�
 #: ../../source/user_guide/launch.rst:558
 msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
 msgstr "只有启用副本负载上报时，SGLang 才会根据引擎队列长度调整准入。SGLang 和 TRT-LLM 的原生请求优先级在准入后生效，高优先级请求也可能在准入队列中等待超时。"
+
+#: ../../source/user_guide/launch.rst:558
+msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
+msgstr "MLX 开启连续批处理后，执行中和排队中的长预填充请求合计最多 ``batch_size - 1`` 个。``batch_size`` 至少为 2 时会为短请求预留一个名额。``batch_size`` 为 1 时可以执行一个长请求。达到上限后，即使 ``queue_capacity`` 还有余量，新的长请求也会立即收到 HTTP 429。"
+
+#: ../../source/user_guide/launch.rst:562
+msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
+msgstr "这些引擎共用 ``xinference:vllm_*`` 指标。可按 ``engine`` 和 ``engine_index=\"replica\"`` 筛选。``pending_prefill_tokens`` 表示待处理的 token 数，``waiting_long_prefills`` 表示等待准入的长请求数，``long_prefill_queue_timeouts`` 表示准入超时次数。由于这些引擎未上报原生队列等待时间，``long_prefill_engine_queue_*`` 始终为零。"

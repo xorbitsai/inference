@@ -1038,3 +1038,11 @@ msgstr "As réplicas de texto comuns ativam ``prefill_admission`` por padrão. E
 #: ../../source/user_guide/launch.rst:558
 msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
 msgstr "O SGLang só considera o tamanho da fila interna quando as réplicas informam sua carga. O SGLang e o TRT-LLM aplicam a prioridade nativa das solicitações após a admissão. Mesmo solicitações de alta prioridade podem exceder o tempo de espera na fila de admissão."
+
+#: ../../source/user_guide/launch.rst:558
+msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
+msgstr "No processamento contínuo em lote do MLX, o total de prefills longos em execução ou em espera é limitado a ``batch_size - 1``. Quando ``batch_size`` é pelo menos 2, uma vaga fica reservada para solicitações curtas. Se ``batch_size`` for 1, um prefill longo poderá ser executado. Solicitações longas adicionais recebem HTTP 429 imediatamente, mesmo que haja espaço em ``queue_capacity``."
+
+#: ../../source/user_guide/launch.rst:562
+msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
+msgstr "Esses mecanismos compartilham os indicadores ``xinference:vllm_*``. Filtre por ``engine`` e ``engine_index=\"replica\"``. ``pending_prefill_tokens`` indica os tokens pendentes, ``waiting_long_prefills`` as solicitações longas em espera e ``long_prefill_queue_timeouts`` os tempos de espera de admissão esgotados. ``long_prefill_engine_queue_*`` permanece em zero porque esses mecanismos não informam o tempo na fila interna."

@@ -1049,3 +1049,11 @@ msgstr "Bei normalen Textreplikaten ist ``prefill_admission`` standardmäßig ak
 #: ../../source/user_guide/launch.rst:558
 msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
 msgstr "SGLang berücksichtigt die Länge der internen Warteschlange nur bei aktiver Lastmeldung der Replikate. SGLang und TRT-LLM wenden die native Anfragepriorität erst nach der Zulassung an. Auch Anfragen mit hoher Priorität können in der Zulassungswarteschlange das Zeitlimit überschreiten."
+
+#: ../../source/user_guide/launch.rst:558
+msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
+msgstr "Beim kontinuierlichen Batching mit MLX können insgesamt höchstens ``batch_size - 1`` lange Prefills laufen oder warten. Ab ``batch_size`` von 2 bleibt ein Platz für kurze Anfragen frei. Bei ``batch_size`` von 1 kann ein langer Prefill laufen. Weitere lange Anfragen erhalten sofort HTTP 429, auch wenn ``queue_capacity`` noch Platz bietet."
+
+#: ../../source/user_guide/launch.rst:562
+msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
+msgstr "Diese Engines verwenden dieselben ``xinference:vllm_*``-Messwerte. Filtern Sie nach ``engine`` und ``engine_index=\"replica\"``. ``pending_prefill_tokens`` zeigt ausstehende Tokens, ``waiting_long_prefills`` wartende lange Anfragen und ``long_prefill_queue_timeouts`` Zeitüberschreitungen bei der Zulassung. ``long_prefill_engine_queue_*`` bleibt bei null, da diese Engines keine internen Wartezeiten melden."

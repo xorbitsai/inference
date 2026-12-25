@@ -1051,3 +1051,11 @@ msgstr "Les répliques de texte ordinaires activent ``prefill_admission`` par d�
 #: ../../source/user_guide/launch.rst:558
 msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
 msgstr "SGLang tient compte de la longueur de la file interne uniquement si les répliques signalent leur charge. SGLang et TRT-LLM appliquent la priorité native des requêtes après admission. Même les requêtes prioritaires peuvent dépasser le délai d’attente dans la file d’admission."
+
+#: ../../source/user_guide/launch.rst:558
+msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
+msgstr "Avec le traitement continu par lots de MLX, le nombre total de préremplissages longs en cours ou en attente est limité à ``batch_size - 1``. Si ``batch_size`` vaut au moins 2, une place est réservée aux requêtes courtes. Si ``batch_size`` vaut 1, un préremplissage long peut s’exécuter. Les requêtes longues supplémentaires reçoivent immédiatement le code HTTP 429, même si ``queue_capacity`` laisse encore de la place."
+
+#: ../../source/user_guide/launch.rst:562
+msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
+msgstr "Ces moteurs partagent les jauges ``xinference:vllm_*``. Filtrez par ``engine`` et ``engine_index=\"replica\"``. ``pending_prefill_tokens`` indique les jetons en attente, ``waiting_long_prefills`` les requêtes longues en attente et ``long_prefill_queue_timeouts`` les dépassements du délai d’admission. ``long_prefill_engine_queue_*`` reste à zéro car ces moteurs ne signalent pas le temps passé dans la file interne."

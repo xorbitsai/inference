@@ -1870,7 +1870,9 @@ async def test_local_cached_remainder_bypasses_long_queue_only_in_its_scope(
             other = asyncio.create_task(
                 adapter.async_generate(prompt, dict(config, cache_salt="b"))
             )
-            await asyncio.sleep(0)
+            async with asyncio.timeout(2):
+                while not adapter.prefill_metrics()["waiting_long_prefills"]:
+                    await asyncio.sleep(0)
             assert adapter.prefill_metrics()["waiting_long_prefills"] == 1
             stream = await adapter.async_generate(prompt, dict(config, stream=True))
             async with asyncio.timeout(5):
