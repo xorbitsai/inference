@@ -439,8 +439,11 @@ async def test_stale_load_cleanup_leaves_replacement_registered():
         model_state="ready"
     )
     worker.terminate_model = AsyncMock()
-    await worker._clean_up_failed_launch("u", old)
+    replacement = worker._launch_progressors["u"] = AsyncMock()
+    await worker._clean_up_failed_launch("u", old, AsyncMock())
     worker.terminate_model.assert_not_awaited()
+    assert worker._launch_progressors["u"] is replacement
+    replacement.finish_launch.assert_not_awaited()
     assert worker.get_model("u") is new
 
 

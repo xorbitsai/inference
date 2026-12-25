@@ -8189,14 +8189,16 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             await WorkerActor._finish_launch_progress(
                 self, model_uid, False, progressor
             )
-        if (
-            model_ref is not None
-            and self._model_uid_to_model.get(model_uid) is not model_ref
-        ):
-            return
+        fence = getattr(self, "_control_fence", None)
         try:
-            fence = getattr(self, "_control_fence", None)
             if fence is None:
+                # Only the unfenced path terminates by UID. Fenced cleanup
+                # checks the exact failed launch reference in _terminate_model.
+                if (
+                    model_ref is not None
+                    and self._model_uid_to_model.get(model_uid) is not model_ref
+                ):
+                    return
                 await self.terminate_model(model_uid, is_model_die=True)
             else:
                 fence.check_cleanup()
