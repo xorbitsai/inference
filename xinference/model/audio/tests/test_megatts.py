@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import os
 
 
@@ -260,3 +262,28 @@ def test_megatts_speech_success(monkeypatch):
     model._model.forward.assert_called_once_with(
         "context", "hello", time_step=32, p_w=1.6, t_w=2.5
     )
+
+
+def test_megatts_pcm_response_format_returns_raw_s16le(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import numpy as np
+
+    model = _new_megatts_model()
+    monkeypatch.setattr(model, "_validate_prompt_speech", Mock())
+    model._model = SimpleNamespace(
+        sr=24000,
+        preprocess=Mock(return_value="context"),
+        forward=Mock(return_value=np.array([0.0, 0.5, -0.5, 1.0], dtype=np.float32)),
+    )
+
+    response = model.speech(
+        "hello",
+        voice="",
+        response_format="pcm",
+        prompt_speech=b"audio",
+        prompt_latent=b"latent",
+    )
+
+    assert np.frombuffer(response, dtype="<i2").tolist() == [0, 16384, -16384, 32767]

@@ -846,7 +846,11 @@ msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
 msgid "chat, vision, reasoning, tools"
 msgstr "채팅, 시각, 추론, 도구 호출"
 
-#: models/builtin/llm/index.rst:381
+#: models/builtin/llm/index.rst:590
+msgid "chat, vision, reasoning, hybrid, tools"
+msgstr "채팅, 시각, 추론, 하이브리드 추론, 도구 호출"
+
+#: models/builtin/llm/index.rst:381 models/builtin/llm/index.rst:591
 msgid "1048576"
 msgstr "1048576"
 
@@ -858,8 +862,16 @@ msgstr ""
 "Kimi K3.1 Pro는 Kimi K3를 기반으로 후속 학습을 진행한 멀티모달 전문가 혼합 모델로, 100만 토큰의 컨텍스트 창을 "
 "지원합니다."
 
-msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
-msgstr "텍스트 입력과 위임 모드의 비동기 도구 호출을 지원하는 전이중 음성 대화입니다. AmphionLive MLX 런타임이 필요합니다."
+#: models/builtin/llm/index.rst:589
+msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+
+#: models/builtin/llm/index.rst:592
+msgid "Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "Meta Muse Spark Open은 전체 매개변수 8,160억 개 중 420억 개를 활성화하는 멀티모달 전문가 혼합 모델입니다."
+
+msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode."
+msgstr "텍스트 입력과 위임 모드의 비동기 도구 호출을 지원하는 전이중 음성 대화입니다."
 
 msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
 msgstr "연속 오디오에 맞춰 음성과 영상을 처리하는 전이중 대화입니다. 실시간 WebSocket 엔드포인트를 사용하세요."

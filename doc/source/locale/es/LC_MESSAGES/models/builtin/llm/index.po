@@ -858,7 +858,11 @@ msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
 msgid "chat, vision, reasoning, tools"
 msgstr "chat, visión, razonamiento, uso de herramientas"
 
-#: models/builtin/llm/index.rst:381
+#: models/builtin/llm/index.rst:590
+msgid "chat, vision, reasoning, hybrid, tools"
+msgstr "chat, visión, razonamiento, modo híbrido, uso de herramientas"
+
+#: models/builtin/llm/index.rst:381 models/builtin/llm/index.rst:591
 msgid "1048576"
 msgstr "1048576"
 
@@ -871,8 +875,16 @@ msgstr ""
 " el entrenamiento posterior de Kimi K3. Su ventana de contexto admite un "
 "millón de tokens."
 
-msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
-msgstr "Diálogo de voz en dúplex completo con entrada de texto y llamadas asíncronas a herramientas en modo de delegación. Requiere el entorno MLX de AmphionLive."
+#: models/builtin/llm/index.rst:589
+msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+
+#: models/builtin/llm/index.rst:592
+msgid "Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "Meta Muse Spark Open es un modelo multimodal de mezcla de expertos con 816 mil millones de parámetros, de los cuales 42 mil millones están activos."
+
+msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode."
+msgstr "Diálogo de voz en dúplex completo con entrada de texto y llamadas asíncronas a herramientas en modo de delegación."
 
 msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
 msgstr "Interacción de voz y visión en dúplex completo al ritmo del audio continuo. Utilice el punto de conexión WebSocket en tiempo real."

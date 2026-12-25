@@ -38,3 +38,24 @@ def test_invalid_seed_raises_invalid_model_request_error(tmp_path, seed):
 
     with pytest.raises(InvalidModelRequestError, match="Seed"):
         model.speech("Hello", voice="default", seed=seed)
+
+
+def test_pcm_response_format_returns_raw_s16le(tmp_path):
+    import numpy as np
+
+    from ..qwen3_tts import Qwen3TTSModel
+
+    spec = SimpleNamespace(
+        model_name="Qwen3-TTS-12Hz-0.6B-CustomVoice", model_ability=["text2audio"]
+    )
+    model = Qwen3TTSModel("qwen3-tts", str(tmp_path), spec, device="cpu")
+    samples = np.array([0.0, 0.5, -0.5, 1.0], dtype=np.float32)
+    model._model = SimpleNamespace(
+        get_supported_languages=lambda: ["chinese", "english"],
+        get_supported_speakers=lambda: ["Vivian"],
+        generate_custom_voice=lambda **kwargs: ([samples], 24000),
+    )
+
+    output = model.speech("Hello", voice="Vivian", response_format="pcm")
+
+    assert np.frombuffer(output, dtype="<i2").tolist() == [0, 16384, -16384, 32767]

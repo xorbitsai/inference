@@ -545,3 +545,23 @@ def test_restore_custom_models_after_loading_all_builtin_catalogs(
     assert result.returncode == 0, result.stderr
     assert "same cache directory" in result.stderr
     assert (directory / f"{conflict.model_name}.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "model_uri",
+    ["/path/that/does/not/exist", "relative/controlnet"],
+    ids=["missing", "relative"],
+)
+def test_custom_image_rejects_invalid_controlnet_uri(
+    isolated_cache_home, monkeypatch, model_uri
+):
+    registry, family = _image("image-with-bad-controlnet", isolated_cache_home)
+    monkeypatch.setattr(registry, "models", [])
+    _, controlnet = _image("bad-controlnet", isolated_cache_home)
+    controlnet.model_family = "controlnet"
+    controlnet.model_uri = model_uri
+    family.controlnet = [controlnet]
+
+    with pytest.raises(ValueError, match="(?i)model URI"):
+        registry.register(family, persist=False)
+    assert registry.get_custom_models() == []

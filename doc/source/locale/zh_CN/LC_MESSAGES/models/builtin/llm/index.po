@@ -845,7 +845,11 @@ msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
 msgid "chat, vision, reasoning, tools"
 msgstr "对话、视觉、推理、工具调用"
 
-#: models/builtin/llm/index.rst:381
+#: models/builtin/llm/index.rst:590
+msgid "chat, vision, reasoning, hybrid, tools"
+msgstr "对话、视觉、推理、混合推理、工具调用"
+
+#: models/builtin/llm/index.rst:381 models/builtin/llm/index.rst:591
 msgid "1048576"
 msgstr "1048576"
 
@@ -855,8 +859,16 @@ msgid ""
 " K3 with a one-million-token context window."
 msgstr "Kimi K3.1 Pro 是在 Kimi K3 基础上经过后训练的多模态混合专家模型，支持 100 万 token 的上下文窗口。"
 
-msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
-msgstr "支持键入文本的全双工语音交互，委派模式下支持异步工具调用。需要 AmphionLive MLX 运行时。"
+#: models/builtin/llm/index.rst:589
+msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+
+#: models/builtin/llm/index.rst:592
+msgid "Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "Meta Muse Spark Open 是多模态混合专家模型，总参数量为 8160 亿，每次激活 420 亿参数。"
+
+msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode."
+msgstr "支持键入文本的全双工语音交互，委派模式下支持异步工具调用。"
 
 msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
 msgstr "以连续音频驱动的全双工语音和视觉交互。请使用实时 WebSocket 接口。"

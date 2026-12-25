@@ -48,6 +48,13 @@ class ImageModelRegistry(ModelRegistry):
 
         return flatten_builtin_families(BUILTIN_IMAGE_MODELS)
 
+    def check_model_uri(self, model_spec: "CustomImageModelFamilyV2"):
+        super().check_model_uri(model_spec)
+        # ControlNet checkpoints are cached from their own model_uri at launch,
+        # so validate them at registration like the main model.
+        for controlnet in model_spec.controlnet or ():
+            super().check_model_uri(controlnet)
+
     def get_cache_dirs(self, model_family: Any) -> Set[str]:
         paths = self._get_primary_cache_dirs(model_family)
         if not isinstance(model_family, CustomImageModelFamilyV2):

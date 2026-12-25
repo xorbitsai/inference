@@ -19,7 +19,7 @@ The following is a list of built-in LLM in Xinference:
    * - :ref:`amphionlive-1.0 <models_llm_amphionlive-1.0>`
      - full_duplex, audio
      - 40960
-     - Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime.
+     - Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode.
 
    * - :ref:`baichuan-2 <models_llm_baichuan-2>`
      - generate
@@ -596,6 +596,11 @@ The following is a list of built-in LLM in Xinference:
      - 8192
      - Kimi Muon is Scalable for LLM Training
 
+   * - :ref:`muse-spark-open <models_llm_muse-spark-open>`
+     - chat, vision, reasoning, hybrid, tools
+     - 1048576
+     - Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters.
+
    * - :ref:`nex-n2 <models_llm_nex-n2>`
      - chat, vision, tools, reasoning, hybrid
      - 262144
@@ -1148,6 +1153,8 @@ The following is a list of built-in LLM in Xinference:
   
    moonlight-16b-a3b-instruct
   
+   muse-spark-open
+
    nex-n2
   
    openhermes-2.5
