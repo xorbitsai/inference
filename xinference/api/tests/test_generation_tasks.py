@@ -664,3 +664,76 @@ async def test_observer_exit_failure_keeps_result(tmp_path, monkeypatch):
         done = await _wait_for_status(client, f"{BASE}/{task['task_id']}", "succeeded")
         assert done["artifacts"] and done["error"] is None
         assert (await client.get(done["artifacts"][0]["url"])).content == PNG
+
+
+@pytest.mark.parametrize("kind", ["text_to_image", "text_to_video"])
+async def test_invalid_media_count_is_rejected(tmp_path, monkeypatch, kind):
+    async with _client(tmp_path, monkeypatch) as (
+        client,
+        api,
+        _started,
+        _release,
+        calls,
+    ):
+        body = _payload(kind)
+        body["parameters"]["n"] = 0
+        response = await client.post(BASE, json=body)
+        assert response.status_code == 400, response.text
+        assert calls == []
+
+
+async def test_abort_conflict_maps_to_cancelled(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, _started, _release, _):
+        jobs = api._app.state.generation_tasks
+
+        async def conflict(request):
+            task_id = next(iter(jobs.running))
+            with jobs.store.connect() as db:
+                db.execute(
+                    "UPDATE tasks SET status='cancelling' WHERE task_id=?", (task_id,)
+                )
+            raise routes.HTTPException(409, f"The request has been aborted: {task_id}")
+
+        api.create_images = conflict
+        task = (await client.post(BASE, json=_payload())).json()
+        done = await _wait_for_status(client, f"{BASE}/{task['task_id']}", "cancelled")
+        assert done["error"] is None
+
+
+async def test_submit_racing_reconcile_keeps_task(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        jobs = api._app.state.generation_tasks
+        await client.get(BASE)  # start the store before scanning it
+        submitted, _ = await asyncio.gather(
+            client.post(BASE, json=_payload()), jobs.reconcile()
+        )
+        assert submitted.status_code == 202, submitted.text
+        await asyncio.wait_for(started.wait(), timeout=5)
+        url = f"{BASE}/{submitted.json()['task_id']}"
+        assert (await client.get(url)).json()["status"] == "running"
+        release.set()
+        done = await _wait_for_status(client, url, "succeeded")
+        assert done["artifacts"]
+
+
+async def test_save_media_sniffs_jpeg_and_rejects_bad_payloads(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, *_):
+        await client.get(BASE)  # start the store
+        store = api._app.state.generation_tasks.store
+        jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 8
+        body = json.dumps(
+            {"data": [{"b64_json": base64.b64encode(jpeg).decode("ascii")}]}
+        ).encode()
+        (artifact,) = store.save_media("jpeg", body, "text_to_image")
+        assert artifact["mime_type"] == "image/jpeg"
+        assert artifact["url"].endswith("/jpeg/artifacts/0.jpg")
+        assert (store.root / "jpeg" / artifact["id"]).read_bytes() == jpeg
+        for task_id, payload in (
+            ("malformed", b"{not json"),
+            ("empty-data", json.dumps({"data": []}).encode()),
+            ("empty-media", json.dumps({"data": [{"b64_json": ""}]}).encode()),
+            ("bad-base64", json.dumps({"data": [{"b64_json": "!!"}]}).encode()),
+        ):
+            with pytest.raises(Exception):
+                store.save_media(task_id, payload, "text_to_image")
+            assert not (store.root / task_id).exists()

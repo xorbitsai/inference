@@ -533,6 +533,12 @@ it('keeps generation history and account controls outside the page action bar', 
   assert.equal(header.querySelectorAll('a[href^="/account"]').length, 1);
   assert.ok(header.querySelector('[aria-label="common.loginOut"]'));
   await act(async () => {
+    account.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+  });
+  assert.equal(account.getAttribute('aria-expanded'), 'false');
+  await act(async () => account.click());
+  assert.equal(account.getAttribute('aria-expanded'), 'true');
+  await act(async () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   });
   assert.equal(account.getAttribute('aria-expanded'), 'false');

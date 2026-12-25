@@ -161,7 +161,7 @@ type Props = {
   close: () => void;
   select: (id: string) => void;
 
-  remove: (id: string) => Promise<boolean>;
+  remove: (id: string) => Promise<void>;
 };
 
 export function GenerationDrawer({ id, close, select, remove }: Props) {

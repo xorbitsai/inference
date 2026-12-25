@@ -142,9 +142,7 @@ export function AppHeader() {
           className={tool}
           aria-expanded={open}
           aria-label={username || settingsLabel}
-          onClick={(event) =>
-            setOpen(event.detail > 0 && event.currentTarget.matches(':hover') ? true : !open)
-          }
+          onClick={() => setOpen((current) => !current)}
         >
           {showLoginOut ? <UserRound className="size-5" /> : <Settings2 className="size-5" />}
         </button>

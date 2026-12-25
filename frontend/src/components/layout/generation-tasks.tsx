@@ -134,18 +134,12 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
   const [missing, setMissing] = useState(new Set<string>());
   const mutations = useRef(new Map<string, number>());
   const version = useCallback((id: string) => mutations.current.get(id) ?? 0, []);
-  const forget = useCallback((ids: string[]) => {
-    for (const id of ids) mutations.current.set(id, ++revision.current);
-    setMissing((old) => new Set([...old, ...ids]));
-    setDrawer((current) => (current && ids.includes(current) ? '' : current));
+  const evict = useCallback((id: string) => {
+    mutations.current.set(id, ++revision.current);
+    setMissing((old) => new Set([...old, id]));
+    setDrawer((current) => (current === id ? '' : current));
+    setTasks((old) => old?.filter((item) => item.task_id !== id) ?? null);
   }, []);
-  const evict = useCallback(
-    (id: string) => {
-      forget([id]);
-      setTasks((old) => old?.filter((item) => item.task_id !== id) ?? null);
-    },
-    [forget]
-  );
   const deferred = useRef(new Set<string>());
   const invalidate = useCallback(() => {
     ++revision.current;
@@ -287,11 +281,10 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
     } catch (error) {
       if (!taskNotFound(error)) {
         void refresh();
-        return false;
+        return;
       }
     }
     evict(id);
-    return true;
   };
   const launcher = (
     <Button

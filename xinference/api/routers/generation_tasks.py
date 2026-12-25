@@ -80,6 +80,11 @@ def _parameters(body: Submission) -> dict:
     schema = TextToImageRequest if image else TextToVideoRequest
     try:
         data = schema.parse_obj(body.parameters).dict(exclude_none=True)
+        # Reject an invalid count like the direct media routes do, instead of
+        # admitting a task that can only fail while it holds the active slot.
+        from ..restful_api import _check_media_count
+
+        _check_media_count(data.get("n"), video=not image)
         kwargs = json.loads(data.get("kwargs") or "{}")
         if not isinstance(kwargs, dict) or not data["model"].strip():
             raise ValueError()
@@ -117,6 +122,13 @@ def _model_request(request: Request, params: dict, request_id: str) -> Request:
     scope = dict(request.scope)
     scope["state"] = {"model_request_id": request_id}
     payload = json.dumps(params).encode()
+    # The submission's headers describe its own body, so request logging would
+    # classify the detached call by the wrong size. Advertise the payload.
+    scope["headers"] = [
+        (key, value)
+        for key, value in scope.get("headers", [])
+        if key.lower() != b"content-length"
+    ] + [(b"content-length", str(len(payload)).encode())]
 
     async def receive():
         return {"type": "http.request", "body": payload, "more_body": False}
@@ -327,8 +339,12 @@ class GenerationTasks:
                 try:
                     response = await self.invocations[task_id]
                 except HTTPException as exc:
-                    # Existing synchronous media routes translate cancellation to 409.
-                    if exc.status_code == 409 and "cancel" in str(exc.detail).lower():
+                    # Existing synchronous media routes translate cancellation to
+                    # 409, either as "cancel..." or as an aborted request id.
+                    detail = str(exc.detail).lower()
+                    if exc.status_code == 409 and (
+                        "cancel" in detail or "abort" in detail
+                    ):
                         raise asyncio.CancelledError() from exc
                     raise
                 finally:
