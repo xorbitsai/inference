@@ -11,6 +11,8 @@ export interface DuplexCapabilities {
 
 interface Output {
   type: string;
+  unit_done?: boolean;
+  listening?: boolean;
   text?: string;
   audio?: string;
   yielded?: boolean;
@@ -18,10 +20,24 @@ interface Output {
   end_of_turn?: boolean;
 }
 
+export interface DuplexActivity {
+  input: number;
+  processed: number;
+  output: number;
+  peak: number;
+  quiet: boolean;
+}
+
+export interface Microphones {
+  selected: string;
+  devices: { deviceId: string; label: string }[];
+}
+
 export interface DuplexHandlers {
   ready: (caps: DuplexCapabilities) => void;
   text: (chunk: string) => void;
-  activity: (input: number, output: number, peak: number) => void;
+  activity: (stats: DuplexActivity) => void;
+  microphones: (inputs: Microphones) => void;
   interrupted: () => void;
   closed: (reason?: string) => void;
 }
@@ -31,11 +47,15 @@ export class DuplexSession {
   private playback = new AudioContext();
   private ws?: WebSocket;
   private mic?: MediaStream;
+  private source?: MediaStreamAudioSourceNode;
+  private micRequest = 0;
   private worklet?: AudioWorkletNode;
   private deadline?: number;
   private caps?: DuplexCapabilities;
   private ended = false;
   private sent = 0;
+  private processed = 0;
+  private quietFrames = 0;
   private received = 0;
   private nextPlay = 0;
   private sources = new Set<AudioBufferSourceNode>();
@@ -86,26 +106,67 @@ export class DuplexSession {
     }
   }
 
-  private async startMic(caps: DuplexCapabilities) {
-    if (!caps.input.includes('audio') || this.caps) return this.close('audio');
-    this.caps = caps;
-    await this.capture.audioWorklet.addModule('/duplex-pcm.js');
-    if (this.ended) return;
+  private refreshMicrophones = async () => {
+    const track = this.mic?.getAudioTracks()[0];
+    if (!track || this.ended) return;
+    const selected = track.getSettings().deviceId ?? '';
+    const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    if (this.ended || track !== this.mic?.getAudioTracks()[0]) return;
+    const inputs = devices.filter((device) => device.kind === 'audioinput' && device.deviceId);
+    this.handlers.microphones({
+      selected,
+      devices: inputs.some((device) => device.deviceId === selected)
+        ? inputs
+        : [{ deviceId: selected, label: track.label }, ...inputs],
+    });
+  };
+
+  async selectMicrophone(deviceId?: string) {
+    if (this.ended || !this.worklet) return;
+    const request = ++this.micRequest;
     const mic = await navigator.mediaDevices.getUserMedia({
       audio: {
+        ...(deviceId && { deviceId: { exact: deviceId } }),
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
       },
     });
-    if (this.ended) {
+    if (this.ended || request !== this.micRequest) {
       mic.getTracks().forEach((track) => track.stop());
       return;
     }
+    // Keep the original input running until the replacement is ready.
+    let source;
+    try {
+      source = this.capture.createMediaStreamSource(mic);
+      source.connect(this.worklet);
+    } catch (error) {
+      mic.getTracks().forEach((track) => track.stop());
+      throw error;
+    }
+    this.source?.disconnect();
+    this.mic?.getTracks().forEach((track) => track.stop());
+    this.source = source;
     this.mic = mic;
-    mic.getAudioTracks()[0].onended = () => this.close('microphone');
-    const worklet = new AudioWorkletNode(this.capture, 'duplex-pcm');
+    this.quietFrames = 0;
+    mic.getAudioTracks()[0].onended = () => {
+      if (this.mic === mic) this.close('microphone');
+    };
+    await this.refreshMicrophones();
+  }
+
+  private async startMic(caps: DuplexCapabilities) {
+    if (!caps.input.includes('audio') || this.caps) return this.close('audio');
+    this.caps = caps;
+    await this.capture.audioWorklet.addModule('/duplex-pcm.js');
+    if (this.ended) return;
+    const worklet = new AudioWorkletNode(this.capture, 'duplex-pcm', {
+      channelCount: 1,
+      channelCountMode: 'explicit',
+      outputChannelCount: [1],
+    });
     this.worklet = worklet;
     worklet.onprocessorerror = () => this.close('microphone');
     let frames = 0,
@@ -119,16 +180,32 @@ export class DuplexSession {
       this.ws.send(data);
       this.sent += pcm.length / 16000;
       if (++frames % 5 === 0) {
-        this.handlers.activity(this.sent, this.received, peak);
+        // Three seconds below -50 dBFS suggests a silent or very weak input.
+        this.quietFrames = this.muted || peak >= 0.00316 ? 0 : this.quietFrames + 1;
+        this.handlers.activity({
+          input: this.sent,
+          processed: this.processed,
+          output: this.received,
+          peak,
+          quiet: this.quietFrames >= 15,
+        });
         peak = 0;
       }
     };
-    this.capture.createMediaStreamSource(mic).connect(worklet).connect(this.capture.destination);
+    await this.selectMicrophone();
+    if (this.ended) return;
+    navigator.mediaDevices.addEventListener('devicechange', this.refreshMicrophones);
+    worklet.connect(this.capture.destination);
     window.clearTimeout(this.deadline);
     this.handlers.ready(caps);
   }
 
   private output(data: Output) {
+    // Omni engines acknowledge each unit separately. Clocked models return a
+    // listening decision with each step. Text/audio deltas alone aren't acks.
+    if (this.caps && (data.unit_done || data.listening !== undefined)) {
+      this.processed += this.caps.unit_ms / 1000;
+    }
     if (
       data.type === 'response.interrupted' ||
       data.yielded ||
@@ -167,11 +244,13 @@ export class DuplexSession {
   }
 
   private send(event: object) {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(event));
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(event));
+    return true;
   }
 
   sendText(text: string) {
-    if (this.caps?.input.includes('text')) this.send({ event: 'input.text', text });
+    return !!this.caps?.input.includes('text') && this.send({ event: 'input.text', text });
   }
 
   interrupt() {
@@ -186,6 +265,8 @@ export class DuplexSession {
     this.ended = true;
     window.clearTimeout(this.deadline);
     this.stopPlayback();
+    navigator.mediaDevices.removeEventListener('devicechange', this.refreshMicrophones);
+    this.source?.disconnect();
     this.mic?.getTracks().forEach((track) => track.stop());
     this.worklet?.port.close();
     this.worklet?.disconnect();

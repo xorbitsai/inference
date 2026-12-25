@@ -1049,6 +1049,16 @@ const zh = {
       duplexTranscript: '模型返回的文字会显示在这里。',
       duplexText: '在通话中追加文字',
       duplexSend: '发送',
+      duplexMic: '麦克风',
+      duplexMicError: '切换失败，请检查新麦克风的权限和连接。',
+      duplexQuiet: '过去 3 秒麦克风信号很弱。如果你正在说话，请切换麦克风或检查输入音量。',
+      duplexProcessed: '模型已处理音频',
+      duplexSent: '最近发送',
+      duplexSendError: '文字未发出，请重新连接。',
+      duplexPrefix: '请回复：',
+      duplexAddPrefix: '发送时加上「{{prefix}}」',
+      duplexExample: '请回答我，中国的首都是哪里？',
+      duplexTip: '短句可能不会触发回答。静音只关闭麦克风输入，仍可发送文字。',
       realtimeConnect:
         '通过 WebSocket 连接后发送以下 JSON 消息。若已启用鉴权，连接时请在 Authorization 请求头中携带 Bearer 令牌。',
       realtimeDuplex:

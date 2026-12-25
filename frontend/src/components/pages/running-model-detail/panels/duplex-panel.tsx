@@ -7,9 +7,9 @@ import { Input } from '@/components/ui/input';
 import { useI18n } from '@/contexts/i18n-context';
 import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { getApiUrl } from '@/lib/utils';
-import { DuplexSession, type DuplexCapabilities } from '../duplex-session';
+import { DuplexSession, type DuplexCapabilities, type Microphones } from '../duplex-session';
 
-const empty = { input: 0, output: 0, peak: 0 };
+const empty = { input: 0, processed: 0, output: 0, peak: 0, quiet: false };
 
 export function DuplexPanel({ modelUid }: { modelUid: string }) {
   const { t } = useI18n();
@@ -17,12 +17,41 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
   const [active, setActive] = useState(false);
   const [caps, setCaps] = useState<DuplexCapabilities>();
   const [muted, setMuted] = useState(false);
+  const [mics, setMics] = useState<Microphones>();
+  const [switching, setSwitching] = useState(false);
   const [stats, setStats] = useState(empty);
   const [draft, setDraft] = useState('');
+  const [requestReply, setRequestReply] = useState(true);
+  const [lastSent, setLastSent] = useState('');
+  const prefix = requestReply ? t('runningModels.detail.duplexPrefix') : '';
+  const message = draft.trim().startsWith(prefix) ? draft.trim() : prefix + draft.trim();
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [interrupting, setInterrupting] = useState(false);
   const output = useRef<HTMLDivElement>(null);
+
+  const send = (value: string) => {
+    if (!current.current?.sendText(value)) {
+      setError(t('runningModels.detail.duplexSendError'));
+      return false;
+    }
+    setLastSent(value);
+    return true;
+  };
+
+  const selectMicrophone = async (deviceId: string) => {
+    const session = current.current;
+    if (!session || switching) return;
+    setSwitching(true);
+    setError('');
+    try {
+      await session.selectMicrophone(deviceId);
+    } catch {
+      if (current.current === session) setError(t('runningModels.detail.duplexMicError'));
+    } finally {
+      if (current.current === session) setSwitching(false);
+    }
+  };
 
   useEffect(() => {
     const stop = () => {
@@ -52,6 +81,9 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     setError('');
     setText('');
+    setLastSent('');
+    setMics(undefined);
+    setSwitching(false);
     setStats(empty);
     setMuted(false);
     setInterrupting(false);
@@ -59,7 +91,8 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
       const session = new DuplexSession({
         ready: setCaps,
         text: (chunk) => setText((previous) => (previous + chunk).slice(-16000)),
-        activity: (input, output, peak) => setStats({ input, output, peak }),
+        activity: setStats,
+        microphones: setMics,
         interrupted: () => setInterrupting(false),
         closed: (reason) => {
           current.current = null;
@@ -137,13 +170,42 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
             {t('runningModels.detail.duplexInterrupt')}
           </Button>
         )}
+        {caps && mics && (
+          <label className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0">{t('runningModels.detail.duplexMic')}</span>
+            <select
+              className="h-9 min-w-0 max-w-xs truncate rounded-md border bg-background px-2"
+              value={mics.selected}
+              disabled={switching || mics.devices.length < 2}
+              onChange={(event) => void selectMicrophone(event.target.value)}
+            >
+              {mics.devices.map(({ deviceId, label }, index) => (
+                <option key={deviceId} value={deviceId}>
+                  {label || t('runningModels.detail.duplexMic') + ' ' + (index + 1)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="min-w-24 flex-1 rounded-full bg-muted">
           <div
             className="h-2 rounded-full bg-emerald-500 transition-[width]"
-            style={{ width: (caps ? Math.min(100, stats.peak * 180) : 0) + '%' }}
+            style={{
+              width: (caps && !muted ? Math.min(100, Math.sqrt(stats.peak) * 125) : 0) + '%',
+            }}
           />
         </div>
+        {caps && !muted && (
+          <span className="w-20 text-right text-xs tabular-nums text-muted-foreground">
+            {stats.peak ? Math.round(20 * Math.log10(stats.peak)) : '−∞'} dBFS
+          </span>
+        )}
       </div>
+      {caps && !muted && stats.quiet && (
+        <p role="status" className="text-amber-700 dark:text-amber-400">
+          {t('runningModels.detail.duplexQuiet')}
+        </p>
+      )}
       {error && (
         <p role="alert" className="break-words text-destructive">
           {error}
@@ -154,6 +216,9 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
           {t('runningModels.detail.duplexInput')} {stats.input.toFixed(1)} s
         </span>
         <span>
+          {t('runningModels.detail.duplexProcessed')} {stats.processed.toFixed(1)} s
+        </span>
+        <span>
           {t('runningModels.detail.duplexOutput')} {stats.output.toFixed(1)} s
         </span>
         {caps && (
@@ -162,6 +227,14 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
           </span>
         )}
       </div>
+      {lastSent && (
+        <p role="status" className="max-h-24 overflow-y-auto break-words">
+          <span className="mr-2 font-medium text-primary">
+            {t('runningModels.detail.duplexSent')}
+          </span>
+          {lastSent}
+        </p>
+      )}
       <div
         ref={output}
         className="max-h-64 min-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-4 leading-relaxed"
@@ -176,24 +249,47 @@ export function DuplexPanel({ modelUid }: { modelUid: string }) {
       </div>
       {caps?.input.includes('text') && (
         <form
-          className="flex gap-2"
+          className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!draft.trim()) return;
-            current.current?.sendText(draft.trim());
-            setDraft('');
+            if (draft.trim() && message.length <= 2048 && send(message)) setDraft('');
           }}
         >
-          <Input
-            maxLength={2048}
-            placeholder={t('runningModels.detail.duplexText')}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          <Button type="submit" disabled={!draft.trim()}>
-            <Send />
-            {t('runningModels.detail.duplexSend')}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Input
+              className="min-w-0"
+              maxLength={2048 - prefix.length}
+              placeholder={t('runningModels.detail.duplexText')}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            <Button type="submit" disabled={!draft.trim() || message.length > 2048}>
+              <Send />
+              {t('runningModels.detail.duplexSend')}
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-muted-foreground">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={requestReply}
+                onChange={(event) => setRequestReply(event.target.checked)}
+              />
+              {t('runningModels.detail.duplexAddPrefix', {
+                prefix: t('runningModels.detail.duplexPrefix').trim(),
+              })}
+            </label>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => send(t('runningModels.detail.duplexExample'))}
+            >
+              <Send />
+              {t('runningModels.detail.duplexExample')}
+            </Button>
+            <span className="text-xs">{t('runningModels.detail.duplexTip')}</span>
+          </div>
         </form>
       )}
     </section>

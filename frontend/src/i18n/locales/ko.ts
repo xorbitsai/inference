@@ -1080,6 +1080,17 @@ const ko = {
       duplexTranscript: '모델이 보낸 텍스트가 여기에 표시됩니다.',
       duplexText: '통화 중 텍스트 추가',
       duplexSend: '보내기',
+      duplexMic: '마이크',
+      duplexMicError: '마이크를 전환하지 못했습니다. 연결 상태와 권한을 확인하세요.',
+      duplexQuiet:
+        '최근 3초 동안 마이크 신호가 매우 약합니다. 말하고 있다면 마이크를 전환하거나 입력 음량을 확인하세요.',
+      duplexProcessed: '모델이 처리한 오디오',
+      duplexSent: '마지막으로 보낸 메시지',
+      duplexSendError: '메시지를 보내지 못했습니다. 다시 연결하세요.',
+      duplexPrefix: '답변해 주세요: ',
+      duplexAddPrefix: '메시지 앞에 “{{prefix}}” 추가',
+      duplexExample: '중국의 수도는 어디인가요?',
+      duplexTip: '짧은 말에는 응답이 없을 수 있습니다. 음소거 중에도 텍스트를 보낼 수 있습니다.',
       realtimeConnect:
         'WebSocket에 연결한 후 다음 JSON 메시지를 전송하세요. 인증이 활성화된 경우 연결 시 Authorization 헤더에 Bearer 토큰을 포함하세요.',
       realtimeDuplex:

@@ -1099,6 +1099,17 @@ const en = {
       duplexTranscript: 'Text from the model will appear here.',
       duplexText: 'Send text during the call',
       duplexSend: 'Send',
+      duplexMic: 'Microphone',
+      duplexMicError: 'Could not switch microphones. Check the connection and permissions.',
+      duplexQuiet:
+        'Very low microphone signal for 3 seconds. If you are speaking, switch microphones or check the input volume.',
+      duplexProcessed: 'Audio processed',
+      duplexSent: 'Last sent',
+      duplexSendError: 'Message not sent. Please reconnect.',
+      duplexPrefix: 'Please reply: ',
+      duplexAddPrefix: 'Prefix messages with “{{prefix}}”',
+      duplexExample: 'What is the capital of China?',
+      duplexTip: 'Short phrases may get no reply. You can still send text while muted.',
       realtimeConnect:
         'Connect via WebSocket and send this JSON message. If authentication is enabled, include the Authorization header with a Bearer token.',
       realtimeDuplex:

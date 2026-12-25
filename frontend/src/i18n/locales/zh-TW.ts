@@ -1061,6 +1061,16 @@ const zhTW = {
       duplexTranscript: '模型傳回的文字會顯示在這裡。',
       duplexText: '在通話中追加文字',
       duplexSend: '傳送',
+      duplexMic: '麥克風',
+      duplexMicError: '切換失敗，請檢查新麥克風的權限和連線。',
+      duplexQuiet: '過去 3 秒麥克風訊號很弱。如果你正在說話，請切換麥克風或檢查輸入音量。',
+      duplexProcessed: '模型已處理音訊',
+      duplexSent: '最近傳送',
+      duplexSendError: '文字未送出，請重新連線。',
+      duplexPrefix: '請回覆：',
+      duplexAddPrefix: '傳送時加上「{{prefix}}」',
+      duplexExample: '請回答我，中國的首都是哪裡？',
+      duplexTip: '短句可能不會觸發回答。靜音只關閉麥克風輸入，仍可傳送文字。',
       realtimeConnect:
         '透過 WebSocket 連線後傳送以下 JSON 訊息。若已啟用驗證，請在連線時於 Authorization 標頭中附上 Bearer 權杖。',
       realtimeDuplex:

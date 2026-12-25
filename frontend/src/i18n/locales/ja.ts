@@ -1084,6 +1084,17 @@ const ja = {
       duplexTranscript: 'モデルのテキストがここに表示されます。',
       duplexText: '通話中にテキストを追加',
       duplexSend: '送信',
+      duplexMic: 'マイク',
+      duplexMicError: 'マイクを切り替えられませんでした。接続と権限を確認してください。',
+      duplexQuiet:
+        '直近の 3 秒間はマイクの入力が非常に小さい状態です。話している場合はマイクを切り替えるか、入力音量を確認してください。',
+      duplexProcessed: 'モデルが処理した音声',
+      duplexSent: '直前の送信内容',
+      duplexSendError: '送信できませんでした。再接続してください。',
+      duplexPrefix: '答えてください。',
+      duplexAddPrefix: '送信時に「{{prefix}}」を先頭に追加',
+      duplexExample: '中国の首都はどこですか？',
+      duplexTip: '短い言葉には応答しないことがあります。ミュート中もテキストを送信できます。',
       realtimeConnect:
         'WebSocket で接続し、次の JSON メッセージを送信します。認証が有効な場合は、接続時に Authorization ヘッダーに Bearer トークンを指定してください。',
       realtimeDuplex:
