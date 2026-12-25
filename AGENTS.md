@@ -73,7 +73,12 @@ pip install pre-commit
 pre-commit run --files <modified-files>
 ```
 
-For a branch-wide check against upstream main:
+Before either branch-wide check below, fetch the PR's base branch with
+`git fetch upstream main`. If `origin` hosts the base branch and you have no
+`upstream` remote, run `git fetch origin main` and substitute `origin/main`
+for `upstream/main` in both commands.
+
+To run all hooks across the repository, use
 
 ```bash
 pre-commit run --from-ref=upstream/main --to-ref=HEAD --all-files
@@ -85,8 +90,11 @@ isort, mypy with missing imports ignored, and codespell. Configuration lives in
 
 ### Test platform coverage
 
-Stage new test files, then run `pre-commit run test-platform-coverage`.
-To check the committed PR diff against an up-to-date `upstream/main`, run
+Stage new and edited test files along with any workflow changes, then run
+`pre-commit run test-platform-coverage`. Pre-commit temporarily hides
+unstaged edits to tracked files during this check.
+
+To check the committed PR diff, run
 
 ```bash
 pre-commit run test-platform-coverage --from-ref upstream/main --to-ref HEAD
