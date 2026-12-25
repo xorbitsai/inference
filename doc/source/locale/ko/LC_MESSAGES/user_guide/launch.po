@@ -888,6 +888,38 @@ msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_
 msgstr "각 복제본은 승인 대기 시간이 초과된 횟수를 ``xinference:vllm_long_prefill_queue_timeouts`` 에 기록합니다. ``xinference:vllm_long_prefill_reclassified_short`` 는 긴 요청으로 승인되었으나 vLLM이 보고한 캐시 적중분을 빼면 캐시되지 않은 입력이 ``long_tokens`` 미만인 요청 수입니다."
 
 #: ../../source/user_guide/launch.rst:533
+msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
+msgstr "캐시 추정치를 검증한 긴 멀티모달 프롬프트에는 ``XINFERENCE_MM_PREFILL_ADMISSION=1`` 을 설정하고 ``prefill_admission`` 에 양의 정수를 지정합니다. 이 선택적 예산은 기본적으로 비활성화되어 있습니다. 각 복제본은 ``mm_hot_inflight_tokens`` 예산을 핫 요청에 선입선출 순서로 할당합니다. 핫 요청과 경합할 때 ``mm_inflight_tokens`` 는 콜드 요청을 추가로 수락할 때 적용하는 전체 작업량의 소프트 한도이며 핫 요청의 기본 예산으로도 쓰입니다. 오래 대기한 콜드 요청도 처리 기회를 얻습니다. ``mm_replay_tokens`` 로 캐시 적중당 재처리량을 추정할 수 있으며 적중한 토큰 수를 초과하지 않습니다."
+
+#: ../../source/user_guide/launch.rst:535
+msgid "vLLM’s native scheduler handles batching and prefill chunking. Xinference releases the full reservation when the engine returns the first output token or the request ends, whichever comes first."
+msgstr "vLLM의 기본 스케줄러가 배치 구성과 프리필 청크 분할을 담당합니다. Xinference는 엔진이 첫 출력 토큰을 반환하거나 그 전에 요청이 종료되면 예약한 할당량을 모두 반환합니다."
+
+#: ../../source/user_guide/launch.rst:537
+msgid "Set ``mm_hot_wait_ms`` to a positive integer to give hot requests a shared deadline for yielding to cold requests and waiting for budget. It runs in milliseconds from the start of admission. After expiry, requests may temporarily exceed the budget but still count against it. Cache rechecks and event loop delays can add time. The queue timeout still applies."
+msgstr "``mm_hot_wait_ms`` 에 양의 정수를 설정하면 핫 요청이 콜드 요청에 순서를 양보하는 시간과 예산을 기다리는 시간에 하나의 기한이 적용됩니다. 수락 절차를 시작한 시점부터 밀리초 단위로 계산합니다. 기한이 지나면 일시적으로 예산을 초과할 수 있지만 초과분도 진행 중인 작업량에 포함됩니다. 캐시 재확인과 이벤트 루프 지연으로 대기 시간이 늘어날 수 있습니다. 대기열의 시간 제한은 계속 적용됩니다."
+
+#: ../../source/user_guide/launch.rst:539
+msgid "``mm_hot_overflow_tokens`` is off by default and requires a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "``mm_hot_overflow_tokens`` 는 기본적으로 꺼져 있습니다. 사용하려면 ``mm_hot_inflight_tokens`` 또는 ``mm_inflight_tokens`` 로 예산을 설정해야 합니다."
+
+#: ../../source/user_guide/launch.rst:541
+msgid "Set ``mm_hot_overflow_tokens`` to a positive integer to cap the extra in-flight tokens available to hot requests after ``mm_hot_wait_ms`` expires. Requests that do not fit wait in FIFO order until capacity frees up or the queue times out. A single oversized request at the head can proceed when no hot work is in flight."
+msgstr "``mm_hot_overflow_tokens`` 에 양의 정수를 설정하면 ``mm_hot_wait_ms`` 기한이 지난 뒤 핫 요청이 예산을 초과해 동시에 처리할 수 있는 토큰 수를 제한합니다. 여유 용량이 부족한 요청은 용량이 확보되거나 대기열의 시간 제한에 도달할 때까지 선입선출 순서로 대기합니다. 처리 중인 핫 요청이 없으면 맨 앞의 요청은 한도를 초과해도 단독으로 시작할 수 있습니다."
+
+#: ../../source/user_guide/launch.rst:543
+msgid "Multimodal admission also offers two independent CPU optimizations. Both are off by default."
+msgstr "멀티모달 요청의 승인 단계에서 두 가지 CPU 최적화를 독립적으로 사용할 수 있습니다. 둘 다 기본적으로 꺼져 있습니다."
+
+#: ../../source/user_guide/launch.rst:545
+msgid "Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing."
+msgstr "``mm_share_preflight=1`` 을 설정하면 같은 복제본에서 동시에 처리하는 DeepSeek-V4.1 요청이 진행 중인 토큰 수 계산을 공유할 수 있습니다. 각 요청에는 일반 텍스트와 인라인 이미지 한 장으로 구성된 사용자 메시지가 하나만 있어야 합니다. 비어 있지 않은 ``cache_salt`` 값을 포함해 메시지와 설정이 정확히 일치해야 합니다. 도구, LoRA 또는 사용자 지정 템플릿을 사용하면 공유하지 않습니다."
+
+#: ../../source/user_guide/launch.rst:547
+msgid "With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt."
+msgstr "``mm_reuse_token_ids=1`` 을 설정하면 렌더링한 프롬프트, 토크나이저 및 옵션이 그대로인 경우 같은 요청의 사전 검사에서 얻은 텍스트 토큰 ID를 승인 단계에서 재사용할 수 있습니다. 작업량을 추정할 때 토큰화 단계를 한 번 생략합니다. vLLM에는 원래 프롬프트를 그대로 전달합니다."
+
+#: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "``max_long`` 으로 실행 중인 긴 프리필 수를 제한할 수 있습니다. 기본값은 미설정입니다. ``request_limits`` 또는 복제본별 동시 실행 설정이 복제본당 요청을 N개(N ≥ 2)로 제한하면 실행 중이거나 대기 중인 긴 프리필은 총 ``N - 1`` 개까지 허용됩니다. 짧은 요청에 한 자리를 남겨 두고 초과하는 긴 요청은 즉시 거부합니다. N = 1인 경우에도 긴 요청 한 개를 실행할 수 있습니다."
 

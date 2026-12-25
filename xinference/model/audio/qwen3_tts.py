@@ -155,10 +155,13 @@ class Qwen3TTSModel:
     def _encode_audio(audio, sample_rate: int, response_format: str) -> bytes:
         import soundfile
 
+        fmt = response_format.lower()
+        options = {"format": fmt.upper()}
+        if fmt == "pcm":
+            # SoundFile has no "PCM" format; return raw 16-bit little-endian samples.
+            options.update(format="RAW", subtype="PCM_16", endian="LITTLE")
         with io.BytesIO() as out:
-            with soundfile.SoundFile(
-                out, "w", sample_rate, 1, format=response_format.upper()
-            ) as audio_file:
+            with soundfile.SoundFile(out, "w", sample_rate, 1, **options) as audio_file:
                 audio_file.write(audio)
             return out.getvalue()
 

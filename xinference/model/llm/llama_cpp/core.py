@@ -815,7 +815,9 @@ class XllamaCppModel(LLM, ChatModelMixin):
         )
         chat_context_var.set(chat_template_kwargs)
 
-        tools = list(generate_config.pop("tools", [])) if generate_config else []
+        tools = (
+            list(generate_config.pop("tools", None) or []) if generate_config else []
+        )
         q: queue.Queue = queue.Queue()
 
         def _handle_chat_completion():

@@ -378,7 +378,9 @@ def audio_to_bytes(response_format: str, sample_rate: int, tensor: "torch.Tensor
         # read-back below -- fails with ``PermissionError: [WinError 32]``.
         # Create the file, close our handle immediately, and clean it up
         # ourselves instead.
-        fd, temp_path = tempfile.mkstemp(suffix=f".{response_format}")
+        # TorchCodec picks the container from the suffix; PCM is read back from WAV.
+        suffix = ".wav" if response_pcm else f".{response_format}"
+        fd, temp_path = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         try:
             if response_pcm:

@@ -392,7 +392,7 @@ msgstr ""
 "evitar conflictos de dependencias."
 
 #: ../../source/models/virtualenv.rst:248
-msgid "Manage Virtual Enviroments"
+msgid "Manage Virtual Environments"
 msgstr "Gestión de entornos virtuales"
 
 #: ../../source/models/virtualenv.rst:252

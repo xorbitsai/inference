@@ -7,6 +7,8 @@ from xinference.model.llm.config_parser import (
     _resolve_config_and_dir,
     build_llm_registration_from_local_config,
 )
+from xinference.model.llm.llm_family import BUILTIN_LLM_PROMPT_STYLE, CustomLLMFamilyV2
+from xinference.model.llm.utils import ChatModelMixin
 
 
 @pytest.fixture(autouse=True)
@@ -209,6 +211,7 @@ def test_auto_register_reads_utf8_tokenizer_config(tmp_path, windows_default_enc
     result = build_llm_registration_from_local_config(str(model_dir), "custom")
 
     assert "chat" in result["model_ability"]
+    assert result["chat_template"] == template
 
 
 def test_auto_register_reads_utf8_chat_template_file(
@@ -225,3 +228,65 @@ def test_auto_register_reads_utf8_chat_template_file(
     result = build_llm_registration_from_local_config(str(model_dir), "custom")
 
     assert "chat" in result["model_ability"]
+    assert result["chat_template"] == template
+
+
+@pytest.mark.parametrize("source", ["tokenizer_config.json", "chat_template.jinja"])
+def test_auto_register_custom_family_renders_messages(tmp_path, source):
+    template = (
+        "{% for m in messages %}[{{ m.role }}] {{ m.content }} {% endfor %}"
+        "[assistant] "
+    )
+    _write_config(tmp_path, {"model_size_in_billions": 1})
+    if source.endswith(".json"):
+        content = json.dumps({"chat_template": template})
+    else:
+        content = template
+    (tmp_path / source).write_text(content, encoding="utf-8")
+
+    result = build_llm_registration_from_local_config(str(tmp_path), "custom")
+    family = CustomLLMFamilyV2.parse_raw(
+        json.dumps({"version": 2, "model_name": "my-model", **result})
+    )
+
+    messages = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "Say hello."},
+    ]
+    model = ChatModelMixin()
+    model.model_family = family
+    prompt = model.get_full_context(messages, family.chat_template)
+    assert prompt == "[system] Be brief. [user] Say hello. [assistant] "
+    assert family.stop is None
+    assert family.stop_token_ids is None
+
+
+# DeepSeek-V4-Flash has a built-in style with an empty template.
+@pytest.mark.parametrize("family", ["deepseek-r1-distill-qwen", "DeepSeek-V4-Flash"])
+def test_auto_register_keeps_builtin_prompt_style(tmp_path, family):
+    _write_config(tmp_path, {"model_size_in_billions": 7})
+    (tmp_path / "chat_template.jinja").write_text("checkpoint", encoding="utf-8")
+
+    result = build_llm_registration_from_local_config(str(tmp_path), family)
+
+    style = BUILTIN_LLM_PROMPT_STYLE[family]
+    for key in (
+        "chat_template",
+        "stop",
+        "stop_token_ids",
+        "reasoning_start_tag",
+        "reasoning_end_tag",
+    ):
+        assert result[key] == style[key]
+
+
+@pytest.mark.parametrize("template", [None, " \n "])
+def test_auto_register_without_template_is_generate_only(tmp_path, template):
+    _write_config(tmp_path, {"model_size_in_billions": 1})
+    if template is not None:
+        (tmp_path / "chat_template.jinja").write_text(template, encoding="utf-8")
+
+    result = build_llm_registration_from_local_config(str(tmp_path), "custom")
+
+    assert result["model_ability"] == ["generate"]
+    assert "chat_template" not in result

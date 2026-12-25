@@ -567,6 +567,13 @@ class LoRA:
 
     @classmethod
     def from_dict(cls, data: Dict):
+        if not isinstance(data, dict):
+            raise ValueError("Each LoRA in `lora_list` must be a JSON object.")
+        missing = [key for key in ("lora_name", "local_path") if key not in data]
+        if missing:
+            raise ValueError(
+                "Each LoRA in `lora_list` must specify " + ", ".join(missing) + "."
+            )
         return cls(
             lora_scale=data.get("lora_scale", 1.0),
             lora_name=data["lora_name"],
@@ -598,7 +605,11 @@ class PeftModelConfig:
 
     @classmethod
     def from_dict(cls, data: Dict):
+        if not isinstance(data, dict):
+            raise ValueError("`peft_model_config` must be a JSON object.")
         peft_model_list = data.get("lora_list", None)
+        if peft_model_list is not None and not isinstance(peft_model_list, list):
+            raise ValueError("`peft_model_config.lora_list` must be a list.")
         peft_model = (
             [LoRA.from_dict(lora_dict) for lora_dict in peft_model_list]
             if peft_model_list is not None

@@ -349,7 +349,7 @@ msgstr ""
 "충돌을 방지합니다."
 
 #: ../../source/models/virtualenv.rst:248
-msgid "Manage Virtual Enviroments"
+msgid "Manage Virtual Environments"
 msgstr "가상 환경 관리"
 
 #: ../../source/models/virtualenv.rst:252

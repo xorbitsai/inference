@@ -754,3 +754,7 @@ msgstr "Los proveedores deben esperar directamente ``call()`` en la tarea del ca
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
 msgstr "Cuando termina la sustitución de API, Supervisor o Worker, la interfaz web actualiza los recursos del clúster. Consulte :ref:`cluster_information` para las métricas de GPU y la navegación."
+
+#: ../../user_guide/zero_downtime_upgrade.rst:277
+msgid "Use Python 3.11 or later for the target model environment. Xinference sets ``PYTHONSAFEPATH`` automatically and rejects the switch if the interpreter ignores it."
+msgstr "Use Python 3.11 o posterior en el entorno de destino del modelo. Xinference establece ``PYTHONSAFEPATH`` automáticamente y rechaza el cambio si el intérprete ignora esta variable."

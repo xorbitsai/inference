@@ -243,7 +243,9 @@ def _is_ocr_gguf(
     gguf_quantization: Optional[str] = None,
     gguf_model_path: Optional[str] = None,
 ) -> bool:
-    return model_format == "ggufv2" or bool(gguf_quantization or gguf_model_path)
+    return (model_format or "").lower() == "ggufv2" or bool(
+        gguf_quantization or gguf_model_path
+    )
 
 
 def _default_ocr_engine(model_name: str) -> str:

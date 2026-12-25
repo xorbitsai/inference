@@ -110,6 +110,48 @@ async def test_load_autostart_entries_reads_sqlite_store_and_normalizes():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type,model_name,engine,placement",
+    [
+        ("embedding", "bge-small-en-v1.5", "sentence_transformers", {"n_gpu": None}),
+        ("LLM", "qwen3.5", "llama.cpp", {"n_gpu": None}),
+        ("LLM", "qwen3.5", "transformers", {"n_gpu": None}),
+        ("LLM", "qwen3.5", "transformers", {}),
+        ("LLM", "qwen3.5", "transformers", {"n_gpu": "auto"}),
+        ("LLM", "qwen3.5", "transformers", {"n_gpu": 2}),
+    ],
+)
+async def test_autostart_replays_gpu_placement(
+    tmp_path, monkeypatch, model_type, model_name, engine, placement
+):
+    for db in ("LAUNCH_HISTORY", "DOWNLOAD_TASK", "TOKEN_ROUTER"):
+        monkeypatch.setattr(
+            f"xinference.core.supervisor.XINFERENCE_{db}_DB_PATH",
+            str(tmp_path / f"{db}.db"),
+        )
+    launch = {
+        "model_name": model_name,
+        "model_uid": "uid-1",
+        "model_type": model_type,
+        "model_engine": engine,
+        **placement,
+    }
+    supervisor = SupervisorActor(standby=True)
+    supervisor._status_guard_ref = AsyncMock()
+    supervisor._status_guard_ref.get_instance_info.return_value = []
+    await supervisor.upsert_autostart_model({"launch": {**launch, "gpu_idx": None}})
+
+    restarted = SupervisorActor(standby=True)
+    (entry,) = await restarted._load_autostart_entries(for_launch=True)
+    restarted._launch_builtin_model = AsyncMock()
+    await restarted._launch_autostart_model(entry["launch"])
+
+    call = restarted._launch_builtin_model.await_args
+    assert call.kwargs["n_gpu"] == placement.get("n_gpu", "auto")
+    assert entry["launch"] == launch
+
+
+@pytest.mark.asyncio
 async def test_replacing_assistant_autostart_waits_for_new_launch_config():
     old = {"launch": {"model_name": "llama", "model_uid": "assistant", "n_ctx": 32768}}
     other = {"launch": {"model_name": "llama", "model_uid": "other"}}

@@ -865,6 +865,38 @@ msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_
 msgstr "每個副本透過 ``xinference:vllm_long_prefill_queue_timeouts`` 記錄等待准入逾時的次數。``xinference:vllm_long_prefill_reclassified_short`` 統計按長請求准入，但依據 vLLM 回報的快取命中量計算，實際未快取輸入少於 ``long_tokens`` 的請求數。"
 
 #: ../../source/user_guide/launch.rst:533
+msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
+msgstr "若長多模態提示詞的快取估算已通過驗證，請設定 ``XINFERENCE_MM_PREFILL_ADMISSION=1``，並在 ``prefill_admission`` 下用正整數指定預算。這些選用預算預設關閉。各副本依先進先出順序從 ``mm_hot_inflight_tokens`` 分配額度給熱門請求。冷熱請求競爭時，``mm_inflight_tokens`` 為額外接受冷請求設定總工作量的軟上限，也作為熱門請求的預設預算。等候較久的冷請求仍有機會執行。可用 ``mm_replay_tokens`` 估算每次命中的重播量，最多以命中的 token 數計算。"
+
+#: ../../source/user_guide/launch.rst:535
+msgid "vLLM’s native scheduler handles batching and prefill chunking. Xinference releases the full reservation when the engine returns the first output token or the request ends, whichever comes first."
+msgstr "vLLM 原生排程器負責將請求組成批次，並決定如何將預填充分塊。引擎傳回第一個輸出 token 時，Xinference 會釋出該請求保留的全部額度。如果請求在此之前結束，則在結束時釋出。"
+
+#: ../../source/user_guide/launch.rst:537
+msgid "Set ``mm_hot_wait_ms`` to a positive integer to give hot requests a shared deadline for yielding to cold requests and waiting for budget. It runs in milliseconds from the start of admission. After expiry, requests may temporarily exceed the budget but still count against it. Cache rechecks and event loop delays can add time. The queue timeout still applies."
+msgstr "將 ``mm_hot_wait_ms`` 設為正整數，讓熱門請求在禮讓冷請求及等候預算時共用一個截止時間，從准入開始以毫秒計時。到期後可暫時超出預算，超出部分仍計入處理中的工作量。重新檢查快取和事件迴圈排程可能增加耗時，佇列逾時限制仍然有效。"
+
+#: ../../source/user_guide/launch.rst:539
+msgid "``mm_hot_overflow_tokens`` is off by default and requires a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "``mm_hot_overflow_tokens`` 預設關閉。使用前請先透過 ``mm_hot_inflight_tokens`` 或 ``mm_inflight_tokens`` 設定預算。"
+
+#: ../../source/user_guide/launch.rst:541
+msgid "Set ``mm_hot_overflow_tokens`` to a positive integer to cap the extra in-flight tokens available to hot requests after ``mm_hot_wait_ms`` expires. Requests that do not fit wait in FIFO order until capacity frees up or the queue times out. A single oversized request at the head can proceed when no hot work is in flight."
+msgstr "將 ``mm_hot_overflow_tokens`` 設為正整數，限制 ``mm_hot_wait_ms`` 到期後熱門請求可在預算之外同時處理的 token 數。額度不足的請求依先進先出順序等候，直到有可用額度或佇列逾時。沒有處理中的熱門請求時，佇列首筆請求即使超過上限也可單獨執行。"
+
+#: ../../source/user_guide/launch.rst:543
+msgid "Multimodal admission also offers two independent CPU optimizations. Both are off by default."
+msgstr "多模態准入另提供兩項可獨立啟用的 CPU 最佳化功能，預設皆關閉。"
+
+#: ../../source/user_guide/launch.rst:545
+msgid "Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing."
+msgstr "設定 ``mm_share_preflight=1`` 後，同一副本上的並行 DeepSeek-V4.1 請求可共用進行中的預檢計數。每個請求只能有一則使用者訊息，內容為純文字和一張內嵌圖片。訊息和設定必須完全相同，包括非空的 ``cache_salt``。使用工具、LoRA 或自訂範本時無法共用。"
+
+#: ../../source/user_guide/launch.rst:547
+msgid "With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt."
+msgstr "設定 ``mm_reuse_token_ids=1`` 後，如果算繪後的提示詞、分詞器和相關選項均未變，准入時可重用同一請求在預檢時取得的文字 token ID，估算工作量時少做一次分詞。vLLM 仍會收到原始提示詞。"
+
+#: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "可用 ``max_long`` 限制同時執行的長請求預填充數，預設未設定。若 ``request_limits`` 或副本並行設定將單一副本限制為 N 個請求（N ≥ 2），執行及排隊中的長請求預填充合計最多 ``N - 1`` 個，為短請求保留一個名額。超過上限的長請求會立即遭拒。N = 1 時仍可執行一個長請求。"
 

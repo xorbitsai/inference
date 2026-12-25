@@ -225,6 +225,7 @@ class VLLMMultimodalPreflightResult(TypedDict):
     input_tokens: Optional[int]
     max_model_len: Optional[int]
     effective_max_tokens: Optional[int]
+    _mm_shadow_handle: NotRequired[str]
 
 
 def _get_vllm_runtime_version(version_string: str) -> version.Version:
@@ -1057,6 +1058,31 @@ class VLLMModel(WeightCachedModel, LLM):
         )
         tokenizer = await self._get_tokenizer(lora)
         engine_prompt = await self._gen_tokens_prompt(tokenizer, prompt, config)
+        capture = inference_diagnostics.mm_preflight.get()
+        if (
+            capture is not None
+            and inference_diagnostics.MM_ADMISSION
+            and lora is None
+            and isinstance(prompt, dict)
+            and isinstance(prompt.get("prompt"), str)
+            and "prompt_token_ids" not in prompt
+            and engine_prompt.get("multi_modal_data")
+            and getattr(
+                getattr(getattr(self, "_prefill", None), "policy", None),
+                "mm_reuse_token_ids",
+                None,
+            )
+        ):
+            from . import mm_shadow
+
+            mm_shadow.remember_ids(
+                self,
+                capture,
+                prompt["prompt"],
+                engine_prompt["prompt_token_ids"],
+                tokenizer,
+                config,
+            )
         return await self._count_prompt_tokens(engine_prompt, lora)
 
     @staticmethod
@@ -1127,6 +1153,11 @@ class VLLMModel(WeightCachedModel, LLM):
                 supported_tasks=tasks,
                 lora_request=lora,
             )
+            capture = inference_diagnostics.mm_preflight.get()
+            if capture is not None:
+                from . import mm_shadow
+
+                mm_shadow.capture(capture, processed, engine_prompt)
             return len(processed.prompt_token_ids)
         return len(engine_prompt["prompt_token_ids"])
 
@@ -1204,7 +1235,20 @@ class VLLMModel(WeightCachedModel, LLM):
 
         context_error: Optional[ContextLengthExceeded] = None
         try:
-            input_tokens = await self.async_count_tokens(messages, config)
+            capture = inference_diagnostics.mm_preflight.get()
+            policy = getattr(getattr(self, "_prefill", None), "policy", None)
+            if (
+                capture is not None
+                and inference_diagnostics.MM_ADMISSION
+                and getattr(policy, "mm_share_preflight", None)
+                and self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                and not getattr(self.model_family, "chat_template", None)
+            ):
+                from . import mm_preflight
+
+                input_tokens = await mm_preflight.count(self, messages, config, capture)
+            else:
+                input_tokens = await self.async_count_tokens(messages, config)
         except NotImplementedError:
             if explicit_limits is not None:
                 return {
@@ -1264,13 +1308,22 @@ class VLLMModel(WeightCachedModel, LLM):
             if type(requested_max_tokens) is int and requested_max_tokens > 0
             else remaining
         )
-        return {
+        result: VLLMMultimodalPreflightResult = {
             "mode": ("explicit_limit" if explicit_limits is not None else "adaptive"),
             "limits": (dict(explicit_limits) if explicit_limits is not None else None),
             "input_tokens": input_tokens,
             "max_model_len": max_model_len,
             "effective_max_tokens": effective_max_tokens,
         }
+
+        capture = inference_diagnostics.mm_preflight.get()
+        if capture:
+            from . import mm_shadow
+
+            handle = mm_shadow.store(self, capture, messages, config or {})
+            if handle:
+                result["_mm_shadow_handle"] = handle
+        return result
 
     def supports_decision(self) -> bool:
         from vllm import SamplingParams
@@ -2570,8 +2623,9 @@ class VLLMModel(WeightCachedModel, LLM):
         # Each engine construction is a new generation: the replacement engine
         # starts without samples, and the actor clears the previous series.
         self._close_prefill_events()
+        gate = getattr(self, "_prefill", None)
         if (
-            getattr(self, "_prefill", None) is not None
+            gate is not None
             and VLLM_VERSION is not None
             and VLLM_VERSION >= version.parse("0.34.0")
         ):
@@ -4187,12 +4241,31 @@ class VLLMModel(WeightCachedModel, LLM):
                 estimate = len(text.encode("utf-8", errors="replace")) + 8
             elif ids is None and isinstance(text, str):
                 try:
-                    ids = await asyncio.to_thread(
-                        self._tokenize,
-                        await self._get_tokenizer(lora_request),
-                        text,
-                        dict(sanitized_generate_config),
-                    )
+                    tokenizer = await self._get_tokenizer(lora_request)
+                    if (
+                        inference_diagnostics.MM_ADMISSION
+                        and prompt_dict.get("multi_modal_data")
+                        and lora_request is None
+                        and getattr(admission.policy, "mm_reuse_token_ids", None)
+                    ):
+                        from . import mm_shadow
+
+                        # Admission only. vLLM still receives the original prompt.
+                        ids = mm_shadow.reuse_ids(
+                            self,
+                            inference_diagnostics.mm_handle.get(),
+                            text,
+                            tokenizer,
+                            dict(sanitized_generate_config),
+                            cache_salt,
+                        )
+                    if ids is None:
+                        ids = await asyncio.to_thread(
+                            self._tokenize,
+                            tokenizer,
+                            text,
+                            dict(sanitized_generate_config),
+                        )
                 except Exception:
                     # The estimate is optional. The engine still validates the
                     # original prompt if the shared tokenizer is busy or unavailable.
@@ -4236,11 +4309,33 @@ class VLLMModel(WeightCachedModel, LLM):
                         self._resident_prefill_tokens, ids, cache_salt, snapshots
                     )
                     resident = await resident_probe()
-            results_generator = admission.submit(
+            schedule = admission.submit
+            shadow = None
+            if inference_diagnostics.MM_SHADOW and prompt_dict.get("multi_modal_data"):
+                from . import mm_shadow
+
+                shadow = await mm_shadow.observe(
+                    self,
+                    ids,
+                    prompt_dict,
+                    cache_salt,
+                    sampling_params,
+                    lora_request,
+                    inference_diagnostics.mm_handle.get(),
+                    request_id,
+                )
+                if shadow is not None:
+                    count, resident, resident_probe = mm_shadow.admit(
+                        self, shadow, count, sampling_params, cache_salt
+                    )
+                    if shadow.get("active"):
+                        schedule = partial(mm_shadow.submit, admission)
+            results_generator = schedule(
                 request_id,
                 count,
                 submit,
                 resident,
+                shadow=shadow,
                 resident_probe=resident_probe,
                 # A multi-sample request can occupy several native slots. An
                 # estimated length cannot establish full KV reservation either.
@@ -4784,7 +4879,9 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
         # Preprocess messages to ensure content is not None
         messages = self.prefill_messages(messages)
 
-        tools = list(generate_config.pop("tools", [])) if generate_config else None
+        tools = (
+            list(generate_config.pop("tools", None) or []) if generate_config else None
+        )
         model_family = self.model_family.model_family or self.model_family.model_name
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
@@ -5358,7 +5455,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     async def _prepare_chat_inputs(
         self, messages: List[ChatCompletionMessage], generate_config: Optional[Dict]
     ):
-        tools = list(generate_config.pop("tools", [])) if generate_config else None
+        tools = (
+            list(generate_config.pop("tools", None) or []) if generate_config else None
+        )
 
         model_family = self.model_family.model_family or self.model_family.model_name
         audios, images, videos, video_kwargs = None, None, None, None

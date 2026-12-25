@@ -192,13 +192,13 @@ afterEach(async () => {
 });
 
 it('links to the exact hosted model and offers Cloud API when no deployment configuration fits', async () => {
-  await render({ ...model, model_name: 'DeepSeek-V4.1-Flash-1017' });
+  await render({ ...model, model_name: 'DeepSeek-V4.1-Flash-1214' });
   const cloud = () => document.querySelector<HTMLAnchorElement>('a[href*="hosted-models?"]');
   assert.equal(
     cloud()?.href,
     'https://cloud.xinference.co/en/hosted-models?model=deepseek-v4.1-flash'
   );
-  assert.match(cloud()!.getAttribute('aria-label')!, /DeepSeek V4.1 Flash 1017/);
+  assert.match(cloud()!.getAttribute('aria-label')!, /DeepSeek V4.1 Flash 1214/);
   assert.equal(cloud()!.target, '_blank');
   assert.equal(cloud()!.rel, 'noopener noreferrer');
   assert.match(document.body.textContent!, /Use this model via Model API without deploying it/);

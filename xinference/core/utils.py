@@ -707,6 +707,10 @@ def build_subpool_envs_for_python(
         "CONDA_DEFAULT_ENV",
     ):
         result[name] = ""
+    # Both the environment probe (-c) and Xoscar (-m) otherwise prepend
+    # the Worker's current directory even with an empty PYTHONPATH. A
+    # source checkout there can shadow the selected environment's wheel.
+    result["PYTHONSAFEPATH"] = "1"
     result["PATH"] = os.pathsep.join(
         [
             os.path.dirname(python_executable),

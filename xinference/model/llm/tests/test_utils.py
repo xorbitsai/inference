@@ -60,6 +60,9 @@ def test_is_valid_model_name():
     assert not is_valid_model_name(".")
     assert not is_valid_model_name("..")
     assert not is_valid_model_name("   ")
+    assert not is_valid_model_name("foo\n")
+    assert not is_valid_model_name("foo\r\n")
+    assert not is_valid_model_name("\n")
     assert not is_valid_model_name("")
 
 
@@ -4191,7 +4194,7 @@ def test_tojson_tool_history_renders_arguments_as_an_object(model_name):
     )
     tokenizer = None
     if model_name == "gpt-oss":
-        # gpt-oss calls strftime_now, which only apply_chat_template provides.
+        # Exercise the tokenizer path with the gpt-oss template.
         backend = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
         backend.pre_tokenizer = pre_tokenizers.Whitespace()
         tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]")
@@ -4494,6 +4497,56 @@ async def test_synthetic_reasoning_start_preserves_initial_cache_usage():
     ]
     assert chunks[0]["usage"]["prompt_tokens"] == 100
     assert chunks[0]["usage"]["prompt_tokens_details"]["cached_tokens"] == 60
+
+
+@pytest.mark.parametrize("model_name", ["qwen3", "llama-3.1-instruct", "seed-oss"])
+@pytest.mark.parametrize("empty", [[], [{"type": "text", "text": ""}]])
+@pytest.mark.parametrize("role", ["system", "user", "tool"])
+def test_empty_text_parts_render_like_an_empty_string(model_name, empty, role):
+    from .. import BUILTIN_LLM_FAMILIES
+
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == model_name)
+    mixin = ChatModelMixin()
+    mixin.model_family = family
+
+    def render(content):
+        messages = [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "Delete a.txt"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "remove_file",
+                            "arguments": '{"path": "a.txt"}',
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "done"},
+        ]
+        next(m for m in messages if m["role"] == role)["content"] = content
+        return mixin.get_full_context(messages, family.chat_template)
+
+    assert render(deepcopy(empty)) == render("")
+
+
+def test_single_image_content_is_kept():
+    image = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+    messages = [{"role": "user", "content": [image]}]
+    original = deepcopy(messages)
+    ChatModelMixin().convert_messages_with_content_list_to_str_conversion(messages)
+    assert messages == original
+
+
+def test_raw_template_supports_strftime_now():
+    template = "{{ strftime_now('%Y-%m-%d') }}"
+    prompt = ChatModelMixin()._build_from_raw_template([], template)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", prompt)
 
 
 def test_raw_template_can_omit_generation_prefix():

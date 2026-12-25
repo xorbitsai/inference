@@ -16,7 +16,7 @@ from typing import Callable, ContextManager, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .adapter import RUNNERS
+from .adapter import RUNNERS, read_events
 
 logger = logging.getLogger(__name__)
 ACTIVE_STATES = {"queued", "running"}
@@ -188,11 +188,7 @@ class BenchmarkService:
 
                 async def collect():
                     last_progress = -1
-                    async for line in process.stdout:
-                        try:
-                            event = json.loads(line)
-                        except ValueError:
-                            continue
+                    async for event in read_events(process.stdout):
                         kind = event.get("type")
                         if kind == "stage":
                             job["results"].append(event["result"])

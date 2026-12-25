@@ -174,6 +174,11 @@ class SpeechRequest(BaseModel):
     seed: Any = None  # Preserve JSON types for ModelActor.speech validation.
     kwargs: Optional[str] = None
 
+    @validator("response_format", pre=True, always=True)
+    def validate_response_format(cls, value: Any) -> Any:
+        # Clients that serialize unset fields send JSON null; use the default.
+        return "mp3" if value is None else value
+
     @validator("speed", pre=True)
     def validate_speed(cls, value: Any) -> float:
         # Older clients may send JSON null to request the default speed.

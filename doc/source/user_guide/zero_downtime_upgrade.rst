@@ -274,6 +274,8 @@ Send ``POST /v1/models/{model_uid}/reload`` to submit a model upgrade. Poll ``GE
 Switch environments (optional)
 ------------------------------
 
+Use Python 3.11 or later for the target model environment. Xinference sets ``PYTHONSAFEPATH`` automatically and rejects the switch if the interpreter ignores it.
+
 You can also prepare a compatible Xinference environment manually. Pass its absolute Python path with ``python_executable`` in Python/REST calls or ``--python-executable`` in CLI commands. API/Supervisor paths are on the Supervisor machine; Worker/model paths are on the Worker machine. Omit ``version`` when using a prepared environment.
 
 Upgrade boundaries

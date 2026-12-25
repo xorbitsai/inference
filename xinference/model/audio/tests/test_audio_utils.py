@@ -14,12 +14,37 @@
 
 import contextlib
 import sys
-from types import ModuleType
+import wave
+from types import ModuleType, SimpleNamespace
 
 import pytest
 import torch
 
 from .. import utils as audio_utils
+
+
+@pytest.mark.parametrize("response_format", ["pcm", "PCM", "flac"])
+def test_audio_to_bytes_torchcodec_suffix(monkeypatch, response_format):
+    samples = b"\x00\xc0\x00\x00\x00\x20\x00\x40"
+
+    def save(path, tensor, sample_rate, **kwargs):
+        if path.endswith(".flac"):
+            with open(path, "wb") as f:
+                f.write(b"fLaC")
+            return
+        assert path.endswith(".wav")
+        with wave.open(path, "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(sample_rate)
+            f.writeframes(samples)
+
+    torchaudio = SimpleNamespace(version=SimpleNamespace(__version__="2.9.0"))
+    torchaudio.save = save
+    monkeypatch.setitem(sys.modules, "torchaudio", torchaudio)
+    tensor = torch.tensor([[-0.5, 0.0, 0.25, 0.5]])
+    expected = b"fLaC" if response_format == "flac" else samples
+    assert audio_utils.audio_to_bytes(response_format, 24000, tensor) == expected
 
 
 def test_audio_stream_generator_reports_missing_torchcodec(monkeypatch):
