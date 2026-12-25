@@ -710,6 +710,7 @@ jobs:
             xinference/model/llm/strata/tests/test_strata.py
             xinference/model/llm/tests/test_cache_download_lock.py
             xinference/model/llm/tests/test_media.py
+            xinference/model/llm/tests/test_match_llm_format_case.py
             xinference/model/llm/transformers/tests/test_chunked_prefill.py
             xinference/model/rerank/tests/test_instinct.py
             xinference/model/tests/test_custom_registry.py
