@@ -1318,6 +1318,25 @@ class _ScaleInDrain:
     handoff: Optional[Tuple[Any, str]] = None
     renewal: Optional[asyncio.Task] = None
 
+    def can_rollback(self, pool) -> bool:
+        """A live actor alone cannot vouch for the captured ranks."""
+        import psutil
+
+        if any(p.returncode is not None for p in self.pools.values()):
+            return False
+        if any(pool.sub_processes.get(addr) is not p for addr, p in self.pools.items()):
+            # Losing a handle proves neither liveness nor exit.
+            raise ControlSessionRejected("scale_in_unconfirmed")
+        try:
+            return all(
+                child.is_running() and child.status() != psutil.STATUS_ZOMBIE
+                for child in self.children
+            )
+        except psutil.NoSuchProcess:
+            return False
+        except psutil.AccessDenied as exc:
+            raise ControlSessionRejected("scale_in_unconfirmed") from exc
+
     async def release_lease(self) -> None:
         if self.handoff is not None:
             cache, lease = self.handoff
@@ -1611,9 +1630,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         """Drain management and settle previous KV handoffs before admission.
 
         The timeout bounds the management drain. KV settlement then uses its
-        own RPC and process timeouts. A pending or unconfirmed handoff leaves
-        the installed session closed for retry. A donor mismatch raises
-        DrainReplicaChanged.
+        own RPC and process timeouts. On scale_in_pending, scale_in_unconfirmed
+        or DrainReplicaChanged, the new session stays installed with ready=False
+        for retry.
 
         Caller cancellation cannot roll back an installed term. This does not
         elect or activate a controller. Native Worker/model replacement needs
@@ -1732,9 +1751,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self, uid: str, status: ModelStatus, *, fault: bool = False
     ) -> None:
         """Settle the captured registration under the install fence or its own monitor."""
-        model = self._model_uid_to_model[uid]
+        model = self._model_uid_to_model.get(uid)
         ticket = status.scale_in_ticket
-        drain = self._scale_in_drains[uid]
+        drain = self._scale_in_drains.get(uid)
+        if drain is None or ticket is None:
+            raise DrainReplicaChanged()
         pools = drain.pools
         primary = self._model_uid_to_addr.get(uid, "")
         process = pools.get(primary)
@@ -1769,11 +1790,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if pending is not None and (process is None or process.returncode is None):
                 raise ControlSessionRejected("scale_in_unconfirmed")
 
+        def can_rollback() -> bool:
+            return status.model_state == "ready" and drain.can_rollback(self._main_pool)
+
         check_registration()
+        rollback = can_rollback()
         try:
-            if process is None or process.returncode is None:
-                if not await xo.wait_for(model.settle_scale_in_drain(ticket), 130):
-                    raise DrainReplicaChanged()
+            if rollback and (
+                model is None
+                or not await xo.wait_for(model.settle_scale_in_drain(ticket), 130)
+            ):
+                raise DrainReplicaChanged()
         except DrainReplicaChanged:
             # A refusal invalidates this attempt. A retry can prove exit
             # independently from the captured handles.
@@ -1787,7 +1814,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if process.returncode is None:
                 raise ControlSessionRejected("scale_in_unconfirmed") from exc
         check_registration()
-        if process is not None and process.returncode is not None:
+        # A stopped actor cannot acknowledge rollback. A rank may also
+        # have exited while the actor was waiting for export to finish.
+        if not rollback or not can_rollback():
+            if process is None:
+                raise ControlSessionRejected("scale_in_unconfirmed")
             addresses = {
                 primary,
                 *self._model_uid_to_subpool_addresses.get(uid, ()),
@@ -1797,7 +1828,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if not addresses.issubset(pools):
                 raise DrainReplicaChanged()
             # The monitor and a successor must prove the same process exits.
-            await self._remove_scale_in_pools(uid, list(pools), captured=pools)
+            await self._remove_scale_in_pools(uid, pools, wait=False)
             check_registration()
             if drain.children and not await asyncio.to_thread(
                 _stop_reload_children, drain.children
@@ -1839,9 +1870,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         pending = [
             self._settle_scale_in_drain(uid, status)
             for uid, status in self._model_uid_to_model_status.items()
-            if status.scale_in_owner is not None
-            and status.scale_in_owner != session
-            and status.model_state == "ready"
+            if status.scale_in_owner is not None and status.scale_in_owner != session
         ]
         if pending:
             self._settling_scale_in = True
@@ -1852,6 +1881,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         raise result
             finally:
                 self._settling_scale_in = False
+        for uid in self._scale_in_drains:
+            status = self._model_uid_to_model_status.get(uid)
+            if status is None or status.scale_in_owner != session:
+                raise ControlSessionRejected("scale_in_pending")
 
     async def _resume_pending_recovery(self, command=None):
         if not getattr(self, "_pending_recovery_launch_args", None):
@@ -8542,6 +8575,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 or self._is_model_recovering(model_uid)
             ):
                 raise ControlSessionRejected("scale_in_pending")
+            drain = self._scale_in_drains.get(model_uid)
+            if drain is None or not drain.can_rollback(self._main_pool):
+                raise ControlSessionRejected("scale_in_unconfirmed")
             return True
 
         if not can_release():
@@ -8669,18 +8705,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             and status.drain_instance == token
         ):
             return "retiring"
-        if state["ready"] and status is not None and status.drain_instance == token:
+        if (
+            state["ready"]
+            and status is not None
+            and (status.drain_instance or status.cancelled_scale_in_token) == token
+        ):
+            drain = self._scale_in_drains.get(model_uid)
+            if drain is not None and not drain.can_rollback(self._main_pool):
+                raise ControlSessionRejected("scale_in_unconfirmed")
             # A delayed termination RPC must fail its token check before we
             # let the Supervisor return the original replica to admission.
             status.drain_instance = ""
             status.cancelled_scale_in_token = token
-            return "ready"
-        if (
-            state["ready"]
-            and status is not None
-            and not status.drain_instance
-            and status.cancelled_scale_in_token == token
-        ):
             return "ready"
         if state["ready"] and state["present"] and status is not None:
             # The ready registration cannot accept the old token, and no
@@ -8774,29 +8810,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         await xo.wait_for(remove(), _SCALE_IN_POOL_TIMEOUT)
 
     async def _remove_scale_in_pools(
-        self,
-        model_uid: str,
-        addresses: List[str],
-        *,
-        captured: Optional[Dict[str, Any]] = None,
+        self, model_uid: str, processes: Dict[str, Any], *, wait: bool
     ) -> None:
         # Xoscar drops the handle, kills the process, then waits for sibling
         # sync_config replies. A missing address alone does not prove exit.
         pool = self._main_pool
-        processes = (
-            captured
-            if captured is not None
-            else {addr: pool.sub_processes[addr] for addr in addresses}
-        )
-
         results = await asyncio.gather(
             *(
-                self._remove_scale_in_pool(addr, processes[addr], force=True)
-                for addr in addresses
+                self._remove_scale_in_pool(addr, process, force=True)
+                for addr, process in processes.items()
             ),
             return_exceptions=True,
         )
-        for addr, result in zip(addresses, results):
+        for addr, result in zip(processes, results):
             if isinstance(result, BaseException):
                 logger.warning(
                     "Scale-in pool %s removal did not acknowledge: %r", addr, result
@@ -8810,7 +8836,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     "Waiting for scale-in donor %s at %s to exit", model_uid, addr
                 )
             while process.returncode is None or pool.sub_processes.get(addr) is process:
-                if captured is not None:
+                if not wait:
                     # Release the install lock between attempts. The fence
                     # stays closed and the same ticket still owns all ranks.
                     raise ControlSessionRejected("scale_in_pending")
@@ -9056,17 +9082,33 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     )
 
         native_children = []
-        if cache_handoff is not None and model_uid in self._model_uid_to_addr:
+        processes: Dict[str, Any] = {}
+        primary = self._model_uid_to_addr.get(model_uid, "")
+        if cache_handoff is not None and primary:
             drain = self._scale_in_drains.get(model_uid)
             if drain is not None and drain.handoff is not None:
                 native_children = drain.children
+                processes = drain.pools
             else:
                 # Without a controller there is no export ticket. Capture the
                 # donor's processes before stop can orphan the engine ranks.
-                primary = self._main_pool.sub_processes[
-                    self._model_uid_to_addr[model_uid]
-                ]
-                native_children = await asyncio.to_thread(_scale_in_children, primary)
+                try:
+                    processes = {
+                        addr: self._main_pool.sub_processes[addr]
+                        for addr in (primary, *(pool_addresses or []))
+                    }
+                except KeyError as exc:
+                    raise DrainReplicaChanged() from exc
+                native_children = await asyncio.to_thread(
+                    _scale_in_children, processes[primary]
+                )
+
+        def owns_primary() -> bool:
+            return (
+                primary in processes
+                and self._model_uid_to_addr.get(model_uid) == primary
+                and self._main_pool.sub_processes.get(primary) is processes[primary]
+            )
 
         if cache_handoff is not None:
             # Preparation may outlive the lease. Require a fresh acknowledgement
@@ -9081,6 +9123,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 # Preparation yields to Worker recovery and control RPCs.
                 # Claim the exact target immediately before stopping it.
                 self._check_drain_replica_tokens(drain_replica_tokens)
+                if cache_handoff is not None and (
+                    not owns_primary()
+                    or not set(
+                        self._model_uid_to_subpool_addresses.get(model_uid, ())
+                    ).issubset(processes)
+                ):
+                    raise DrainReplicaChanged()
                 self._drained_model_terminations[model_uid] = drain_replica_tokens
                 self._model_uid_to_model_status[model_uid].model_state = "stopping"
                 for records in self._pending_control_faults.values():
@@ -9099,15 +9148,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         e,
                     )
                 await checkpoint()
-                coro = xo.destroy_actor(model_ref)
-                # see https://github.com/xorbitsai/xoscar/pull/140
-                # asyncio.wait_for cannot work for Xoscar actor call,
-                # because when time out, the coroutine will be cancelled via raise CancelledEror,
-                # inside actor call, the error will be caught and
-                # a CancelMessage will be sent to dest actor pool,
-                # however the actor pool may be stuck already,
-                # thus the timeout will never be raised
-                await xo.wait_for(coro, timeout=5)
+                # stop() may have outlived the captured pool. Never send
+                # destroy to a replacement that reused the actor address.
+                if cache_handoff is None or owns_primary():
+                    # Xoscar bounds cancellation even when the pool hangs.
+                    await xo.wait_for(xo.destroy_actor(model_ref), timeout=5)
         except (ControlSessionRejected, DrainReplicaChanged):
             raise
         except Exception as e:
@@ -9133,7 +9178,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if cache_handoff is not None:
             # Confirm process exit before entering the unconditional local
             # cleanup used by ordinary deletion and recovery.
-            await self._remove_scale_in_pools(model_uid, removal_addresses())
+            await self._remove_scale_in_pools(model_uid, processes, wait=True)
             # Keep the claim, device allocation and lease renewer until the
             # entire native engine has exited, including orphaned TP/PP ranks.
             while native_children and not await asyncio.to_thread(
