@@ -144,3 +144,24 @@ def test_align_inside_fenced_code_block_is_preserved():
     text = "```latex\n\\begin{align}x &= y\\end{align}\n```"
 
     assert process_ocr_result_with_latex(text) == text
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_align_after_empty_fenced_code_block_is_converted(fence):
+    text = f"{fence}\n{fence}\n\\begin{{align}}x &= y\\end{{align}}"
+
+    out = process_ocr_result_with_latex(text)
+
+    assert out == (
+        f"{fence}\n{fence}\n\n$$\n\\begin{{aligned}}\nx &= y\n\\end{{aligned}}\n$$\n"
+    )
+
+
+def test_unclosed_display_math_with_many_row_separators_is_linear():
+    rows = 100
+    body = ("x &= y \\\\\n" * rows) + "z &= w"
+    text = f"$$\n\\begin{{align}}{body}\\end{{align}}"
+
+    out = process_ocr_result_with_latex(text)
+
+    assert out == f"$$\n\n$$\n\\begin{{aligned}}\n{body}\n\\end{{aligned}}\n$$\n"
