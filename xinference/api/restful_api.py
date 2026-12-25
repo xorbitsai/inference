@@ -5211,6 +5211,11 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        encoding_format = payload.get("encoding_format")
+        if encoding_format is not None and encoding_format not in ("float", "base64"):
+            raise HTTPException(
+                status_code=400, detail="encoding_format must be 'float' or 'base64'"
+            )
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("embedding")
@@ -5254,7 +5259,7 @@ class RESTfulAPI(CancelMixin):
             try:
                 kwargs["model_uid"] = model_uid
                 embedding = await model.create_embedding(embedding_input, **kwargs)
-                if payload.get("encoding_format") == "base64":
+                if encoding_format == "base64":
                     embedding = _encode_embeddings_base64(embedding)
                 return Response(embedding, media_type="application/json")
             except InvalidModelRequestError as e:
