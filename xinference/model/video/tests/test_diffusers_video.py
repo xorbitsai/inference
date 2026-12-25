@@ -422,6 +422,50 @@ def test_wan_dual_ability_without_expand_timesteps_skips_i2v_pipeline(
     from_pipe.assert_not_called()
 
 
+def test_wan_ti2v_image_request_releases_model_offload_hooks(monkeypatch, tmp_path):
+    import diffusers
+
+    from .. import diffusers as diffusers_module
+
+    text_pipe = MagicMock(vae_scale_factor_spatial=16)
+    text_pipe.transformer.config.patch_size = (1, 2, 2)
+    text_pipe.config.expand_timesteps = True
+    image_pipe = MagicMock()
+    monkeypatch.setattr(
+        diffusers.WanPipeline, "from_pretrained", MagicMock(return_value=text_pipe)
+    )
+    monkeypatch.setattr(
+        diffusers.WanImageToVideoPipeline,
+        "from_pipe",
+        MagicMock(return_value=image_pipe),
+    )
+    monkeypatch.setattr(diffusers_module, "gpu_count", lambda: 0)
+    monkeypatch.setattr(
+        diffusers_module, "move_model_to_available_device", lambda pipeline: pipeline
+    )
+    model = DiffusersVideoModel(
+        "mock",
+        str(tmp_path),
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="Wan",
+            model_ability=["text2video", "image2video"],
+            default_model_config={},
+            default_generate_config={},
+        ),
+        cpu_offload=True,
+    )
+    monkeypatch.setattr(model, "_output_to_video", lambda output, *args: output)
+    model.load()
+    text_pipe.maybe_free_model_hooks.reset_mock()
+
+    image = Image.new("RGB", (64, 64), "red")
+    model.image_to_video(image, "a sunset", max_area=64 * 64)
+
+    # from_pipe copies neither _all_hooks nor _offload_device, so the derived
+    # pipeline cannot offload the last-used component on its own.
+    text_pipe.maybe_free_model_hooks.assert_called_once_with()
+
+
 @pytest.mark.parametrize("has_image_encoder", [True, False])
 def test_load_wan_image_to_video_without_image_encoder(
     monkeypatch, tmp_path, has_image_encoder
