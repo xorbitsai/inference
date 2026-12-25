@@ -73,15 +73,17 @@ pip install pre-commit
 pre-commit run --files <modified-files>
 ```
 
-Before either branch-wide check below, fetch the PR's base branch with
+To check all tracked files, run `pre-commit run --all-files`.
+
+Before checking the committed PR diff, fetch the PR's base branch with
 `git fetch upstream main`. If `origin` hosts the base branch and you have no
 `upstream` remote, run `git fetch origin main` and substitute `origin/main`
-for `upstream/main` in both commands.
+for `upstream/main` in both diff commands below.
 
-To run all hooks across the repository, use
+To run all hooks on the files changed in the PR, use
 
 ```bash
-pre-commit run --from-ref=upstream/main --to-ref=HEAD --all-files
+pre-commit run --from-ref upstream/main --to-ref HEAD
 ```
 
 Configured hooks include Black, end-of-file/trailing-whitespace checks, Ruff,
@@ -94,7 +96,7 @@ Stage new and edited test files along with any workflow changes, then run
 `pre-commit run test-platform-coverage`. Pre-commit temporarily hides
 unstaged edits to tracked files during this check.
 
-To check the committed PR diff, run
+To run only the coverage hook on the committed PR diff, use
 
 ```bash
 pre-commit run test-platform-coverage --from-ref upstream/main --to-ref HEAD
@@ -108,11 +110,13 @@ Check both file classification and test execution in
 - For a portable or Linux-only regression outside those scopes, put
   `# CI: linux` on its own line. This classifies the file. Verify that a
   pytest job actually collects the test, especially in excluded directories.
-- For files mixing unit and GPU integration tests, follow the
-  [Kokoro example](xinference/model/audio/tests/test_kokoro.py). Keep
-  `# CI: linux` in the file and add the CPU test's full pytest node ID
-  (`path/test_file.py::test_name`) to `LINUX_TEST_PATHS`. A node ID alone
-  runs that test but leaves the file unclassified.
+- For files mixing CPU unit tests and GPU integration tests, keep
+  `# CI: linux` in the file and add a separate pytest node ID
+  (`path/test_file.py::test_name`) to `LINUX_TEST_PATHS` for each CPU unit
+  test that should run in the Linux CPU job. A node ID alone leaves the file
+  unclassified. For example, the GPU audio job runs the entire
+  [Kokoro file](xinference/model/audio/tests/test_kokoro.py), while the
+  Linux CPU job selects `test_kokoro_dependencies_exclude_broken_preshed`.
 
 ## Python Tests
 
