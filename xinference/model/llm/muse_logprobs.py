@@ -14,7 +14,9 @@ class MuseScoreBuffer:
     def pending_chars(self) -> int:
         return sum(map(len, self.pending.get("tokens", [])))
 
-    def align(self, choice: Dict[str, Any], finished: bool) -> None:
+    def align(
+        self, choice: Dict[str, Any], finished: bool, *, rows=None, get_tokenizer=None
+    ) -> None:
         scores = choice.get("logprobs") or {}
         if not self.pending and not scores:
             return
@@ -23,8 +25,16 @@ class MuseScoreBuffer:
         for key in ("tokens", "token_logprobs", "top_logprobs", "text_offset"):
             self.pending.setdefault(key, []).extend(scores.get(key) or [])
         tokens = self.pending["tokens"]
+        groups: Dict[int, tuple] = {}
+        if rows:
+            joint = {"logprobs": self.pending}
+            group_unicode_scores(
+                joint, {"output_token_logprobs": rows}, get_tokenizer, streaming=True
+            )
+            groups = getattr(joint["logprobs"], "groups", {})
         count = pos = 0
-        for token in tokens:
+        while count < len(tokens):
+            end, token = groups.get(count, (count + 1, tokens[count]))
             if pos == len(text):
                 break
             if not token or not text.startswith(token, pos):
@@ -37,13 +47,17 @@ class MuseScoreBuffer:
                     finished = True
                 break
             pos += len(token)
-            count += 1
+            count = end
         choice["text"] = text
         choice["logprobs"] = (
             {key: values[:count] for key, values in self.pending.items()}
             if count and pos == len(text)
             else None
         )
+        if groups and choice["logprobs"]:
+            emitted = _JointScores(choice["logprobs"])
+            emitted.groups = {i: g for i, g in groups.items() if i < count}
+            choice["logprobs"] = emitted
         self.pending = (
             {}
             if finished or count == len(tokens)
@@ -59,7 +73,7 @@ class _JointScores(dict):
         self.groups: Dict[int, tuple] = {}
 
 
-def group_unicode_scores(choice, meta, get_tokenizer):
+def group_unicode_scores(choice, meta, get_tokenizer, *, streaming=False):
     """Verify replacement-character runs against the actual SGLang token IDs."""
     scores = choice.get("logprobs")
     if not scores or not any("�" in token for token in scores["tokens"]):
@@ -85,6 +99,19 @@ def group_unicode_scores(choice, meta, get_tokenizer):
             decoded = tokenizer.decode(ids, skip_special_tokens=False)
             if decoded and "�" not in decoded:
                 grouped.groups[i] = (end, decoded)
+            elif streaming and end == len(tokens) and decoded.endswith("�"):
+                # A complete character can be followed by up to three bytes
+                # of the next UTF-8 code point. Verify the token boundary
+                # before releasing scores; align retains the unfinished IDs.
+                prefix = decoded.rstrip("�")
+                if prefix and "�" not in prefix:
+                    for tail in range(1, min(4, len(ids))):
+                        candidate = tokenizer.decode(
+                            ids[:-tail], skip_special_tokens=False
+                        )
+                        if candidate == prefix:
+                            grouped.groups[i] = (end - tail, prefix)
+                            break
             i = end
     except (AttributeError, TypeError, ValueError, IndexError, OverflowError):
         return
@@ -277,9 +304,24 @@ def prepare_sglang_scores(choice, meta, get_tokenizer):
 
 
 class MuseSGLangStream(MuseScoreBuffer):
-    def process(self, choice, reason):
+    def __init__(self):
+        super().__init__()
+        self.rows: List = []
+
+    def process(self, choice, meta, get_tokenizer):
+        reason = meta.get("finish_reason")
         _trim_sglang_scores(choice, reason)
-        self.align(choice, reason is not None and str(reason).lower() != "none")
+        # Keep token IDs in lockstep with scores held across SSE events.
+        size = len((choice.get("logprobs") or {}).get("tokens", []))
+        self.rows.extend((meta.get("output_token_logprobs") or [])[:size])
+        self.align(
+            choice,
+            reason is not None and str(reason).lower() != "none",
+            rows=self.rows,
+            get_tokenizer=get_tokenizer,
+        )
+        remaining = len(self.pending.get("tokens", []))
+        self.rows = self.rows[-remaining:] if remaining else []
         return choice["text"]
 
     def finish(self, reason, terminal_ids, tools):

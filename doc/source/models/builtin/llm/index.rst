@@ -587,7 +587,7 @@ The following is a list of built-in LLM in Xinference:
      - Kimi Muon is Scalable for LLM Training
 
    * - :ref:`muse-spark-open <models_llm_muse-spark-open>`
-     - chat, vision, reasoning, tools
+     - chat, vision, reasoning, hybrid, tools
      - 1048576
      - Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters.
 

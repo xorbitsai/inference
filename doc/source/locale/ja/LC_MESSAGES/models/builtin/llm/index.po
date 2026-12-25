@@ -842,9 +842,13 @@ msgstr ""
 msgid ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
 msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
 
-#: models/builtin/llm/index.rst:380 models/builtin/llm/index.rst:590
+#: models/builtin/llm/index.rst:380
 msgid "chat, vision, reasoning, tools"
 msgstr "チャット、視覚、推論、ツール呼び出し"
+
+#: models/builtin/llm/index.rst:590
+msgid "chat, vision, reasoning, hybrid, tools"
+msgstr "チャット、視覚、推論、ハイブリッド推論、ツール呼び出し"
 
 #: models/builtin/llm/index.rst:381 models/builtin/llm/index.rst:591
 msgid "1048576"

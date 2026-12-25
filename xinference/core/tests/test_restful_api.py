@@ -4681,3 +4681,28 @@ async def test_muse_tool_preflight(monkeypatch, stream, engine, name, choice, er
         await api.create_chat_completion(request)
     assert exc.value.status_code == 400
     model.chat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("engine", ["vLLM", "SGLang"])
+async def test_muse_response_format_preflight(monkeypatch, stream, engine):
+    api, model = _build_mock_chat_api(
+        monkeypatch, {"model_family": "Muse-Spark-Open", "model_engine": engine}
+    )
+    model.is_vllm_backend.return_value = engine == "vLLM"
+    request = _DummyRequest(
+        {
+            "model": "muse",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "stream": stream,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "missing_schema"},
+            },
+        }
+    )
+    with pytest.raises(HTTPException, match="JSON schema object") as exc:
+        await api.create_chat_completion(request)
+    assert exc.value.status_code == 400
+    model.chat.assert_not_awaited()

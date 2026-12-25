@@ -1927,7 +1927,9 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     finish_reason = meta_info["finish_reason"]
                     terminal_ids = meta_info.get("_muse_output_ids")
                     if scores is not None:
-                        out = scores.process(new_chunk["choices"][0], finish_reason)
+                        out = scores.process(
+                            new_chunk["choices"][0], meta_info, self._get_tokenizer
+                        )
                     complete_response += out
                     prompt_tokens = meta_info["prompt_tokens"]
                     completion_tokens = meta_info["completion_tokens"]

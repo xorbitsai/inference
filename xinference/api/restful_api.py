@@ -7297,15 +7297,25 @@ class RESTfulAPI(CancelMixin):
                     reason="tool_messages_unsupported",
                 )
 
-        # Reject invalid Muse tools before opening the SSE response.
+        # Reject invalid Muse tools and response formats before opening the SSE response.
         if (model_family or desc.get("model_name")) == "Muse-Spark-Open":
-            from ..model.llm.tool_parsers.muse_tool_parser import validate_muse_tools
+            from ..model.llm.tool_parsers.muse_tool_parser import (
+                validate_muse_response_format,
+                validate_muse_tools,
+            )
 
             try:
                 validate_muse_tools(kwargs)
             except InvalidModelRequestError as exc:
                 raise InferenceRequestRejected(
                     400, str(exc), reason="invalid_tools"
+                ) from exc
+
+            try:
+                validate_muse_response_format(dict(kwargs))
+            except InvalidModelRequestError as exc:
+                raise InferenceRequestRejected(
+                    400, str(exc), reason="invalid_response_format"
                 ) from exc
 
         # Reject misplaced ``system`` messages before entering the worker for

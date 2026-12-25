@@ -32,8 +32,8 @@ msgid "**Languages:** en"
 msgstr "**언어:** en"
 
 #: models/builtin/llm/muse-spark-open.rst:10
-msgid "**Abilities:** chat, vision, reasoning, tools"
-msgstr "**기능:** 채팅, 시각, 추론, 도구 호출"
+msgid "**Abilities:** chat, vision, reasoning, hybrid, tools"
+msgstr "**기능:** 채팅, 시각, 추론, 하이브리드 추론, 도구 호출"
 
 #: models/builtin/llm/muse-spark-open.rst:11
 msgid "**Description:** Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
@@ -110,3 +110,7 @@ msgstr "**모델 ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
 #: models/builtin/llm/muse-spark-open.rst:54
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"
 msgstr "**모델 저장소**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"
+
+#: models/builtin/llm/muse-spark-open.rst:61
+msgid "On Blackwell GPUs (SM100+), you can append ``--moe_runner_backend flashinfer_trtllm`` for NVFP4. On Hopper, omit this flag and let SGLang select the backend."
+msgstr "Blackwell GPU(SM100+)에서 NVFP4를 사용할 때 ``--moe_runner_backend flashinfer_trtllm`` 옵션을 추가할 수 있습니다. Hopper에서는 이 옵션을 생략하여 SGLang이 백엔드를 선택하도록 하세요."

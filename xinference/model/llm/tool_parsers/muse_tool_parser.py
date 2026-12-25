@@ -1,5 +1,6 @@
 import html
 import json
+import logging
 import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -68,6 +69,10 @@ def muse_anthropic_config(config: Dict[str, Any]) -> Dict[str, Any]:
 def validate_muse_response_format(config: Dict[str, Any]) -> bool:
     """Only bypass channel parsing for a usable JSON output constraint."""
     fmt = config.get("response_format") or {}
+    if not isinstance(fmt, dict):
+        raise InvalidModelRequestError(
+            "Muse-Spark-Open requires a response_format object"
+        )
     if fmt.get("type") != "json_schema":
         return fmt.get("type") == "json_object"
     spec = fmt.get("json_schema")
@@ -1075,7 +1080,10 @@ class MuseToolParser(ToolParser):
                     try:
                         resolved = _resolve_object_arguments(schema, args, raw)
                     except _ArgumentSearchLimit:
-                        # Reject only this invocation, never publish an unchecked candidate.
+                        logging.getLogger(__name__).warning(
+                            "Muse tool invocation skipped: argument search exhausted %d states",
+                            _MAX_ARGUMENT_STATES,
+                        )
                         return None
                     if resolved is None:
                         return None
@@ -1088,7 +1096,7 @@ class MuseToolParser(ToolParser):
         # json.loads accepts NaN and can overflow a finite exponent to infinity.
         try:
             json.dumps(args, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         return args
 

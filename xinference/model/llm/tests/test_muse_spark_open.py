@@ -3021,7 +3021,7 @@ def test_muse_mixed_exclusions(identifier):
     _check_muse_parameters(root, values, expected, incremental=True)
 
 
-def test_muse_search_limit_preserves_next_call():
+def test_muse_search_limit_preserves_next_call(caplog):
     from ..tool_parsers import muse_tool_parser as parser
     from ..tool_parsers.abstract_tool_parser import request_tools_var
 
@@ -3055,6 +3055,7 @@ def test_muse_search_limit_preserves_next_call():
         text = bad + "<|eom|>" + good + "<|eom|>"
         model = MuseToolParser()
         assert model.extract_tool_calls(text) == [(None, "b", {})]
+        assert "argument search exhausted" in caplog.text
         assert model.extract_tool_calls_streaming([], text, text) == (None, "b", {}, 0)
     finally:
         request_tools_var.reset(token)
@@ -3428,3 +3429,92 @@ def test_muse_missing_stream_score(tools, asynchronous):
         for choice in choices
         for e in (choice.get("logprobs") or {}).get("content", [])
     ] == [("A", -4.0), ("B", -6.0)]
+
+
+def test_muse_recursive_serialization(monkeypatch):
+    from unittest.mock import Mock
+
+    from ..tool_parsers import muse_tool_parser as parser
+
+    dumps = Mock(side_effect=RecursionError)
+    monkeypatch.setattr(parser.json, "dumps", dumps)
+    assert MuseToolParser()._parse_parameters("a", "") is None
+    dumps.assert_called_once()
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.asyncio
+async def test_muse_stream_unicode(split):
+    from unittest.mock import Mock
+
+    from ..utils import ChatModelMixin
+
+    model = _muse_engine(SGLANGVisionModel)
+    model._active_request_ids = set()
+    tokenizer = Mock()
+    tokenizer.decode.return_value = "🫠"
+    model._get_tokenizer = lambda: tokenizer
+    header = " to=user<|message|>"
+    rows = [
+        (-float(i), i, token) for i, token in enumerate([header, "A", "�", "�", "B"])
+    ]
+
+    async def feed(*args, **kwargs):
+        if split:
+            yield dict(
+                prompt_tokens=1,
+                completion_tokens=3,
+                finish_reason=None,
+                output_token_logprobs=rows[:3],
+            ), header + "A"
+        yield dict(
+            prompt_tokens=1,
+            completion_tokens=5,
+            finish_reason={"type": "stop"},
+            output_token_logprobs=rows[3:] if split else rows,
+        ), ("" if split else header + "A") + "🫠B"
+
+    model._stream_generate = feed
+    stream = await model.async_generate("prompt", {"stream": True, "max_tokens": 16})
+    entries = []
+    async for chunk in ChatModelMixin._async_to_chat_completion_chunks(
+        stream, MuseReasoningParser().for_request(None)
+    ):
+        for choice in chunk["choices"]:
+            entries.extend((choice.get("logprobs") or {}).get("content", []))
+    assert [e["logprob"] for e in entries] == [-1, -2, -3, -4]
+    tokenizer.decode.assert_any_call([2, 3], skip_special_tokens=False)
+
+
+@pytest.mark.parametrize("first,second", [("你", "好"), ("🙂", "🫠")])
+def test_muse_adjacent_unicode_stream(first, second):
+    from ..muse_logprobs import MuseSGLangStream, score_spans
+    from ..utils import _completion_logprobs_to_chat_logprobs
+
+    class Tokenizer:
+        def decode(self, ids, **kwargs):
+            return bytes(ids).decode("utf-8", errors="replace")
+
+    left, right = ("A" + first).encode(), (second + "B").encode()
+    rows = [
+        (-float(i), byte, bytes([byte]).decode(errors="replace"))
+        for i, byte in enumerate(left + right)
+    ]
+    for n in range(1, len(second.encode())):
+        stream = MuseSGLangStream()
+        cut = len(left) + n
+        for text, batch, start, stop, reason in [
+            ("A" + first, rows[:cut], 0, len(left), None),
+            (second + "B", rows[cut:], len(left), len(rows), {"type": "stop"}),
+        ]:
+            meta = dict(output_token_logprobs=batch, finish_reason=reason)
+            choice = dict(text=text, logprobs=SGLANGVisionModel._build_logprobs(meta))
+            assert stream.process(choice, meta, Tokenizer) == text
+            scores = choice["logprobs"]
+            assert scores is not None
+            assert scores["token_logprobs"] == [-float(i) for i in range(start, stop)]
+            chat = _completion_logprobs_to_chat_logprobs(scores)
+            assert chat is not None
+            spans = score_spans(chat["content"], scores)
+            assert "".join(token for token, _ in spans) == text
+        assert not stream.pending and not stream.rows
