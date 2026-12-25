@@ -350,6 +350,12 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — 音声、テキスト、発話
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "どちらのエンジンも指示を受け付けるのはセッション開始時のみです。制御イベントの送信前に ``session.started.capabilities`` を確認し、入力と並行して出力を読み取ります。テキスト、音声、ツール呼び出し、``unit_done`` の通知は別々に届くことがあります。``response.interrupted``、``yielded=true`` または ``playback=\"stop\"`` を受信したら再生を停止します。"
 
+msgid "For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={\"perception\": 1, \"talker\": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={\"dtype\": \"float16\"}`` and ``mps=\"off\"`` settings control speech precision and CUDA MPS."
+msgstr "SGLang-Omni で MiniCPM-o を実行する際、``n_gpu=2`` と ``stage_gpus={\"perception\": 1, \"talker\": 1}`` を指定すると、レプリカから見える 2 番目の GPU に知覚処理と音声生成を配置できます。他の処理は最初の GPU に残ります。必要に応じて ``speech={\"dtype\": \"float16\"}`` と ``mps=\"off\"`` で音声の精度と CUDA MPS を設定できます。"
+
+msgid "Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage."
+msgstr "``cuda_ipc_pool_size_mb`` で各送信ステージの CUDA IPC バッファプールのサイズを MiB 単位で指定できます。"
+
 msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
 msgstr "AmphionLive ではワーカー上で対応する 1.7B、4B、9B のバンドルをエクスポートします。音声ディレクトリに ``serena_en_ref_16k.wav`` を含めます。Thinker の重みだけでは起動できません。"
 

@@ -387,6 +387,12 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — audio, testo e interruzione vo
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "Entrambi i motori accettano istruzioni solo all’avvio della sessione. Controlla ``session.started.capabilities`` prima di inviare comandi. Leggi l’output in parallelo. Testo, audio, chiamate agli strumenti e conferme ``unit_done`` possono arrivare separatamente. Interrompi la riproduzione quando ricevi ``response.interrupted``, ``yielded=true`` o ``playback=\"stop\"``."
 
+msgid "For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={\"perception\": 1, \"talker\": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={\"dtype\": \"float16\"}`` and ``mps=\"off\"`` settings control speech precision and CUDA MPS."
+msgstr "Per MiniCPM-o con SGLang-Omni, passa ``n_gpu=2`` e ``stage_gpus={\"perception\": 1, \"talker\": 1}`` per eseguire la percezione e la generazione vocale sulla seconda GPU visibile alla replica. Le altre fasi restano sulla prima GPU. Le opzioni ``speech={\"dtype\": \"float16\"}`` e ``mps=\"off\"`` controllano la precisione della sintesi vocale e CUDA MPS."
+
+msgid "Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage."
+msgstr "Imposta ``cuda_ipc_pool_size_mb`` per specificare la dimensione del pool di buffer CUDA IPC in MiB per ogni fase di invio."
+
 msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
 msgstr "Per AmphionLive esporta sul worker il pacchetto corrispondente da 1.7B, 4B o 9B. Includi ``serena_en_ref_16k.wav`` nella directory delle voci. I soli pesi di Thinker non sono sufficienti."
 

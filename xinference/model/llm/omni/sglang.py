@@ -81,15 +81,53 @@ class SGLangMiniCPMO(SGLangOmniModel):
     unit_ms = 1000
     output_rate = 24000
 
+    @staticmethod
+    def _place_stages(stages: list, placement: dict, device_count: int) -> None:
+        by_name = {stage.name: stage for stage in stages}
+        if not isinstance(placement, dict) or placement.keys() - by_name.keys():
+            raise ValueError(f"stage_gpus must map names in {sorted(by_name)} to GPUs")
+        for name, index in placement.items():
+            if type(index) is not int or not 0 <= index < device_count:
+                raise ValueError(
+                    f"stage_gpus.{name} must be an index into the {device_count} "
+                    "GPUs visible to this replica"
+                )
+            by_name[name].gpu = index
+
     def _pipeline(self):
         from sglang_omni.models.minicpm_o.native_config import (
             MiniCPMODuplexPipelineConfig,
         )
 
+        options = {
+            key: self.config[key] for key in ("speech", "mps") if key in self.config
+        }
+        pool_mb = self.config.get("cuda_ipc_pool_size_mb")
+        if "stage_gpus" in self.config or pool_mb is not None:
+            import torch
+            from sglang_omni.models.minicpm_o.native_config import stages
+
+            # Keep the upstream factories, routing and process boundaries.
+            pipeline_stages = stages()
+            self._place_stages(
+                pipeline_stages,
+                self.config.get("stage_gpus", {}),
+                torch.cuda.device_count(),
+            )
+            if pool_mb is not None:
+                from sglang_omni.config import CommConfig
+
+                if type(pool_mb) is not int or pool_mb <= 0:
+                    raise ValueError("cuda_ipc_pool_size_mb must be a positive integer")
+                for stage in pipeline_stages:
+                    stage.comm = stage.comm or CommConfig()
+                    stage.comm.cuda_ipc_pool_size_mb = pool_mb
+            options["stages"] = pipeline_stages
         return MiniCPMODuplexPipelineConfig(
             model_path=self.model_path,
             reference_audio=str(Path(self.model_path) / "assets" / "HT_ref_audio.wav"),
             max_sessions=self.realtime_session_limit,
+            **options,
         )
 
 

@@ -386,6 +386,12 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — audio, texto e interrupción p
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "Ambos motores solo aceptan instrucciones al iniciar la sesión. Consulte ``session.started.capabilities`` antes de enviar controles. Lea la salida en paralelo. El texto, el audio, las llamadas a herramientas y las confirmaciones ``unit_done`` pueden llegar por separado. Detenga la reproducción al recibir ``response.interrupted``, ``yielded=true`` o ``playback=\"stop\"``."
 
+msgid "For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={\"perception\": 1, \"talker\": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={\"dtype\": \"float16\"}`` and ``mps=\"off\"`` settings control speech precision and CUDA MPS."
+msgstr "Para MiniCPM-o con SGLang-Omni, pasa ``n_gpu=2`` y ``stage_gpus={\"perception\": 1, \"talker\": 1}`` para ejecutar la percepción y el generador de voz en la segunda GPU visible para la réplica. Las demás etapas siguen en la primera GPU. Las opciones ``speech={\"dtype\": \"float16\"}`` y ``mps=\"off\"`` controlan la precisión de la voz y CUDA MPS."
+
+msgid "Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage."
+msgstr "Usa ``cuda_ipc_pool_size_mb`` para fijar el tamaño del búfer de CUDA IPC en MiB para cada etapa de envío."
+
 msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
 msgstr "Para AmphionLive, exporte el paquete de 1.7B, 4B o 9B correspondiente en el nodo de trabajo. Incluya ``serena_en_ref_16k.wav`` en el directorio de voces. Los pesos de Thinker por sí solos no bastan."
 

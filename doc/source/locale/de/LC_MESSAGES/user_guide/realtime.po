@@ -392,6 +392,12 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — Audio, Text und Unterbrechung 
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "Beide Engines akzeptieren Anweisungen nur beim Sitzungsstart. Prüfen Sie vor Steuerbefehlen ``session.started.capabilities``. Lesen Sie die Ausgabe parallel zur Eingabe. Text, Audio, Tool-Aufrufe und ``unit_done``-Bestätigungen können getrennt eintreffen. Stoppen Sie die Wiedergabe bei ``response.interrupted``, ``yielded=true`` oder ``playback=\"stop\"``."
 
+msgid "For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={\"perception\": 1, \"talker\": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={\"dtype\": \"float16\"}`` and ``mps=\"off\"`` settings control speech precision and CUDA MPS."
+msgstr "Für MiniCPM-o mit SGLang-Omni verschieben ``n_gpu=2`` und ``stage_gpus={\"perception\": 1, \"talker\": 1}`` die Stufen für Wahrnehmung und Spracherzeugung auf die zweite für das Replikat sichtbare GPU. Die übrigen Stufen bleiben auf der ersten GPU. Optional steuern ``speech={\"dtype\": \"float16\"}`` und ``mps=\"off\"`` die Sprachpräzision und CUDA MPS."
+
+msgid "Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage."
+msgstr "Mit ``cuda_ipc_pool_size_mb`` legen Sie die Größe des CUDA-IPC-Pufferpools in MiB pro sendender Stufe fest."
+
 msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
 msgstr "Exportieren Sie für AmphionLive das passende Paket für 1.7B, 4B oder 9B auf dem Worker. Das Stimmenverzeichnis muss ``serena_en_ref_16k.wav`` enthalten. Die Thinker-Gewichte allein reichen nicht aus."
 

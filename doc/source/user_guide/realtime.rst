@@ -248,6 +248,10 @@ Both engines accept instructions only at session start. Read ``session.started.c
        enable_virtual_env=True, max_sessions=1,
    )
 
+For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={"perception": 1, "talker": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={"dtype": "float16"}`` and ``mps="off"`` settings control speech precision and CUDA MPS.
+
+Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage.
+
 For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient.
 
 .. code-block:: bash

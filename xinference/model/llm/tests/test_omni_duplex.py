@@ -339,6 +339,60 @@ async def test_engine_admission_and_cleanup(monkeypatch):
         model.create_realtime_session(_duplex_start({}), runtime)
 
 
+def test_minicpmo_native_stage_placement(monkeypatch):
+    def stages():
+        return [
+            SimpleNamespace(name=name, gpu=0, process=name, comm=None)
+            for name in ("perception", "thinker", "talker", "speech")
+        ]
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang_omni.models.minicpm_o.native_config",
+        SimpleNamespace(MiniCPMODuplexPipelineConfig=SimpleNamespace, stages=stages),
+    )
+    monkeypatch.setitem(
+        sys.modules, "sglang_omni.config", SimpleNamespace(CommConfig=SimpleNamespace)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 2)),
+    )
+    default = _gpu_model(SGLangMiniCPMO)._pipeline()
+    assert not hasattr(default, "stages")
+    assert not hasattr(default, "speech")
+    model = _gpu_model(
+        SGLangMiniCPMO,
+        stage_gpus={"perception": 1, "talker": 1},
+        cuda_ipc_pool_size_mb=128,
+        speech={"dtype": "float16"},
+        mps="off",
+    )
+    config = model._pipeline()
+    assert config.speech == {"dtype": "float16"}
+    assert config.mps == "off"
+    assert all(s.comm.cuda_ipc_pool_size_mb == 128 for s in config.stages)
+    with pytest.raises(ValueError, match="cuda_ipc_pool_size_mb"):
+        _gpu_model(SGLangMiniCPMO, cuda_ipc_pool_size_mb=0)._pipeline()
+    assert [(stage.process, stage.gpu) for stage in config.stages] == [
+        ("perception", 1),
+        ("thinker", 0),
+        ("talker", 1),
+        ("speech", 0),
+    ]
+    for value in (
+        None,
+        [0, 1],
+        {"unknown": 0},
+        {"speech": 2},
+        {"talker": True},
+        {"thinker": -1},
+    ):
+        with pytest.raises(ValueError, match="stage_gpus"):
+            _gpu_model(SGLangMiniCPMO, stage_gpus=value)._pipeline()
+
+
 @pytest.mark.asyncio
 async def test_partial_engine_start_stops_workers(monkeypatch):
     model = _gpu_model(SGLangMiniCPMO)

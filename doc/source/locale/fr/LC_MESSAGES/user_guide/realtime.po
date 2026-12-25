@@ -388,6 +388,12 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — audio, texte et interruption v
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "Les deux moteurs acceptent les instructions uniquement en début de session. Consultez ``session.started.capabilities`` avant d’envoyer des commandes. Lisez les sorties en parallèle. Le texte, l’audio, les appels d’outils et les confirmations ``unit_done`` peuvent arriver séparément. Arrêtez la lecture à réception de ``response.interrupted``, ``yielded=true`` ou ``playback=\"stop\"``."
 
+msgid "For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={\"perception\": 1, \"talker\": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={\"dtype\": \"float16\"}`` and ``mps=\"off\"`` settings control speech precision and CUDA MPS."
+msgstr "Pour MiniCPM-o avec SGLang-Omni, utilisez ``n_gpu=2`` et ``stage_gpus={\"perception\": 1, \"talker\": 1}`` pour placer la perception et la génération de parole sur le deuxième GPU visible par la réplique. Les autres étapes restent sur le premier GPU. Les options ``speech={\"dtype\": \"float16\"}`` et ``mps=\"off\"`` règlent la précision de la synthèse vocale et CUDA MPS."
+
+msgid "Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage."
+msgstr "Utilisez ``cuda_ipc_pool_size_mb`` pour définir la taille du pool de tampons CUDA IPC en Mio pour chaque étape émettrice."
+
 msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
 msgstr "Pour AmphionLive, exportez le paquet 1.7B, 4B ou 9B correspondant sur le worker. Incluez ``serena_en_ref_16k.wav`` dans le répertoire des voix. Les poids de Thinker seuls ne suffisent pas."
 
