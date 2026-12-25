@@ -60,6 +60,9 @@ def test_is_valid_model_name():
     assert not is_valid_model_name(".")
     assert not is_valid_model_name("..")
     assert not is_valid_model_name("   ")
+    assert not is_valid_model_name("foo\n")
+    assert not is_valid_model_name("foo\r\n")
+    assert not is_valid_model_name("\n")
     assert not is_valid_model_name("")
 
 
