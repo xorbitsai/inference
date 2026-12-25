@@ -41,6 +41,8 @@ class PrefillPolicy:
     mm_step_cold_min_tokens: Optional[int] = None
     mm_step_cold_ready: Optional[int] = None
     mm_step_cold_age_ms: Optional[int] = None
+    mm_share_preflight: Optional[int] = None
+    mm_reuse_token_ids: Optional[int] = None
 
     @classmethod
     def parse(cls, raw: Any) -> "PrefillPolicy":
@@ -74,6 +76,9 @@ class PrefillPolicy:
             raise ValueError("Invalid prefill_admission cold step token range")
         if raw.get("mm_step_cold_ready", 1) != 1:
             raise ValueError("Invalid prefill_admission.mm_step_cold_ready")
+        for flag in ("mm_share_preflight", "mm_reuse_token_ids"):
+            if raw.get(flag, 1) != 1:
+                raise ValueError(f"Invalid prefill_admission.{flag}")
         if not ceiling and (
             raw.get("mm_step_cold_ready") or raw.get("mm_step_cold_age_ms")
         ):

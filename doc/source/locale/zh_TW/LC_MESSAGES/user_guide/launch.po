@@ -916,6 +916,18 @@ msgstr "將 ``mm_step_cold_age_ms`` 設為正整數，單位為毫秒，例如 `
 msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
 msgstr "在隔離環境中診斷時，啟用分塊進度回報並設定 ``XINFERENCE_MM_STEP_TRACE=1``，可記錄引擎每一步的 token 數和請求 ID 的雜湊值。若要將每一步寫成一行 JSON，請為每個引擎分別指定新的 ``XINFERENCE_MM_STEP_FILE`` 檔案路徑。此功能預設關閉。步驟編號不連續表示有紀錄遺失。"
 
+#: ../../source/user_guide/launch.rst:559
+msgid "Multimodal admission also offers two independent CPU optimizations. Both are off by default."
+msgstr "多模態准入另提供兩項可獨立啟用的 CPU 最佳化功能，預設皆關閉。"
+
+#: ../../source/user_guide/launch.rst:561
+msgid "Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing."
+msgstr "設定 ``mm_share_preflight=1`` 後，同一副本上的並行 DeepSeek-V4.1 請求可共用進行中的預檢計數。每個請求只能有一則使用者訊息，內容為純文字和一張內嵌圖片。訊息和設定必須完全相同，包括非空的 ``cache_salt``。使用工具、LoRA 或自訂範本時無法共用。"
+
+#: ../../source/user_guide/launch.rst:563
+msgid "With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt."
+msgstr "設定 ``mm_reuse_token_ids=1`` 後，如果算繪後的提示詞、分詞器和相關選項均未變，准入時可重用同一請求在預檢時取得的文字 token ID，估算工作量時少做一次分詞。vLLM 仍會收到原始提示詞。"
+
 #: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "可用 ``max_long`` 限制同時執行的長請求預填充數，預設未設定。若 ``request_limits`` 或副本並行設定將單一副本限制為 N 個請求（N ≥ 2），執行及排隊中的長請求預填充合計最多 ``N - 1`` 個，為短請求保留一個名額。超過上限的長請求會立即遭拒。N = 1 時仍可執行一個長請求。"

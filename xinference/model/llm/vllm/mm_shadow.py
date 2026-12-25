@@ -6,6 +6,7 @@ import hashlib
 import json
 import time
 import uuid
+import weakref
 from array import array
 
 import xoscar as xo
@@ -33,6 +34,69 @@ def _fingerprint(ids, prompt):
         json.dumps(prompt.get("mm_processor_kwargs") or {}, sort_keys=True).encode()
     )
     return h.digest()
+
+
+def _tokenization_key(model, text, config):
+    # Mirror _tokenize. In particular a negative truncation length uses the
+    # current model context. Never retain the rendered prompt or the config.
+    special = config.get("add_special_tokens", True)
+    truncate = config.get("truncate_prompt_tokens")
+    if type(special) is not bool or (
+        truncate is not None and type(truncate) is not int
+    ):
+        raise ValueError("unsupported tokenizer options")
+    return (
+        model._scheduler_generation,
+        getattr(model, "_context_length", None),
+        special,
+        truncate,
+        hashlib.sha256(text.encode()).digest(),
+    )
+
+
+def remember_ids(model, capture, text, ids, tokenizer, config):
+    """Optionally preserve pre-expansion token IDs for this admission only."""
+    try:
+        capture.pop("_raw_ids", None)
+        if len(ids) * 4 <= _MAX_BYTES:
+            capture["_raw_ids"] = (
+                weakref.ref(tokenizer),
+                _tokenization_key(model, text, config),
+                array("I", ids),
+            )
+    except Exception:
+        # Unsupported tokenizers and token IDs must not disable normal capture.
+        return
+
+
+def _pop_raw(data):
+    raw = data.pop("_raw_ids", None)
+    if raw is not None:
+        data["size"] -= len(raw[2]) * 4
+    return raw
+
+
+def reuse_ids(model, handle, text, tokenizer, config, salt):
+    """Consume only the optional estimate. observe still verifies the layout."""
+    try:
+        data = model.__dict__.get("_mm_shadow_pending", {}).get(handle)
+        if not data:
+            return None
+        raw = _pop_raw(data)
+        if (
+            raw is not None
+            and time.monotonic() - data["created"] < _TTL
+            and data["salt"] == salt
+            and data["generation"] == model._scheduler_generation
+            and tokenizer is not None
+            and raw[0]() is tokenizer
+            and raw[1] == _tokenization_key(model, text, config)
+        ):
+            data["mm_reused_ids"] = 1
+            return raw[2]
+    except Exception:
+        pass
+    return None
 
 
 def capture(target, processed, prompt):
@@ -82,11 +146,25 @@ def store(model, data, messages, config):
             return None
         pool = model.__dict__.setdefault("_mm_shadow_pending", {})
         size = len(data["ids"]) * 4 + len(urls) * 1024
-        if (
-            len(pool) >= _MAX_HANDLES
-            or size + sum(v["size"] for v in pool.values()) > _MAX_BYTES
-        ):
+        if len(pool) >= _MAX_HANDLES or size > _MAX_BYTES:
             return None
+        free = _MAX_BYTES - sum(v["size"] for v in pool.values())
+        if size > free:
+            # Optional IDs must not displace later expanded layouts.
+            for pending in pool.values():
+                raw = _pop_raw(pending)
+                if raw is not None:
+                    free += len(raw[2]) * 4
+                    if size <= free:
+                        break
+            if size > free:
+                return None
+        if "_raw_ids" in data:
+            extra = len(data["_raw_ids"][2]) * 4
+            if size + extra <= free:
+                size += extra
+            else:
+                del data["_raw_ids"]
         key = uuid.uuid4().hex
         data.update(
             created=time.monotonic(),
@@ -214,6 +292,10 @@ async def observe(model, ids, prompt, salt, params, lora, handle, request_id):
         ):
             row["fallback"] = "input_changed"
         else:
+            _pop_raw(data)
+            for key in ("mm_joined", "mm_reused_ids"):
+                if type(data.get(key)) in (bool, int) and data[key] in (0, 1):
+                    row[key] = int(data[key])
             row.update(
                 handoff_ms=round((time.monotonic() - data["created"]) * 1000, 3),
                 input_tokens=len(data["ids"]),

@@ -1053,6 +1053,18 @@ msgstr "Imposta ``mm_step_cold_age_ms`` su una soglia positiva in millisecondi, 
 msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
 msgstr "Per la diagnostica in un ambiente isolato con il monitoraggio dei blocchi attivo, imposta ``XINFERENCE_MM_STEP_TRACE=1`` per registrare a ogni passo del motore il numero di token e gli hash degli ID delle richieste. Per scrivere una riga JSON per passo, assegna a ``XINFERENCE_MM_STEP_FILE`` un nuovo percorso di file per ogni motore. La registrazione è disattivata per impostazione predefinita. I salti nella numerazione dei passi indicano record scartati."
 
+#: ../../source/user_guide/launch.rst:559
+msgid "Multimodal admission also offers two independent CPU optimizations. Both are off by default."
+msgstr "Il controllo di ammissione multimodale offre anche due ottimizzazioni indipendenti per la CPU. Entrambe sono disattivate per impostazione predefinita."
+
+#: ../../source/user_guide/launch.rst:561
+msgid "Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing."
+msgstr "Con ``mm_share_preflight=1``, le richieste DeepSeek-V4.1 simultanee sulla stessa replica possono condividere un conteggio dei token in corso. Ogni richiesta deve contenere un solo messaggio utente con testo semplice e una sola immagine incorporata. I messaggi e le impostazioni devono coincidere esattamente, compreso il valore non vuoto di ``cache_salt``. L’uso di strumenti, LoRA o modelli di chat personalizzati disabilita la condivisione."
+
+#: ../../source/user_guide/launch.rst:563
+msgid "With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt."
+msgstr "Con ``mm_reuse_token_ids=1``, il controllo di ammissione può riutilizzare gli ID dei token di testo ottenuti dalla verifica preliminare della stessa richiesta se il prompt elaborato, il tokenizer e le opzioni restano invariati. Si evita così un passaggio di tokenizzazione per stimare il lavoro. vLLM continua a ricevere il prompt originale."
+
 #: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "Imposta ``max_long`` per limitare i prefill lunghi attivi. Per impostazione predefinita il valore non è specificato. Se ``request_limits`` o la concorrenza per replica limita la replica a N richieste (N ≥ 2), i prefill lunghi in esecuzione o in coda possono essere al massimo ``N - 1`` in totale. Un posto resta disponibile per i prompt brevi. Le ulteriori richieste lunghe vengono rifiutate subito. Con N = 1 può essere eseguita una richiesta lunga."

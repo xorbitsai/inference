@@ -1058,6 +1058,31 @@ class VLLMModel(WeightCachedModel, LLM):
         )
         tokenizer = await self._get_tokenizer(lora)
         engine_prompt = await self._gen_tokens_prompt(tokenizer, prompt, config)
+        capture = inference_diagnostics.mm_preflight.get()
+        if (
+            capture is not None
+            and inference_diagnostics.MM_ADMISSION
+            and lora is None
+            and isinstance(prompt, dict)
+            and isinstance(prompt.get("prompt"), str)
+            and "prompt_token_ids" not in prompt
+            and engine_prompt.get("multi_modal_data")
+            and getattr(
+                getattr(getattr(self, "_prefill", None), "policy", None),
+                "mm_reuse_token_ids",
+                None,
+            )
+        ):
+            from . import mm_shadow
+
+            mm_shadow.remember_ids(
+                self,
+                capture,
+                prompt["prompt"],
+                engine_prompt["prompt_token_ids"],
+                tokenizer,
+                config,
+            )
         return await self._count_prompt_tokens(engine_prompt, lora)
 
     @staticmethod
@@ -1210,7 +1235,20 @@ class VLLMModel(WeightCachedModel, LLM):
 
         context_error: Optional[ContextLengthExceeded] = None
         try:
-            input_tokens = await self.async_count_tokens(messages, config)
+            capture = inference_diagnostics.mm_preflight.get()
+            policy = getattr(getattr(self, "_prefill", None), "policy", None)
+            if (
+                capture is not None
+                and inference_diagnostics.MM_ADMISSION
+                and getattr(policy, "mm_share_preflight", None)
+                and self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                and not getattr(self.model_family, "chat_template", None)
+            ):
+                from . import mm_preflight
+
+                input_tokens = await mm_preflight.count(self, messages, config, capture)
+            else:
+                input_tokens = await self.async_count_tokens(messages, config)
         except NotImplementedError:
             if explicit_limits is not None:
                 return {
@@ -4228,12 +4266,31 @@ class VLLMModel(WeightCachedModel, LLM):
                 estimate = len(text.encode("utf-8", errors="replace")) + 8
             elif ids is None and isinstance(text, str):
                 try:
-                    ids = await asyncio.to_thread(
-                        self._tokenize,
-                        await self._get_tokenizer(lora_request),
-                        text,
-                        dict(sanitized_generate_config),
-                    )
+                    tokenizer = await self._get_tokenizer(lora_request)
+                    if (
+                        inference_diagnostics.MM_ADMISSION
+                        and prompt_dict.get("multi_modal_data")
+                        and lora_request is None
+                        and getattr(admission.policy, "mm_reuse_token_ids", None)
+                    ):
+                        from . import mm_shadow
+
+                        # Admission only. vLLM still receives the original prompt.
+                        ids = mm_shadow.reuse_ids(
+                            self,
+                            inference_diagnostics.mm_handle.get(),
+                            text,
+                            tokenizer,
+                            dict(sanitized_generate_config),
+                            cache_salt,
+                        )
+                    if ids is None:
+                        ids = await asyncio.to_thread(
+                            self._tokenize,
+                            tokenizer,
+                            text,
+                            dict(sanitized_generate_config),
+                        )
                 except Exception:
                     # The estimate is optional. The engine still validates the
                     # original prompt if the shared tokenizer is busy or unavailable.

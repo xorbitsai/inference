@@ -2,6 +2,8 @@
 # CI: linux
 import asyncio
 import threading
+import weakref
+from array import array
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
@@ -98,6 +100,156 @@ def setup():
     capture = {}
     shadow.capture(capture, NS(prompt_token_ids=[7] * 13, mm_features=features), prompt)
     return model, prompt, msgs, capture
+
+
+class _Tokenizer:
+    pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("joined", [None, 0, 1])
+async def test_reuse_raw_ids_once_preserves_layout_and_private_data(joined):
+    model, prompt, msgs, data = setup()
+    tokenizer = _Tokenizer()
+    config = {"cache_salt": "tenant", "truncate_prompt_tokens": -1}
+    model._context_length = 4096
+    ids = prompt["prompt_token_ids"].copy()
+    shadow.remember_ids(model, data, "private text", ids, tokenizer, config)
+    ids[0] = 99
+    if joined is not None:
+        data["mm_joined"] = joined
+    data["mm_private"] = "sensitive"
+    key = shadow.store(model, data, msgs, config)
+    assert data["size"] == (13 + 2) * 4 + 2 * 1024
+    assert "private text" not in repr(data)
+
+    def reuse():
+        return shadow.reuse_ids(
+            model,
+            key,
+            "private text",
+            tokenizer,
+            {"truncate_prompt_tokens": -1},
+            "tenant",
+        )
+
+    raw = reuse()
+    assert raw == array("I", [1, 2]) and raw.typecode == "I"
+    assert reuse() is None
+    assert "_raw_ids" not in data and data["size"] == 13 * 4 + 2 * 1024
+    row = await shadow.observe(model, raw, prompt, "tenant", NS(), None, key, "r")
+    assert row["mm_reused_ids"] == 1
+    assert row.get("mm_joined") == joined
+    assert row["input_tokens"] == 13 and row["gpu_tokens"] == 12
+    assert "sensitive" not in repr(row) and "_raw_ids" not in row
+    assert not model._mm_shadow_pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "text",
+        "tokenizer",
+        "dead",
+        "no_weakref",
+        "expired",
+        "salt",
+        "generation",
+        "before_store",
+        "context",
+        "special",
+        "truncate",
+        "invalid_ids",
+    ],
+)
+async def test_raw_id_miss_preserves_observe_checks(mode):
+    model, prompt, msgs, data = setup()
+    tokenizer = NS() if mode == "no_weakref" else _Tokenizer()
+    config = {"cache_salt": "tenant"}
+    text, salt = "prompt", "tenant"
+    model._context_length = 4096
+    ids = [-1] if mode == "invalid_ids" else [1, 2]
+    shadow.remember_ids(model, data, text, ids, tokenizer, config)
+    if mode == "before_store":
+        model._scheduler_generation += 1
+    key = shadow.store(model, data, msgs, config)
+    assert key
+    if mode == "text":
+        text += "!"
+    elif mode == "tokenizer":
+        other = _Tokenizer()
+        tokenizer, other = other, tokenizer
+    elif mode == "dead":
+        ref = weakref.ref(tokenizer)
+        tokenizer = None
+        assert ref() is None
+    elif mode == "expired":
+        data["created"] -= shadow._TTL + 1
+    elif mode == "salt":
+        salt = "other"
+    elif mode == "generation":
+        model._scheduler_generation += 1
+    elif mode == "context":
+        model._context_length += 1
+    elif mode == "special":
+        config["add_special_tokens"] = False
+    elif mode == "truncate":
+        config["truncate_prompt_tokens"] = -1
+    assert shadow.reuse_ids(model, key, text, tokenizer, config, salt) is None
+    assert "mm_reused_ids" not in data
+    row = await shadow.observe(model, [1, 2], prompt, salt, NS(), None, key, "r")
+    assert "mm_reused_ids" not in row and "mm_joined" not in row
+    if mode in ("generation", "salt"):
+        assert row["fallback"] == "input_changed"
+    elif mode == "expired":
+        assert row["fallback"] == "expired"
+    else:
+        assert row["gpu_tokens"] == 12
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["kwargs", "images", "lora", "ids"])
+async def test_raw_id_hit_does_not_bypass_observe_checks(change):
+    model, prompt, msgs, data = setup()
+    tokenizer = _Tokenizer()
+    shadow.remember_ids(model, data, "text", [1, 2], tokenizer, {})
+    key = shadow.store(model, data, msgs, {})
+    raw = shadow.reuse_ids(model, key, "text", tokenizer, {}, None)
+    assert raw is not None
+    if change == "kwargs":
+        prompt["mm_processor_kwargs"] = {"size": 128}
+    elif change == "images":
+        prompt["multi_modal_data"]["image"].pop()
+    elif change == "ids":
+        raw[0] = 9
+    row = await shadow.observe(
+        model, raw, prompt, None, NS(), change == "lora", key, "r"
+    )
+    assert row["fallback"] == ("unsupported" if change == "lora" else "input_changed")
+    assert "gpu_tokens" not in row and "mm_reused_ids" not in row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handles", [1, 2])
+async def test_expanded_layout_takes_priority_over_optional_ids(handles, monkeypatch):
+    model, prompt, msgs, data = setup()
+    tokenizer = _Tokenizer()
+    base = len(data["ids"]) * 4 + 2 * 1024
+    monkeypatch.setattr(shadow, "_MAX_BYTES", handles * base)
+    shadow.remember_ids(model, data, "text", [1, 2], tokenizer, {})
+    keys = [
+        shadow.store(model, data.copy(), msgs, {"cache_salt": "tenant"})
+        for _ in range(handles)
+    ]
+    assert all(keys)
+    assert sum(d["size"] for d in model._mm_shadow_pending.values()) == handles * base
+    for key in keys:
+        assert shadow.reuse_ids(model, key, "text", tokenizer, {}, "tenant") is None
+        row = await shadow.observe(
+            model, [1, 2], prompt, "tenant", NS(), None, key, "r"
+        )
+        assert row["gpu_tokens"] == 12
 
 
 @pytest.mark.asyncio
@@ -367,8 +519,6 @@ async def test_warm_image_bypasses_and_cold_waiter_rechecks(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_full_batch_can_keep_one_handle_per_sequence():
-    from array import array
-
     model, _, msgs, data = setup()
     data["ids"] = array("I", [7]) * 53000
     keys = [shadow.store(model, data.copy(), msgs, {}) for _ in range(128)]

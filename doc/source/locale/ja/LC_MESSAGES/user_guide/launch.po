@@ -935,6 +935,18 @@ msgstr "``mm_step_cold_age_ms`` には ``3000`` などの正のしきい値を�
 msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
 msgstr "隔離環境での診断では、チャンクの進捗通知を有効にして ``XINFERENCE_MM_STEP_TRACE=1`` を設定すると、エンジンのステップごとにトークン数とリクエスト ID のハッシュ値を記録できます。JSON Lines 形式でファイルに保存するには、エンジンごとに新しいファイルのパスを ``XINFERENCE_MM_STEP_FILE`` に指定します。記録は既定では無効です。ステップ番号の欠落は、記録が破棄されたことを示します。"
 
+#: ../../source/user_guide/launch.rst:559
+msgid "Multimodal admission also offers two independent CPU optimizations. Both are off by default."
+msgstr "マルチモーダルの受付制御では、CPU 負荷を抑える 2 つの機能を個別に有効にできます。どちらもデフォルトでは無効です。"
+
+#: ../../source/user_guide/launch.rst:561
+msgid "Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing."
+msgstr "``mm_share_preflight=1`` を設定すると、同じレプリカで並行処理する DeepSeek-V4.1 リクエスト間で、実行中のトークン数の計算を共有できます。各リクエストには、プレーンテキストと埋め込み画像 1 枚からなるユーザーメッセージを 1 件だけ含めます。空でない ``cache_salt`` を含め、メッセージと設定は完全に一致する必要があります。ツール、LoRA、カスタムテンプレートを使う場合は共有されません。"
+
+#: ../../source/user_guide/launch.rst:563
+msgid "With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt."
+msgstr "``mm_reuse_token_ids=1`` を設定すると、レンダリング後のプロンプト、トークナイザー、オプションが変わっていない場合に、同じリクエストの事前検証で得たテキストのトークン ID を受付時に再利用できます。これにより、処理量の見積もりに必要なトークン化を 1 回省けます。vLLM には元のプロンプトが渡されます。"
+
 #: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "実行中の長いプリフィルの数は ``max_long`` で制限できます。既定では未設定です。``request_limits`` またはレプリカの同時実行数の設定で 1 レプリカあたりの上限が N 件（N ≥ 2）の場合、長いプリフィルは実行中と待機中を合わせて最大 ``N - 1`` 件です。短いリクエスト用に 1 枠を確保し、上限を超えた長いリクエストは直ちに拒否します。N = 1 の場合も長いリクエストを 1 件実行できます。"
