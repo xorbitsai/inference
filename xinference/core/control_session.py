@@ -117,6 +117,7 @@ NATIVE_HANDOFF_RPCS = frozenset(
         "finish_worker_handoff",
         "replace_worker",
         "launch_worker_replacement",
+        "preflight_model_reload",
         "reload_model",
         "retire_model_generation_pool",
     }

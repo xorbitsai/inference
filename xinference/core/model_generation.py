@@ -1304,6 +1304,75 @@ async def _remove_unpublished_generation_pool(
                 pass
 
 
+async def _require_generation_protocol(anchor: Any) -> None:
+    try:
+        if await anchor.model_generation_protocol() != 1:
+            raise ValueError("Model does not support seamless replacement")
+    except AttributeError as error:
+        raise ValueError(
+            "The model was started without seamless replacement support; restart it once with a supporting Xinference version"
+        ) from error
+
+
+async def _prepare_generation_environment(
+    worker: Any,
+    model_uid: str,
+    snapshot: Dict[str, Any],
+    python_executable: Optional[str],
+) -> tuple[str, Dict[str, str], bool]:
+    _require_kv_source(snapshot)
+    env = dict(os.environ)
+    env.update(worker._model_uid_to_launch_args[model_uid].get("envs") or {})
+    env.update(snapshot["env"])
+    env["XINFERENCE_MODEL_UID"] = model_uid
+    executable = python_executable or snapshot["python_executable"]
+    if python_executable is not None or executable != sys.executable:
+        from .utils import build_subpool_envs_for_python
+
+        env = build_subpool_envs_for_python(env, executable)
+    else:
+        env["PATH"] = os.pathsep.join(
+            [os.path.dirname(executable), env.get("PATH", "")]
+        )
+    if python_executable is None:
+        env.update(snapshot.get("runtime_env", {}))
+    versions = await probe_environment(executable, snapshot["engine"], env)
+    reused = (
+        versions[snapshot["engine"]] == snapshot["engine_version"]
+        and versions["torch"] == snapshot["torch_version"]
+    )
+    if "kv_source" in snapshot:
+        protocol = ModelGenerationMixin.kv_handoff_protocol
+        if (
+            not reused
+            or snapshot.get("kv_handoff_protocol") != protocol
+            or versions.get("kv_handoff_protocol") != protocol
+        ):
+            raise ValueError(
+                "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions "
+                f"(source vLLM {snapshot['engine_version']}, Torch {snapshot['torch_version']}, "
+                f"KV protocol {snapshot.get('kv_handoff_protocol', 'missing')}, "
+                f"worker KV protocol {protocol}, target vLLM {versions['vllm']}, "
+                f"Torch {versions['torch']}, KV protocol {versions.get('kv_handoff_protocol', 'missing')})"
+            )
+    return executable, env, reused
+
+
+async def preflight_model_generation(
+    worker: Any, model_uid: str, python_executable: Optional[str]
+) -> None:
+    """Check the serving generation without reserving any replacement resources."""
+    from .worker_relaunch import validate_relaunch_options
+
+    validate_relaunch_options(python_executable)
+    anchor = worker._model_uid_to_model[model_uid]
+    await _require_generation_protocol(anchor)
+    snapshot = await anchor.export_model_generation({})
+    await _prepare_generation_environment(
+        worker, model_uid, snapshot, python_executable
+    )
+
+
 async def replace_model_generation(
     worker,
     model_uid,
@@ -1325,13 +1394,7 @@ async def replace_model_generation(
             and current.get("status") == "ready"
         ):
             return current.get("weights_reused", False)
-    try:
-        if await anchor.model_generation_protocol() != 1:
-            raise ValueError("Model does not support seamless replacement")
-    except AttributeError as error:
-        raise ValueError(
-            "The model was started without seamless replacement support; restart it once with a supporting Xinference version"
-        ) from error
+    await _require_generation_protocol(anchor)
     operation_id = operation_id or uuid.uuid4().hex
     await anchor.begin_generation_reload(operation_id, drain_timeout)
     cache_directory: Optional[str] = None
@@ -1342,45 +1405,14 @@ async def replace_model_generation(
         # Retirement may restore another generation while begin waits. Read
         # its configuration only after that wait, and compare at publication.
         snapshot = await anchor.export_model_generation(patch)
-        _require_kv_source(snapshot)
+        executable, env, reused = await _prepare_generation_environment(
+            worker, model_uid, snapshot, python_executable
+        )
         source_generation_uid = snapshot["generation_uid"]
         if python_executable is not None:
             snapshot["model_python_executable"] = python_executable
-        env = dict(os.environ)
-        env.update(worker._model_uid_to_launch_args[model_uid].get("envs") or {})
-        env.update(snapshot["env"])
-        env["XINFERENCE_MODEL_UID"] = model_uid
-        executable = python_executable or snapshot["python_executable"]
-        if python_executable is not None or executable != sys.executable:
-            from .utils import build_subpool_envs_for_python
-
-            env = build_subpool_envs_for_python(env, executable)
-        else:
-            env["PATH"] = os.pathsep.join(
-                [os.path.dirname(executable), env.get("PATH", "")]
-            )
-        if python_executable is None:
-            env.update(snapshot.get("runtime_env", {}))
-        versions = await probe_environment(executable, snapshot["engine"], env)
-        reused = (
-            versions[snapshot["engine"]] == snapshot["engine_version"]
-            and versions["torch"] == snapshot["torch_version"]
-        )
         handoff = "kv_source" in snapshot
         if handoff:
-            protocol = ModelGenerationMixin.kv_handoff_protocol
-            if (
-                not reused
-                or snapshot.get("kv_handoff_protocol") != protocol
-                or versions.get("kv_handoff_protocol") != protocol
-            ):
-                raise ValueError(
-                    "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions "
-                    f"(source vLLM {snapshot['engine_version']}, Torch {snapshot['torch_version']}, "
-                    f"KV protocol {snapshot.get('kv_handoff_protocol', 'missing')}, "
-                    f"worker KV protocol {protocol}, target vLLM {versions['vllm']}, "
-                    f"Torch {versions['torch']}, KV protocol {versions.get('kv_handoff_protocol', 'missing')})"
-                )
             # Know the candidate's identity even if its actor dies during load.
             snapshot["kv_target"] = uuid.uuid4().hex
             await anchor.kv_overlap_operation("reclaim")
