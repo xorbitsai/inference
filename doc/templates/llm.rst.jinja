@@ -103,9 +103,17 @@ Model Spec {{ loop.index }} ({{ spec.model_format }}, {{ spec.model_size_in_bill
 - **Model ID:** {{ spec.model_id }}
 - **Model Hubs**:  {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
 
+{% if 'full_duplex' in model_ability -%}
+See :ref:`full_duplex` for worker setup and the realtime protocol.
+
+.. code-block:: bash
+
+   xinference launch --model-engine {{ spec.engines[0] }} --model-name {{ model_name }} --size-in-billions {{ spec.model_size_in_billions }} --model-format {{ spec.model_format }} --quantization {{ spec.quantizations[0] }} {% if spec.model_format == 'mlx' %}--disable-virtual-env{% else %}--enable-virtual-env{% endif %}
+{%- else -%}
 Execute the following command to launch the model, remember to replace ``${{ '{' }}quantization{{ '}' }}`` with your
 chosen quantization method from the options listed above::
 
    xinference launch --model-engine ${{ '{' }}engine{{ '}' }} --model-name {{ model_name }} --size-in-billions {{ spec.model_size_in_billions }} --model-format {{ spec.model_format }} --quantization ${{ '{' }}quantization{{ '}' }}
+{% endif -%}
 {% endif %}
 {% endfor %}

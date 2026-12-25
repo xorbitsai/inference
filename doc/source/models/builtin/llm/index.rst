@@ -16,6 +16,11 @@ The following is a list of built-in LLM in Xinference:
      - DESCRIPTION
 
 
+   * - :ref:`amphionlive-1.0 <models_llm_amphionlive-1.0>`
+     - full_duplex, audio
+     - 40960
+     - Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime.
+
    * - :ref:`baichuan-2 <models_llm_baichuan-2>`
      - generate
      - 4096
@@ -471,6 +476,11 @@ The following is a list of built-in LLM in Xinference:
      - 4096
      - MiniCPM is an End-Size LLM developed by ModelBest Inc. and TsinghuaNLP, with only 2.4B parameters excluding embeddings.
 
+   * - :ref:`minicpm-o-4.5 <models_llm_minicpm-o-4.5>`
+     - full_duplex, audio, vision, omni
+     - 40960
+     - Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint.
+
    * - :ref:`minicpm-v-2.6 <models_llm_minicpm-v-2.6>`
      - chat, vision
      - 32768
@@ -906,6 +916,8 @@ The following is a list of built-in LLM in Xinference:
    :maxdepth: 3
 
   
+   amphionlive-1.0
+
    baichuan-2
   
    baichuan-2-chat
@@ -1088,6 +1100,8 @@ The following is a list of built-in LLM in Xinference:
   
    minicpm-2b-sft-fp32
   
+   minicpm-o-4.5
+
    minicpm-v-2.6
   
    minicpm-v-4.5

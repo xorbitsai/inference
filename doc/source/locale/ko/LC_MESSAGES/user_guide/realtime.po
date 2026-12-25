@@ -320,3 +320,24 @@ msgstr "``chunk_size_ms`` 를 80~2000밀리초(기본값 160)로 설정하거나
 #: user_guide/realtime.rst:169
 msgid "Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true."
 msgstr "각 ``output`` 의 ``data.sentences`` 에는 지금까지 확정된 모든 텍스트 조각이, ``data.partial`` 에는 아직 확정되지 않은 끝부분만 포함됩니다. 업데이트마다 이전 스냅샷을 교체하세요. ``input.end`` 를 보내 남은 오디오를 처리하고 ``data.is_final`` 이 참일 때 한 번만 반환되는 ``data.text`` 에서 전체 텍스트를 읽으세요."
+
+msgid "Native full-duplex inference"
+msgstr "네이티브 전이중 추론"
+
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each replica serves one session at a time (default limit 30 minutes). The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "``GET /v1/models/families`` 에서 ``full_duplex`` 를 확인하세요. 복제본마다 한 번에 한 세션을 처리하며 기본 제한 시간은 30분입니다. 모델은 말하면서 들을 수 있습니다. 일반 채팅 모델의 ``stream=True`` 는 출력만 스트리밍합니다."
+
+msgid "On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend=\"none\"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio."
+msgstr "Apple Silicon에서는 워커 환경에 업스트림 MLX 엔진을 설치하세요. AmphionLive는 80밀리초 단위로 처리하고 48 kHz 오디오를 반환합니다. 텍스트만 출력하려면 ``talker_backend=\"none\"`` 을 사용하세요. CUDA에서 MiniCPM-o는 1초 분량의 오디오와 최신 정지 이미지 및 동영상 프레임을 처리하고 24 kHz 오디오를 반환합니다."
+
+msgid "The Python client sends the following start event on ``connect(instructions=\"Keep answers brief.\")``. Wait for ``session.started`` and read ``capabilities``. Keep sending binary mono PCM16 at 16 kHz, including silence, while reading output concurrently. The probe uses silence unless you supply ``--wav``."
+msgstr "Python 클라이언트는 ``connect(instructions=\"Keep answers brief.\")`` 호출 시 다음 시작 이벤트를 보냅니다. ``session.started`` 를 기다린 후 ``capabilities`` 를 확인하세요. 출력을 읽으면서 무음 구간을 포함한 16 kHz 모노 PCM16 바이너리를 계속 전송하세요. 테스트 스크립트는 ``--wav`` 를 지정하지 않으면 무음을 사용합니다."
+
+msgid "Queue text and instruction updates before the next audio unit. The model chooses when to respond. For an immediate stop, send ``response.interrupt`` before the correction. Clear playback on ``response.interrupted`` or ``yielded=true``. The server discards queued input, pending calls and stale output, retains model history and applies the native interruption on the next unit."
+msgstr "다음 오디오 단위 전에 텍스트와 지시 변경 사항을 보내세요. 응답 시점은 모델이 결정합니다. 즉시 중지하려면 수정 내용보다 먼저 ``response.interrupt`` 를 보내세요. ``response.interrupted`` 또는 ``yielded=true`` 를 받으면 재생 대기열을 비우세요. 명시적 중단 시 서버는 대기 중인 입력과 호출, 오래된 출력을 버리고 모델 기록을 유지한 채 다음 단위에서 모델을 중단합니다."
+
+msgid "MiniCPM-o accepts ``input.image`` and ``input.video`` with a base64 JPEG or PNG in ``data`` (one frame per message, 64 KiB including JSON, up to 2,073,600 pixels). Each ``output.data`` of type ``inference.step`` carries a text delta in ``text`` and optional base64 PCM16 in ``audio``. Use ``output_audio_rate`` for playback. Send ``input.end`` after the last reply to flush a partial unit, or ``session.cancel`` to abort."
+msgstr "MiniCPM-o는 ``input.image`` 및 ``input.video`` 의 ``data`` 에서 base64로 인코딩한 JPEG 또는 PNG를 받습니다. 메시지당 한 프레임이며 JSON 포함 64 KiB, 최대 2,073,600픽셀입니다. ``inference.step`` 유형의 ``output.data`` 는 ``text`` 에 텍스트 증분을, 선택적으로 ``audio`` 에 base64 PCM16을 담습니다. ``output_audio_rate`` 로 재생하세요. 마지막 응답 후 ``input.end`` 로 남은 입력을 처리하거나 ``session.cancel`` 로 취소하세요."
+
+msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
+msgstr "AmphionLive의 ``mode`` 는 도구를 쓰려면 ``delegation`` 으로, 대화하려면 ``qa`` 로 설정하세요. 시작할 때 ``language`` 는 ``en`` 또는 ``zh`` 로 지정하세요. ``barge_in_ms`` 로 발화가 겹칠 때 발언권을 넘기기까지의 시간을 정합니다(0은 비활성화). 각 ``tool_calls`` 항목을 허용 목록과 대조하고 클라이언트에서 비동기로 실행한 뒤 ``call_id`` 당 한 번만 결과를 보내세요. 실행 중에도 오디오는 계속 흐릅니다."

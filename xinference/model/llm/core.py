@@ -65,6 +65,7 @@ def _template_zero_budget(model: Any) -> bool:
 class LLM(abc.ABC):
     _auto_yarn_env: Optional[str] = None
     supports_cache_salt = False
+    supports_full_duplex = False
     allow_batch = False
     supports_tool_controls = False
     supports_parallel_tool_controls = True
@@ -505,6 +506,8 @@ class LLM(abc.ABC):
     def match(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> bool:
+        if "full_duplex" in llm_family.model_ability and not cls.supports_full_duplex:
+            return False
         lib_result = cls.check_lib()
         if lib_result != True:
             return False

@@ -216,3 +216,105 @@ Set ``parameters`` in ``session.start`` to override the model’s ``realtime_opt
 Set ``chunk_size_ms`` to 80–2000 ms (default 160) or use ``chunk_size_sec``. The first chunk includes 160 ms of extra audio. Keep ``unfixed_token_num=1`` for quality or set it to ``0`` for lower latency.
 
 Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true.
+
+.. _full_duplex:
+
+Native full-duplex inference
+----------------------------
+
+Look for ``full_duplex`` in ``GET /v1/models/families``. Each replica serves one session at a time (default limit 30 minutes). The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output.
+
+On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend="none"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio.
+
+.. code-block:: bash
+
+   git clone https://github.com/AmphionTeam/AmphionLive.git
+   git -C AmphionLive checkout 81cb554eac734f47f0b5236f49af46a12a375551
+   export PYTHONPATH="$PWD/AmphionLive/mac:${PYTHONPATH}"
+   python -m pip install mlx mlx-lm transformers scipy soundfile librosa silero-vad==6.2.1 onnxruntime
+   xinference-local
+
+.. code-block:: python
+
+   import os
+   import sys
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997", api_key=os.getenv("XINFERENCE_API_KEY"))
+   if sys.platform == "darwin":
+       uid = client.launch_model(
+           model_name="AmphionLive-1.0", model_engine="MLX", model_format="mlx",
+           model_size_in_billions="1_7", quantization="4bit", enable_virtual_env=False,
+       )
+   else:
+       uid = client.launch_model(
+           model_name="MiniCPM-o-4.5", model_engine="Transformers", model_format="pytorch",
+           model_size_in_billions=9, quantization="none", enable_virtual_env=True,
+       )
+   print(uid)
+
+The Python client sends the following start event on ``connect(instructions="Keep answers brief.")``. Wait for ``session.started`` and read ``capabilities``. Keep sending binary mono PCM16 at 16 kHz, including silence, while reading output concurrently. The probe uses silence unless you supply ``--wav``.
+
+.. code-block:: json
+
+   {
+     "event": "session.start",
+     "protocol_version": 1,
+     "task": "full_duplex",
+     "input": {"audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}},
+     "parameters": {"instructions": "Keep answers brief."}
+   }
+
+.. code-block:: bash
+
+   python benchmark/full_duplex_probe.py --model "<model_uid>" --seconds 20
+   python benchmark/full_duplex_probe.py --model "<minicpm_uid>" --seconds 30 \
+       --image still.jpg --frames ./frames --wav microphone.wav
+
+Queue text and instruction updates before the next audio unit. The model chooses when to respond. For an immediate stop, send ``response.interrupt`` before the correction. Clear playback on ``response.interrupted`` or ``yielded=true``. The server discards queued input, pending calls and stale output, retains model history and applies the native interruption on the next unit.
+
+.. code-block:: python
+
+   import json
+
+   with client.get_model(uid).connect() as ws:
+       started = json.loads(ws.recv())
+       assert started["event"] == "session.started"
+       silence = bytes(32 * started["capabilities"]["unit_ms"])
+       ws.send(json.dumps({"event": "input.text", "text": "Count to twenty."}))
+       interrupted = False
+       for _ in range(20000 // started["capabilities"]["unit_ms"]):
+           ws.send(silence)
+           data = json.loads(ws.recv())["data"]
+           print(data["text"], end="", flush=True)
+           if data["text"] and not interrupted:
+               ws.send(json.dumps({"event": "response.interrupt"}))
+               assert json.loads(ws.recv())["data"]["type"] == "response.interrupted"
+               ws.send(json.dumps({"event": "session.update", "instructions": "Reply in French."}))
+               ws.send(json.dumps({"event": "input.text", "text": "Name a planet."}))
+               interrupted = True
+       ws.send(json.dumps({"event": "input.end"}))
+       for message in ws:
+           print(json.loads(message))
+
+MiniCPM-o accepts ``input.image`` and ``input.video`` with a base64 JPEG or PNG in ``data`` (one frame per message, 64 KiB including JSON, up to 2,073,600 pixels). Each ``output.data`` of type ``inference.step`` carries a text delta in ``text`` and optional base64 PCM16 in ``audio``. Use ``output_audio_rate`` for playback. Send ``input.end`` after the last reply to flush a partial unit, or ``session.cancel`` to abort.
+
+For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution.
+
+.. code-block:: json
+
+   {"event": "tool.result", "call_id": "<call_id>", "result": "The task is complete."}
+
+.. code-block:: python
+
+   clock = {
+       "name": "get_time",
+       "description": "Get the current UTC time.",
+       "parameters": {"type": "object", "properties": {}},
+   }
+   with client.get_model(uid).connect(mode="delegation", session_tools=[clock]) as ws:
+       print(json.loads(ws.recv())["capabilities"]["tools"])
+
+.. code-block:: bash
+
+   python benchmark/full_duplex_probe.py --model "<amphionlive_uid>" --clock

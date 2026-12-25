@@ -227,7 +227,10 @@ def _register_model_family_metadata(model_spec: "LLMFamilyV2") -> None:
 
     if "chat" in model_spec.model_ability:
         BUILTIN_LLM_MODEL_CHAT_FAMILIES.add(model_spec.model_name)
-    else:
+    elif (
+        "full_duplex" not in model_spec.model_ability
+        or "generate" in model_spec.model_ability
+    ):
         BUILTIN_LLM_MODEL_GENERATE_FAMILIES.add(model_spec.model_name)
     if "tools" in model_spec.model_ability:
         BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES.add(model_spec.model_name)
@@ -358,6 +361,7 @@ def _ensure_model_metadata(*, refresh: bool = False, restore_custom: bool = Fals
 
 def _install(*, restore_custom: bool = True):
     from .llama_cpp.core import XllamaCppModel
+    from .mlx.amphionlive import AmphionLiveModel
     from .mlx.core import MLXChatModel, MLXModel, MLXVisionModel
     from .sglang.core import SGLANGChatModel, SGLANGModel, SGLANGVisionModel
     from .strata.core import StrataChatModel
@@ -371,7 +375,9 @@ def _install(*, restore_custom: bool = True):
         SGLANG_CLASSES, [SGLANGModel, SGLANGChatModel, SGLANGVisionModel]
     )
     extend_classes_once(VLLM_CLASSES, [VLLMModel, VLLMChatModel, VLLMMultiModel])
-    extend_classes_once(MLX_CLASSES, [MLXModel, MLXChatModel, MLXVisionModel])
+    extend_classes_once(
+        MLX_CLASSES, [MLXModel, MLXChatModel, MLXVisionModel, AmphionLiveModel]
+    )
     extend_classes_once(TRANSFORMERS_CLASSES, [PytorchChatModel, PytorchModel])
     extend_classes_once(TRTLLM_CLASSES, [TRTLLMModel])
 

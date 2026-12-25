@@ -3932,6 +3932,7 @@ def test_builtin_mlx_families_have_virtualenv_dependencies(monkeypatch):
     from ... import utils as model_utils
     from .. import llm_family
     from ..mlx import core as mlx_core
+    from ..mlx.amphionlive import AmphionLiveModel
 
     # These records need catalog or loader fixes before enabling their MLX
     # paths: DeepSeek V4 is only implemented in mlx-vlm, Kimi's registered MLX
@@ -3959,6 +3960,7 @@ def test_builtin_mlx_families_have_virtualenv_dependencies(monkeypatch):
     monkeypatch.setattr(
         llm_family, "SUPPORTED_ENGINES", {"MLX": llm_family.MLX_CLASSES}
     )
+    monkeypatch.setattr(AmphionLiveModel, "_is_darwin_and_apple_silicon", lambda: True)
     for model_cls in llm_family.MLX_CLASSES:
         monkeypatch.setattr(model_cls, "check_lib", classmethod(lambda cls: False))
 

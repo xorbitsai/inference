@@ -869,3 +869,9 @@ msgstr ""
 "Kimi K3.1 Pro è un modello multimodale a miscela di esperti ottenuto dal "
 "post-addestramento di Kimi K3, con una finestra di contesto di un milione di "
 "token."
+
+msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
+msgstr "Dialogo vocale full-duplex con input di testo e chiamate asincrone agli strumenti in modalità delega. Richiede il runtime MLX di AmphionLive."
+
+msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
+msgstr "Interazione vocale e visiva full-duplex al ritmo del flusso audio continuo. Usa l’endpoint WebSocket in tempo reale."

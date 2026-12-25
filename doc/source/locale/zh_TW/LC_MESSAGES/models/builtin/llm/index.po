@@ -855,3 +855,9 @@ msgid ""
 "Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi"
 " K3 with a one-million-token context window."
 msgstr "Kimi K3.1 Pro 是以 Kimi K3 為基礎進行後訓練的多模態混合專家模型，支援 100 萬個 token 的上下文視窗。"
+
+msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
+msgstr "支援鍵入文字的全雙工語音互動，委派模式下支援非同步工具呼叫。需要 AmphionLive MLX 執行環境。"
+
+msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
+msgstr "以連續音訊驅動的全雙工語音與視覺互動。請使用即時 WebSocket 端點。"

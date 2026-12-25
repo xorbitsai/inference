@@ -870,3 +870,9 @@ msgid ""
 msgstr ""
 "Kimi K3.1 Pro est un modèle multimodal à mélange d’experts issu du post-"
 "entraînement de Kimi K3. Sa fenêtre de contexte atteint un million de jetons."
+
+msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
+msgstr "Dialogue vocal en duplex intégral avec saisie de texte et appels d’outils asynchrones en mode délégation. Nécessite le moteur MLX d’AmphionLive."
+
+msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
+msgstr "Interaction vocale et visuelle en duplex intégral au rythme du flux audio continu. Utilisez le point de terminaison WebSocket en temps réel."

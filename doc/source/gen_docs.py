@@ -125,6 +125,9 @@ def mock_platform_checks():
         try:
             # First, let's monkey-patch sys and platform imports within the MLX module only
             import xinference.model.llm.mlx.core as mlx_core
+            from xinference.model.llm.mlx.amphionlive import AmphionLiveModel
+
+            AmphionLiveModel._is_darwin_and_apple_silicon = staticmethod(lambda: True)
 
             # Create mock objects that look like sys.platform and platform functions
             class MockSys:

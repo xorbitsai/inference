@@ -647,6 +647,7 @@ const en = {
     docanalyzeDescription:
       'Parse PDFs or images to extract text, tables, formulas and document structure as structured JSON.',
     audio2text: 'Audio to Text',
+    full_duplex: 'Full-duplex inference',
     audio2text_streaming_only: 'Streaming transcription only',
     speaker_embedding: 'Speaker Embedding',
     text2audio: 'Text to Audio',
@@ -1082,6 +1083,8 @@ const en = {
       getApiKey: 'Get API key',
       realtimeConnect:
         'Connect via WebSocket and send this JSON message. If authentication is enabled, include the Authorization header with a Bearer token.',
+      realtimeDuplex:
+        'After session.started, check capabilities. Send 16 kHz mono PCM16 continuously, including silence, while reading output. Send input.text for a new message, response.interrupt to stop the reply and input.end to finish.',
       realtimeAudio:
         'After session.started, stream binary 16 kHz mono PCM16 (little-endian) without a WAV header. Send {"event":"input.end"} to receive the final transcript.',
       copyWebSocketUrl: 'Copy WebSocket URL',

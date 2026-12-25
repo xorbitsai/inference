@@ -2761,7 +2761,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES,
         )
 
-        to_filter_abilities = ["vision", "reasoning", "audio", "omni", "hybrid"]
+        to_filter_abilities = [
+            "vision",
+            "reasoning",
+            "audio",
+            "omni",
+            "hybrid",
+            "full_duplex",
+        ]
         ability_to_names: Dict[str, List[str]] = {
             ability: [] for ability in to_filter_abilities
         }

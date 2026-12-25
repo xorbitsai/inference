@@ -1,0 +1,78 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: 2026-12-25 12:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ja\n"
+"Language: ja\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "**Context Length:** 40960"
+msgstr "**コンテキスト長:** 40960"
+
+msgid "**Model Name:** AmphionLive-1.0"
+msgstr "**モデル名:** AmphionLive-1.0"
+
+msgid "**Languages:** en, zh"
+msgstr "**言語:** en, zh"
+
+msgid "**Abilities:** full_duplex, audio"
+msgstr "**機能:** full_duplex, audio"
+
+msgid "**Description:** Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
+msgstr "**説明:** 文字入力と委任モードでの非同期ツール呼び出しに対応する全二重音声対話です。AmphionLive MLX ランタイムが必要です。"
+
+msgid "Specifications"
+msgstr "仕様"
+
+msgid "Model Spec 1 (mlx, 1_7 Billion)"
+msgstr "モデル仕様 1 (mlx, 1_7 十億パラメーター)"
+
+msgid "**Model Format:** mlx"
+msgstr "**モデル形式:** mlx"
+
+msgid "**Model Size (in billions):** 1_7"
+msgstr "**モデルサイズ（十億単位）:** 1_7"
+
+msgid "**Quantizations:** 4bit"
+msgstr "**量子化:** 4bit"
+
+msgid "**Engines**: MLX"
+msgstr "**エンジン**: MLX"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-1.7B-MLX-4bit"
+msgstr "**モデル ID:** AmphionLive/AmphionLive-1.0-1.7B-MLX-4bit"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B-MLX-4bit>`__"
+msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B-MLX-4bit>`__"
+
+msgid "See :ref:`full_duplex` for worker setup and the realtime protocol."
+msgstr "ワーカーの設定とリアルタイムプロトコルは :ref:`full_duplex` を参照してください。"
+
+msgid "Model Spec 2 (mlx, 4 Billion)"
+msgstr "モデル仕様 2 (mlx, 4 十億パラメーター)"
+
+msgid "**Model Size (in billions):** 4"
+msgstr "**モデルサイズ（十億単位）:** 4"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-4B-MLX-4bit"
+msgstr "**モデル ID:** AmphionLive/AmphionLive-1.0-4B-MLX-4bit"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-4B-MLX-4bit>`__"
+msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-4B-MLX-4bit>`__"
+
+msgid "Model Spec 3 (mlx, 9 Billion)"
+msgstr "モデル仕様 3 (mlx, 9 十億パラメーター)"
+
+msgid "**Model Size (in billions):** 9"
+msgstr "**モデルサイズ（十億単位）:** 9"
+
+msgid "**Model ID:** AmphionLive/AmphionLive-1.0-9B-MLX-4bit"
+msgstr "**モデル ID:** AmphionLive/AmphionLive-1.0-9B-MLX-4bit"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit>`__"
+msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit>`__"

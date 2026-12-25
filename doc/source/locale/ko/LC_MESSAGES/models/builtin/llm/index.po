@@ -857,3 +857,9 @@ msgid ""
 msgstr ""
 "Kimi K3.1 Pro는 Kimi K3를 기반으로 후속 학습을 진행한 멀티모달 전문가 혼합 모델로, 100만 토큰의 컨텍스트 창을 "
 "지원합니다."
+
+msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode. Requires the AmphionLive MLX runtime."
+msgstr "텍스트 입력과 위임 모드의 비동기 도구 호출을 지원하는 전이중 음성 대화입니다. AmphionLive MLX 런타임이 필요합니다."
+
+msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
+msgstr "연속 오디오에 맞춰 음성과 영상을 처리하는 전이중 대화입니다. 실시간 WebSocket 엔드포인트를 사용하세요."

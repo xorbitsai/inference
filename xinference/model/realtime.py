@@ -71,3 +71,21 @@ class RealtimeSession(ABC):
 
     async def close(self, reason: str) -> None:
         self._closed = True
+
+
+class DuplexSession(RealtimeSession):
+    """Ordered control events and interrupt handling on the model loop.
+
+    The runtime owns the processor task, including cancellation and native drain.
+    Only interrupt() runs on the reader while a model step can be in flight.
+    """
+
+    capabilities: Dict[str, Any]
+
+    @abstractmethod
+    async def receive_event(self, event: Dict[str, Any]) -> None:
+        """Consume a task-specific event in order with binary media."""
+
+    @abstractmethod
+    async def interrupt(self) -> None:
+        """Fence outstanding output without closing the session."""

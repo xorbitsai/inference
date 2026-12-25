@@ -304,3 +304,24 @@ msgstr "将 ``chunk_size_ms`` 设为 80–2000 毫秒（默认 160），或使�
 #: user_guide/realtime.rst:169
 msgid "Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true."
 msgstr "每次 ``output`` 的 ``data.sentences`` 包含累计确认的文本片段，``data.partial`` 只包含尚未确认的后缀。每次更新时替换上一次的快照。发送 ``input.end`` 处理剩余音频，待 ``data.is_final`` 为真时读取唯一一次返回的完整 ``data.text``。"
+
+msgid "Native full-duplex inference"
+msgstr "原生全双工推理"
+
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each replica serves one session at a time (default limit 30 minutes). The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "在 ``GET /v1/models/families`` 中查找 ``full_duplex``。每个副本同时服务一个会话，默认最长 30 分钟。模型可以边说边听。普通对话模型的 ``stream=True`` 仅提供流式输出。"
+
+msgid "On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend=\"none\"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio."
+msgstr "在 Apple 芯片上，请在 Worker 环境安装上游 MLX 引擎。AmphionLive 每次处理 80 毫秒，返回 48 kHz 音频。只需要文本输出时可设置 ``talker_backend=\"none\"``。在 CUDA 上，MiniCPM-o 每次处理一秒音频以及最新的静态图片和视频帧，返回 24 kHz 音频。"
+
+msgid "The Python client sends the following start event on ``connect(instructions=\"Keep answers brief.\")``. Wait for ``session.started`` and read ``capabilities``. Keep sending binary mono PCM16 at 16 kHz, including silence, while reading output concurrently. The probe uses silence unless you supply ``--wav``."
+msgstr "调用 ``connect(instructions=\"Keep answers brief.\")`` 时，Python 客户端会发送以下启动事件。等待 ``session.started`` 并读取 ``capabilities``。在并发读取输出的同时，持续发送 16 kHz 单声道 PCM16 二进制音频，包括静音段。探测脚本默认发送静音，也可通过 ``--wav`` 提供录音。"
+
+msgid "Queue text and instruction updates before the next audio unit. The model chooses when to respond. For an immediate stop, send ``response.interrupt`` before the correction. Clear playback on ``response.interrupted`` or ``yielded=true``. The server discards queued input, pending calls and stale output, retains model history and applies the native interruption on the next unit."
+msgstr "在下一个音频单元前提交文本和指令更新。模型自行决定何时回应。要立即停止，请先发送 ``response.interrupt`` 再发送更正内容。收到 ``response.interrupted`` 或 ``yielded=true`` 时清空播放队列。显式打断会丢弃排队的输入、未完成的调用和过期输出，保留模型历史，并在下一单元执行原生打断。"
+
+msgid "MiniCPM-o accepts ``input.image`` and ``input.video`` with a base64 JPEG or PNG in ``data`` (one frame per message, 64 KiB including JSON, up to 2,073,600 pixels). Each ``output.data`` of type ``inference.step`` carries a text delta in ``text`` and optional base64 PCM16 in ``audio``. Use ``output_audio_rate`` for playback. Send ``input.end`` after the last reply to flush a partial unit, or ``session.cancel`` to abort."
+msgstr "MiniCPM-o 支持 ``input.image`` 和 ``input.video``，在 ``data`` 中传入 base64 编码的 JPEG 或 PNG，每条消息一帧，含 JSON 最多 64 KiB，最多 2,073,600 像素。类型为 ``inference.step`` 的 ``output.data`` 在 ``text`` 中返回增量文本，``audio`` 可包含 base64 编码的 PCM16。按 ``output_audio_rate`` 播放。最后一次回复结束后发送 ``input.end`` 处理不足一个单元的输入，或用 ``session.cancel`` 取消。"
+
+msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
+msgstr "使用 AmphionLive 时，将 ``mode`` 设为 ``delegation`` 启用原生工具，或设为 ``qa`` 进行对话。启动时将 ``language`` 设为 ``en`` 或 ``zh``。可用 ``barge_in_ms`` 指定重叠说话持续多久后强制让出话轮，0 表示禁用。按允许列表校验每个 ``tool_calls`` 条目，在客户端异步执行工具，每个 ``call_id`` 只回传一次结果。执行期间音频流继续传输。"

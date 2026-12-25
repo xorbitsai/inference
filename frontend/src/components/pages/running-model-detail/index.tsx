@@ -20,7 +20,7 @@ import { Select } from '@/components/ui/select';
 import { useI18n } from '@/contexts/i18n-context';
 import { ReloadDialog } from './components/reload-dialog';
 import { type ModelRuntime, RuntimeContext, useModelRuntime } from './components/runtime-context';
-import { RealtimeTranscription } from './components/realtime-transcription';
+import { RealtimeSessionGuide } from './components/realtime-session-guide';
 import { TryApiDrawer } from './components/try-api-drawer';
 import { RouterStatusBadge } from '@/components/pages/token-router/router-status-badge';
 import {
@@ -238,8 +238,16 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       );
     }
 
-    if (selectAbility === ModelAbility.Audio2textStreamingOnly) {
-      return <RealtimeTranscription modelUid={modelUid} />;
+    if (
+      selectAbility === ModelAbility.Audio2textStreamingOnly ||
+      selectAbility === ModelAbility.FullDuplex
+    ) {
+      return (
+        <RealtimeSessionGuide
+          modelUid={modelUid}
+          duplex={selectAbility === ModelAbility.FullDuplex}
+        />
+      );
     }
 
     if (!selectAbility || !CAPABILITY_CONFIGS[selectAbility]) {

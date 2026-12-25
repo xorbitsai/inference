@@ -634,6 +634,7 @@ const ko = {
     docanalyzeDescription:
       'PDF 또는 이미지에서 텍스트, 표, 수식 및 문서 구조를 추출하여 구조화된 JSON으로 반환합니다.',
     audio2text: '오디오에서 텍스트',
+    full_duplex: '전이중 추론',
     audio2text_streaming_only: '스트리밍 음성 인식 전용',
     speaker_embedding: '화자 임베딩',
     text2audio: '텍스트에서 오디오',
@@ -1063,6 +1064,8 @@ const ko = {
       getApiKey: 'API 키 받기',
       realtimeConnect:
         'WebSocket에 연결한 후 다음 JSON 메시지를 전송하세요. 인증이 활성화된 경우 연결 시 Authorization 헤더에 Bearer 토큰을 포함하세요.',
+      realtimeDuplex:
+        'session.started 이후 capabilities 를 확인하세요. 출력을 읽으면서 무음을 포함한 16 kHz 모노 PCM16을 계속 보내세요. input.text 로 텍스트를 추가하고 response.interrupt 로 응답을 중단하고 input.end 로 입력을 마칩니다.',
       realtimeAudio:
         'session.started를 수신한 후 WAV 헤더 없이 16 kHz 모노 PCM16(리틀 엔디언) 오디오를 바이너리로 나누어 전송하세요. 마지막에 {"event":"input.end"}를 전송하면 최종 결과를 받을 수 있습니다.',
       copyWebSocketUrl: 'WebSocket URL 복사',

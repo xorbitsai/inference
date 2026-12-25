@@ -13,6 +13,7 @@
 # limitations under the License.
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Union
 from urllib.parse import quote
@@ -30,7 +31,7 @@ from ..common import (
     normalize_endpoint,
     read_file_input,
 )
-from .restful_client import _model_instance_path
+from .restful_client import _duplex_start, _model_instance_path
 
 if TYPE_CHECKING:
     from ...types import (
@@ -133,6 +134,20 @@ class AsyncRESTfulModelHandle:
 
     def __del__(self):
         _schedule_session_close(self)
+
+
+class AsyncRESTfulDuplexModelHandle(AsyncRESTfulModelHandle):
+    @asynccontextmanager
+    async def connect(
+        self, **parameters: Any
+    ) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+        """Open a duplex session. Read session.started before sending PCM or events."""
+        url = self._base_url + _model_instance_path(self._model_uid, "/realtime")
+        async with self.session.ws_connect(
+            url, headers=self.auth_headers, heartbeat=25, max_msg_size=2097153
+        ) as ws:
+            await ws.send_json(_duplex_start(parameters))
+            yield ws
 
 
 class AsyncRESTfulEmbeddingModelHandle(AsyncRESTfulModelHandle):
@@ -2116,6 +2131,10 @@ class AsyncClient:
                 )
             elif "generate" in desc["model_ability"]:
                 return AsyncRESTfulGenerateModelHandle(
+                    model_uid, self.base_url, auth_headers=self._headers
+                )
+            elif "full_duplex" in desc["model_ability"]:
+                return AsyncRESTfulDuplexModelHandle(
                     model_uid, self.base_url, auth_headers=self._headers
                 )
             else:

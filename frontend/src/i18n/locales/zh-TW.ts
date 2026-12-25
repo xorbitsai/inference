@@ -630,6 +630,7 @@ const zhTW = {
     docanalyze: '文件解析',
     docanalyzeDescription: '解析 PDF 或圖片，擷取文字、表格、公式及文件結構，回傳結構化 JSON。',
     audio2text: '語音轉文字',
+    full_duplex: '全雙工推論',
     audio2text_streaming_only: '僅支援串流轉錄',
     speaker_embedding: '說話人向量',
     text2audio: '文字轉語音',
@@ -1044,6 +1045,8 @@ const zhTW = {
       getApiKey: '取得 API 金鑰',
       realtimeConnect:
         '透過 WebSocket 連線後傳送以下 JSON 訊息。若已啟用驗證，請在連線時於 Authorization 標頭中附上 Bearer 權杖。',
+      realtimeDuplex:
+        '收到 session.started 後查看 capabilities。讀取輸出的同時持續傳送 16 kHz 單聲道 PCM16，包含靜音。用 input.text 新增文字，用 response.interrupt 中斷回應，用 input.end 結束輸入。',
       realtimeAudio:
         '收到 session.started 後，分段傳送 16 kHz 單聲道 PCM16 小端序二進位音訊，不含 WAV 檔頭。傳送 {"event":"input.end"} 取得最終轉錄結果。',
       copyWebSocketUrl: '複製 WebSocket 位址',

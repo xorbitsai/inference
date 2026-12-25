@@ -635,6 +635,7 @@ const ja = {
     docanalyzeDescription:
       'PDF または画像からテキスト、表、数式、文書構造を抽出し、構造化 JSON で返します。',
     audio2text: '音声からテキスト',
+    full_duplex: '全二重推論',
     audio2text_streaming_only: 'ストリーミング文字起こし専用',
     speaker_embedding: '話者埋め込み',
     text2audio: 'テキストから音声',
@@ -1067,6 +1068,8 @@ const ja = {
       getApiKey: 'API キーを取得',
       realtimeConnect:
         'WebSocket で接続し、次の JSON メッセージを送信します。認証が有効な場合は、接続時に Authorization ヘッダーに Bearer トークンを指定してください。',
+      realtimeDuplex:
+        'session.started の後に capabilities を確認します。出力を読みながら無音も含めて 16 kHz モノラル PCM16 を送り続けます。input.text でテキストを追加し、response.interrupt で応答を中断し、input.end で入力を終了します。',
       realtimeAudio:
         'session.started を受信したら、WAV ヘッダーなしの 16 kHz モノラル PCM16（リトルエンディアン）音声をバイナリで順次送信します。最後に {"event":"input.end"} を送信すると、文字起こしの最終結果が返されます。',
       copyWebSocketUrl: 'WebSocket URL をコピー',

@@ -320,3 +320,24 @@ msgstr "``chunk_size_ms`` を 80～2000 ミリ秒（デフォルト 160）に設
 #: user_guide/realtime.rst:169
 msgid "Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true."
 msgstr "各 ``output`` の ``data.sentences`` には確定済みのすべてのテキスト断片が入り、``data.partial`` には末尾の未確定部分だけが入ります。更新のたびに前のスナップショットを置き換えます。``input.end`` を送信して残りの音声を処理し、``data.is_final`` が真になったときに一度だけ返される ``data.text`` から全文を取得します。"
+
+msgid "Native full-duplex inference"
+msgstr "ネイティブ全二重推論"
+
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each replica serves one session at a time (default limit 30 minutes). The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "``GET /v1/models/families`` の ``full_duplex`` を確認してください。各レプリカは一度に 1 セッションを処理し、既定の上限は 30 分です。モデルは話しながら聞くことができます。通常のチャットモデルの ``stream=True`` は出力だけをストリーミングします。"
+
+msgid "On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend=\"none\"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio."
+msgstr "Apple シリコンではワーカー環境に上流の MLX エンジンをインストールします。AmphionLive は 80 ミリ秒単位で処理し、48 kHz の音声を返します。テキスト出力だけなら ``talker_backend=\"none\"`` を指定します。CUDA では MiniCPM-o が 1 秒分の音声と最新の静止画および動画フレームを処理し、24 kHz の音声を返します。"
+
+msgid "The Python client sends the following start event on ``connect(instructions=\"Keep answers brief.\")``. Wait for ``session.started`` and read ``capabilities``. Keep sending binary mono PCM16 at 16 kHz, including silence, while reading output concurrently. The probe uses silence unless you supply ``--wav``."
+msgstr "Python クライアントは ``connect(instructions=\"Keep answers brief.\")`` で次の開始イベントを送信します。``session.started`` を待って ``capabilities`` を確認します。出力を並行して読み取りながら、無音区間も含めて 16 kHz モノラル PCM16 をバイナリで送り続けます。テスト用スクリプトは ``--wav`` を指定しない限り無音を使います。"
+
+msgid "Queue text and instruction updates before the next audio unit. The model chooses when to respond. For an immediate stop, send ``response.interrupt`` before the correction. Clear playback on ``response.interrupted`` or ``yielded=true``. The server discards queued input, pending calls and stale output, retains model history and applies the native interruption on the next unit."
+msgstr "次の音声単位の前にテキストや指示の更新を送ります。応答のタイミングはモデルが決めます。すぐに止めるには訂正の前に ``response.interrupt`` を送ります。``response.interrupted`` または ``yielded=true`` で再生キューを空にします。明示的な割り込みではサーバーが未処理の入力、保留中の呼び出し、古い出力を破棄し、履歴を維持して次の単位でモデルに割り込みます。"
+
+msgid "MiniCPM-o accepts ``input.image`` and ``input.video`` with a base64 JPEG or PNG in ``data`` (one frame per message, 64 KiB including JSON, up to 2,073,600 pixels). Each ``output.data`` of type ``inference.step`` carries a text delta in ``text`` and optional base64 PCM16 in ``audio``. Use ``output_audio_rate`` for playback. Send ``input.end`` after the last reply to flush a partial unit, or ``session.cancel`` to abort."
+msgstr "MiniCPM-o の ``input.image`` と ``input.video`` は ``data`` に base64 の JPEG または PNG を受け取ります。メッセージごとに 1 フレーム、JSON 込みで 64 KiB、最大 2,073,600 画素です。``inference.step`` 型の ``output.data`` は ``text`` に差分を、必要に応じて ``audio`` に base64 の PCM16 を返します。再生には ``output_audio_rate`` を使います。最後の応答後に ``input.end`` で端数を処理するか、``session.cancel`` で中止します。"
+
+msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
+msgstr "AmphionLive では ``mode`` にツール用の ``delegation`` か会話用の ``qa`` を指定し、開始時に ``language`` を ``en`` または ``zh`` にします。``barge_in_ms`` で発話が重なり続けた場合に譲るまでの時間を指定できます（0 で無効）。``tool_calls`` の各項目を許可リストで確認し、クライアントで非同期に実行して各 ``call_id`` の結果を一度だけ返します。音声は実行中も流れます。"

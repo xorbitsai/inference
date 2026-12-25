@@ -73,6 +73,10 @@ class RealtimeRuntime:
         self.model_uid = model_uid
         self.replica_model_uid = replica_model_uid
         self.limits = limits or RealtimeLimits()
+        self._max_sessions = min(
+            self.limits.max_sessions,
+            getattr(model, "realtime_session_limit", self.limits.max_sessions),
+        )
         self.generation = uuid.uuid4().hex
         self._secret = secrets.token_bytes(32)
         self._tickets: Dict[str, float] = {}
@@ -150,8 +154,7 @@ class RealtimeRuntime:
                 k: v for k, v in self._reserved_tickets.items() if v > now
             }
             if (
-                self.active_count + len(self._reserved_tickets)
-                >= self.limits.max_sessions
+                self.active_count + len(self._reserved_tickets) >= self._max_sessions
                 or not self._admission()
             ):
                 raise RealtimeError(
@@ -256,13 +259,15 @@ class RealtimeRuntime:
                 trace.duration("send", time.monotonic() - started)
 
     async def _handle(self, request: web.Request) -> web.WebSocketResponse:
+        from ...model.realtime import DuplexSession
+
         claims = self._consume_ticket(request.headers.get("Authorization", ""))
         if self.draining:
             raise web.HTTPServiceUnavailable(
                 text="Realtime endpoint is draining",
                 headers={"X-Xinference-Realtime-Error": "endpoint_unavailable"},
             )
-        if self.active_count >= self.limits.max_sessions or not self._admission():
+        if self.active_count >= self._max_sessions or not self._admission():
             raise web.HTTPServiceUnavailable(
                 text="Realtime capacity unavailable",
                 headers={"X-Xinference-Realtime-Error": "capacity_exceeded"},
@@ -297,15 +302,15 @@ class RealtimeRuntime:
                 )
             # Factory validates task-specific input and parameters locally.
             session = self.model.create_realtime_session(config, self)
-            await self._send(
-                ws,
-                {
-                    "event": "session.started",
-                    "session_id": claims["session_id"],
-                    "protocol_version": 1,
-                    "task": config["task"],
-                },
-            )
+            ready: Dict[str, Any] = {
+                "event": "session.started",
+                "session_id": claims["session_id"],
+                "protocol_version": 1,
+                "task": config["task"],
+            }
+            if isinstance(session, DuplexSession):
+                ready["capabilities"] = session.capabilities
+            await self._send(ws, ready)
             await asyncio.wait_for(
                 self._run(ws, session, claims["session_id"]),
                 self.limits.max_duration + self.limits.final_timeout,
@@ -381,14 +386,17 @@ class RealtimeRuntime:
         return ws
 
     async def _run(self, ws, session, session_id: str) -> None:
+        from ...model.realtime import DuplexSession
+
         inputs: asyncio.Queue = asyncio.Queue(maxsize=self.limits.input_queue_size)
         input_ended = asyncio.Event()
         byte_budget = asyncio.Condition()
         buffered_bytes = 0
 
-        async def enqueue(frame):
+        duplex = isinstance(session, DuplexSession)
+
+        async def enqueue(frame, size):
             nonlocal buffered_bytes
-            size = len(frame)
             if size > self.limits.max_input_queue_bytes:
                 raise RealtimeError(
                     "message_too_large", "Input byte budget exceeded", 1009
@@ -400,7 +408,8 @@ class RealtimeRuntime:
                 buffered_bytes += size
                 self.input_bytes_peak = max(self.input_bytes_peak, buffered_bytes)
             try:
-                await inputs.put(frame)
+                await inputs.put((frame, size))
+                self.input_queue_peak = max(self.input_queue_peak, inputs.qsize())
             except BaseException:
                 async with byte_budget:
                     buffered_bytes -= size
@@ -408,6 +417,7 @@ class RealtimeRuntime:
                 raise
 
         async def read():
+            nonlocal buffered_bytes
             ended = False
             while True:
                 message = await asyncio.wait_for(
@@ -420,11 +430,33 @@ class RealtimeRuntime:
                         raise RealtimeError("invalid_audio", "Empty media frame")
                     session.notify_input(len(message.data))
                     await asyncio.wait_for(
-                        enqueue(message.data), self.limits.queue_timeout
+                        enqueue(message.data, len(message.data)),
+                        self.limits.queue_timeout,
                     )
-                    self.input_queue_peak = max(self.input_queue_peak, inputs.qsize())
                 elif message.type == WSMsgType.TEXT:
                     event = parse_event(message.data)
+                    if (
+                        duplex
+                        and not ended
+                        and event["event"]
+                        not in ("input.end", "session.cancel", "session.start")
+                    ):
+                        if event == {"event": "response.interrupt"}:
+                            # Drop queued, unprocessed input from the old response.
+                            # There is only one producer. The in-flight frame is
+                            # still charged until processor returns from invoke().
+                            while not inputs.empty():
+                                _, size = inputs.get_nowait()
+                                buffered_bytes -= size
+                            await asyncio.wait_for(
+                                session.interrupt(), self.limits.queue_timeout
+                            )
+                        else:
+                            await asyncio.wait_for(
+                                enqueue(event, len(message.data.encode("utf-8"))),
+                                self.limits.queue_timeout,
+                            )
+                        continue
                     if set(event) != {"event"}:
                         raise RealtimeError(
                             "invalid_event", "Unexpected control fields"
@@ -452,8 +484,8 @@ class RealtimeRuntime:
         async def process():
             nonlocal buffered_bytes
             while True:
-                frame = await inputs.get()
-                if frame is None:
+                item = await inputs.get()
+                if item is None:
                     self.record_event("input_drained")
                     self.record_event("finish_start")
                     # Own the finalizer explicitly. On Python 3.10, repeated
@@ -472,11 +504,15 @@ class RealtimeRuntime:
                             await _settle(finalizer)
                     self.record_event("finish_end")
                     return
+                frame, size = item
                 try:
-                    await session.receive_input(frame)
+                    if isinstance(frame, dict):
+                        await session.receive_event(frame)
+                    else:
+                        await session.receive_input(frame)
                 finally:
                     async with byte_budget:
-                        buffered_bytes -= len(frame)
+                        buffered_bytes -= size
                         byte_budget.notify_all()
 
         async def write():

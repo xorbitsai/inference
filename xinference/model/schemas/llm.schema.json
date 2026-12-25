@@ -262,6 +262,7 @@
               "vision",
               "audio",
               "omni",
+              "full_duplex",
               "reasoning",
               "hybrid",
               "decision"
