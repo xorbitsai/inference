@@ -178,18 +178,65 @@ class WhisperModel:
             generate_kwargs, response_format, temperature, timestamp_granularities
         )
         assert callable(self._model)
+        if isinstance(audio, bytes) and self._reports_detected_language(
+            pipeline_kwargs
+        ):
+            audio = self._decode_audio(audio)
         result = self._model(audio, **pipeline_kwargs)
         return self._format_result(
-            result, response_format, temperature, pipeline_kwargs
+            result, response_format, temperature, pipeline_kwargs, audio
         )
 
     @staticmethod
-    def _format_result(results, response_format, temperature, pipeline_kwargs):
+    def _reports_detected_language(pipeline_kwargs: dict) -> bool:
+        # Only verbose_json sets return_timestamps. Translations are English, and
+        # so is the audio of English-only checkpoints, which take no task.
+        generate_kwargs = pipeline_kwargs["generate_kwargs"]
+        return (
+            "return_timestamps" in pipeline_kwargs
+            and generate_kwargs.get("task") == "transcribe"
+            and "language" not in generate_kwargs
+        )
+
+    def _detect_language(self, audio) -> str:
+        # The pipeline's return_language option shifts word timestamps by one
+        # token, so ask the model. The extractor keeps the first 30 seconds.
+        try:
+            from transformers.models.whisper.tokenization_whisper import LANGUAGES
+
+            assert self._model is not None
+            model = self._model.model
+            # A checkpoint can preset the language, then generate() detects nothing.
+            preset = getattr(model.generation_config, "language", None)
+            if preset is not None:
+                preset = preset.strip("<|>")
+                return LANGUAGES.get(preset, preset)
+            extractor = self._model.feature_extractor
+            features = extractor(
+                audio, sampling_rate=extractor.sampling_rate, return_tensors="pt"
+            ).input_features.to(model.device, model.dtype)
+            token_id = model.detect_language(features).item()
+            lang_to_id = model.generation_config.lang_to_id
+            code = next(k for k, v in lang_to_id.items() if v == token_id)[2:-2]
+            return LANGUAGES.get(code, code)
+        except Exception:
+            # The transcription itself succeeded, as did those of its batch peers.
+            logger.warning(
+                "Whisper language detection failed, reporting english", exc_info=True
+            )
+            return "english"
+
+    def _format_result(
+        self, results, response_format, temperature, pipeline_kwargs, audio
+    ):
         if response_format == "json":
             return {"text": results["text"]}
         generate_kwargs = pipeline_kwargs["generate_kwargs"]
         return_timestamps = pipeline_kwargs["return_timestamps"]
-        language = generate_kwargs.get("language", "english")
+        if self._reports_detected_language(pipeline_kwargs):
+            language = self._detect_language(audio)
+        else:
+            language = generate_kwargs.get("language", "english")
         task = generate_kwargs.get("task", "transcribe")
 
         if return_timestamps is True:
@@ -301,13 +348,16 @@ class WhisperModel:
     ) -> List[Union[dict, Exception]]:
         assert callable(self._model)
         first = requests[0]
+        decode = len(requests) > 1 or self._reports_detected_language(
+            first["pipeline_kwargs"]
+        )
         outputs: List[Union[dict, Exception]] = [{} for _ in requests]
         audios = []
         indices = []
         for index, request in enumerate(requests):
             try:
                 audio = request["audio"]
-                if len(requests) > 1 and isinstance(audio, bytes):
+                if decode and isinstance(audio, bytes):
                     audio = self._decode_audio(audio)
                 audios.append(audio)
                 indices.append(index)
@@ -322,13 +372,14 @@ class WhisperModel:
             results = [results]
         if not isinstance(results, list) or len(results) != len(indices):
             raise RuntimeError("Whisper returned an unexpected batch result count")
-        for index, result in zip(indices, results):
+        for index, audio, result in zip(indices, audios, results):
             request = requests[index]
             outputs[index] = self._format_result(
                 result,
                 request["response_format"],
                 request["temperature"],
                 request["pipeline_kwargs"],
+                audio,
             )
         return outputs
 
