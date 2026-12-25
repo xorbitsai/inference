@@ -111,3 +111,36 @@ def test_multiple_align_blocks_and_dict_result():
     assert out["text"].count("\\begin{aligned}") == 2
     assert out["text"].count("\\end{aligned}") == 2
     assert out["text"].count("$$") == 4
+
+
+@pytest.mark.parametrize(
+    "prefix, suffix",
+    [
+        ("Use `$$` for display math.\n", ""),
+        ("Use ``$$`` for display math.\n", ""),
+        ("```markdown\n$$\n```\n", ""),
+        ("Price \\$$10\n", "\n$$\nz = 1\n$$"),
+        ("Use $$ for display math.\n", ""),
+        ("don`t\n", "\nit`s"),
+    ],
+    ids=[
+        "inline-code-dollars",
+        "double-backtick-code-dollars",
+        "fenced-code-dollars",
+        "escaped-dollars",
+        "unclosed-literal-dollars",
+        "stray-backticks-across-lines",
+    ],
+)
+def test_align_after_literal_dollars_remains_wrapped(prefix, suffix):
+    text = f"{prefix}\\begin{{align}}x &= y\\end{{align}}{suffix}"
+
+    out = process_ocr_result_with_latex(text)
+
+    assert "\n$$\n\\begin{aligned}\nx &= y\n\\end{aligned}\n$$\n" in out
+
+
+def test_align_inside_fenced_code_block_is_preserved():
+    text = "```latex\n\\begin{align}x &= y\\end{align}\n```"
+
+    assert process_ocr_result_with_latex(text) == text

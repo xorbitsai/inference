@@ -23,6 +23,49 @@ HTML, and pure LaTeX.
 import re
 from typing import Any, Dict, Union
 
+_ALIGN_ENV_RE = re.compile(
+    r"\\begin\{align(\*?)\}(.*?)\\end\{align\1\}",
+    flags=re.DOTALL,
+)
+_MARKDOWN_ALIGN_RE = re.compile(
+    r"(?P<fence>(?:^|(?<=\n))[ \t]*(?P<fchar>`{3,}|~{3,})[^\n]*"
+    r"(?:\n.*?(?:\n[ \t]*(?P=fchar)[ \t]*(?=\n|$)|\Z))?)"
+    r"|(?P<code>(?<!`)(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`))"
+    r"|(?P<escaped>\\\\|\\\$|\\`)"
+    r"|(?P<display>\$\$(?P<math>(?:\\\\|\\\$|(?!\$\$).)*?)\$\$)"
+    r"|(?P<align>\\begin\{align(?P<star>\*?)\}(?P<body>.*?)\\end\{align(?P=star)\})",
+    flags=re.DOTALL,
+)
+
+
+def _format_aligned_body(body: str) -> str:
+    stripped = body.strip()
+    return f"\\begin{{aligned}}\n{stripped}\n\\end{{aligned}}" if stripped else ""
+
+
+def _convert_markdown_align_environments(text: str) -> str:
+    """Convert align/align* environments for Markdown in a single forward pass."""
+    if r"\begin{align" not in text:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        if match.group("display") is not None:
+            math = match.group("math")
+            if r"\begin{align" not in math:
+                return match.group(0)
+            converted = _ALIGN_ENV_RE.sub(
+                lambda m: _format_aligned_body(m.group(2)), math
+            )
+            return f"$${converted}$$"
+        if match.group("align") is not None:
+            aligned = _format_aligned_body(match.group("body"))
+            if not aligned:
+                return "\n$$\n\n$$\n"
+            return f"\n$$\n{aligned}\n$$\n"
+        return match.group(0)
+
+    return _MARKDOWN_ALIGN_RE.sub(_replace, text)
+
 
 def process_latex_formulas(text: str, output_format: str = "markdown") -> str:
     """
@@ -68,23 +111,7 @@ def process_latex_formulas(text: str, output_format: str = "markdown") -> str:
 
         # Convert \begin{align} ... \end{align} (and align*) to valid Markdown
         # display math by preserving the alignment environment as aligned.
-        def _replace_align(match: re.Match[str]) -> str:
-            body = match.group(2).strip()
-            aligned = f"\\begin{{aligned}}\n{body}\n\\end{{aligned}}" if body else ""
-            # Avoid nesting $$ inside an already-open display math block
-            # (e.g., \[ \begin{align} ... \end{align} \] or $$ \begin{align} ... \end{align} $$).
-            if len(re.findall(r"(?<!\\)\$\$", match.string[: match.start()])) % 2 == 1:
-                return aligned
-            if not aligned:
-                return "\n$$\n\n$$\n"
-            return f"\n$$\n{aligned}\n$$\n"
-
-        processed_text = re.sub(
-            r"\\begin\{align(\*?)\}(.*?)\\end\{align\1\}",
-            _replace_align,
-            processed_text,
-            flags=re.DOTALL,
-        )
+        processed_text = _convert_markdown_align_environments(processed_text)
 
         # Convert \begin{gather} ... \end{gather} to $$ ... $$
         processed_text = re.sub(
