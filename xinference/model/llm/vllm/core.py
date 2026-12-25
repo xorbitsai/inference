@@ -225,6 +225,7 @@ class VLLMMultimodalPreflightResult(TypedDict):
     input_tokens: Optional[int]
     max_model_len: Optional[int]
     effective_max_tokens: Optional[int]
+    _mm_shadow_handle: NotRequired[str]
 
 
 def _get_vllm_runtime_version(version_string: str) -> version.Version:
@@ -1127,6 +1128,11 @@ class VLLMModel(WeightCachedModel, LLM):
                 supported_tasks=tasks,
                 lora_request=lora,
             )
+            capture = inference_diagnostics.mm_preflight.get()
+            if capture is not None:
+                from . import mm_shadow
+
+                mm_shadow.capture(capture, processed, engine_prompt)
             return len(processed.prompt_token_ids)
         return len(engine_prompt["prompt_token_ids"])
 
@@ -1264,13 +1270,22 @@ class VLLMModel(WeightCachedModel, LLM):
             if type(requested_max_tokens) is int and requested_max_tokens > 0
             else remaining
         )
-        return {
+        result: VLLMMultimodalPreflightResult = {
             "mode": ("explicit_limit" if explicit_limits is not None else "adaptive"),
             "limits": (dict(explicit_limits) if explicit_limits is not None else None),
             "input_tokens": input_tokens,
             "max_model_len": max_model_len,
             "effective_max_tokens": effective_max_tokens,
         }
+
+        capture = inference_diagnostics.mm_preflight.get()
+        if capture:
+            from . import mm_shadow
+
+            handle = mm_shadow.store(self, capture, messages, config or {})
+            if handle:
+                result["_mm_shadow_handle"] = handle
+        return result
 
     def supports_decision(self) -> bool:
         from vllm import SamplingParams
@@ -4236,11 +4251,33 @@ class VLLMModel(WeightCachedModel, LLM):
                         self._resident_prefill_tokens, ids, cache_salt, snapshots
                     )
                     resident = await resident_probe()
-            results_generator = admission.submit(
+            schedule = admission.submit
+            shadow = None
+            if inference_diagnostics.MM_SHADOW and prompt_dict.get("multi_modal_data"):
+                from . import mm_shadow
+
+                shadow = await mm_shadow.observe(
+                    self,
+                    ids,
+                    prompt_dict,
+                    cache_salt,
+                    sampling_params,
+                    lora_request,
+                    inference_diagnostics.mm_handle.get(),
+                    request_id,
+                )
+                if shadow is not None:
+                    count, resident, resident_probe = mm_shadow.admit(
+                        self, shadow, count, sampling_params, cache_salt
+                    )
+                    if shadow.get("active"):
+                        schedule = partial(mm_shadow.submit, admission)
+            results_generator = schedule(
                 request_id,
                 count,
                 submit,
                 resident,
+                shadow=shadow,
                 resident_probe=resident_probe,
                 # A multi-sample request can occupy several native slots. An
                 # estimated length cannot establish full KV reservation either.

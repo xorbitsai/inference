@@ -1103,11 +1103,16 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 raise NotImplementedError(
                     "Multimodal request preflight is only available for vLLM models"
                 )
-            return await self._call_wrapper_json(
-                self._model.async_preflight_multimodal_request,
-                messages,
-                generate_config,
-            )
+            capture: Optional[dict] = {} if inference_diagnostics.MM_SHADOW else None
+            ctx = inference_diagnostics.mm_preflight.set(capture)
+            try:
+                return await self._call_wrapper_json(
+                    self._model.async_preflight_multimodal_request,
+                    messages,
+                    generate_config,
+                )
+            finally:
+                inference_diagnostics.mm_preflight.reset(ctx)
         except InvalidModelRequestError:
             # This Xinference exception already carries a client-safe message.
             raise
@@ -2356,6 +2361,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
         start_time = time.time()
         response = None
+        handle_ctx = inference_diagnostics.mm_handle.set(
+            raw_params.get("_mm_shadow_handle")
+            if isinstance(raw_params, dict)
+            else None
+        )
         token = inference_diagnostics.current_chat.set(
             inference_diagnostics.start_chat(
                 kwargs.get("request_id") or kwargs.get("_priority_request_id"),
@@ -2395,6 +2405,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return response
             raise AttributeError(f"Model {self._model.model_spec} is not for chat.")
         finally:
+            inference_diagnostics.mm_handle.reset(handle_ctx)
             inference_diagnostics.current_chat.reset(token)
             await self._record_non_stream_completion_metrics(response, start_time)
 

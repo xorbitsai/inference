@@ -7324,6 +7324,7 @@ class RESTfulAPI(CancelMixin):
                 reason="invalid_pdf_input",
             )
 
+        raw_kwargs.pop("_mm_shadow_handle", None)
         media_counts = {
             item_type: self._count_multimodal_items(messages or [], item_type)
             for item_type in ("image", "video", "audio")
@@ -7358,6 +7359,10 @@ class RESTfulAPI(CancelMixin):
                     preflight = self._handle_structured_preflight_error(operation_error)
                 else:
                     preflight = raw_preflight
+                    if "_mm_shadow_handle" in preflight:
+                        raw_kwargs["_mm_shadow_handle"] = preflight.pop(
+                            "_mm_shadow_handle"
+                        )
             except HTTPException:
                 raise
             except Exception as exc:

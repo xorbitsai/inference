@@ -409,6 +409,16 @@ class TransferActor(
                 schema=self._kv_schema_v1[1] if self._kv_schema_v1 else None,
             )
 
+    def get_admission_groups_v1(self):
+        shards = getattr(self, "_admission_groups_v1", {})
+        size = getattr(self, "_kv_schema_num_shards_v1", 1)
+        # The scheduler may register a merged schema in addition to the TP workers.
+        required = range(size) if size > 1 else (None,)
+        groups = {shards.get(i) for i in required}
+        if self._kv_schema_v1 and len(groups) == 1:
+            return next(iter(groups))
+        return None
+
     def get_snapshot_block_size_v1(self) -> Optional[int]:
         """Use the registered layout, which can differ from cache_config."""
         return self._kv_schema_v1[0] if self._kv_schema_v1 else None
@@ -613,6 +623,7 @@ class TransferActor(
         cache_dtype: str,
         shard: Optional[int] = None,
         num_shards: int = 1,
+        admission_groups: Optional[Tuple[int, ...]] = None,
     ):
         """Register a KV schema; True once the replica's schema is complete.
 
@@ -620,6 +631,10 @@ class TransferActor(
         replica has no schema: the snapshot backend may not exist yet, and
         workers must neither stage nor publish.
         """
+        if admission_groups:
+            self.__dict__.setdefault("_admission_groups_v1", {})[shard] = tuple(
+                admission_groups
+            )
         schema = (block_size, dict(layers), cache_dtype)
         if shard is not None and num_shards > 1:
             shards = self.__dict__.setdefault("_kv_schema_shards_v1", {})
