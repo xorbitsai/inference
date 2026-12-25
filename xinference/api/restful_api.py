@@ -4796,15 +4796,15 @@ class RESTfulAPI(CancelMixin):
         )
 
     @staticmethod
-    def _needs_deepseek_forced_tool_preflight(
+    def _needs_vllm_forced_tool_preflight(
         desc: Dict[str, Any], kwargs: Dict[str, Any], is_vllm_backend: bool
     ) -> bool:
-        """Whether a request forces a DeepSeek V4.1 tool call on a vLLM engine."""
-        from ..model.llm.tool_controls import is_deepseek_v41_forced_tool_choice
+        """Whether vLLM will use constrained decoding for this tool choice."""
+        from ..model.llm.tool_controls import is_vllm_forced_tool_choice
 
         return RESTfulAPI._is_vllm_reasoning_backend(
             desc, is_vllm_backend
-        ) and is_deepseek_v41_forced_tool_choice(kwargs, desc.get("model_family"))
+        ) and is_vllm_forced_tool_choice(kwargs, desc.get("model_family"))
 
     @staticmethod
     def _load_reasoning_preflight(prepared: Any) -> Dict[str, Any]:
@@ -4826,7 +4826,7 @@ class RESTfulAPI(CancelMixin):
     async def _preflight_responses_forced_tools(
         self, request: Request, model: Any, model_uid: str, kwargs: Dict[str, Any]
     ) -> Union[Dict[str, Any], JSONResponse, None]:
-        """Run the DeepSeek V4.1 forced-tool preflight Chat Completions uses.
+        """Run the same forced-tool preflight as Chat Completions.
 
         Returns the prepared config, an error response, or None when the
         request does not need the preflight.
@@ -4840,7 +4840,7 @@ class RESTfulAPI(CancelMixin):
             desc = await supervisor_ref.describe_model(
                 model_uid, selected_replica_uid=model.uid.decode()
             )
-            if not self._needs_deepseek_forced_tool_preflight(
+            if not self._needs_vllm_forced_tool_preflight(
                 desc, kwargs, await model.is_vllm_backend()
             ):
                 return None
@@ -7471,7 +7471,7 @@ class RESTfulAPI(CancelMixin):
                 )
 
         if (
-            self._needs_deepseek_forced_tool_preflight(desc, kwargs, is_vllm_backend)
+            self._needs_vllm_forced_tool_preflight(desc, kwargs, is_vllm_backend)
             or (
                 controls_requested
                 and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")

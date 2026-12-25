@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import os
 import tempfile
 from types import SimpleNamespace
@@ -102,3 +104,35 @@ def test_f5tts(setup):
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=True) as f:
             response.stream_to_file(f.name)
             assert os.stat(f.name).st_size > 0
+
+
+def test_f5tts_pcm_response_format_returns_raw_s16le(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    import numpy as np
+
+    monkeypatch.setitem(sys.modules, "f5_tts", ModuleType("f5_tts"))
+    model = F5TTSModel.__new__(F5TTSModel)
+    model._model = SimpleNamespace()
+    model._kwargs = {}
+    samples = np.array([0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5], dtype=np.float32)
+    monkeypatch.setattr(model, "_infer", lambda **kwargs: (24000, samples))
+
+    output = model.speech(
+        "hello",
+        voice="default",
+        response_format="pcm",
+        prompt_speech=b"RIFF",
+        prompt_text="ref",
+    )
+
+    assert np.frombuffer(output, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]

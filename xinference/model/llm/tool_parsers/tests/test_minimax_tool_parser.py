@@ -563,7 +563,6 @@ async def test_engine_chat_paths_carry_prompt_opened_reasoning(stream):
     vllm_chat._use_legacy_constraints = lambda *args, **kwargs: False
     vllm_chat._normalize_tool_choice_for_prompt = lambda *args, **kwargs: None
     vllm_chat._force_structured_reasoning_extraction = lambda *args, **kwargs: False
-    vllm_chat._deepseek_v41_forces_tools = lambda *args, **kwargs: False
     vllm_chat._prepare_chat_inputs = AsyncMock(
         return_value=("]~b]ai\n<think>\n", tools, {}, {"stream": stream})
     )
@@ -580,7 +579,6 @@ async def test_engine_chat_paths_carry_prompt_opened_reasoning(stream):
     vllm_vision._use_legacy_constraints = lambda *args, **kwargs: False
     vllm_vision._normalize_tool_choice_for_prompt = lambda *args, **kwargs: None
     vllm_vision._force_structured_reasoning_extraction = lambda *args, **kwargs: False
-    vllm_vision._deepseek_v41_forces_tools = lambda *args, **kwargs: False
     vllm_vision._prepare_chat_inputs = AsyncMock(
         return_value=({"prompt": "]~b]ai\n<think>\n"}, tools, {}, {"stream": stream})
     )

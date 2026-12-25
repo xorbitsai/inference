@@ -101,8 +101,8 @@ from ..reasoning_controls import active_guided_constraints, has_reasoning_contro
 from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
     convert_forced_completion,
-    is_deepseek_v41_forced_tool_choice,
     is_forced_tool_choice,
+    is_vllm_forced_tool_choice,
     prepare_forced_tools,
     single_tool_completion,
     single_tool_stream,
@@ -795,8 +795,8 @@ class VLLMModel(WeightCachedModel, LLM):
                         "disabled during thinking"
                     )
 
-    def _deepseek_v41_forces_tools(self, config: Dict) -> bool:
-        return is_deepseek_v41_forced_tool_choice(config, self._model_family_name())
+    def _uses_openai_forced_tools(self, config: Dict) -> bool:
+        return is_vllm_forced_tool_choice(config, self._model_family_name())
 
     def _prepare_openai_forced_tool_config(self, config: Dict) -> Dict:
         if config.get("_pd_kv_transfer_params") is not None:
@@ -812,8 +812,8 @@ class VLLMModel(WeightCachedModel, LLM):
             raise ValueError(
                 "Forced tool choice cannot be combined with " + ", ".join(conflicts)
             )
-        # Keep implicit thinking off for forced calls. An explicit effort follows
-        # the launch mode, just as it does for a regular JSON Schema request.
+        # GLM-5.3 always opens a reasoning block. DeepSeek defaults to no
+        # thinking for forced calls unless an explicit control requests it.
         context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
         )
@@ -822,7 +822,9 @@ class VLLMModel(WeightCachedModel, LLM):
         thinking = context.get("enable_thinking", context.get("thinking"))
         if thinking is None and effort is not None:
             thinking = getattr(parser, "enable_thinking", False)
-        enabled = thinking is True and effort != "none"
+        enabled = self._model_family_name() == "glm-5.3" or (
+            thinking is True and effort != "none"
+        )
         # The tool-call schema is applied after reasoning ends. Reject missing
         # markers before opening a stream instead of silently dropping thinking.
         if enabled and (
@@ -841,11 +843,15 @@ class VLLMModel(WeightCachedModel, LLM):
         }
         validate_forced_tool_choice(config)
         self._validate_forced_tools(config)
+        if enabled:
+            # Defer the tool-call grammar until the reasoning block closes,
+            # both when counting the prompt and when generating the answer.
+            config["_structured_reasoning"] = True
         return config
 
     def prepare_reasoning_request(self, config: Dict) -> Dict:
         config = super().prepare_reasoning_request(config)
-        if self._deepseek_v41_forces_tools(config):
+        if self._uses_openai_forced_tools(config):
             config = self._prepare_openai_forced_tool_config(config)
         else:
             self._prepare_openai_json_thinking(dict(config), anthropic=False)
@@ -990,7 +996,7 @@ class VLLMModel(WeightCachedModel, LLM):
         if not self._publishes_xavier_routing_prefixes():
             return None
         if (
-            self._deepseek_v41_forces_tools(config)
+            self._uses_openai_forced_tools(config)
             or config.get("lora_name")
             or config.get("add_special_tokens") is False
             or config.get("truncate_prompt_tokens") is not None
@@ -1046,7 +1052,7 @@ class VLLMModel(WeightCachedModel, LLM):
         if is_forced_tool_choice(config):
             if anthropic:
                 messages, config, _ = prepare_forced_tools(messages, config)
-            elif self._deepseek_v41_forces_tools(config):
+            elif self._uses_openai_forced_tools(config):
                 config = self._prepare_openai_forced_tool_config(config)
                 messages, config, _ = prepare_forced_tools(messages, config)
             else:
@@ -4968,7 +4974,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
         continuous_usage = continuous_usage_requested(generate_config)
         anthropic = generate_config.pop("_anthropic_request", False)
         if (anthropic and is_forced_tool_choice(generate_config)) or (
-            self._deepseek_v41_forces_tools(generate_config)
+            self._uses_openai_forced_tools(generate_config)
         ):
             return await self._forced_tool_chat(
                 messages, generate_config, request_id, anthropic=anthropic
@@ -5745,7 +5751,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     Dict[str, Any], muse_anthropic_config(generate_config)
                 )
         if (anthropic and is_forced_tool_choice(generate_config)) or (
-            self._deepseek_v41_forces_tools(generate_config)
+            self._uses_openai_forced_tools(generate_config)
         ):
             return await self._forced_tool_chat(
                 messages, generate_config, request_id, anthropic=anthropic

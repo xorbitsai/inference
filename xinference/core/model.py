@@ -3722,7 +3722,26 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     def redistribute_embedding_requests(self, target, limit: int) -> int:
         return self.redistribute_replica_requests(target, limit)
 
-    async def begin_replica_drain(self, idle_seconds: float) -> bool:
+    async def scale_in_registration(self) -> str:
+        """Identify this actor even if the pool address and UID are reused."""
+        if "_scale_in_registration" not in self.__dict__:
+            self._scale_in_registration = uuid.uuid4().hex
+        return self._scale_in_registration
+
+    async def begin_replica_drain(
+        self, idle_seconds: float, ticket: Optional[Tuple[str, int]] = None
+    ) -> bool:
+        if ticket is not None:
+            registration, sequence = ticket
+            if (
+                registration != await self.scale_in_registration()
+                or sequence <= self.__dict__.get("_scale_in_sequence", 0)
+                or sequence <= self.__dict__.get("_scale_in_fenced", 0)
+            ):
+                return False
+            # Even a refused attempt is consumed. A delayed retry cannot
+            # start draining once the replica happens to become idle.
+            self._scale_in_sequence = sequence
         if not self._replica_is_idle(idle_seconds):
             streams = self.__dict__.get("_request_streams", {})
             native_next = self.__dict__.get("_native_stream_next", {})
@@ -3737,23 +3756,86 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         engine = await self._read_engine_load()
         if engine is None or engine.waiting or engine.running:
             return False
+        if ticket is not None and (
+            self._scale_in_sequence != ticket[1]
+            or self.__dict__.get("_scale_in_fenced", 0) >= ticket[1]
+        ):
+            return False
         if not self._replica_is_idle(idle_seconds):
             return False
+        self._scale_in_ticket = ticket
         self._replica_draining = True
         return True
 
     async def begin_embedding_drain(self, idle_seconds: float) -> bool:
         return await self.begin_replica_drain(idle_seconds)
 
-    async def preserve_replica_prefix_cache(self, lease: str) -> None:
-        if not self.__dict__.get("_replica_draining"):
+    async def preserve_replica_prefix_cache(
+        self,
+        lease: str,
+        ticket: Optional[Tuple[str, int]] = None,
+        cache: Optional[xo.ActorRefType] = None,
+    ) -> None:
+        if (
+            not self.__dict__.get("_replica_draining")
+            or ticket != self.__dict__.get("_scale_in_ticket")
+            or (
+                ticket is not None
+                and self.__dict__.get("_scale_in_fenced", 0) >= ticket[1]
+            )
+            or self.__dict__.get("_scale_in_export") is not None
+            or self.__dict__.get("_scale_in_lease") is not None
+        ):
             raise RuntimeError(
-                "Replica must be draining before handing off its KV cache"
+                "Replica must be draining under this request before handing off its KV cache"
             )
         preserve = getattr(self._model, "preserve_replica_prefix_cache", None)
         if preserve is None:
             raise RuntimeError("Replica engine does not support KV cache handoff")
-        await preserve(lease)
+        if ticket is not None and cache is not None:
+            # Remember this export even if its reply is lost. The Worker
+            # owns release from preparation through rollback or process exit.
+            self._scale_in_lease = (cache, lease)
+        settled = asyncio.Event()
+        self._scale_in_export: Optional[asyncio.Event] = settled
+        try:
+            await preserve(lease)
+        finally:
+            self._scale_in_export = None
+            settled.set()
+
+    async def settle_scale_in_drain(self, ticket: Tuple[str, int]) -> bool:
+        """Fence the attempt and wait for export, keeping admission closed."""
+        registration, sequence = ticket
+        if registration != await self.scale_in_registration():
+            return False
+        # Fence delayed begin/export calls even when begin has not arrived.
+        # Only a matching rollback can clear the retained lease and ticket.
+        self._scale_in_fenced = max(self.__dict__.get("_scale_in_fenced", 0), sequence)
+        current = self.__dict__.get("_scale_in_ticket")
+        if current != ticket:
+            return current is None
+        settled = self.__dict__.get("_scale_in_export")
+        if settled is not None:
+            # Keep admission closed until the exporter stops using the lease.
+            await settled.wait()
+        return self._scale_in_ticket in (None, ticket)
+
+    async def resume_scale_in_drain(self, ticket: Tuple[str, int]) -> bool:
+        """Reopen only after the Worker rechecked the captured process group."""
+        if (
+            self.__dict__.get("_scale_in_registration") != ticket[0]
+            or self.__dict__.get("_scale_in_fenced") != ticket[1]
+            or self.__dict__.get("_scale_in_export") is not None
+        ):
+            return False
+        current = self.__dict__.get("_scale_in_ticket")
+        if current != ticket:
+            return current is None
+        self.__dict__.pop("_scale_in_lease", None)
+        self._scale_in_ticket = None
+        self.cancel_replica_drain()
+        return True
 
     def _replica_is_idle(self, idle_seconds: float) -> bool:
         return (
@@ -3770,6 +3852,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
 
     def cancel_replica_drain(self) -> None:
+        if self.__dict__.get("_scale_in_ticket") is not None:
+            return
         self._replica_draining = False
         self._mark_replica_activity()
 

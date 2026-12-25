@@ -904,6 +904,26 @@ msgstr "可用 ``max_long`` 限制同時執行的長請求預填充數，預設�
 msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
 msgstr "短請求可略過佇列。將 ``prefill_admission`` 設為 ``false`` 可停用准入控制。在 Supervisor 上設定 ``XINFERENCE_PREFILL_ROUTING=0`` 可停用負載路由。以下範例手動指定批次預算。"
 
+#: ../../source/user_guide/launch.rst:569
+msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
+msgstr "長提示詞准入（SGLang, TRT-LLM, MLX）"
+
+#: ../../source/user_guide/launch.rst:572
+msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks for reusable prefixes before admitting batch and serial requests. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
+msgstr "一般文字副本預設啟用 ``prefill_admission``，隨處理進度逐步增加可放行的未快取 token 數。短請求可略過佇列。MLX 會在批次與循序請求准入前檢查可重用的前綴。SGLang 和 TRT-LLM 起初按全部輸入計算，收到引擎回報的快取命中量後再修正。這兩個引擎的非串流請求會占用名額直到完成。預填充與解碼分離的副本不參與。"
+
+#: ../../source/user_guide/launch.rst:574
+msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
+msgstr "MLX 啟用連續批次處理時，執行中和排隊中的長預填充請求合計最多 ``batch_size - 1`` 個。``batch_size`` 至少為 2 時會為短請求保留一個名額。``batch_size`` 為 1 時可執行一個長請求。達到上限後，即使 ``queue_capacity`` 還有空間，新的長請求也會立即收到 HTTP 429。"
+
+#: ../../source/user_guide/launch.rst:576
+msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
+msgstr "只有啟用副本負載回報時，SGLang 才會根據引擎佇列長度調整准入。SGLang 和 TRT-LLM 的原生請求優先順序在准入後生效，高優先順序的請求也可能在准入佇列中等候逾時。"
+
+#: ../../source/user_guide/launch.rst:578
+msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
+msgstr "這些引擎共用 ``xinference:vllm_*`` 指標。可依 ``engine`` 和 ``engine_index=\"replica\"`` 篩選。``pending_prefill_tokens`` 表示待處理的 token 數，``waiting_long_prefills`` 表示等待准入的長請求數，``long_prefill_queue_timeouts`` 表示准入逾時次數。由於這些引擎未回報原生佇列等候時間，``long_prefill_engine_queue_*`` 一律為零。"
+
 #: ../../source/user_guide/launch.rst:726
 msgid "vLLM in-place upgrades always reuse a shared GPU KV pool. At launch, vLLM selects a common block count across TP/PP ranks. Xinference allocates the corresponding bytes for each rank. vLLM keeps its default CUDA Graph and scheduling behavior unless you set ``enforce_eager`` or ``async_scheduling`` at launch. Upgrading a Worker cannot add a pool to a running model. Relaunch that model once on a supported configuration. To set an upper limit per GPU, set ``kv_cache_memory_bytes`` to a positive multiple of 1024. Without a shared pool, the upgrade fails and the current engine keeps serving. Engine replacement requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0 and a text model with full attention, full and sliding-window attention, dense DeepSeek V2/V3 MLA, or full attention with aligned Gated DeltaNet checkpoints. For Qwen3.5, use ``language_model_only=True``. For sparse MLA, DeepSeek-V4.1-Flash and GLM-5.3 can reuse complete prefixes with their index keys on compatible GPUs. Keep the default KV data type. vLLM rebuilds request-local state. Unaligned recurrent states remain unsupported. Use one Worker per replica. The native launcher requires TP × PP distinct visible CUDA devices. The old and new engines share these devices. Keep TP, PP, the model and the PyTorch and vLLM versions unchanged. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. To keep CUDA Graph or asynchronous scheduling across an upgrade, the target Xinference build must support that mode with shared KV, even when the handoff protocol matches. Both Xinference builds must also support the model's KV layout, including any mix of full and sliding-window attention. Shared KV workers ignore ``VLLM_ENABLE_STARTUP_PLAN`` so each launch respects its current memory budget. With the ``binary`` cache format, compatible shared-KV engines can reuse compiled code across upgrades. With ``unpacked``, each generation uses a separate cache directory. Only batch limits (``max_num_seqs``, ``max_num_batched_tokens``) and supported parser settings can change. For attention models with TP or PP greater than one, upgrades also preserve Xavier CPU snapshots, including those stored in LMCache. P/D, direct GPU transfers, autoscaling, adapters, speculative decoding and custom KV connectors are unsupported."
 msgstr "vLLM 原地升級一律重用共用的 GPU KV 快取池。啟動時，vLLM 會為所有 TP/PP 程序決定相同的區塊數，Xinference 會依各程序所需的位元組數分配 GPU 記憶體。CUDA Graph 和排程方式沿用 vLLM 的預設設定，您也可以在啟動時指定 ``enforce_eager`` 或 ``async_scheduling``。升級 Worker 無法為執行中的模型新增快取池。請在支援的設定下重新啟動一次該模型。也可以將 ``kv_cache_memory_bytes`` 設為 1024 的正整數倍來指定每張 GPU 的容量上限。沒有共用池時，升級失敗，原引擎繼續提供服務。替換引擎需保留權重，使用 Linux、NVIDIA GPU、vLLM 0.34.0，支援全注意力、全注意力與滑動視窗注意力混用、DeepSeek V2/V3 稠密 MLA，以及全注意力與 Gated DeltaNet 混用且狀態檢查點對齊的文字模型。Qwen3.5 請使用 ``language_model_only=True``。稀疏 MLA 僅支援 DeepSeek-V4.1-Flash 和 GLM-5.3。在相容的 GPU 上，這兩個模型可重用完整前綴及其索引鍵。請保留預設的 KV 資料類型。vLLM 會重建請求專屬的狀態。仍不支援未對齊的循環狀態。每個副本使用一個 Worker。原生啟動器需要 TP × PP 個不同的可見 CUDA 裝置，新舊引擎共用這些裝置。TP、PP、模型以及 PyTorch 和 vLLM 版本必須保持不變。兩個環境中的 Xinference 必須支援相同的 KV 快取交接協定，套件版本可以不同。即使交接協定相同，若要在升級後繼續使用 CUDA Graph 或非同步排程，目標版本的 Xinference 也必須支援在共用 KV 快取時使用對應模式。兩個版本的 Xinference 還必須支援模型的 KV 快取配置。若模型混用全注意力和滑動視窗注意力，兩個版本都要支援這種混合配置。共用 KV 快取的 Worker 會忽略 ``VLLM_ENABLE_STARTUP_PLAN``，以遵守本次啟動的顯示記憶體預算。使用 ``binary`` 快取格式時，共用 KV 快取的相容引擎可在升級後重複使用已編譯的程式碼。使用 ``unpacked`` 格式時，每一代引擎使用獨立的快取目錄。僅能調整批次上限 (``max_num_seqs``, ``max_num_batched_tokens``)及支援的解析器設定。對於 TP 或 PP 大於 1 的注意力模型，升級會保留 Xavier 的 CPU 快照，包括存入 LMCache 的快照。不支援 P/D、GPU 直接傳輸、自動擴縮、配接器、推測解碼及自訂 KV 連接器。"
@@ -928,22 +948,6 @@ msgstr "啟動時，請在每張 GPU 上為 KV 快取保留所需的記憶體，
 msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
 msgstr "重新載入成功後，``kv_cache_ranks`` 表示參與的 rank 數。``kv_cache_reused_blocks`` 只計算新請求切換至新引擎時匯入的完整前綴區塊。舊引擎結束執行時，新引擎還可能復原更多前綴區塊，這些區塊不計入此數值。"
 
-#: ../../source/user_guide/launch.rst:553
-msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
-msgstr "長提示詞准入（SGLang, TRT-LLM, MLX）"
-
-#: ../../source/user_guide/launch.rst:556
-msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks for reusable prefixes before admitting batch and serial requests. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
-msgstr "一般文字副本預設啟用 ``prefill_admission``，隨處理進度逐步增加可放行的未快取 token 數。短請求可略過佇列。MLX 會在批次與循序請求准入前檢查可重用的前綴。SGLang 和 TRT-LLM 起初按全部輸入計算，收到引擎回報的快取命中量後再修正。這兩個引擎的非串流請求會占用名額直到完成。預填充與解碼分離的副本不參與。"
-
-#: ../../source/user_guide/launch.rst:558
-msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
-msgstr "只有啟用副本負載回報時，SGLang 才會根據引擎佇列長度調整准入。SGLang 和 TRT-LLM 的原生請求優先順序在准入後生效，高優先順序的請求也可能在准入佇列中等候逾時。"
-
-#: ../../source/user_guide/launch.rst:558
-msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
-msgstr "MLX 啟用連續批次處理時，執行中和排隊中的長預填充請求合計最多 ``batch_size - 1`` 個。``batch_size`` 至少為 2 時會為短請求保留一個名額。``batch_size`` 為 1 時可執行一個長請求。達到上限後，即使 ``queue_capacity`` 還有空間，新的長請求也會立即收到 HTTP 429。"
-
-#: ../../source/user_guide/launch.rst:562
-msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
-msgstr "這些引擎共用 ``xinference:vllm_*`` 指標。可依 ``engine`` 和 ``engine_index=\"replica\"`` 篩選。``pending_prefill_tokens`` 表示待處理的 token 數，``waiting_long_prefills`` 表示等待准入的長請求數，``long_prefill_queue_timeouts`` 表示准入逾時次數。由於這些引擎未回報原生佇列等候時間，``long_prefill_engine_queue_*`` 一律為零。"
+#: ../../source/user_guide/launch.rst:707
+msgid "For a multi-replica rollout, Xinference checks the target Python environment of every replica that needs a new engine before switching the first replica. If a check fails, no replica switches engines. The reload status omits ``restored`` because no replacement was attempted. Upgrade any Worker that lacks preflight support before retrying. Each Worker checks the environment again and verifies available GPU memory just before starting the replacement."
+msgstr "更新多個副本時，Xinference 會在切換第一個副本前，檢查所有需要更換引擎的副本的目標 Python 環境。如果預檢失敗，所有副本都會保留原有引擎。由於尚未嘗試切換，更新狀態中不會回傳 ``restored`` 欄位。如果有 Worker 不支援預檢，請先升級這些 Worker 再重試。每個 Worker 在啟動新引擎前還會再次確認環境並檢查可用的 GPU 記憶體。"
