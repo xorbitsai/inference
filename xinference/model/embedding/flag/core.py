@@ -153,8 +153,12 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
                 )
                 torch_dtype = torch.float16
 
-        if torch_dtype and torch_dtype == torch.float16:
+        if torch_dtype == torch.float16:
             model_kwargs = {"use_fp16": True}
+        elif torch_dtype == torch.float32:
+            # BGEM3FlagModel defaults to use_fp16=True, so an explicit float32
+            # request has to turn it off.
+            model_kwargs = {"use_fp16": False}
         else:
             model_kwargs = {}
         with _transformers_dtype_compat():

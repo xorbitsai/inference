@@ -188,3 +188,37 @@ def test_flag_invalid_batch_size_fails_only_its_caller(
     assert isinstance(bad.error, InvalidModelRequestError)
     assert [row["embedding"] for row in good["data"]] == [[2.0, 1.0], [3.0, 1.0]]
     assert model._model.batches == [["hey", "hi"]]
+
+
+@pytest.mark.parametrize(
+    "torch_dtype,expected",
+    [(None, {}), ("float16", {"use_fp16": True}), ("float32", {"use_fp16": False})],
+)
+def test_flag_load_passes_requested_precision(
+    monkeypatch, tmp_path, torch_dtype, expected
+):
+    import sys
+    import types
+
+    from ...embed_family import match_embedding
+    from ..core import FlagEmbeddingModel
+
+    calls = []
+
+    class _RecordingBGEM3:
+        def __init__(self, model_path, **kwargs):
+            calls.append(kwargs)
+            self.tokenizer = None
+
+    flag_module = types.ModuleType("FlagEmbedding")
+    flag_module.BGEM3FlagModel = _RecordingBGEM3
+    monkeypatch.setitem(sys.modules, "FlagEmbedding", flag_module)
+
+    family = match_embedding("bge-small-en-v1.5", "pytorch", "none")
+    kwargs = {} if torch_dtype is None else {"torch_dtype": torch_dtype}
+    model = FlagEmbeddingModel("mock", str(tmp_path), family, device="cpu", **kwargs)
+    model.load()
+
+    assert len(calls) == 1
+    precision = {k: v for k, v in calls[0].items() if k == "use_fp16"}
+    assert precision == expected
