@@ -30,6 +30,7 @@ from .core import OmniModel, OmniSession
 class SGLangOmniModel(OmniModel):
     package = "sglang_omni"
     python_max = (3, 13)
+    tools: bool = False
 
     def _session_options(self) -> dict[str, int]:
         # Leave preset sizing (KV and speech buffers) to the upstream scheduler.
@@ -64,10 +65,13 @@ class SGLangOmniModel(OmniModel):
         self._bind_session_capacity(self.deployment.max_connections)
         self.output_rate = caps.output_sample_rate_hz
         self.interrupt = caps.supports_cancel
-        if not caps.function_names:
-            self.tools = False
+        await asyncio.to_thread(self._bind_tools, caps.function_names)
         if self.deployment.warmup:
             await asyncio.wait_for(self.deployment.warmup(600), 600)
+
+    def _bind_tools(self, names: tuple[str, ...]) -> None:
+        self.tool_names = tuple(names or ()) if self.tools else ()
+        self.tools = bool(self.tool_names)
 
     async def _stop_engine(self) -> None:
         await self.engine.stop()
@@ -84,9 +88,27 @@ class SGLangMiniCPMO(SGLangOmniModel):
     native_module = "models/minicpm_o/native_config.py"
     text = False
     vision = True
-    tools = True
     unit_ms = 1000
     output_rate = 24000
+
+    def _bind_tools(self, names: tuple[str, ...]) -> None:
+        # The upstream adapter advertises delegate even for OpenBMB weights.
+        # Its Thinker can only emit a call if all four span tokens exist.
+        self.tools = "delegate" in (names or ()) and self._has_delegate_tokens()
+        self.tool_names = ("delegate",) if self.tools else ()
+
+    def _has_delegate_tokens(self) -> bool:
+        from sglang_omni.models.minicpm_o.special_tokens import DELEGATE_SPECIAL_TOKENS
+        from tokenizers import Tokenizer
+
+        path = Path(self.model_path) / "tokenizer.json"
+        if not path.is_file():
+            return False
+        tokenizer = Tokenizer.from_file(str(path))
+        return all(
+            tokenizer.token_to_id(token) is not None
+            for token in DELEGATE_SPECIAL_TOKENS
+        )
 
     @staticmethod
     def _place_stages(stages: list, placement: dict, device_count: int) -> None:
@@ -112,13 +134,26 @@ class SGLangMiniCPMO(SGLangOmniModel):
             if key in self.config
         }
         pool_mb = self.config.get("cuda_ipc_pool_size_mb")
+        budgets = self.config.get("stage_kv_cache_bytes", {})
+        if not isinstance(budgets, dict) or budgets.keys() - {"thinker", "talker"}:
+            raise ValueError("stage_kv_cache_bytes must map thinker or talker to bytes")
         gptq = self.model_spec.model_format == "gptq"
-        if gptq or "stage_gpus" in self.config or pool_mb is not None:
+        if gptq or "stage_gpus" in self.config or pool_mb is not None or budgets:
             import torch
             from sglang_omni.models.minicpm_o.native_config import stages
 
             # Keep the upstream factories, routing and process boundaries.
             pipeline_stages = stages()
+            # An explicit shared pool replaces upstream per-session KV sizing.
+            # Keep admission and the native sliding window independent of it.
+            for stage in pipeline_stages:
+                if stage.name in budgets:
+                    size = budgets[stage.name]
+                    if type(size) is not int or size <= 0:
+                        raise ValueError(
+                            f"stage_kv_cache_bytes.{stage.name} must be a positive integer"
+                        )
+                    stage.engine.kv_cache_bytes = size
             if gptq:
                 # Both stages read the root config. Only the Thinker has GPTQ
                 # tensors. Applying its quantization to the Talker drops weights.

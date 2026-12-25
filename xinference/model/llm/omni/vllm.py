@@ -33,15 +33,58 @@ class VLLMMiniCPMO(OmniModel):
     unit_ms = 1000
     output_rate = 24000
     capacity = 16
+    _presets = {
+        1: "minicpmo_4_5.yaml",
+        2: "minicpmo_4_5_2device.yaml",
+        3: "minicpmo_4_5_3gpu.yaml",
+    }
+
+    def _deploy_config(self) -> str:
+        # The worker remaps this replica's allocation to logical device IDs.
+        devices = getattr(self.model_family, "accelerators", None)
+        count = len(devices) if devices else self._get_cuda_count()
+        if count not in self._presets:
+            raise ValueError("MiniCPM-o on vLLM-Omni requires n_gpu=1, 2 or 3")
+        preset = files("vllm_omni") / "deploy" / self._presets[count]
+        if not preset.is_file():
+            raise ValueError(f"Missing vLLM-Omni duplex deployment preset: {preset}")
+        return str(preset)
+
+    def _stage_overrides(self) -> dict[str, dict[str, int | bool]]:
+        # Expose memory knobs only. The worker owns device placement and the
+        # preset owns the duplex plugin, worker classes and inter-stage IPC.
+        stages = self.config.get("stage_overrides", {})
+        if not isinstance(stages, dict) or stages.keys() - {"0", "1"}:
+            raise ValueError("stage_overrides supports stages '0' and '1'")
+        sizes = {
+            "max_model_len",
+            "max_num_batched_tokens",
+            "max_num_seqs",
+            "kv_cache_memory_bytes",
+        }
+        for values in stages.values():
+            if not isinstance(values, dict):
+                raise ValueError("stage_overrides requires a mapping per stage")
+            for key, value in values.items():
+                if key == "enforce_eager":
+                    if not isinstance(value, bool):
+                        raise ValueError(
+                            "stage_overrides.enforce_eager must be boolean"
+                        )
+                elif key not in sizes or type(value) is not int or value <= 0:
+                    raise ValueError(
+                        f"stage_overrides requires positive integers for {sorted(sizes)}"
+                    )
+        return stages
 
     async def _start_engine(self) -> None:
         from vllm_omni.entrypoints.duplex_omni import DuplexOmni
 
-        preset = files("vllm_omni") / "deploy" / "minicpmo_4_5.yaml"
         self.engine = await asyncio.to_thread(
             DuplexOmni,
             model=self.model_path,
-            deploy_config=str(preset),
+            deploy_config=self._deploy_config(),
+            stage_overrides=self._stage_overrides(),
             trust_remote_code=allow_trust_remote_code(self.model_family),
         )
         await self.engine.check_health()

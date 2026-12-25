@@ -329,8 +329,8 @@ msgstr "使用 Python 3.12 與配備 CUDA 的 Worker。每個副本選擇一個�
 msgid "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``."
 msgstr "**vLLM-Omni** + **MiniCPM-o-4.5** — 音訊、文字、圖片、影片、``response.interrupt``."
 
-msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``, ``delegate``."
-msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — 音訊、圖片、影片、``response.interrupt``、``delegate``."
+msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``."
+msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — 音訊、圖片、影片、``response.interrupt``."
 
 msgid "**SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode=\"delegation\"`` and ``language=\"zh\"`` at launch for Chinese tool calls."
 msgstr "**SGLang-Omni** + **AmphionLive-1.0** — 音訊、文字和語音中斷。若要使用中文呼叫工具，啟動模型時請設定 ``mode=\"delegation\"`` 和 ``language=\"zh\"``。"
@@ -358,3 +358,21 @@ msgstr "使用單張 GPU 部署時，SGLang-Omni 也支援官方 MiniCPM-o 4.5 G
 
 msgid "For MiniCPM-o on SGLang-Omni, set ``sampling={\"force_listen_count\": 1}`` at launch to require only one second of listening at the start of a call. The engine defaults to three seconds. The model still decides when to reply."
 msgstr "在 SGLang-Omni 上啟動 MiniCPM-o 時，設定 ``sampling={\"force_listen_count\": 1}`` 可將通話開始時強制只聽的時間從預設的 3 秒縮短至 1 秒。何時回應仍由模型決定。"
+
+msgid "For MiniCPM-o on vLLM-Omni, set ``replica=1, n_gpu=2`` to run the Thinker on GPU 0 and share GPU 1 between the Talker and Code2Wav. With ``n_gpu=3`` each stage has its own GPU. The preset admits up to 16 sessions. Measure how many maintain real-time audio on your hardware."
+msgstr "在 vLLM-Omni 上執行 MiniCPM-o 時，設定 ``replica=1, n_gpu=2``，讓 Thinker 使用 GPU 0，Talker 和 Code2Wav 共用 GPU 1。設定 ``n_gpu=3`` 時，每個階段各用一張卡。預設組態最多接受 16 個工作階段。請在實際硬體上測量能維持即時語音的並行數。"
+
+msgid "OpenBMB MiniCPM-o 4.5 and GPTQ lack native tool tokens. With a compatible fine-tune such as Realtime-Venus-Omni, check ``session.started.capabilities.tool_names``. SGLang-Omni can emit ``delegate`` with a ``task`` string. Validate the task in your application and return ``tool.result`` with the original ``call_id`` while streaming audio. The vLLM-Omni preset has no tools. Neither engine accepts custom function declarations for this model."
+msgstr "OpenBMB MiniCPM-o 4.5 原版和 GPTQ 均缺少原生工具標記。對於 Realtime-Venus-Omni 等相容的微調權重，請檢查 ``session.started.capabilities.tool_names``。SGLang-Omni 可以發出帶有 ``task`` 字串的 ``delegate`` 呼叫。應用程式應驗證任務，並在持續傳輸音訊的同時以原本的 ``call_id`` 回傳 ``tool.result``。vLLM-Omni 預設組態不支援工具。兩個引擎都不接受為此模型自訂函式宣告。"
+
+msgid "Use two idle GPUs on one worker for ``--compare-gpus``. The probe launches and removes a temporary 9B replica for each engine in sequence, using the same unquantized weights and recording. After warmup it reports P50 and P95 times to first audio and unit receipt, plus the percentage of receipts taking longer than one audio unit. To test ``delegate``, record a request for the current UTC time."
+msgstr "使用 ``--compare-gpus`` 時，請選擇同一工作節點上的兩張閒置 GPU。測試程式使用相同的未量化權重和錄音，依序為每個引擎啟動並移除暫時的 9B 副本。暖機後，它會回報首段音訊和每個音訊單元回執的 P50、P95 延遲，以及回執耗時超過一個音訊單元時長的比例。若要測試 ``delegate``，請錄製一段查詢目前 UTC 時間的語音。"
+
+msgid "For SGLang-Omni, ``stage_kv_cache_bytes={\"thinker\": 3221225472}`` sets a shared 3 GiB Thinker KV pool instead of reserving a full context per session. You can also set a byte limit for ``talker``. A smaller pool limits the total active context. Test long calls before increasing concurrency."
+msgstr "在 SGLang-Omni 中，``stage_kv_cache_bytes={\"thinker\": 3221225472}`` 讓所有工作階段共用 3 GiB 的 Thinker KV 快取，避免為每個工作階段預留完整上下文。也可以用位元組設定 ``talker`` 上限。較小的快取會限制使用中的上下文總量。提高並行數前請測試長時間通話。"
+
+msgid "On vLLM-Omni, use ``stage_overrides`` to limit context, batch size and KV memory on the Thinker (``\"0\"``) or Talker (``\"1\"``). Smaller batches can reduce peak memory during warmup. These limits apply to every session on the replica."
+msgstr "在 vLLM-Omni 上，可以使用 ``stage_overrides`` 限制 Thinker（``\"0\"``）或 Talker（``\"1\"``）的上下文長度、批次大小和 KV 快取。較小的批次可以降低暖機時的顯示記憶體峰值。這些限制適用於該副本的所有工作階段。"
+
+msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
+msgstr "此範例讓所有通話共用 1.25 GiB 的 KV 快取池，並停用 Thinker 的 CUDA Graph。在兩張 RTX 3090 Ti 上，16 路並行語音通話通過了 15 秒測試，但在 60 秒測試中逾時。請依實際通話時長測試後再設定並行上限。"

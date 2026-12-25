@@ -234,27 +234,55 @@ Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference sta
 SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica.
 
 * **vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``.
-* **SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``, ``delegate``.
+* **SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``.
 * **SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode="delegation"`` and ``language="zh"`` at launch for Chinese tool calls.
 
 Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback="stop"``.
+
+For MiniCPM-o on vLLM-Omni, set ``replica=1, n_gpu=2`` to run the Thinker on GPU 0 and share GPU 1 between the Talker and Code2Wav. With ``n_gpu=3`` each stage has its own GPU. The preset admits up to 16 sessions. Measure how many maintain real-time audio on your hardware.
+
+On vLLM-Omni, use ``stage_overrides`` to limit context, batch size and KV memory on the Thinker (``"0"``) or Talker (``"1"``). Smaller batches can reduce peak memory during warmup. These limits apply to every session on the replica.
+
+.. warning::
+
+   This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit.
 
 .. code-block:: python
 
    from xinference.client import Client
 
    client = Client("http://127.0.0.1:9997")
+   stage_overrides = {
+       "0": {
+           "max_model_len": 8192, "max_num_batched_tokens": 1024,
+           "max_num_seqs": 16, "kv_cache_memory_bytes": 1342177280,
+           "enforce_eager": True,
+       },
+   }
    uid = client.launch_model(
-       model_name="MiniCPM-o-4.5", model_engine="vLLM-Omni",  # or SGLang-Omni
+       model_name="MiniCPM-o-4.5", model_engine="vLLM-Omni",
        model_format="pytorch", model_size_in_billions=9, quantization="none",
-       enable_virtual_env=True, replica=2, max_sessions=8,
+       enable_virtual_env=True, replica=1, n_gpu=2, max_sessions=16,
+       stage_overrides=stage_overrides,
    )
+
+OpenBMB MiniCPM-o 4.5 and GPTQ lack native tool tokens. With a compatible fine-tune such as Realtime-Venus-Omni, check ``session.started.capabilities.tool_names``. SGLang-Omni can emit ``delegate`` with a ``task`` string. Validate the task in your application and return ``tool.result`` with the original ``call_id`` while streaming audio. The vLLM-Omni preset has no tools. Neither engine accepts custom function declarations for this model.
+
+.. code-block:: json
+
+   {"tool_calls": [{"name": "delegate", "arguments": {"task": "Check the UTC time"}, "call_id": "c1"}]}
+
+.. code-block:: json
+
+   {"event": "tool.result", "call_id": "c1", "result": "12:00 UTC"}
 
 For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={"perception": 1, "talker": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={"dtype": "float16"}`` and ``mps="off"`` settings control speech precision and CUDA MPS.
 
 For MiniCPM-o on SGLang-Omni, set ``sampling={"force_listen_count": 1}`` at launch to require only one second of listening at the start of a call. The engine defaults to three seconds. The model still decides when to reply.
 
 Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage.
+
+For SGLang-Omni, ``stage_kv_cache_bytes={"thinker": 3221225472}`` sets a shared 3 GiB Thinker KV pool instead of reserving a full context per session. You can also set a byte limit for ``talker``. A smaller pool limits the total active context. Test long calls before increasing concurrency.
 
 For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights.
 
@@ -296,7 +324,19 @@ Increase ``max_sessions`` only after measuring latency under load. Keep ``--conc
 .. code-block:: bash
 
    python benchmark/full_duplex_probe.py --model "<model_uid>" --observe \
-       --wav microphone.wav --seconds 30 --concurrency 8
+       --wav microphone.wav --seconds 30 --concurrency 8 --report run.json
+
+Use two idle GPUs on one worker for ``--compare-gpus``. The probe launches and removes a temporary 9B replica for each engine in sequence, using the same unquantized weights and recording. After warmup it reports P50 and P95 times to first audio and unit receipt, plus the percentage of receipts taking longer than one audio unit. To test ``delegate``, record a request for the current UTC time.
+
+.. code-block:: bash
+
+   python benchmark/full_duplex_probe.py --compare-gpus 0 1 --observe \
+       --wav microphone.wav --seconds 30 --levels 1 4 8 16 \
+       --sglang-thinker-kv-mib 3072 --report engines.json \
+       --vllm-stage-overrides '{"0":{"max_model_len":8192,"max_num_batched_tokens":1024,"max_num_seqs":16,"kv_cache_memory_bytes":1342177280,"enforce_eager":true}}'
+
+   python benchmark/full_duplex_probe.py --model "<delegate_capable_uid>" \
+       --delegate-clock --wav utc-question.wav --seconds 20
 
 MLX and Transformers
 ~~~~~~~~~~~~~~~~~~~~

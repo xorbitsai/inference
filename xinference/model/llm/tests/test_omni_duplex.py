@@ -167,7 +167,7 @@ def _vllm(monkeypatch, *handles):
     return model, preset
 
 
-def _sglang(monkeypatch, cls):
+def _sglang(monkeypatch, cls, *, delegate=False):
     handle = _Handle()
     for suffix, attrs in [
         ("control", {"ControlEvent": str}),
@@ -183,6 +183,9 @@ def _sglang(monkeypatch, cls):
             SimpleNamespace(**attrs),
         )
     model = _gpu_model(cls)
+    if delegate:
+        monkeypatch.setattr(model, "_has_delegate_tokens", lambda: True)
+        model._bind_tools(("delegate",))
     model.engine = SimpleNamespace(fatal_error=None)
     model.deployment = SimpleNamespace(
         capabilities=None, adapter_factory=None, limits=None
@@ -200,6 +203,8 @@ async def _receive(ws):
 async def test_live_vllm_overlap_and_final_receipt(monkeypatch):
     handle = _Handle()
     model, preset = _vllm(monkeypatch, handle)
+    caps = model.get_realtime_capabilities()["tasks"][TASK]
+    assert not caps["tools"] and caps["tool_names"] == []
     async with _connection(model, instructions="watch") as (_, ws):
         opts = preset.call_args.kwargs
         assert opts["extra_body"] == {"unit_receipts": True}
@@ -276,12 +281,39 @@ async def test_resident_sessions_share_engine_but_not_turns(monkeypatch):
     b.close.assert_awaited_once()
 
 
+@pytest.mark.parametrize("model_format", ["pytorch", "gptq"])
+def test_delegate_requires_checkpoint_span_tokens(monkeypatch, tmp_path, model_format):
+    tokenizers = pytest.importorskip("tokenizers")
+    tokens = ("<delegate>", "</delegate>", "<backend>", "</backend>")
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang_omni.models.minicpm_o.special_tokens",
+        SimpleNamespace(DELEGATE_SPECIAL_TOKENS=tokens),
+    )
+    model = _gpu_model(SGLangMiniCPMO, model_format=model_format)
+    model.model_path = str(tmp_path)
+    assert not model.tools
+    model._bind_tools(("delegate",))
+    assert not model.tools
+    for count in (0, 3, 4):
+        tokenizer = tokenizers.Tokenizer(tokenizers.models.WordLevel({"unknown": 0}))
+        tokenizer.add_special_tokens(list(tokens[:count]))
+        tokenizer.save(str(tmp_path / "tokenizer.json"))
+        model._bind_tools(("delegate",))
+        caps = model.get_realtime_capabilities()["tasks"][TASK]
+        assert caps["tools"] is (count == 4)
+        assert caps["tool_names"] == (["delegate"] if count == 4 else [])
+    model._bind_tools(())
+    assert not model.tools
+
+
 @pytest.mark.asyncio
 async def test_sglang_vision_tool_routing_and_cancel(monkeypatch):
-    model, handle = _sglang(monkeypatch, SGLangMiniCPMO)
+    model, handle = _sglang(monkeypatch, SGLangMiniCPMO, delegate=True)
     caps = model.get_realtime_capabilities()["tasks"][TASK]
     assert caps["input"] == ["audio", "image", "video"]
     assert not caps["instructions"]
+    assert caps["tools"] and caps["tool_names"] == ["delegate"]
     async with _connection(model) as (_, ws):
         await ws.send_json({"event": "input.image", "data": _image("red")})
         await ws.send_bytes(bytes(32000))
@@ -293,6 +325,14 @@ async def test_sglang_vision_tool_routing_and_cancel(monkeypatch):
         )
         call = (await _receive(ws))["tool_calls"][0]
         assert call["arguments"] == {"task": "check"}
+        # A pending delegate must not stall either direction.
+        await ws.send_bytes(bytes(32000))
+        async with asyncio.timeout(3):
+            while handle.append.await_count < 2:
+                await asyncio.sleep(0.005)
+        handle.publish("response.output_audio.delta", delta="AAAA")
+        assert (await _receive(ws))["audio"] == "AAAA"
+        handle.answer_call.assert_not_awaited()
         for _ in range(2):
             await ws.send_json(
                 {"event": "tool.result", "call_id": call["call_id"], "result": "done"}
@@ -300,13 +340,50 @@ async def test_sglang_vision_tool_routing_and_cancel(monkeypatch):
         assert (await _receive(ws))["type"] == "tool.rejected"
         handle.answer_call.assert_awaited_once_with("c1", "done")
         handle.append_image.assert_awaited_once()
-        handle.append.assert_awaited_once_with(bytes(32000), 0, None, "audio-0")
+        handle.append.assert_awaited_with(bytes(32000), 1, None, "audio-1")
+        handle.publish(
+            "response.function_call_arguments.done",
+            name="delegate",
+            arguments='{"task":"second"}',
+            call_id="c2",
+        )
+        assert (await _receive(ws))["tool_calls"][0]["call_id"] == "c2"
         await ws.send_json({"event": "response.interrupt"})
         assert (await _receive(ws))["epoch"] == 1
+        await ws.send_json({"event": "tool.result", "call_id": "c2", "result": "late"})
+        assert (await _receive(ws))["type"] == "tool.rejected"
+        handle.answer_call.assert_awaited_once()
         handle.cancel.assert_awaited_once()
         await ws.send_json({"event": "input.end"})
         assert (await ws.receive_json(timeout=3))["reason"] == "completed"
     handle.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,arguments",
+    [
+        ("custom", "{}"),
+        ("delegate", "{"),
+        ("delegate", "[]"),
+        ("delegate", '{"task":" "}'),
+    ],
+)
+async def test_minicpm_rejects_invalid_native_calls(monkeypatch, name, arguments):
+    model, handle = _sglang(monkeypatch, SGLangMiniCPMO, delegate=True)
+    model._bind_tools(("custom", "delegate"))
+    assert model.tool_names == ("delegate",)
+    async with _connection(model) as (_, ws):
+        handle.publish(
+            "response.function_call_arguments.done",
+            name=name,
+            arguments=arguments,
+            call_id="invalid",
+        )
+        assert (await ws.receive_json(timeout=3))["code"] == "unexpected_tool_call"
+    model._bind_tools(("custom",))
+    caps = model.get_realtime_capabilities()["tasks"][TASK]
+    assert not caps["tools"] and caps["tool_names"] == []
 
 
 @pytest.mark.asyncio
@@ -388,6 +465,17 @@ def test_minicpmo_native_stage_placement(monkeypatch):
     assert not hasattr(default, "stages")
     assert not hasattr(default, "speech")
     assert not hasattr(default, "sampling")
+    shared = _gpu_model(
+        SGLangMiniCPMO,
+        stage_kv_cache_bytes={"thinker": 3 << 30},
+        max_sessions=16,
+    )._pipeline()
+    assert shared.max_sessions == 16
+    assert shared.stages[1].engine.kv_cache_bytes == 3 << 30
+    assert not hasattr(shared.stages[2].engine, "kv_cache_bytes")
+    for invalid in (None, {"speech": 1}, {"thinker": -1}, {"talker": True}):
+        with pytest.raises(ValueError, match="stage_kv_cache_bytes"):
+            _gpu_model(SGLangMiniCPMO, stage_kv_cache_bytes=invalid)._pipeline()
     for model_format in ("pytorch", "gptq"):
         model = _gpu_model(
             SGLangMiniCPMO,
@@ -469,10 +557,59 @@ def test_strict_discovery_needs_native_module(cls, monkeypatch, tmp_path):
     assert cls.check_lib()[0] is False
 
 
-@pytest.mark.asyncio
-async def test_vllm_rejects_turn_based_deploy(monkeypatch, tmp_path):
+@pytest.fixture
+def vllm_presets(monkeypatch, tmp_path):
     from ..omni import vllm
 
+    monkeypatch.setattr(vllm, "files", lambda _: tmp_path)
+    monkeypatch.setattr(VLLMMiniCPMO, "_get_cuda_count", staticmethod(lambda: 1))
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    for name in (
+        "minicpmo_4_5.yaml",
+        "minicpmo_4_5_2device.yaml",
+        "minicpmo_4_5_3gpu.yaml",
+    ):
+        (directory / name).touch()
+    return directory
+
+
+def test_vllm_presets_use_replica_local_devices(vllm_presets):
+    model = _gpu_model(VLLMMiniCPMO)
+    model.model_family.accelerators = ["4", "7"]
+    dual = vllm_presets / "minicpmo_4_5_2device.yaml"
+    assert model._deploy_config() == str(dual)
+    dual.unlink()
+    with pytest.raises(ValueError, match="Missing vLLM-Omni"):
+        model._deploy_config()
+    model.model_family.accelerators = ["5", "6", "7"]
+    assert model._deploy_config().endswith("minicpmo_4_5_3gpu.yaml")
+    model.model_family.accelerators = ["4", "5", "6", "7"]
+    with pytest.raises(ValueError, match="n_gpu"):
+        model._deploy_config()
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [
+        {"0": {"devices": "1"}},
+        {"1": {"session_mode": "turn"}},
+        {"0": {"max_num_seqs": False}},
+        {"0": {"enforce_eager": 1}},
+        {"1": {"enforce_eager": "false"}},
+        {"0": {"max_num_batched_tokens": -1}},
+        {"0": None},
+        {"3": {}},
+        [],
+    ],
+)
+def test_vllm_only_accepts_stage_sizing(stages):
+    with pytest.raises(ValueError, match="stage_overrides"):
+        _gpu_model(VLLMMiniCPMO, stage_overrides=stages)._stage_overrides()
+
+
+@pytest.mark.asyncio
+async def test_vllm_rejects_turn_based_deploy(monkeypatch, vllm_presets):
     model = _gpu_model(VLLMMiniCPMO)
     model.set_loop(asyncio.get_running_loop())
     engine = SimpleNamespace(
@@ -486,7 +623,6 @@ async def test_vllm_rejects_turn_based_deploy(monkeypatch, tmp_path):
         "vllm_omni.entrypoints.duplex_omni",
         SimpleNamespace(DuplexOmni=constructor),
     )
-    monkeypatch.setattr(vllm, "files", lambda package: tmp_path)
     with pytest.raises(ValueError, match="native duplex"):
         await asyncio.to_thread(model.load)
     assert constructor.call_args.kwargs["deploy_config"].endswith("minicpmo_4_5.yaml")
@@ -584,10 +720,20 @@ async def test_sglang_pipeline_start_and_shutdown(monkeypatch, options, expected
         (False, {"max_sessions": 2}, None),
     ],
 )
-async def test_vllm_native_concurrency(monkeypatch, tmp_path, multi, options, expected):
-    from ..omni import vllm
-
-    model = _gpu_model(VLLMMiniCPMO, **options)
+async def test_vllm_native_concurrency(
+    monkeypatch, vllm_presets, multi, options, expected
+):
+    stages = {
+        "0": {
+            "max_model_len": 8192,
+            "max_num_batched_tokens": 2048,
+            "max_num_seqs": 16,
+            "kv_cache_memory_bytes": 3 << 30,
+            "enforce_eager": True,
+        }
+    }
+    model = _gpu_model(VLLMMiniCPMO, stage_overrides=stages, **options)
+    model.model_family.accelerators = ["4", "7"]
     engine = SimpleNamespace(
         check_health=AsyncMock(),
         aclose=AsyncMock(),
@@ -601,18 +747,22 @@ async def test_vllm_native_concurrency(monkeypatch, tmp_path, multi, options, ex
             optional_input_modalities={"text", "audio", "video"},
         ),
     )
+    constructor = MagicMock(return_value=engine)
     monkeypatch.setitem(
         sys.modules,
         "vllm_omni.entrypoints.duplex_omni",
-        SimpleNamespace(DuplexOmni=MagicMock(return_value=engine)),
+        SimpleNamespace(DuplexOmni=constructor),
     )
-    monkeypatch.setattr(vllm, "files", lambda _: tmp_path)
     if expected is None:
         with pytest.raises(ValueError, match="native capacity"):
             await model._start_engine()
     else:
         await model._start_engine()
         assert model.realtime_session_limit == model.realtime_max_sessions == expected
+    assert constructor.call_args.kwargs["stage_overrides"] == stages
+    assert constructor.call_args.kwargs["deploy_config"] == str(
+        vllm_presets / "minicpmo_4_5_2device.yaml"
+    )
     await model._stop_engine()
 
 

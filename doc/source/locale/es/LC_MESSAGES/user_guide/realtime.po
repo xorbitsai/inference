@@ -380,8 +380,8 @@ msgstr "Use Python 3.12 y un nodo de trabajo con CUDA. Elija un motor por répli
 msgid "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``."
 msgstr "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, texto, imágenes, vídeo, ``response.interrupt``."
 
-msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``, ``delegate``."
-msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, imágenes, vídeo, ``response.interrupt``, ``delegate``."
+msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``."
+msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, imágenes, vídeo, ``response.interrupt``."
 
 msgid "**SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode=\"delegation\"`` and ``language=\"zh\"`` at launch for Chinese tool calls."
 msgstr "**SGLang-Omni** + **AmphionLive-1.0** — audio, texto e interrupción por voz. Para llamar a herramientas en chino, configure ``mode=\"delegation\"`` y ``language=\"zh\"`` al iniciar el modelo."
@@ -409,3 +409,21 @@ msgstr "Con una sola GPU, SGLang-Omni también admite el punto de control GPTQ o
 
 msgid "For MiniCPM-o on SGLang-Omni, set ``sampling={\"force_listen_count\": 1}`` at launch to require only one second of listening at the start of a call. The engine defaults to three seconds. The model still decides when to reply."
 msgstr "Al iniciar MiniCPM-o con SGLang-Omni, configura ``sampling={\"force_listen_count\": 1}`` para reducir el tiempo mínimo de escucha al inicio de la llamada de los tres segundos predeterminados a un segundo. El modelo sigue decidiendo cuándo responder."
+
+msgid "For MiniCPM-o on vLLM-Omni, set ``replica=1, n_gpu=2`` to run the Thinker on GPU 0 and share GPU 1 between the Talker and Code2Wav. With ``n_gpu=3`` each stage has its own GPU. The preset admits up to 16 sessions. Measure how many maintain real-time audio on your hardware."
+msgstr "Para MiniCPM-o con vLLM-Omni, configure ``replica=1, n_gpu=2`` para ejecutar Thinker en la GPU 0 y compartir la GPU 1 entre Talker y Code2Wav. Con ``n_gpu=3``, cada etapa tiene su propia GPU. La configuración admite hasta 16 sesiones. Mida cuántas mantienen el audio en tiempo real en su hardware."
+
+msgid "OpenBMB MiniCPM-o 4.5 and GPTQ lack native tool tokens. With a compatible fine-tune such as Realtime-Venus-Omni, check ``session.started.capabilities.tool_names``. SGLang-Omni can emit ``delegate`` with a ``task`` string. Validate the task in your application and return ``tool.result`` with the original ``call_id`` while streaming audio. The vLLM-Omni preset has no tools. Neither engine accepts custom function declarations for this model."
+msgstr "OpenBMB MiniCPM-o 4.5 y GPTQ carecen de tokens nativos de herramientas. Con un modelo ajustado compatible como Realtime-Venus-Omni, consulte ``session.started.capabilities.tool_names``. SGLang-Omni puede emitir una llamada ``delegate`` con una cadena ``task``. Valide la tarea en su aplicación y devuelva ``tool.result`` con el ``call_id`` original mientras transmite audio. La configuración de vLLM-Omni no ofrece herramientas. Ninguno de los motores acepta declaraciones de funciones personalizadas para este modelo."
+
+msgid "Use two idle GPUs on one worker for ``--compare-gpus``. The probe launches and removes a temporary 9B replica for each engine in sequence, using the same unquantized weights and recording. After warmup it reports P50 and P95 times to first audio and unit receipt, plus the percentage of receipts taking longer than one audio unit. To test ``delegate``, record a request for the current UTC time."
+msgstr "Use dos GPU libres del mismo nodo de trabajo para ``--compare-gpus``. La prueba inicia y elimina sucesivamente una réplica temporal de 9B por motor con los mismos pesos sin cuantizar y la misma grabación. Tras el calentamiento, informa de los tiempos P50 y P95 hasta el primer audio y la confirmación de cada unidad, y del porcentaje de confirmaciones que tardan más de lo que dura una unidad de audio. Para probar ``delegate``, grabe una pregunta sobre la hora UTC actual."
+
+msgid "For SGLang-Omni, ``stage_kv_cache_bytes={\"thinker\": 3221225472}`` sets a shared 3 GiB Thinker KV pool instead of reserving a full context per session. You can also set a byte limit for ``talker``. A smaller pool limits the total active context. Test long calls before increasing concurrency."
+msgstr "En SGLang-Omni, ``stage_kv_cache_bytes={\"thinker\": 3221225472}`` configura una caché KV compartida de 3 GiB para Thinker en lugar de reservar un contexto completo por sesión. También puede limitar los bytes de ``talker``. Una caché más pequeña limita el contexto activo total. Pruebe llamadas largas antes de aumentar la concurrencia."
+
+msgid "On vLLM-Omni, use ``stage_overrides`` to limit context, batch size and KV memory on the Thinker (``\"0\"``) or Talker (``\"1\"``). Smaller batches can reduce peak memory during warmup. These limits apply to every session on the replica."
+msgstr "En vLLM-Omni, use ``stage_overrides`` para limitar el contexto, el tamaño de lote y la memoria KV de Thinker (``\"0\"``) o Talker (``\"1\"``). Los lotes más pequeños pueden reducir el pico de memoria durante el calentamiento. Estos límites se aplican a todas las sesiones de la réplica."
+
+msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
+msgstr "Este ejemplo comparte un grupo de memoria KV de 1,25 GiB entre todas las llamadas y desactiva los grafos CUDA en el Thinker. Con dos GPU RTX 3090 Ti, 16 llamadas de audio simultáneas superaron la prueba de 15 segundos, pero agotaron el tiempo de espera en la de 60 segundos. Pruebe la duración prevista de las llamadas antes de fijar el límite de sesiones."

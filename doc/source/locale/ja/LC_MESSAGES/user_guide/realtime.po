@@ -344,8 +344,8 @@ msgstr "Python 3.12 と CUDA ワーカーを使用します。レプリカごと
 msgid "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``."
 msgstr "**vLLM-Omni** + **MiniCPM-o-4.5** — 音声、テキスト、画像、動画、``response.interrupt``."
 
-msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``, ``delegate``."
-msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — 音声、画像、動画、``response.interrupt``、``delegate``."
+msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``."
+msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — 音声、画像、動画、``response.interrupt``."
 
 msgid "**SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode=\"delegation\"`` and ``language=\"zh\"`` at launch for Chinese tool calls."
 msgstr "**SGLang-Omni** + **AmphionLive-1.0** — 音声、テキスト、発話による割り込み。中国語でツールを呼び出すには、起動時に ``mode=\"delegation\"`` と ``language=\"zh\"`` を設定します。"
@@ -373,3 +373,21 @@ msgstr "SGLang-Omni では、単一 GPU で公式の MiniCPM-o 4.5 GPTQ チェ�
 
 msgid "For MiniCPM-o on SGLang-Omni, set ``sampling={\"force_listen_count\": 1}`` at launch to require only one second of listening at the start of a call. The engine defaults to three seconds. The model still decides when to reply."
 msgstr "SGLang-Omni で MiniCPM-o を起動するときに ``sampling={\"force_listen_count\": 1}`` を指定すると、通話開始時に聞き取りに専念する時間を既定の 3 秒から 1 秒に短縮できます。応答するタイミングは引き続きモデルが決めます。"
+
+msgid "For MiniCPM-o on vLLM-Omni, set ``replica=1, n_gpu=2`` to run the Thinker on GPU 0 and share GPU 1 between the Talker and Code2Wav. With ``n_gpu=3`` each stage has its own GPU. The preset admits up to 16 sessions. Measure how many maintain real-time audio on your hardware."
+msgstr "vLLM-Omni で MiniCPM-o を使う場合、``replica=1, n_gpu=2`` に設定すると、Thinker は GPU 0 を使い、Talker と Code2Wav は GPU 1 を共有します。``n_gpu=3`` では各ステージが専用の GPU を使います。プリセットの上限は 16 セッションです。リアルタイムの音声を維持できる同時接続数は実機で測定してください。"
+
+msgid "OpenBMB MiniCPM-o 4.5 and GPTQ lack native tool tokens. With a compatible fine-tune such as Realtime-Venus-Omni, check ``session.started.capabilities.tool_names``. SGLang-Omni can emit ``delegate`` with a ``task`` string. Validate the task in your application and return ``tool.result`` with the original ``call_id`` while streaming audio. The vLLM-Omni preset has no tools. Neither engine accepts custom function declarations for this model."
+msgstr "OpenBMB MiniCPM-o 4.5 と GPTQ にはネイティブツール用トークンがありません。Realtime-Venus-Omni などの対応するファインチューニング済みモデルでは、``session.started.capabilities.tool_names`` を確認してください。SGLang-Omni は ``task`` 文字列を含む ``delegate`` 呼び出しを生成できます。アプリケーションでタスクを検証し、音声の送信を続けながら元の ``call_id`` を付けて ``tool.result`` を返してください。vLLM-Omni のプリセットはツールに対応していません。このモデルではどちらのエンジンも独自の関数宣言を受け付けません。"
+
+msgid "Use two idle GPUs on one worker for ``--compare-gpus``. The probe launches and removes a temporary 9B replica for each engine in sequence, using the same unquantized weights and recording. After warmup it reports P50 and P95 times to first audio and unit receipt, plus the percentage of receipts taking longer than one audio unit. To test ``delegate``, record a request for the current UTC time."
+msgstr "``--compare-gpus`` には同一ワーカーの空いている GPU を 2 枚指定してください。テストは同じ非量子化重みと録音を使い、各エンジンで一時的な 9B レプリカを順番に起動して削除します。ウォームアップ後、最初の音声と各音声単位の処理通知が届くまでの時間の P50 と P95、および通知に音声 1 単位の長さを超える時間がかかった割合を報告します。``delegate`` のテストには現在の UTC 時刻を尋ねる音声を録音してください。"
+
+msgid "For SGLang-Omni, ``stage_kv_cache_bytes={\"thinker\": 3221225472}`` sets a shared 3 GiB Thinker KV pool instead of reserving a full context per session. You can also set a byte limit for ``talker``. A smaller pool limits the total active context. Test long calls before increasing concurrency."
+msgstr "SGLang-Omni では ``stage_kv_cache_bytes={\"thinker\": 3221225472}`` で、セッションごとにコンテキスト全体を確保する代わりに 3 GiB の Thinker KV キャッシュを共有できます。``talker`` の上限もバイト単位で指定できます。小さいキャッシュでは利用可能なコンテキストの合計が限られます。同時接続数を増やす前に長時間の通話をテストしてください。"
+
+msgid "On vLLM-Omni, use ``stage_overrides`` to limit context, batch size and KV memory on the Thinker (``\"0\"``) or Talker (``\"1\"``). Smaller batches can reduce peak memory during warmup. These limits apply to every session on the replica."
+msgstr "vLLM-Omni では ``stage_overrides`` で Thinker (``\"0\"``) または Talker (``\"1\"``) のコンテキスト長、バッチサイズ、KV メモリを制限できます。バッチサイズを小さくすると、ウォームアップ時のメモリ使用量のピークを抑えられます。制限はレプリカの全セッションに適用されます。"
+
+msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
+msgstr "この例では全通話で 1.25 GiB の KV プールを共有し、Thinker の CUDA グラフを無効にします。RTX 3090 Ti 2 枚で音声通話を 16 件同時に実行したところ、15 秒のテストには合格しましたが、60 秒のテストではタイムアウトしました。想定する通話時間でテストしてからセッション上限を設定してください。"

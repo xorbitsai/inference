@@ -36,6 +36,7 @@ class OmniModel(FullDuplexModel):
     native_module: str
     text = True
     interrupt = True
+    tool_names: tuple[str, ...] = ()
     capacity = 128
     python_max = (3, 15)
 
@@ -102,7 +103,11 @@ class OmniModel(FullDuplexModel):
         capabilities = super().get_realtime_capabilities()
         if capabilities:
             task = capabilities["tasks"][TASK]
-            task.update(interrupt=self.interrupt, instructions=False)
+            task.update(
+                interrupt=self.interrupt,
+                instructions=False,
+                tool_names=list(self.tool_names),
+            )
             if not self.text:
                 task["input"].remove("text")
         return capabilities
@@ -284,19 +289,35 @@ class OmniSession(DuplexInputSession):
             if "decision" in event:
                 data["listening"] = event["decision"] == "listen"
         elif kind == "response.function_call_arguments.done":
-            key = event["call_id"]
+            key = event.get("call_id")
+            name = event.get("name")
             if (
                 not self.capabilities["tools"]
+                or name not in self.capabilities["tool_names"]
+                or not isinstance(key, str)
+                or not key
                 or key in self.pending
                 or len(self.pending) >= 16
             ):
                 raise RealtimeError(
                     "unexpected_tool_call", "Invalid or excessive native calls", 1011
                 )
-            arguments = json.loads(event["arguments"])
-            self.pending[key] = event["name"]
+            try:
+                arguments = json.loads(event.get("arguments", ""))
+                if not isinstance(arguments, dict):
+                    raise ValueError
+                if name == "delegate" and (
+                    not isinstance(arguments.get("task"), str)
+                    or not arguments["task"].strip()
+                ):
+                    raise ValueError
+            except (TypeError, ValueError) as exc:
+                raise RealtimeError(
+                    "unexpected_tool_call", "Invalid native tool arguments", 1011
+                ) from exc
+            self.pending[key] = name
             data["tool_calls"] = [
-                {"call_id": key, "name": event["name"], "arguments": arguments}
+                {"call_id": key, "name": name, "arguments": arguments}
             ]
         if data:
             await self.emit(
