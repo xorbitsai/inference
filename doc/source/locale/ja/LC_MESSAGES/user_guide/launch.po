@@ -884,6 +884,34 @@ msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_
 msgstr "各レプリカは受付待ちでタイムアウトした回数を ``xinference:vllm_long_prefill_queue_timeouts`` に記録します。``xinference:vllm_long_prefill_reclassified_short`` は、長いリクエストとして受け付けた後、vLLM が報告したキャッシュヒット分を引くと未キャッシュの入力が ``long_tokens`` 未満になったリクエストの数です。"
 
 #: ../../source/user_guide/launch.rst:533
+msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens`` and releases each reservation at first output. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
+msgstr "キャッシュの見積もりを確認できた長いマルチモーダルプロンプトでは、``XINFERENCE_MM_PREFILL_ADMISSION=1`` を設定し、``prefill_admission`` で正の整数を指定します。これらの予算は既定では無効です。各レプリカは ``mm_hot_inflight_tokens`` の予算からホットリクエストに先着順で枠を割り当て、最初の出力時に解放します。ホットリクエストと競合する場合、``mm_inflight_tokens`` はコールドリクエストを追加で受け付ける際の総処理量のソフト上限となり、ホットリクエストの既定の予算も兼ねます。待ち時間が長くなったコールドリクエストも処理を進められます。``mm_replay_tokens`` でヒットごとの再計算量を見積もることができ、上限はヒットしたトークン数です。"
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Set ``mm_hot_wait_ms`` to a positive integer to give hot requests a shared deadline for yielding to cold requests and waiting for budget. It runs in milliseconds from the start of admission. After expiry, requests may temporarily exceed the budget but still count against it. Cache rechecks and event loop delays can add time. The queue timeout still applies."
+msgstr "``mm_hot_wait_ms`` に正の整数を設定すると、ホットリクエストがコールドリクエストに順番を譲る時間と予算を待つ時間に共通の期限が適用されます。受付処理の開始時点からミリ秒単位で計測します。期限を過ぎると一時的に予算を超過できますが、超過分も処理中の作業量に含まれます。キャッシュの再確認やイベントループの遅延により、実際の待ち時間が延びる場合があります。キューのタイムアウトは引き続き適用されます。"
+
+#: ../../source/user_guide/launch.rst:537
+msgid "Set ``mm_chunk_progress=1`` to release budget as the model finishes each prefill chunk. This requires vLLM V1 0.34 or later with the default scheduler and local KV events. Unconfirmed work stays reserved until first output. Both settings are off by default."
+msgstr "``mm_chunk_progress=1`` を設定すると、モデルがプリフィルのチャンクを処理し終えるたびに、対応する予算を解放します。vLLM V1 0.34 以降の既定のスケジューラとローカルの KV イベントが必要です。完了を確認できない分は最初の出力まで予約されます。どちらの設定も既定では無効です。"
+
+#: ../../source/user_guide/launch.rst:539
+msgid "Both ``mm_hot_overflow_tokens`` and ``mm_progress_yield`` require a work budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``. Both options are off by default."
+msgstr "``mm_hot_overflow_tokens`` と ``mm_progress_yield`` は、どちらも ``mm_hot_inflight_tokens`` または ``mm_inflight_tokens`` による作業量の予算設定が必要です。どちらのオプションも既定では無効です。"
+
+#: ../../source/user_guide/launch.rst:541
+msgid "Set ``mm_hot_overflow_tokens`` to a positive integer to cap the extra in-flight tokens available to hot requests after ``mm_hot_wait_ms`` expires. Requests that do not fit wait in FIFO order until capacity frees up or the queue times out. A single oversized request at the head can proceed when no hot work is in flight."
+msgstr "``mm_hot_overflow_tokens`` に正の整数を設定すると、``mm_hot_wait_ms`` の期限後にホットリクエストが予算を超えて同時に処理できるトークン数に上限が適用されます。空きが足りない場合、容量に余裕ができるかキューがタイムアウトするまで、リクエストは先入れ先出し順で待機します。処理中のホットリクエストがなければ、先頭のリクエストは上限を超えていても単独で開始できます。"
+
+#: ../../source/user_guide/launch.rst:543
+msgid "With ``mm_chunk_progress=1``, enable ``mm_progress_yield=1`` to shorten or skip yielding when the engine reports prefill progress on backlogged cold requests. If feedback is missing or any multimodal cold leader has been queued for at least two yield intervals, new hot requests use the usual wait for the leader and the same deadline. Each interval lasts ``min(1500, timeout_ms / 8)`` milliseconds."
+msgstr "``mm_chunk_progress=1`` と併せて ``mm_progress_yield=1`` を有効にすると、エンジンがキュー内のコールドリクエストのプリフィルの進捗を確認した時点で、ホットリクエストが順番を譲る時間を短縮または省略します。進捗通知がない場合や、マルチモーダルのコールドリクエストのグループの先頭がキューで順番を譲る間隔の 2 倍以上待っている間は、新着のホットリクエストに先頭のリクエストを待つ通常のルールと同じ期限が適用されます。順番を譲る間隔は ``min(1500, timeout_ms / 8)`` ミリ秒です。"
+
+#: ../../source/user_guide/launch.rst:545
+msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
+msgstr "隔離環境での診断では、チャンクの進捗通知を有効にして ``XINFERENCE_MM_STEP_TRACE=1`` を設定すると、エンジンのステップごとにトークン数とリクエスト ID のハッシュ値を記録できます。JSON Lines 形式でファイルに保存するには、エンジンごとに新しいファイルのパスを ``XINFERENCE_MM_STEP_FILE`` に指定します。記録は既定では無効です。ステップ番号の欠落は、記録が破棄されたことを示します。"
+
+#: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "実行中の長いプリフィルの数は ``max_long`` で制限できます。既定では未設定です。``request_limits`` またはレプリカの同時実行数の設定で 1 レプリカあたりの上限が N 件（N ≥ 2）の場合、長いプリフィルは実行中と待機中を合わせて最大 ``N - 1`` 件です。短いリクエスト用に 1 枠を確保し、上限を超えた長いリクエストは直ちに拒否します。N = 1 の場合も長いリクエストを 1 件実行できます。"
 

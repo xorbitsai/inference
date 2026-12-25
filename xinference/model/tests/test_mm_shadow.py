@@ -478,8 +478,16 @@ async def test_prefix_wait_lifecycle(end):
 
 
 @pytest.mark.asyncio
-async def test_many_followers_generate_independent_outputs():
-    gate = PrefillAdmission(PrefillPolicy(long_tokens=8, queue_capacity=1))
+@pytest.mark.parametrize("limit", [None, 8])
+async def test_many_followers_generate_independent_outputs(limit):
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8,
+            queue_capacity=1,
+            mm_hot_inflight_tokens=limit,
+            mm_replay_tokens=3 if limit else None,
+        )
+    )
     start = asyncio.Event()
     calls = []
 
@@ -487,6 +495,9 @@ async def test_many_followers_generate_independent_outputs():
         async def gen():
             calls.append(i)
             await start.wait()
+            if limit and i:
+                assert 0 < gate._mm_admission.work.used <= limit
+                await asyncio.sleep(0)
             yield NS(
                 outputs=[],
                 finished=True,
@@ -506,6 +517,7 @@ async def test_many_followers_generate_independent_outputs():
     start.set()
     assert await asyncio.gather(*tasks) == [[i] for i in range(100)]
     assert not gate._mm_admission.followers and gate.pending == 0
+    assert not gate._mm_admission.work.waiters and not gate._mm_admission.work.used
 
 
 @pytest.mark.asyncio
@@ -928,3 +940,750 @@ async def test_retry_is_bounded_and_observable(monkeypatch, case):
     else:
         assert records[0]["fallback"] == "timeout"
         assert "estimated_cached_tokens" not in records[0]
+
+
+def test_work_policy_and_fifo():
+    for key in (
+        "mm_inflight_tokens",
+        "mm_hot_inflight_tokens",
+        "mm_replay_tokens",
+        "mm_hot_wait_ms",
+        "mm_hot_overflow_tokens",
+        "mm_chunk_progress",
+        "mm_progress_yield",
+    ):
+        assert getattr(PrefillPolicy(), key) is None
+        assert getattr(PrefillPolicy.parse({key: 1}), key) == 1
+        for bad in [False, 0, -1, 1.5]:
+            with pytest.raises(ValueError):
+                PrefillPolicy.parse({key: bad})
+    for key in ("mm_chunk_progress", "mm_progress_yield"):
+        with pytest.raises(ValueError):
+            PrefillPolicy.parse({key: 2})
+    work = shadow._HotWork()
+    first = work.claim(3, 5)
+    second = work.claim(4, 5)
+    third = work.claim(1, 5)
+    assert first.is_set() and not second.is_set() and not third.is_set()
+    work.release(second, 4, 5)
+    assert third.is_set() and work.used == 4
+    huge = work.claim(10, 5)
+    work.release(first, 3, 5)
+    assert not huge.is_set()
+    work.release(third, 1, 5)
+    assert huge.is_set() and work.used == 10
+    work.release(huge, 10, 5)
+    assert not work.waiters and work.used == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hit", [12, 10, 0])
+async def test_work_releases_on_first_token_and_rechecks(hit):
+    policy = PrefillPolicy.parse(
+        dict(long_tokens=8, mm_hot_inflight_tokens=4, mm_replay_tokens=3)
+    )
+    gate = PrefillAdmission(policy)
+
+    async def stream():
+        yield NS(outputs=[], finished=False)
+        yield NS(
+            outputs=[NS(token_ids=[4])],
+            finished=False,
+            prompt_token_ids=[7] * 13,
+            num_cached_tokens=12,
+        )
+
+    first, row = _stream(gate, "a", "a", stream, AsyncMock(), hit=12)
+    await anext(first)
+    assert row["hot_work_tokens"] == 4 and row["charged_tokens"] == 1
+    assert gate.pending == 1
+    probe = AsyncMock(return_value=hit)
+    second, next_row = _stream(gate, "b", "b", _hold, probe, hit=12)
+    task = asyncio.create_task(anext(second))
+    await asyncio.sleep(0)
+    state = gate._mm_admission
+    assert state.work.used == 4 and not task.done()
+    await anext(first)
+    await asyncio.wait_for(task, 1)
+    probe.assert_awaited_once()
+    assert next_row["work_wait_ms"] >= 0
+    assert next_row["charged_tokens"] == 13 - hit
+    assert state.work.used == (13 - hit + 3 if hit else 0)
+    assert gate.active == int(hit == 0)
+    await second.aclose()
+    await first.aclose()
+    assert state.work.used == gate.pending == 0 and not state.work.waiters
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["abort", "cancel", "timeout", "probe_error", "limit", "grant_cancel"]
+)
+async def test_work_cancel_and_failure(case, monkeypatch):
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8,
+            mm_hot_inflight_tokens=1,
+            timeout_ms=30 if case == "timeout" else 5000,
+        )
+    )
+    first, _ = _stream(gate, "a", "a", _hold, AsyncMock(), hit=12)
+    await anext(first)
+    state = gate._mm_admission
+    if case == "limit":
+        monkeypatch.setattr(shadow, "_MAX_BYTES", 1)
+    probe = AsyncMock(side_effect=RuntimeError("probe_error"))
+    second, _ = _stream(gate, "b", "b", _hold, probe, hit=12)
+    task = asyncio.create_task(anext(second))
+    await asyncio.sleep(0)
+    if case in ("probe_error", "grant_cancel"):
+        await first.aclose()
+    if case == "abort":
+        assert gate.abort("b")
+    if case in ("cancel", "grant_cancel"):
+        task.cancel()
+    expected = {
+        "timeout": shadow.RequestQueueFullError,
+        "limit": shadow.RequestQueueFullError,
+        "probe_error": RuntimeError,
+    }.get(case, asyncio.CancelledError)
+    with pytest.raises(expected):
+        await asyncio.wait_for(task, 1)
+    await first.aclose()
+    assert not state.work.waiters and not state.followers
+    assert state.work.used == state.follower_bytes == gate.pending == 0
+    again, _ = _stream(gate, "b", "b", _hold, AsyncMock(), hit=12)
+    await anext(again)
+    await again.aclose()
+    assert not state.work.used
+
+
+@pytest.mark.asyncio
+async def test_total_work_limits_additional_cold_and_allows_aging():
+    from ..llm.vllm.prefill import EnginePressure
+
+    gate = PrefillAdmission(
+        PrefillPolicy(long_tokens=8, mm_inflight_tokens=26, mm_replay_tokens=128),
+        pressure=lambda: EnginePressure(
+            kv_tokens=1000, peak_kv_usage=0.1, max_sequences=128
+        ),
+    )
+    warm, row = _stream(gate, "warm", "warm", _hold, AsyncMock(), hit=12)
+    await anext(warm)
+    assert row["hot_work_tokens"] == 13
+    first, _ = _stream(gate, "first", "one", _hold, AsyncMock())
+    await anext(first)
+    second, cold = _stream(gate, "second", "two", _hold, AsyncMock(return_value=0))
+    task = asyncio.create_task(anext(second))
+    await asyncio.sleep(0)
+    assert not task.done() and gate.active == 1 and cold["work_deferred"]
+    assert not gate._fits(13, None, "second")
+    assert gate._fits(13, None, "text")
+    gate.waiting["second"].since -= 2
+    gate._wake()
+    await asyncio.wait_for(task, 1)
+    assert gate.active == 2
+    await second.aclose()
+    await first.aclose()
+    await warm.aclose()
+    assert gate.active == gate._mm_admission.work.used == 0
+
+
+@pytest.mark.asyncio
+async def test_queued_cold_repriced_hot_reenters_budget():
+    gate = PrefillAdmission(
+        PrefillPolicy(long_tokens=8, mm_hot_inflight_tokens=1, max_long=1)
+    )
+    warm, _ = _stream(gate, "hot", "hot", _hold, AsyncMock(), hit=12)
+    cold, _ = _stream(gate, "cold", "cold", _hold, AsyncMock())
+    await anext(warm)
+    await anext(cold)
+    probe = AsyncMock(return_value=12)
+    tail, row = _stream(gate, "tail", "other", _hold, probe)
+    task = asyncio.create_task(anext(tail))
+
+    async def repriced():
+        while not row.get("work_repriced") and not task.done():
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(repriced(), 1)
+    assert not task.done() and gate.short_pending == 1
+    assert gate._mm_admission.work.used == 1 and not gate.waiting
+    await warm.aclose()
+    await asyncio.wait_for(task, 1)
+    assert probe.await_count >= 2
+    assert row["hot_work_tokens"] == row["charged_tokens"] == 1
+    await tail.aclose()
+    await cold.aclose()
+    assert gate.pending == gate._mm_admission.work.used == 0
+
+
+@pytest.mark.asyncio
+async def test_work_credit_returns_before_cold_timer():
+    from ..llm.vllm.prefill import EnginePressure
+
+    gate = PrefillAdmission(
+        PrefillPolicy(long_tokens=8, mm_inflight_tokens=26),
+        pressure=lambda: EnginePressure(
+            kv_tokens=1000, peak_kv_usage=0.1, max_sequences=128
+        ),
+    )
+
+    async def stream():
+        yield NS(outputs=[], finished=False)
+        yield NS(
+            outputs=[NS(token_ids=[1])],
+            finished=False,
+            prompt_token_ids=[7] * 13,
+            num_cached_tokens=12,
+        )
+
+    warm, _ = _stream(gate, "w", "warm", stream, AsyncMock(), hit=12)
+    cold, _ = _stream(gate, "c", "first", _hold, AsyncMock())
+    await anext(cold)
+    await anext(warm)
+    other, _ = _stream(gate, "d", "second", _hold, AsyncMock(return_value=0))
+    task = asyncio.create_task(anext(other))
+    await asyncio.sleep(0)
+    assert not gate.waiting["d"].ready.done()
+    await anext(warm)
+    assert gate.waiting["d"].ready.done()
+    await task
+    await other.aclose()
+    await warm.aclose()
+    await cold.aclose()
+    assert gate.pending == gate.active == gate._mm_admission.work.used == 0
+
+
+@pytest.mark.asyncio
+async def test_work_recheck_lost_generation():
+    gate = PrefillAdmission(PrefillPolicy(long_tokens=8, mm_hot_inflight_tokens=1))
+    first, _ = _stream(gate, "first", "first", _hold, AsyncMock(), hit=12)
+    await anext(first)
+    probe = AsyncMock(return_value=12)
+    probe.work_index = (1, ((0, 4),), lambda: False)
+    second, row = _stream(gate, "second", "next", _hold, probe, hit=12, _expected=b"a")
+    task = asyncio.create_task(anext(second))
+    await asyncio.sleep(0)
+    await first.aclose()
+    await asyncio.wait_for(task, 1)
+    assert row["charged_tokens"] == 13 and not gate._mm_admission.work.used
+    await second.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed", [0.99, 1.01])
+async def test_hot_yield_and_work_share_one_deadline(monkeypatch, elapsed):
+    gate = PrefillAdmission(
+        PrefillPolicy(long_tokens=8, mm_hot_inflight_tokens=8, mm_hot_wait_ms=1000)
+    )
+    active = []
+    for i in range(8):
+        stream, _ = _stream(gate, str(i), "warm", _hold, AsyncMock(), hit=12)
+        await anext(stream)
+        active.append(stream)
+    state = gate._mm_admission
+    leader = state.leaders["cold"] = asyncio.Event()
+    monkeypatch.setattr(state, "cold_backlog", lambda gate, now: True)
+    # Advance only the admission clock. Neither the global asyncio clock nor
+    # the original hard deadline should change when the cold leader completes.
+    clock = shadow.time
+    now = clock.monotonic()
+    monkeypatch.setattr(
+        shadow, "time", NS(monotonic=lambda: now, perf_counter=lambda: now)
+    )
+    probe = AsyncMock(return_value=12)
+    tail, row = _stream(gate, "tail", "warm", _hold, probe, hit=12)
+    task = asyncio.create_task(anext(tail))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)  # Let the recheck task begin its courtesy wait.
+    assert "tail" in state.followers and not state.work.waiters
+    now += elapsed
+    del state.leaders["cold"]
+    leader.set()
+    await asyncio.wait_for(task, 0.5)
+    assert row["yield_ms"] == row["hot_wait_ms"] == elapsed * 1000
+    assert row["hot_wait_expired"]
+    assert probe.await_count and row["charged_tokens"] == 1
+    assert state.work.used == 9 and not state.work.waiters
+    await tail.aclose()
+    for stream in active:
+        await stream.aclose()
+    assert not state.followers and state.work.used == gate.pending == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["hot", "evicted", "hard_timeout", "cancel"])
+async def test_hot_wait_cap_rechecks_before_admitting(case):
+    hard = case == "hard_timeout"
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8,
+            mm_hot_inflight_tokens=1,
+            mm_hot_wait_ms=500 if hard or case == "cancel" else 10,
+            timeout_ms=20 if hard else 3000,
+        )
+    )
+    first, _ = _stream(gate, "first", "one", _hold, AsyncMock(), hit=12)
+    await anext(first)
+    state = gate._mm_admission
+    hit = 0 if case == "evicted" else 12
+    probe = AsyncMock(return_value=hit)
+    tail, row = _stream(gate, "tail", "two", _hold, probe, hit=12)
+    task = asyncio.create_task(anext(tail))
+    await asyncio.sleep(0)
+    assert state.work.waiters
+    if hard or case == "cancel":
+        if not hard:
+            assert gate.abort("tail")
+        with pytest.raises(
+            shadow.RequestQueueFullError if hard else asyncio.CancelledError
+        ):
+            await asyncio.wait_for(task, 1)
+        probe.assert_not_awaited()
+    else:
+        await asyncio.wait_for(task, 1)
+        probe.assert_awaited_once()
+        assert row["charged_tokens"] == 13 - hit
+        assert gate.active == int(not hit)
+        if hit:
+            assert row["hot_wait_expired"] and state.work.used == 2
+        else:
+            assert state.work.used == 1
+    await tail.aclose()
+    assert state.work.used == 1 and not state.work.waiters and not state.followers
+    await first.aclose()
+    assert state.work.used == state.follower_bytes == gate.pending == 0
+
+
+@pytest.mark.asyncio
+async def test_abort_during_overdue_recheck_returns_credit():
+    gate = PrefillAdmission(
+        PrefillPolicy(long_tokens=8, mm_hot_inflight_tokens=1, mm_hot_wait_ms=10)
+    )
+    first, _ = _stream(gate, "first", "one", _hold, AsyncMock(), hit=12)
+    await anext(first)
+    state = gate._mm_admission
+    checking = asyncio.Event()
+
+    async def probe():
+        checking.set()
+        await asyncio.Event().wait()
+
+    tail, row = _stream(gate, "tail", "two", _hold, probe, hit=12)
+    task = asyncio.create_task(anext(tail))
+    await asyncio.wait_for(checking.wait(), 1)
+    assert row["hot_wait_expired"] and state.work.used == 2
+    assert gate.abort("tail")
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "charged_tokens" not in row and state.work.used == 1
+    assert not state.followers and not state.work.waiters
+    await first.aclose()
+    assert gate.pending == state.work.used == state.follower_bytes == 0
+
+
+def _watch_chunks(gate):
+    callbacks = {}
+
+    def watch(name, callback):
+        assert name not in callbacks
+        callbacks[name] = callback
+        return lambda: callbacks.pop(name)
+
+    gate._mm_progress = NS(watch=watch)
+    return callbacks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable", [None, 1])
+async def test_chunk_feedback_disabled_or_unavailable(enable):
+    gate = PrefillAdmission(
+        PrefillPolicy(long_tokens=8, mm_inflight_tokens=4, mm_chunk_progress=enable)
+    )
+    calls = []
+
+    def fail(name, callback):
+        calls.append(name)
+        raise OSError("feedback unavailable")
+
+    gate._mm_progress = NS(watch=fail)
+    stream, row = _stream(gate, "one", "one", _hold, AsyncMock(), hit=12)
+    await anext(stream)
+    assert calls == (["one"] if enable else [])
+    assert gate._mm_admission.work.used == 1 and "work_chunks" not in row
+    await anext(stream)
+    assert gate._mm_admission.work.used == gate.pending == 0
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hit", [0, 12])
+@pytest.mark.parametrize("done", [0, 2])
+async def test_cancel_prefill_before_or_after_chunk(hit, done):
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8,
+            mm_inflight_tokens=20,
+            mm_chunk_progress=1,
+            mm_replay_tokens=3,
+        )
+    )
+    callbacks = _watch_chunks(gate)
+    started = asyncio.Event()
+
+    async def generate():
+        started.set()
+        await asyncio.Event().wait()
+        yield NS(finished=True)
+
+    stream, row = _stream(gate, "r", "prefix", generate, AsyncMock(), hit=hit)
+    task = asyncio.create_task(anext(stream))
+    await asyncio.wait_for(started.wait(), 1)
+    state = gate._mm_admission
+    report = callbacks["r"]
+    for invalid in [(True, 0), (2, -1), (2, 12), (14, 0)]:
+        report(*invalid)
+    assert "work_chunks" not in row
+    if done:
+        # Missing reports must not be inferred from a zero remainder.
+        report(done, 0)
+        assert row["work_chunks"] == 1 and row["work_released_tokens"] == done
+    assert state.work.used == (4 - done if hit else 0)
+    assert state.cold_completed == (0 if hit else done)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    report(4, 0)
+    assert not callbacks and not state.leaders
+    assert state.work.used == state.cold_completed == state.warm == 0
+    assert gate.pending == gate.active_tokens == gate.short_pending == 0
+
+
+@pytest.mark.asyncio
+async def test_hot_chunk_completion_wakes_fifo_and_ignores_late_reports():
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8,
+            mm_hot_inflight_tokens=6,
+            mm_replay_tokens=3,
+            mm_chunk_progress=1,
+        )
+    )
+    callbacks = _watch_chunks(gate)
+    first, row = _stream(gate, "first", "one", _hold, AsyncMock(), hit=12)
+    await anext(first)
+    work = gate._mm_admission.work
+    report = callbacks["first"]
+    second, _ = _stream(gate, "second", "two", _hold, AsyncMock(return_value=12), 12)
+    task = asyncio.create_task(anext(second))
+    await asyncio.sleep(0)
+    assert work.used == 4 and "second" not in callbacks
+    # More work remains than the original estimate suggested. Keep it reserved.
+    report(2, 3)
+    report(2, 3)
+    report(1, 4)
+    assert work.used == 3 and not task.done()
+    assert row["work_chunks"] == row["work_partial_tokens"] == 1
+    report(3, 1)
+    await asyncio.wait_for(task, 1)
+    assert work.used == 5 and row["work_released_tokens"] == 3
+    assert row["work_hot_woken"] == 1
+    assert row["charged_tokens"] == 1
+    report(4, 0)
+    assert work.used == 4
+    await anext(first)
+    await first.aclose()
+    assert work.used == 4 and "first" not in callbacks
+    await second.aclose()
+    again, _ = _stream(gate, "first", "new", _hold, AsyncMock(), hit=12)
+    await anext(again)
+    report(5, 0)
+    assert work.used == 4
+    callbacks["first"](1, 3)
+    assert work.used == 3
+    await again.aclose()
+    assert not callbacks and work.used == gate.pending == 0
+
+
+@pytest.mark.asyncio
+async def test_cold_chunks_only_relieve_combined_work_limit():
+    from ..llm.vllm.prefill import EnginePressure
+
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8, mm_inflight_tokens=20, max_long=2, mm_chunk_progress=1
+        ),
+        pressure=lambda: EnginePressure(
+            kv_tokens=1000, peak_kv_usage=0.1, max_sequences=128
+        ),
+    )
+    callbacks = _watch_chunks(gate)
+    warm, _ = _stream(gate, "warm", "warm", _hold, AsyncMock(), hit=12)
+    first, row = _stream(gate, "first", "one", _hold, AsyncMock())
+    await anext(warm)
+    await anext(first)
+    second, _ = _stream(gate, "second", "two", _hold, AsyncMock(return_value=0))
+    task = asyncio.create_task(anext(second))
+    await asyncio.sleep(0)
+    state = gate._mm_admission
+    report = callbacks["first"]
+    report(6, 7)
+    report(6, 7)
+    assert state.cold_completed == 6 and not gate.waiting["second"].ready.done()
+    report(7, 6)
+    assert gate.waiting["second"].ready.done()
+    await asyncio.wait_for(task, 1)
+    assert gate.active == 2 and gate.active_tokens == 26
+    assert row["charged_tokens"] == 13 and state.cold_completed == 7
+    third, _ = _stream(gate, "third", "three", _hold, AsyncMock(return_value=0))
+    task = asyncio.create_task(anext(third))
+    await asyncio.sleep(0)
+    assert not gate.waiting["third"].ready.done()
+    # Releasing the native claim wakes the queue. Its chunk credit must no
+    # longer be counted in that same turn or the third request slips through.
+    await anext(first)
+    report(13, 0)
+    assert state.cold_completed == 0 and gate.active_tokens == 13
+    assert row["work_long_woken"] == 1
+    assert not gate.waiting["third"].ready.done()
+    callbacks["second"](7, 6)
+    await asyncio.wait_for(task, 1)
+    await first.aclose()
+    await second.aclose()
+    await third.aclose()
+    await warm.aclose()
+    assert not callbacks and gate.active_tokens == gate.pending == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("abort_head", [False, True])
+async def test_overdue_hot_fifo_waits_for_credit_or_abort(abort_head):
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8,
+            mm_hot_inflight_tokens=2,
+            mm_hot_overflow_tokens=1,
+            mm_hot_wait_ms=5,
+            mm_chunk_progress=1,
+        )
+    )
+    callbacks = _watch_chunks(gate)
+    active, _ = _stream(gate, "active", "a", _hold, AsyncMock(), hit=11)
+    await anext(active)
+    state = gate._mm_admission
+    # Only the smaller tail fits the extra token. Expiry may not jump the FIFO.
+    head, first = _stream(gate, "head", "h", _hold, AsyncMock(return_value=11), 11)
+    tail, last = _stream(gate, "tail", "t", _hold, AsyncMock(return_value=12), 12)
+    head_task = asyncio.create_task(anext(head))
+    tail_task = asyncio.create_task(anext(tail))
+
+    async def expired():
+        while not (first.get("hot_wait_expired") and last.get("hot_wait_expired")):
+            await asyncio.sleep(0.001)
+
+    await asyncio.wait_for(expired(), 1)
+    assert state.work.used == 2 and len(state.work.waiters) == 2
+    assert not head_task.done() and not tail_task.done()
+    if abort_head:
+        assert gate.abort("head")
+        with pytest.raises(asyncio.CancelledError):
+            await head_task
+    else:
+        callbacks["active"](1, 1)
+        await asyncio.wait_for(head_task, 1)
+        assert state.work.used == 3 and not tail_task.done()
+        callbacks["head"](1, 1)
+    await asyncio.wait_for(tail_task, 1)
+    assert last["hot_inflight_tokens"] == state.work.used == 3
+    assert last["hot_overflow_wait_ms"] >= 0
+    await head.aclose()
+    await tail.aclose()
+    await active.aclose()
+    assert not state.followers and not state.work.waiters and not callbacks
+    assert state.follower_bytes == state.work.used == gate.pending == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_overdue_hot_reprice_still_obeys_capacity_and_timeout(timeout):
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8,
+            mm_hot_inflight_tokens=2,
+            mm_hot_overflow_tokens=1,
+            mm_hot_wait_ms=5,
+            timeout_ms=100 if timeout else 5000,
+        )
+    )
+    active, _ = _stream(gate, "active", "a", _hold, AsyncMock(), hit=11)
+    await anext(active)
+    state = gate._mm_admission
+    # The one-token estimate fits after expiry. The refreshed charge does not.
+    probe = AsyncMock(return_value=11)
+    tail, row = _stream(gate, "tail", "t", _hold, probe, hit=12)
+    task = asyncio.create_task(anext(tail))
+
+    async def repriced():
+        while not (probe.await_count and state.work.waiters) and not task.done():
+            await asyncio.sleep(0.001)
+
+    if timeout:
+        with pytest.raises(shadow.RequestQueueFullError):
+            await asyncio.wait_for(task, 1)
+        assert "charged_tokens" not in row and state.work.used == 2
+    else:
+        await asyncio.wait_for(repriced(), 1)
+        assert not task.done() and state.work.used == 2
+        await active.aclose()
+        await asyncio.wait_for(task, 1)
+        assert probe.await_count == 2
+        assert row["charged_tokens"] == state.work.used == 2
+    assert row["hot_wait_expired"] and not state.work.waiters and not state.followers
+    await active.aclose()
+    await tail.aclose()
+    assert state.work.used == state.follower_bytes == gate.pending == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled,early", [(None, False), (1, False), (1, True)])
+async def test_only_confirmed_recent_cold_work_shortens_yield(
+    monkeypatch, enabled, early
+):
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8,
+            max_long=1,
+            mm_hot_inflight_tokens=32,
+            mm_chunk_progress=1,
+            mm_progress_yield=enabled,
+        )
+    )
+    callbacks = _watch_chunks(gate)
+    cold, _ = _stream(gate, "cold", "cold", _hold, AsyncMock())
+    await anext(cold)
+    same_probe = AsyncMock(return_value=12)
+    same, _ = _stream(gate, "same", "cold", _hold, same_probe)
+    follower = asyncio.create_task(anext(same))
+    queued, _ = _stream(gate, "queued", "other", _hold, AsyncMock(return_value=0))
+    waiting = asyncio.create_task(anext(queued))
+    await asyncio.sleep(0)
+    gate.waiting["queued"].since -= 2
+    active = []
+    for i in range(8):
+        hot, _ = _stream(gate, str(i), "warm", _hold, AsyncMock(), hit=12)
+        await anext(hot)
+        active.append(hot)
+    now = shadow.time.monotonic()
+    monkeypatch.setattr(
+        shadow, "time", NS(monotonic=lambda: now, perf_counter=lambda: now)
+    )
+    probe = AsyncMock(return_value=12)
+    tail, row = _stream(gate, "tail", "warm", _hold, probe, 12)
+    task = asyncio.create_task(anext(tail))
+    await asyncio.sleep(0)
+    assert "tail" in gate._mm_admission.followers
+    if not early:
+        callbacks["0"](1, 0)
+        callbacks["cold"](7, 7)  # Invalid report for a 13-token request.
+        done, _ = await asyncio.wait({task, follower}, timeout=0.02)
+        assert not done
+    # Feedback can land between registering the waiter and starting its task.
+    callbacks["cold"](6, 7)
+    now += 0.01
+    if enabled:
+        await asyncio.wait_for(task, 0.5)
+        probe.assert_awaited_once()
+        assert "yield_ms" in row and row["yield_progress_wake"]
+        assert not waiting.done()
+        fresh, fresh_row = _stream(gate, "fresh", "warm", _hold, probe, 12)
+        await asyncio.wait_for(anext(fresh), 0.5)
+        assert "yield_ms" not in fresh_row and fresh_row["yield_progress_skip"]
+        probe.assert_awaited_once()
+        await fresh.aclose()
+        await tail.aclose()
+        # An old or duplicated report cannot cover a newer stalled interval.
+        now += 2
+        gate.waiting["queued"].since = now - 2  # Still below the aging guard.
+        callbacks["cold"](6, 7)
+        tail, row = _stream(gate, "late", "warm", _hold, probe, 12)
+        task = asyncio.create_task(anext(tail))
+    done, _ = await asyncio.wait({task, follower}, timeout=0.02)
+    assert not done
+    # A partial chunk wakes courtesy waiters only, never a same-prefix follower.
+    same_probe.assert_not_awaited()
+    await cold.aclose()
+    await asyncio.wait_for(follower, 1)
+    same_probe.assert_awaited_once()
+    await same.aclose()
+    await asyncio.wait_for(task, 0.5)
+    assert "yield_ms" in row and "yield_progress_wake" not in row
+    await asyncio.wait_for(waiting, 1)
+    await queued.aclose()
+    await tail.aclose()
+    for hot in active:
+        await hot.aclose()
+    assert not callbacks and not gate._mm_admission.followers
+    assert gate.pending == gate._mm_admission.work.used == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [False, True])
+async def test_aged_cold_queue_keeps_original_yield_despite_progress(
+    monkeypatch, expire
+):
+    gate = PrefillAdmission(
+        PrefillPolicy(
+            long_tokens=8,
+            max_long=1,
+            mm_hot_inflight_tokens=32,
+            mm_hot_wait_ms=100 if expire else None,
+            mm_chunk_progress=1,
+            mm_progress_yield=1,
+        )
+    )
+    callbacks = _watch_chunks(gate)
+    cold, _ = _stream(gate, "cold", "cold", _hold, AsyncMock())
+    await anext(cold)
+    queued, _ = _stream(gate, "queued", "other", _hold, AsyncMock(return_value=0))
+    waiting = asyncio.create_task(anext(queued))
+    await asyncio.sleep(0)
+    active = []
+    for i in range(8):
+        hot, _ = _stream(gate, str(i), "warm", _hold, AsyncMock(), hit=12)
+        await anext(hot)
+        active.append(hot)
+    state = gate._mm_admission
+    now = shadow.time.monotonic()
+    monkeypatch.setattr(
+        shadow, "time", NS(monotonic=lambda: now, perf_counter=lambda: now)
+    )
+    gate.waiting["queued"].since = now - 2 * state.yield_interval(gate)
+    callbacks["cold"](3, 10)
+    probe = AsyncMock(return_value=12)
+    tail, row = _stream(gate, "tail", "warm", _hold, probe, hit=12)
+    task = asyncio.create_task(anext(tail))
+    await asyncio.sleep(0)
+    assert row["yield_cold_aged"] and "yield_progress_skip" not in row
+    assert "tail" in state.followers
+    # The busy leader made progress again, but the aged cold request is still waiting.
+    callbacks["cold"](6, 7)
+    done, _ = await asyncio.wait({task, waiting}, timeout=0.02)
+    assert not done and state.cold_completed == 6
+    probe.assert_not_awaited()
+    if expire:
+        now += 0.101
+    else:
+        await anext(cold)
+    await asyncio.wait_for(task, 0.5)
+    probe.assert_awaited_once()
+    assert "yield_ms" in row and "yield_progress_wake" not in row
+    assert bool(row.get("hot_wait_expired")) is expire
+    await cold.aclose()
+    await asyncio.wait_for(waiting, 1)
+    await queued.aclose()
+    await tail.aclose()
+    for hot in active:
+        await hot.aclose()
+    assert not callbacks and not state.leaders and not state.followers
+    assert gate.pending == state.work.used == state.cold_completed == 0

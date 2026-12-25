@@ -911,6 +911,34 @@ msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_
 msgstr "每个副本通过 ``xinference:vllm_long_prefill_queue_timeouts`` 记录准入排队超时次数。``xinference:vllm_long_prefill_reclassified_short`` 统计按长请求准入，但根据 vLLM 报告的缓存命中量计算，实际未缓存输入少于 ``long_tokens`` 的请求数。"
 
 #: ../../source/user_guide/launch.rst:533
+msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens`` and releases each reservation at first output. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
+msgstr "对于缓存估算已核实的长多模态提示词，设置 ``XINFERENCE_MM_PREFILL_ADMISSION=1``，并在 ``prefill_admission`` 下用正整数指定预算。以下可选预算默认关闭。每个副本按先进先出顺序从 ``mm_hot_inflight_tokens`` 中为热请求分配额度，在请求首次输出时释放。冷热请求竞争时，``mm_inflight_tokens`` 为额外放行冷请求设置总工作量软上限，也用作默认的热请求预算。等待较久的冷请求仍可获得执行机会。可用 ``mm_replay_tokens`` 估算每次命中的回放量，最多按实际命中的 token 数计算。"
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Set ``mm_hot_wait_ms`` to a positive integer to give hot requests a shared deadline for yielding to cold requests and waiting for budget. It runs in milliseconds from the start of admission. After expiry, requests may temporarily exceed the budget but still count against it. Cache rechecks and event loop delays can add time. The queue timeout still applies."
+msgstr "将 ``mm_hot_wait_ms`` 设为正整数，让热请求给冷请求让行和等待预算共用一个截止时间，从准入开始按毫秒计时。到期后可暂时超出预算，超出部分仍计入在途工作量。缓存复核和事件循环调度可能增加耗时，排队超时限制仍然有效。"
+
+#: ../../source/user_guide/launch.rst:537
+msgid "Set ``mm_chunk_progress=1`` to release budget as the model finishes each prefill chunk. This requires vLLM V1 0.34 or later with the default scheduler and local KV events. Unconfirmed work stays reserved until first output. Both settings are off by default."
+msgstr "设置 ``mm_chunk_progress=1`` 后，模型每完成一个预填充分块就释放相应的预算。此功能需要 vLLM V1 0.34 或更高版本、默认调度器和本地 KV 事件。未确认完成的工作量仍保留到首次输出。这两项设置默认关闭。"
+
+#: ../../source/user_guide/launch.rst:539
+msgid "Both ``mm_hot_overflow_tokens`` and ``mm_progress_yield`` require a work budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``. Both options are off by default."
+msgstr "使用 ``mm_hot_overflow_tokens`` 或 ``mm_progress_yield`` 时，必须先用 ``mm_hot_inflight_tokens`` 或 ``mm_inflight_tokens`` 设置在途工作量预算。这两项设置默认关闭。"
+
+#: ../../source/user_guide/launch.rst:541
+msgid "Set ``mm_hot_overflow_tokens`` to a positive integer to cap the extra in-flight tokens available to hot requests after ``mm_hot_wait_ms`` expires. Requests that do not fit wait in FIFO order until capacity frees up or the queue times out. A single oversized request at the head can proceed when no hot work is in flight."
+msgstr "将 ``mm_hot_overflow_tokens`` 设为正整数，限制 ``mm_hot_wait_ms`` 到期后热请求在预算之外可占用的在途 token 数。额度不足的请求按先进先出顺序等待，直到有可用额度或排队超时。没有在途热请求时，队首单条请求即使超过上限也可单独放行。"
+
+#: ../../source/user_guide/launch.rst:543
+msgid "With ``mm_chunk_progress=1``, enable ``mm_progress_yield=1`` to shorten or skip yielding when the engine reports prefill progress on backlogged cold requests. If feedback is missing or any multimodal cold leader has been queued for at least two yield intervals, new hot requests use the usual wait for the leader and the same deadline. Each interval lasts ``min(1500, timeout_ms / 8)`` milliseconds."
+msgstr "开启 ``mm_chunk_progress=1`` 后，可设置 ``mm_progress_yield=1``，在引擎确认积压的冷请求已取得预填充进展时缩短或跳过热请求让行。没有进度反馈，或任一多模态冷请求组的首个请求已排队至少两个让行周期时，新到的热请求按原规则等待首个请求，截止时间不变。每个周期为 ``min(1500, timeout_ms / 8)`` 毫秒。"
+
+#: ../../source/user_guide/launch.rst:545
+msgid "For isolated diagnostics with chunk progress enabled, set ``XINFERENCE_MM_STEP_TRACE=1`` to log token counts and hashed request IDs per engine step. To write JSON lines to a file, set ``XINFERENCE_MM_STEP_FILE`` to a new path for each engine. Tracing is off by default. Gaps in step numbers indicate dropped records."
+msgstr "在隔离环境中诊断时，开启分块进度反馈并设置 ``XINFERENCE_MM_STEP_TRACE=1``，可记录引擎每一步的 token 数和请求 ID 的哈希值。要将每一步写成一行 JSON，请为每个引擎单独指定一个新的 ``XINFERENCE_MM_STEP_FILE`` 文件路径。此功能默认关闭。步骤编号不连续表示有记录丢失。"
+
+#: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "可用 ``max_long`` 限制同时执行的长请求预填充数，默认未设置。如果 ``request_limits`` 或副本并发配置将单副本限制为 N 个请求（N ≥ 2），执行和排队中的长请求预填充合计最多 ``N - 1`` 个，为短请求保留一个名额。超出上限的长请求会被立即拒绝。N = 1 时仍可执行一个长请求。"
 

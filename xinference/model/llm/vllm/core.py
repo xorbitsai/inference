@@ -2585,14 +2585,27 @@ class VLLMModel(WeightCachedModel, LLM):
         # Each engine construction is a new generation: the replacement engine
         # starts without samples, and the actor clears the previous series.
         self._close_prefill_events()
+        gate = getattr(self, "_prefill", None)
         if (
-            getattr(self, "_prefill", None) is not None
+            gate is not None
             and VLLM_VERSION is not None
             and VLLM_VERSION >= version.parse("0.34.0")
         ):
             from .prefill_cache import KVEvents
 
             self._prefill_events = KVEvents.configure(engine_args)
+            if (
+                inference_diagnostics.MM_ADMISSION
+                and getattr(gate.policy, "mm_chunk_progress", None)
+                and not (getattr(self, "_xavier_config", None) or {}).get(
+                    "scale_in_path"
+                )
+            ):
+                from .mm_progress import ChunkProgress
+
+                gate._mm_progress = ChunkProgress.configure(
+                    engine_args, self._prefill_events
+                )
         self._scheduler_stats: Dict[int, Any] = {}
         self._scheduler_generation = self.__dict__.get("_scheduler_generation", 0) + 1
         if hasattr(self, "_autoscaling_abort_at"):
@@ -2861,6 +2874,11 @@ class VLLMModel(WeightCachedModel, LLM):
                 self._weight_cache = None
 
     def _close_prefill_events(self) -> None:
+        gate = getattr(self, "_prefill", None)
+        progress = getattr(gate, "_mm_progress", None)
+        if gate is not None and progress is not None:
+            gate._mm_progress = None
+            progress.close()
         events = self.__dict__.pop("_prefill_events", None)
         if events is not None:
             events.close()
@@ -4162,6 +4180,9 @@ class VLLMModel(WeightCachedModel, LLM):
 
         def submit():
             assert self._engine is not None
+            progress = getattr(admission, "_mm_progress", None)
+            if progress is not None:
+                progress.tag(request_id, sampling_params)
             stream = self._engine.generate(
                 prompt_or_token_ids,
                 sampling_params,

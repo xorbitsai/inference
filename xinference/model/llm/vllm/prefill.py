@@ -27,6 +27,15 @@ class PrefillPolicy:
     kv_high_percent: int = 90
     queue_capacity: int = 64
     timeout_ms: int = 30000
+    # Opt-in replica-local work limits for verified multimodal prefixes.
+    # Replay is a scheduling estimate, never a change to the cache hit count.
+    mm_inflight_tokens: Optional[int] = None
+    mm_hot_inflight_tokens: Optional[int] = None
+    mm_replay_tokens: Optional[int] = None
+    mm_hot_wait_ms: Optional[int] = None
+    mm_chunk_progress: Optional[int] = None
+    mm_hot_overflow_tokens: Optional[int] = None
+    mm_progress_yield: Optional[int] = None
 
     @classmethod
     def parse(cls, raw: Any) -> "PrefillPolicy":
@@ -50,6 +59,10 @@ class PrefillPolicy:
                 raise ValueError(f"Invalid prefill_admission.{key}")
         if raw.get("kv_high_percent", 90) > 100:
             raise ValueError("Invalid prefill_admission.kv_high_percent")
+        if raw.get("mm_chunk_progress", 1) != 1:
+            raise ValueError("Invalid prefill_admission.mm_chunk_progress")
+        if raw.get("mm_progress_yield", 1) != 1:
+            raise ValueError("Invalid prefill_admission.mm_progress_yield")
         return cls(**raw)
 
 
@@ -101,6 +114,7 @@ class PrefillAdmission:
         pressure: Optional[Callable[[], EnginePressure]] = None,
     ):
         self.policy = policy
+        self._mm_progress: Any = None
         self.pressure = pressure or EnginePressure
         self.waiting: OrderedDict[str, _Waiter] = OrderedDict()
         self.max_long = policy.max_long
@@ -413,9 +427,16 @@ class PrefillAdmission:
             return False
         if self._max_sequences is not None and self.active >= self._max_sequences:
             return False
+        coordinator = getattr(self, "_mm_admission", None)
+        if (
+            self.active
+            and self.policy.mm_inflight_tokens
+            and coordinator is not None
+            and coordinator.defer_cold(self, request_id, cost)
+        ):
+            return False
         if not self.active or window is None or self.active_tokens + cost <= window:
             return True
-        coordinator = getattr(self, "_mm_admission", None)
         return coordinator is not None and coordinator.reserve(self, request_id, cost)
 
     def _head(self, now: float) -> Optional[_Waiter]:
@@ -593,6 +614,8 @@ class PrefillAdmission:
         allow_fast: bool = True,
         shadow: Optional[dict] = None,
         queued_at: Optional[float] = None,
+        on_reprice: Optional[Callable[[int], None]] = None,
+        on_submit: Optional[Callable[[int], Callable[[], None]]] = None,
     ) -> AsyncGenerator[Any, None]:
         started = time.monotonic() if queued_at is None else queued_at
         cost = uncached_input_tokens(tokens, resident)
@@ -605,12 +628,15 @@ class PrefillAdmission:
         released = False
         decoding = False
         iterator: Optional[AsyncIterator[Any]] = None
+        stop_progress = None
 
         def release(*, progress: bool = False) -> None:
             nonlocal released
             if released:
                 return
             released = True
+            if stop_progress is not None:
+                stop_progress()
             self.pending -= cost
             if held:
                 self._submitted.discard(request_id)
@@ -636,6 +662,11 @@ class PrefillAdmission:
                 heavy = held = cost >= self.policy.long_tokens
                 if not heavy:
                     self.short_pending += 1
+                    if on_reprice is not None:
+                        # Release queue bookkeeping before re-entering the
+                        # verified hot path. No engine request was submitted.
+                        on_reprice(tokens - cost)
+                        return
             submitted = time.monotonic()
             if shadow is not None:
                 shadow["charged_tokens"] = cost
@@ -648,6 +679,8 @@ class PrefillAdmission:
                     submitted - started
                 )
             need_queue_sample = held
+            if on_submit is not None:
+                stop_progress = on_submit(cost)
             iterator = generate()
             async for output in iterator:
                 # Some engines only attach queue timings to the final output.

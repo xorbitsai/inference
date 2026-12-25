@@ -306,6 +306,7 @@ def admit(model, row, original, params, salt):
     async def refresh():
         return await read() or 0
 
+    refresh.work_index = (id(index), tuple(groups.items()), current)
     if retry:
         row["_retry"] = (id(index), tuple(groups.items()), current, read)
     return total, initial, refresh
@@ -339,6 +340,57 @@ def finish(row, actual, cached):
         pass
 
 
+class _HotWork:
+    """FIFO reservations through first output, including revalidation in flight."""
+
+    def __init__(self):
+        self.used = 0
+        self.waiters = {}
+
+    def claim(self, cost: int, limit: int) -> asyncio.Event:
+        ticket = asyncio.Event()
+        self.waiters[ticket] = (cost, 0)
+        self._wake(limit)
+        return ticket
+
+    def _wake(self, limit: int) -> None:
+        while self.waiters:
+            ticket = next(iter(self.waiters))
+            cost, overflow = self.waiters[ticket]
+            # An oversized head must still make progress on an idle replica.
+            if self.used and self.used + cost > limit + overflow:
+                break
+            del self.waiters[ticket]
+            self.used += cost
+            ticket.set()
+
+    def release(self, ticket: asyncio.Event, cost: int, limit: int) -> None:
+        if ticket.is_set():
+            self.used -= cost
+        else:
+            del self.waiters[ticket]
+        self._wake(limit)
+
+    def admit_overdue(self, ticket: asyncio.Event, limit: int, overflow) -> None:
+        if ticket.is_set():
+            return
+        cost, _ = self.waiters[ticket]
+        if overflow is None:
+            # Preserve the original unbounded soft-deadline behavior.
+            del self.waiters[ticket]
+            self.used += cost
+            ticket.set()
+        else:
+            # Extend only this waiter's ceiling. Later arrivals cannot
+            # borrow its headroom or jump the queue on simultaneous expiry.
+            self.waiters[ticket] = (cost, overflow)
+            self._wake(limit)
+
+
+class _YieldEvent(asyncio.Event):
+    progress = False
+
+
 class _Admission:
     """Replica-local synchronization. Never share model outputs or KV claims."""
 
@@ -348,7 +400,52 @@ class _Admission:
         self.follower_bytes = 0
         self.probes = {}
         self.cold = {}
+        self.cold_completed = 0
+        self.last_cold_chunk = None
+        self.yield_event = _YieldEvent()
         self.warm = 0
+        self.work = _HotWork()
+
+    def resume_yields(self, *, progress=False):
+        # Prefix followers must wait for the leader's output even when a
+        # partial cold chunk suffices to resume unrelated cached requests.
+        self.yield_event.progress = progress
+        self.yield_event.set()
+        self.yield_event = _YieldEvent()
+
+    def yield_signal(self, gate, queued_at, shadow, adaptive):
+        if not self.cold_backlog(gate, queued_at):
+            return None
+        leader = next(iter(self.leaders.values()))
+        if not adaptive:
+            return leader
+        # Progress on one running prompt may hide a starving cold queue.
+        # If a leader has already missed two intervals, retain the ordinary
+        # yield until first output or expiry, including for later chunks.
+        now = time.monotonic()
+        if self.cold_backlog(gate, now, intervals=2):
+            shadow["yield_cold_aged"] = True
+            return leader
+        if self.last_cold_chunk is not None:
+            age = now - self.last_cold_chunk
+            if age < self.yield_interval(gate):
+                shadow["yield_progress_skip"] = True
+                return None
+        return self.yield_event
+
+    def defer_cold(self, gate, request_id, cost):
+        # Only restrict *additional* cold claims during hot contention.
+        # Once the fair head ages, restore the original window/reservation.
+        if request_id not in self.cold or not self.work.used:
+            return False
+        item = gate.waiting.get(request_id)
+        if item and time.monotonic() - item.since >= self.yield_interval(gate):
+            return False
+        projected = gate.active_tokens - self.cold_completed + self.work.used + cost
+        if projected <= gate.policy.mm_inflight_tokens:
+            return False
+        self.cold[request_id][1]["work_deferred"] = True
+        return True
 
     async def recheck(self, key, row, probe):
         # A release can wake a whole batch of identical prompts. Join only
@@ -380,10 +477,10 @@ class _Admission:
     def yield_interval(gate):
         return min(1.5, gate.policy.timeout_ms / 8000)
 
-    def cold_backlog(self, gate, now):
+    def cold_backlog(self, gate, now, *, intervals=1):
         # An in-flight prefill alone is normal during a burst. Only defer
         # hits if a cold leader is still queued after one yield interval.
-        delay = self.yield_interval(gate)
+        delay = intervals * self.yield_interval(gate)
         return any(
             rid in self.cold
             and not item.ready.done()
@@ -437,27 +534,169 @@ async def submit(
     gate, request_id, tokens, generate, resident, *, shadow, resident_probe, **kwargs
 ):
     """Wait for the first usable output, then independently verify residency."""
+    key = shadow.pop("_prefix")
+    queued_at = time.monotonic()
+    limit = gate.policy.mm_hot_inflight_tokens or gate.policy.mm_inflight_tokens
+    while True:
+        repriced = []
+        if limit:
+            kwargs["on_reprice"] = repriced.append
+        stream = _submit_once(
+            gate,
+            request_id,
+            tokens,
+            generate,
+            resident,
+            key,
+            queued_at,
+            limit,
+            shadow=shadow,
+            resident_probe=resident_probe,
+            **kwargs,
+        )
+        try:
+            async for output in stream:
+                yield output
+        finally:
+            await stream.aclose()
+        if not repriced:
+            return
+        resident = repriced[0]
+        shadow["work_repriced"] = True
+        if time.monotonic() >= queued_at + gate.policy.timeout_ms / 1000:
+            raise RequestQueueFullError("Multimodal work wait timed out")
+
+
+async def _submit_once(
+    gate,
+    request_id,
+    tokens,
+    generate,
+    resident,
+    key,
+    queued_at,
+    limit,
+    *,
+    shadow,
+    resident_probe,
+    **kwargs,
+):
     state = getattr(gate, "_mm_admission", None)
     if state is None:
         state = gate._mm_admission = _Admission()
-    key = shadow.pop("_prefix")
     retry = shadow.pop("_retry", None)
-    queued_at = time.monotonic()
     deadline = queued_at + gate.policy.timeout_ms / 1000
+    wait_ms = gate.policy.mm_hot_wait_ms
+    overflow = gate.policy.mm_hot_overflow_tokens
+    adaptive = gate.policy.mm_progress_yield and gate.policy.mm_chunk_progress
+    hot_deadline = queued_at + wait_ms / 1000 if wait_ms else None
     leader = None
     warm = False
     stream = None
+    ticket = None
+    charge = 0
+    work_index = getattr(resident_probe, "work_index", None)
+
+    def work_cost(hit: int) -> int:
+        replay = min(hit, gate.policy.mm_replay_tokens or 0)
+        return max(1, tokens - hit + replay)
+
+    def watch_work(cost):
+        # Start after final repricing, immediately before engine submission.
+        # Only this soft work ledger can be reduced. Keep the full cold claim
+        # for KV capacity, fairness and rate accounting until first output.
+        hot_work = ticket is not None
+        reserved = charge if hot_work else cost
+        live = True
+        credited = last_done = 0
+
+        def advance(done, remaining):
+            nonlocal charge, credited, last_done
+            if (
+                not live
+                or type(done) is not int
+                or type(remaining) is not int
+                or not last_done < done <= tokens
+                or not 0 <= remaining <= tokens - done
+            ):
+                return
+            last_done = done
+            shadow["work_chunks"] = shadow.get("work_chunks", 0) + 1
+            # Missing chunks or a changed cache estimate must not give
+            # credit for unconfirmed work, even when remaining reaches zero.
+            delta = min(done, reserved - remaining) - credited
+            if delta <= 0:
+                return
+            credited += delta
+            shadow["work_released_tokens"] = credited
+            if remaining:
+                shadow["work_partial_tokens"] = credited
+            if hot_work:
+                charge -= delta
+                state.work.used -= delta
+                waiting = len(state.work.waiters)
+                state.work._wake(limit)
+                if waiting > len(state.work.waiters):
+                    shadow["work_hot_woken"] = (
+                        shadow.get("work_hot_woken", 0)
+                        + waiting
+                        - len(state.work.waiters)
+                    )
+            else:
+                state.cold_completed += delta
+                if adaptive:
+                    state.last_cold_chunk = time.monotonic()
+                    state.resume_yields(progress=True)
+            if gate.waiting and gate.policy.mm_inflight_tokens:
+                active = gate.active
+                gate._wake()
+                if gate.active > active:
+                    shadow["work_long_woken"] = (
+                        shadow.get("work_long_woken", 0) + gate.active - active
+                    )
+
+        try:
+            unwatch = gate._mm_progress.watch(request_id, advance)
+        except Exception:
+            # Optional telemetry is never a prerequisite to generation.
+            live = False
+            return lambda: None
+
+        def stop():
+            nonlocal live
+            live = False
+            if not hot_work:
+                state.cold_completed -= credited
+            try:
+                unwatch()
+            except Exception:
+                pass
+
+        return stop
+
+    def release_work():
+        nonlocal ticket
+        if ticket is not None:
+            state.work.release(ticket, charge, limit)
+            ticket = None
+            if charge and gate.waiting and gate.policy.mm_inflight_tokens:
+                gate._wake()
 
     def release():
         nonlocal leader, warm
         if leader is not None:
             state.cold.pop(request_id, None)
+            if adaptive and leader is next(iter(state.leaders.values())):
+                state.resume_yields()
             state.leaders.pop(key, None)
+            if not state.leaders:
+                state.last_cold_chunk = None
             leader.set()
             leader = None
         if warm:
             state.warm -= 1
             warm = False
+        release_work()
 
     try:
         if (
@@ -466,8 +705,10 @@ async def submit(
             or request_id in gate.waiting
         ):
             raise ValueError("Duplicate queued request ID")
+        revalidated = False
         while True:
             hot = tokens - resident < gate.policy.long_tokens
+            work_wait = False
             if retry:
                 index_id, groups, current, read = retry
                 # Use the bounded, abortable wait path before claiming a
@@ -475,18 +716,38 @@ async def submit(
                 event = None
             elif hot:
                 # Leave room for the oldest cold request to make progress.
-                # Yield at most once; pure hits without competition never wait.
+                # The optional work limit applies even without cold arrivals.
+                event = None
                 if (
-                    not state.leaders
-                    or state.warm < 8
-                    or tokens < gate.policy.long_tokens
-                    or gate.policy.short_ttft_target_ms is not None
-                    or "prefix_wait_ms" in shadow
-                    or "yield_ms" in shadow
-                    or not state.cold_backlog(gate, queued_at)
+                    state.leaders
+                    and state.warm >= 8
+                    and tokens >= gate.policy.long_tokens
+                    and gate.policy.short_ttft_target_ms is None
+                    and "prefix_wait_ms" not in shadow
+                    and "yield_ms" not in shadow
                 ):
-                    break
-                event = next(iter(state.leaders.values()))
+                    event = state.yield_signal(gate, queued_at, shadow, adaptive)
+                if event is None:
+                    if not limit or tokens < gate.policy.long_tokens:
+                        break
+                    charge = work_cost(resident)
+                    ticket = state.work.claim(charge, limit)
+                    if ticket.is_set():
+                        break
+                    if (
+                        revalidated
+                        and hot_deadline is not None
+                        and time.monotonic() >= hot_deadline
+                    ):
+                        # Reuse the last probe only for immediate admission.
+                        # A capped FIFO wait requires another residency check.
+                        state.work.admit_overdue(ticket, limit, overflow)
+                        shadow["hot_wait_expired"] = True
+                        if ticket.is_set():
+                            break
+                    event = ticket
+                    work_wait = True
+                    wait_started = time.monotonic()
             else:
                 event = state.leaders.get(key)
             if not retry and event is None:
@@ -508,21 +769,65 @@ async def submit(
                 if retry:
                     retry = None
                     continue
-                if hot:
+                if hot and not work_wait:
+                    if limit:
+                        # Bypass the optional courtesy yield, not the work cap.
+                        shadow["yield_ms"] = 0
+                        continue
                     break
                 raise RequestQueueFullError("Multimodal prefix wait queue full")
 
             async def recheck():
                 if retry:
                     return await state.recheck((key, index_id, groups), shadow, read)
-                if hot:
-                    delay = state.yield_interval(gate)
+                if hot and (not work_wait or hot_deadline is not None):
+                    # One absolute deadline across courtesy yield, FIFO
+                    # wait and reclassification. Never skip revalidation.
+                    started = time.monotonic()
+                    delay = (
+                        deadline - started if work_wait else state.yield_interval(gate)
+                    )
+                    if hot_deadline is not None:
+                        delay = min(delay, hot_deadline - started)
                     try:
-                        await asyncio.wait_for(event.wait(), delay)
+                        if delay > 0:
+                            await asyncio.wait_for(event.wait(), delay)
                     except asyncio.TimeoutError:
                         pass
+                    if isinstance(event, _YieldEvent) and event.progress:
+                        shadow["yield_progress_wake"] = True
+                    if hot_deadline is not None:
+                        now = time.monotonic()
+                        if (
+                            state.followers.get(request_id)
+                            is not asyncio.current_task()
+                        ):
+                            raise asyncio.CancelledError
+                        shadow["hot_wait_ms"] = round(
+                            shadow.get("hot_wait_ms", 0) + (now - started) * 1000, 3
+                        )
+                        if now >= deadline:
+                            return 0  # The outer hard timeout owns the error.
+                        if now >= hot_deadline or (work_wait and not event.is_set()):
+                            shadow["hot_wait_expired"] = True
+                            if work_wait:
+                                state.work.admit_overdue(event, limit, overflow)
+                                if not event.is_set():
+                                    # The original hard deadline and abort
+                                    # handler still own this follower task.
+                                    blocked = time.perf_counter()
+                                    await event.wait()
+                                    shadow["hot_overflow_wait_ms"] = shadow.get(
+                                        "hot_overflow_wait_ms", 0
+                                    ) + _ms(blocked)
                 else:
                     await event.wait()
+                if work_wait:
+                    if not isinstance(work_index, tuple):
+                        return await resident_probe()
+                    return await state.recheck(
+                        (key, *work_index[:2]), shadow, resident_probe
+                    )
                 return await state.recheck(key, shadow, resident_probe)
 
             task = asyncio.create_task(recheck())
@@ -546,6 +851,22 @@ async def submit(
                     retry = None
                     continue
                 resident = task.result()
+                revalidated = True
+                if work_wait:
+                    if isinstance(work_index, tuple) and not work_index[2]():
+                        resident = 0
+                    shadow["work_wait_ms"] = shadow.get("work_wait_ms", 0) + _ms(
+                        wait_started
+                    )
+                    # A waiting hit may have been evicted or lost its group.
+                    # Never use its earlier discount or undercharge a new cost.
+                    if (
+                        tokens - resident < gate.policy.long_tokens
+                        and work_cost(resident) <= charge
+                    ):
+                        break
+                    release_work()
+                    continue
                 shadow["yield_ms" if hot else "prefix_wait_ms"] = _ms(queued_at)
             finally:
                 state.follower_bytes -= size
@@ -555,6 +876,15 @@ async def submit(
         if leader is None and tokens >= gate.policy.long_tokens:
             state.warm += 1
             warm = True
+        if limit:
+            shadow["hot_work_tokens"] = charge if ticket is not None else 0
+            shadow["hot_inflight_tokens"] = state.work.used
+            if (
+                gate.policy.mm_chunk_progress
+                and gate._mm_progress is not None
+                and (ticket is not None or leader is not None)
+            ):
+                kwargs["on_submit"] = watch_work
         stream = gate.submit(
             request_id,
             tokens,
