@@ -63,9 +63,21 @@ class GenerationStore:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
-                "SELECT task_id,digest,model_name FROM tasks WHERE owner=? AND client_id=?",
+                "SELECT task_id,digest,model_name,expires_at FROM tasks "
+                "WHERE owner=? AND client_id=?",
                 (owner, client_id),
             ).fetchone()
+            if (
+                existing
+                and existing["expires_at"] is not None
+                and existing["expires_at"] <= time.time()
+            ):
+                # The cleaner runs once a minute. An expired row is already gone
+                # from the caller's view, so retrying the submission must be
+                # admitted instead of returning 404 or 409 from the create route.
+                shutil.rmtree(self.root / existing["task_id"], ignore_errors=True)
+                db.execute("DELETE FROM tasks WHERE task_id=?", (existing["task_id"],))
+                existing = None
             if existing:
                 if existing["digest"] != digest or existing["model_name"] != name:
                     raise HTTPException(

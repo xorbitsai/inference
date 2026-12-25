@@ -46,10 +46,10 @@ export function isActive(task: GenerationTask) {
 
 export function generationFailure(task: GenerationTask) {
   const message = task.error?.trim();
-  // Older servers stored only a generic English label. Use the localized status instead.
-  return task.status === 'failed' && message && message !== 'Generation failed'
-    ? message
-    : undefined;
+  // The server's fallback label (optionally with the HTTP status) is not a
+  // reason. Use the localized status instead, as older records expect.
+  const generic = !message || message.startsWith('Generation failed');
+  return task.status === 'failed' && !generic ? message : undefined;
 }
 
 // A read/write transaction serializes first use across tabs, including plain
@@ -115,8 +115,7 @@ async function anonymousOwner() {
     return navigator.locks
       ? await navigator.locks.request(browserId, () => resolveOwner())
       : await resolveOwner();
-  } catch (error) {
-    if (error instanceof GenerationStorageError) throw error;
+  } catch {
     throw new GenerationStorageError(
       'Enable browser storage to submit anonymous generation tasks.'
     );

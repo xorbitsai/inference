@@ -184,15 +184,24 @@ async def test_failure_reason_omits_private_details():
     for message in (
         "Traceback (most recent call last):\nsecret",
         "Cannot read /private/weights",
+        "See https://example.com/weights",
         "Authorization: Bearer private",
         "api_key=private",
         "input_value='private'",
+        "prompt=private text",
     ):
         error = routes.HTTPException(500, message)
         assert routes._failure_reason(error) == "Generation failed (HTTP 500)"
     assert routes._failure_reason(RuntimeError("private")) == "Generation failed"
     oom = routes.HTTPException(500, "CUDA out of memory. Tried to allocate 2 GiB")
     assert routes._failure_reason(oom) == "GPU out of memory"
+    # Ordinary engine validation messages stay readable in the history.
+    for message in (
+        "LTX-2.5 fps/frame_rate must be at least 1",
+        "Invalid prompt: must not be empty",
+    ):
+        error = routes.HTTPException(400, message)
+        assert routes._failure_reason(error) == message
 
 
 async def test_stop_survives_interrupted_handler(tmp_path, monkeypatch):
@@ -601,3 +610,57 @@ async def test_retention_ttl_configuration(tmp_path, monkeypatch):
         assert jobs.ttl == 7200
         api._app.state.generation_task_retention_seconds = 60
         assert jobs.ttl == 60
+
+
+async def test_close_bounds_hung_outcome(tmp_path, monkeypatch):
+    monkeypatch.setattr(routes, "SHUTDOWN_EXECUTOR_TIMEOUT", 0.2)
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        jobs = api._app.state.generation_tasks
+        unblock = asyncio.Event()
+
+        async def outcome(*args):
+            await unblock.wait()
+
+        await client.post(BASE, json=_payload())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        monkeypatch.setattr(jobs, "_record_outcome", outcome)
+        release.set()
+        closed_at = time.monotonic()
+        await asyncio.wait_for(jobs.close(), timeout=3)
+        # One unbounded observer/log write must not keep the app from exiting.
+        assert time.monotonic() - closed_at >= 0.2
+        unblock.set()
+
+
+async def test_expired_submission_id_is_reused(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        release.set()
+        payload = _payload()
+        first = (await client.post(BASE, json=payload)).json()
+        await _wait_for_status(client, f"{BASE}/{first['task_id']}", "succeeded")
+        store = api._app.state.generation_tasks.store
+        with store.connect() as db:
+            db.execute("UPDATE tasks SET expires_at=1")
+        second = await client.post(BASE, json=payload)
+        assert second.status_code == 202, second.text
+        assert second.json()["task_id"] != first["task_id"]
+        await _wait_for_status(
+            client, f"{BASE}/{second.json()['task_id']}", "succeeded"
+        )
+        assert not (store.root / first["task_id"]).exists()
+
+
+async def test_observer_exit_failure_keeps_result(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+
+        @asynccontextmanager
+        async def observer(task):
+            yield "b" * 32
+            raise RuntimeError("collector unavailable")
+
+        api._app.state.generation_task_observer = observer
+        release.set()
+        task = (await client.post(BASE, json=_payload())).json()
+        done = await _wait_for_status(client, f"{BASE}/{task['task_id']}", "succeeded")
+        assert done["artifacts"] and done["error"] is None
+        assert (await client.get(done["artifacts"][0]["url"])).content == PNG

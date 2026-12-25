@@ -31,6 +31,9 @@ SHUTDOWN_CONTROL_TIMEOUT = 5.0
 # Keep trying to commit a finished result while the app closes, but bound it so
 # one stuck database write cannot prevent the process from exiting.
 SHUTDOWN_FINALIZE_TIMEOUT = 5.0
+# An executor can also block in an observer exit or a log write that has no
+# timeout of its own. Abandon it at shutdown and let the next start reconcile.
+SHUTDOWN_EXECUTOR_TIMEOUT = 10.0
 
 
 def _failure_reason(exc: Exception) -> str:
@@ -49,11 +52,15 @@ def _failure_reason(exc: Exception) -> str:
         return fallback
     if re.search(r"\b(?:CUDA|GPU) out of memory\b", message, re.I):
         return "GPU out of memory"
-    # Do not persist raw stack frames, file paths, request bodies or credentials.
+    # Do not persist raw stack frames, absolute paths, credentials or request
+    # bodies. Ordinary validation messages such as "fps/frame_rate" stay usable.
     if re.search(
-        r"traceback|[\\/]|\b(?:authorization|bearer|password|secret|api[_ -]?key|"
-        r"access[_ -]?token|cookie|input_value|prompt)\b\s*['\"]?\s*[:=]|"
-        r"\bbearer\s+|\b(?:sk-|hf_)[\w-]+|\b(?:\d{1,3}\.){3}\d{1,3}\b",
+        r"traceback"
+        r"|(?:[A-Za-z]:\\|(?<![\w.])/(?:[\w.-]+/)+)"
+        r"|\b(?:authorization|bearer|password|secret|api[_ -]?key|"
+        r"access[_ -]?token|cookie|input_value)\b\s*['\"]?\s*[:=]"
+        r"|\bprompt\s*=\s*\S"
+        r"|\bbearer\s+|\b(?:sk-|hf_)[\w-]+|\b(?:\d{1,3}\.){3}\d{1,3}\b",
         message,
         re.I,
     ):
@@ -187,8 +194,18 @@ class GenerationTasks:
         for invocation in self.invocations.values():
             invocation.cancel()
         # A completed invocation may still be writing files or committing its
-        # final state. Let those operations finish before closing the app.
-        await asyncio.gather(*pending, return_exceptions=True)
+        # final state. Those operations can block on an observer exit or a log
+        # write with no timeout, so bound the wait and abandon the rest.
+        if pending:
+            _, abandoned = await asyncio.wait(
+                pending, timeout=SHUTDOWN_EXECUTOR_TIMEOUT
+            )
+            if abandoned:
+                for task in abandoned:
+                    task.cancel()
+                logger.warning(
+                    "Abandoning %d generation task(s) at shutdown", len(abandoned)
+                )
         self.cleaner = None
 
     async def reconcile(self):
@@ -333,10 +350,21 @@ class GenerationTasks:
                 else "interrupted"
             )
         except Exception as exc:
-            # Keep the message and traceback: most of these failures happen after
-            # the model call succeeded and the client only sees "Generation failed".
-            logger.exception("Generation %s failed (%s)", task_id, type(exc).__name__)
-            error = _failure_reason(exc)
+            if status == "succeeded":
+                # The media is already saved; only observer teardown can raise
+                # here, so keep the terminal state instead of persisting
+                # "succeeded" with an error.
+                logger.exception(
+                    "Generation %s finished but its observer failed", task_id
+                )
+            else:
+                # Keep the message and traceback: most of these failures happen
+                # after the model call succeeded and the client only sees
+                # "Generation failed".
+                logger.exception(
+                    "Generation %s failed (%s)", task_id, type(exc).__name__
+                )
+                error = _failure_reason(exc)
         finally:
             if model_request is not None:
                 try:
