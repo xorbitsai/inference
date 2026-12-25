@@ -16,6 +16,14 @@ ENABLED = parse_env_bool("XINFERENCE_AGENT_DIAGNOSTICS", default=True)
 logger = logging.getLogger(__name__)
 
 
+MM_ADMISSION = parse_env_bool("XINFERENCE_MM_PREFILL_ADMISSION", default=False)
+MM_SHADOW = MM_ADMISSION or parse_env_bool(
+    "XINFERENCE_MM_PREFILL_SHADOW", default=False
+)
+mm_preflight: ContextVar[Optional[dict]] = ContextVar("mm_preflight", default=None)
+mm_handle: ContextVar[Optional[str]] = ContextVar("mm_handle", default=None)
+
+
 def correlation_id(value: str) -> str:
     # Hash the public chat completion ID. Never log the caller's request ID.
     return hashlib.sha256(value.encode(errors="replace")).hexdigest()[:32]

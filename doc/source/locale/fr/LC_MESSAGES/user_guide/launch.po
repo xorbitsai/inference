@@ -1009,6 +1009,38 @@ msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_
 msgstr "Chaque réplica enregistre dans ``xinference:vllm_long_prefill_queue_timeouts`` le nombre de requêtes dont le délai d’attente avant admission a expiré. ``xinference:vllm_long_prefill_reclassified_short`` compte les requêtes admises comme longues pour lesquelles il restait moins de ``long_tokens`` jetons d’entrée après déduction des jetons en cache signalés par vLLM."
 
 #: ../../source/user_guide/launch.rst:533
+msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
+msgstr "Pour les prompts multimodaux longs dont les estimations de cache ont été vérifiées, activez ``XINFERENCE_MM_PREFILL_ADMISSION=1`` et indiquez des entiers positifs dans ``prefill_admission``. Ces budgets facultatifs sont désactivés par défaut. Chaque réplique admet les requêtes chaudes par ordre d’arrivée sur le budget ``mm_hot_inflight_tokens``. En cas de concurrence avec des requêtes chaudes, ``mm_inflight_tokens`` fixe une limite souple à la charge totale lors de l’admission de requêtes froides supplémentaires. Il fournit aussi le budget par défaut des requêtes chaudes. Les requêtes froides en attente depuis longtemps peuvent toujours progresser. Utilisez ``mm_replay_tokens`` pour estimer le nombre de jetons à retraiter par accès réussi au cache, dans la limite du nombre de jetons trouvés."
+
+#: ../../source/user_guide/launch.rst:535
+msgid "vLLM’s native scheduler handles batching and prefill chunking. Xinference releases the full reservation when the engine returns the first output token or the request ends, whichever comes first."
+msgstr "Le planificateur natif de vLLM regroupe les requêtes en lots et découpe le préremplissage en blocs. Xinference libère toute la réservation dès que le moteur renvoie le premier jeton de sortie ou que la requête se termine, selon le premier événement."
+
+#: ../../source/user_guide/launch.rst:537
+msgid "Set ``mm_hot_wait_ms`` to a positive integer to give hot requests a shared deadline for yielding to cold requests and waiting for budget. It runs in milliseconds from the start of admission. After expiry, requests may temporarily exceed the budget but still count against it. Cache rechecks and event loop delays can add time. The queue timeout still applies."
+msgstr "Définissez ``mm_hot_wait_ms`` sur un entier positif pour fixer un délai commun aux requêtes chaudes qui laissent passer les requêtes froides ou attendent du budget. Ce délai se mesure en millisecondes dès le début de l’admission. Une fois le délai écoulé, les requêtes peuvent temporairement dépasser le budget tout en restant comptabilisées. La revérification du cache et les retards de la boucle d’événements peuvent prolonger l’attente. Le délai maximal de la file reste applicable."
+
+#: ../../source/user_guide/launch.rst:539
+msgid "``mm_hot_overflow_tokens`` is off by default and requires a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "L’option ``mm_hot_overflow_tokens`` est désactivée par défaut et nécessite un budget défini avec ``mm_hot_inflight_tokens`` ou ``mm_inflight_tokens``."
+
+#: ../../source/user_guide/launch.rst:541
+msgid "Set ``mm_hot_overflow_tokens`` to a positive integer to cap the extra in-flight tokens available to hot requests after ``mm_hot_wait_ms`` expires. Requests that do not fit wait in FIFO order until capacity frees up or the queue times out. A single oversized request at the head can proceed when no hot work is in flight."
+msgstr "Définissez ``mm_hot_overflow_tokens`` sur un entier positif pour limiter le nombre de jetons supplémentaires que les requêtes chaudes peuvent avoir en cours de traitement après expiration de ``mm_hot_wait_ms``. Si la capacité est insuffisante, les requêtes attendent dans l’ordre FIFO jusqu’à ce que de la capacité se libère ou que le délai de la file expire. Si aucune requête chaude n’est en cours, celle en tête de file peut démarrer seule même si elle dépasse la limite."
+
+#: ../../source/user_guide/launch.rst:543
+msgid "Multimodal admission also offers two independent CPU optimizations. Both are off by default."
+msgstr "Le contrôle d’admission multimodal propose également deux optimisations CPU indépendantes. Toutes deux sont désactivées par défaut."
+
+#: ../../source/user_guide/launch.rst:545
+msgid "Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing."
+msgstr "Avec ``mm_share_preflight=1``, les requêtes DeepSeek-V4.1 simultanées sur une même réplique peuvent partager un comptage de tokens en cours. Chaque requête doit contenir un seul message utilisateur composé de texte brut et d’une seule image intégrée. Les messages et les paramètres doivent être identiques, y compris la valeur non vide de ``cache_salt``. Les outils, LoRA et les modèles de conversation personnalisés désactivent le partage."
+
+#: ../../source/user_guide/launch.rst:547
+msgid "With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt."
+msgstr "Avec ``mm_reuse_token_ids=1``, le contrôle d’admission peut réutiliser les identifiants des tokens de texte issus de la vérification préalable de la même requête si le prompt rendu, le tokenizer et les options restent identiques. L’estimation du travail évite ainsi une étape de tokenisation. vLLM reçoit toujours le prompt d’origine."
+
+#: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "Utilisez ``max_long`` pour limiter les préremplissages longs actifs. Cette option est désactivée par défaut. Si ``request_limits`` ou la limite de concurrence par réplique autorise N requêtes (N ≥ 2), les préremplissages longs actifs et en attente sont limités à ``N - 1`` au total. Une place reste disponible pour les requêtes courtes. Toute requête longue supplémentaire est immédiatement rejetée. Si N = 1, une requête longue peut s’exécuter."
 
