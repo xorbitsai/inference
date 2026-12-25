@@ -946,3 +946,7 @@ msgstr "起動時は、割り当てが完了するまで各 GPU で KV キャッ
 #: ../../source/user_guide/launch.rst:730
 msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
 msgstr "再読み込みに成功すると、``kv_cache_ranks`` に参加したランク数が表示されます。``kv_cache_reused_blocks`` は、新しいリクエストの処理先を新エンジンに切り替えた時点で取り込んだ完全なプレフィックスブロックのみを数えます。旧エンジンの停止時に新エンジンが追加で復元できたブロックは、この数に含まれません。"
+
+#: ../../source/user_guide/launch.rst:707
+msgid "For a multi-replica rollout, Xinference checks the target Python environment of every replica that needs a new engine before switching the first replica. If any Worker fails the check or lacks support for it, all replicas keep their current engines. Each Worker checks the environment again and verifies available GPU memory just before starting the replacement."
+msgstr "複数のレプリカを更新する場合、Xinference は最初のレプリカを切り替える前に、エンジンの置き換えが必要なすべてのレプリカで移行先の Python 環境を確認します。いずれかの Worker が確認に失敗した場合や、この確認に対応していない場合は、すべてのレプリカが現在のエンジンを使い続けます。各 Worker は新しいエンジンの起動直前に環境を再確認し、GPU の空きメモリを確認します。"

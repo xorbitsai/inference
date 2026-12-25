@@ -738,6 +738,7 @@ async def test_real_worker_rejects_old_controller_and_retains_model_process(tmp_
         assert await local.callback_mutation(**current) == "mutated"
         for method, args in (
             ("replace_worker", (worker.address,)),
+            ("preflight_model_reload", ("counter-rep0", "/new/python")),
             ("reload_model", ("counter-rep0", {}, 30, "reload")),
         ):
             with pytest.raises(
