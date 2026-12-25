@@ -45,6 +45,21 @@ def check_kokoro_speed(speed) -> float:
     return float(speed)
 
 
+def encode_kokoro_audio(audio, response_format: str) -> bytes:
+    """Encode Kokoro's 24 kHz mono float samples as ``response_format``."""
+    import soundfile
+
+    fmt = response_format.lower()
+    options = {"format": fmt.upper()}
+    if fmt == "pcm":
+        # SoundFile has no "PCM" container; OpenAI's pcm is raw s16le.
+        options.update(format="RAW", subtype="PCM_16", endian="LITTLE")
+    with BytesIO() as out:
+        with soundfile.SoundFile(out, "w", 24000, 1, **options) as f:
+            f.write(audio)
+        return out.getvalue()
+
+
 class KokoroModel:
     def __init__(
         self,
@@ -123,8 +138,6 @@ class KokoroModel:
     ):
         speed = check_kokoro_speed(speed)
 
-        import soundfile
-
         from .utils import apply_audio_seed
 
         if stream:
@@ -143,14 +156,4 @@ class KokoroModel:
         generator = self._model(text=input, voice=voice, speed=speed, **kwargs)
         results = list(generator)
         audio = np.concatenate([r[2] for r in results])
-        # Save the generated audio
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out,
-                "w",
-                24000,
-                1,
-                format=response_format.upper(),
-            ) as f:
-                f.write(audio)
-            return out.getvalue()
+        return encode_kokoro_audio(audio, response_format)
