@@ -1151,6 +1151,8 @@ def test_async_prepare_reasoning_keeps_leading_chunk_without_text(leading):
         (["a", "</think>", "b", "</think>", "c"], "a", "b</think>c", False),
         (["a</think>b", "c</think>d"], "\na", "bc</think>d", True),
         (["a", "</think>", "use ", "<think>", "x"], "a", "use <think>x", False),
+        (["a</think>use <think>x"], "a", "use <think>x", False),
+        (["pl", "an</think>use <think>x"], "plan", "use <think>x", False),
     ],
 )
 def test_to_chat_completion_chunks_start_tag_after_leading_whitespace(
