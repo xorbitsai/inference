@@ -717,6 +717,27 @@ def test_namespaced_tools_round_trip():
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_reject_ambiguous_tool_names(responses_effort, reverse):
+    post, model, _ = responses_effort
+    function = {"type": "function", "name": "files__read"}
+    namespace = {
+        "type": "namespace",
+        "name": "files",
+        "tools": [{"type": "custom", "name": "read"}],
+    }
+    response = await post(
+        tools=[namespace, function] if reverse else [function, namespace],
+        tool_choice={"type": "allowed_tools", "mode": "auto", "tools": [function]},
+    )
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["param"] == "tools"
+    assert "files__read" in error["message"]
+    assert not model.calls
+
+
 def test_custom_input_given_as_json_string_and_item_reference():
     req = parse_responses_request({"model": "m", "input": "x", "tools": CODEX_TOOLS})
     response = chat_to_response(
