@@ -178,6 +178,10 @@ test('Try API selects the model transport and generates typed Python and Java pa
   assert.match(streaming, /session.start/);
   assert.match(streaming, /pcm_s16le/);
   assert.equal(code, undefined);
+  const duplex = renderAudio(getTryApiAbility(['audio', 'full_duplex', 'vision']));
+  assert.match(duplex, /full_duplex/);
+  assert.match(duplex, /pcm_s16le/);
+  assert.doesNotMatch(duplex, /hotwords|audio.transcription/);
   renderAudio(getTryApiAbility(['audio2text']));
   assert.match(code, /\/v1\/audio\/transcriptions/);
 

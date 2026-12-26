@@ -882,3 +882,9 @@ msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
 #: models/builtin/llm/index.rst:592
 msgid "Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
 msgstr "Meta Muse Spark Open est un modèle multimodal à mélange d’experts de 816 milliards de paramètres, dont 42 milliards actifs."
+
+msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode."
+msgstr "Dialogue vocal en duplex intégral avec saisie de texte et appels d’outils asynchrones en mode délégation."
+
+msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
+msgstr "Interaction vocale et visuelle en duplex intégral au rythme du flux audio continu. Utilisez le point de terminaison WebSocket en temps réel."

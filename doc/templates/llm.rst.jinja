@@ -115,7 +115,14 @@ Model Spec {{ loop.index }} ({{ spec.model_format }}, {{ spec.model_size_in_bill
 - **Model ID:** {{ spec.model_id }}
 - **Model Hubs**:  {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
 
-{% if model_name == "Muse-Spark-Open" -%}
+{% if 'full_duplex' in model_ability -%}
+See :ref:`full_duplex` for worker setup and the realtime protocol.
+
+.. code-block:: bash
+
+{% for engine in spec.engines %}   xinference launch --model-engine {{ engine }} --model-name {{ model_name }} --size-in-billions {{ spec.model_size_in_billions }} --model-format {{ spec.model_format }} --quantization {{ spec.quantizations[0] }} {% if spec.model_format == 'mlx' %}--disable-virtual-env{% else %}--enable-virtual-env{% endif %}{% if model_name == 'AmphionLive-1.0' and engine == 'SGLang-Omni' %} --model-path /srv/amphionlive-{{ spec.model_size_in_billions }}b{% endif %}{% if not loop.last %}
+{% endif %}{% endfor %}
+{%- elif model_name == "Muse-Spark-Open" -%}
 For SGLang, expert parallelism (EP) must equal tensor parallelism (TP), and both must be positive divisors of 256. Xinference defaults EP to TP.
 Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::
 

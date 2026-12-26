@@ -1,6 +1,7 @@
 'use client';
 
 import { usePathname } from 'next/navigation';
+import { cn } from '@/lib/utils';
 import { GenerationProvider } from './generation-tasks';
 import { AssistantWidget } from '@/components/layout/assistant-widget';
 import { Sidebar } from '@/components/layout/sidebar';
@@ -25,7 +26,12 @@ export function LayoutContent({ children }: LayoutContentProps) {
   const content = (
     <>
       <AppHeader />
-      <main className="flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-background p-4 sm:p-8">
+      <main
+        className={cn(
+          'flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-background',
+          pathname.startsWith('/running-model/') ? 'p-3 md:p-8' : 'p-4 sm:p-8'
+        )}
+      >
         {!ready ? (
           <div
             role="status"

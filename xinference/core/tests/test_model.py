@@ -267,10 +267,21 @@ def _make_embedding_model(model_format: str):
     return model
 
 
+def _make_minicpm_duplex_model(model_format):
+    from ...model.llm.llm_family import match_llm
+    from ...model.llm.transformers.multimodal.minicpmo import MiniCPMODuplexModel
+
+    family = match_llm("MiniCPM-o-4.5", model_format=model_format)
+    model = MiniCPMODuplexModel("live-rep0", family, "/unused")
+    model.engine = object()
+    return model
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "make_model, model_format, expect_freed",
     [
+        (_make_minicpm_duplex_model, "pytorch", True),
         (_make_rerank_model, "pytorch", True),
         (_make_rerank_model, "ggufv2", False),
         (_make_embedding_model, "pytorch", True),

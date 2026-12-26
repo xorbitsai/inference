@@ -1034,3 +1034,16 @@ it('restores a forced-password login after a new page mount and completes safe r
     globalThis.fetch = originalFetch;
   }
 });
+
+it('leaves room for chat on narrow model pages without changing the desktop preference', async () => {
+  pathname = '/running-model/duplex-mini';
+  compactMode = true;
+  await render();
+  assert.ok(host.querySelector('button[aria-label="common.unfold"]'));
+  await act(async () => host.querySelector<HTMLButtonElement>('button')!.click());
+  assert.ok(host.querySelector('button[aria-label="common.packUp"]'));
+  await act(async () => host.querySelector<HTMLButtonElement>('button')!.click());
+  pathname = '/running-model';
+  await render();
+  assert.ok(host.querySelector('button[aria-label="common.packUp"]'));
+});

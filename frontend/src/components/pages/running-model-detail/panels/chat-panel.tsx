@@ -1,17 +1,7 @@
 'use client';
 
 import { FC, useRef, useState } from 'react';
-import {
-  Paperclip,
-  Send,
-  Wrench,
-  BrushCleaning,
-  Bot,
-  User,
-  Loader2,
-  ChevronUp,
-  Copy,
-} from 'lucide-react';
+import { Paperclip, Send, Wrench, BrushCleaning, Loader2, ChevronUp, Copy } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { FileUpload, FileUploadResult } from '@/components/ui/file-upload';
@@ -45,6 +35,7 @@ import type { FormValues } from '@/types/form';
 import type { FileUploadValue } from '@/types/common';
 import { useI18n } from '@/contexts/i18n-context';
 
+import { ChatBubble } from '../components/chat-bubble';
 import type { ChatMessage, ChatSettings } from '../types';
 import { isTokenRouterModel, transformFileInfoForResult } from '../utils';
 import { ReasoningEffortInput, supportedChatSettings, supportsEffort } from './chat-reasoning';
@@ -84,21 +75,9 @@ const ChatItem: FC<{ data: ChatMessage }> = ({ data }) => {
   };
   if (role === 'user') {
     return (
-      <div className="flex w-full justify-end gap-2 fade-in">
-        <div className="flex min-w-0 max-w-[78%] flex-col items-end gap-2">
-          {renderFileInfo()}
-
-          {!!content && (
-            <div className="max-w-full break-words rounded-lg rounded-tr-none bg-primary p-2 text-[#fff]">
-              {content}
-            </div>
-          )}
-        </div>
-
-        <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted">
-          <User className="size-5" />
-        </div>
-      </div>
+      <ChatBubble role={role} before={renderFileInfo()}>
+        {content}
+      </ChatBubble>
     );
   }
 
@@ -154,25 +133,17 @@ const ChatItem: FC<{ data: ChatMessage }> = ({ data }) => {
     );
   };
   return (
-    <div className="flex w-full justify-start gap-2">
-      <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted">
-        <Bot className="size-5" />
-      </div>
-      <div className="flex min-w-0 max-w-[78%] flex-col gap-2">
-        {renderThinking()}
-        <div className="w-fit max-w-full rounded-lg rounded-tl-none bg-muted p-2">
-          {loading ? (
-            <Loader2 className="size-5 animate-spin text-muted-foreground" />
-          ) : (
-            <div className="flex max-w-full flex-col gap-2 break-words">
-              {!!content && <ReactMarkdown>{content}</ReactMarkdown>}
-              {renderFileInfo()}
-              {renderAnswerFooter()}
-            </div>
-          )}
+    <ChatBubble role={role} before={renderThinking()}>
+      {loading ? (
+        <Loader2 className="size-5 animate-spin text-muted-foreground" />
+      ) : (
+        <div className="flex max-w-full flex-col gap-2 break-words">
+          {!!content && <ReactMarkdown>{content}</ReactMarkdown>}
+          {renderFileInfo()}
+          {renderAnswerFooter()}
         </div>
-      </div>
-    </div>
+      )}
+    </ChatBubble>
   );
 };
 interface ChatPanelProps {

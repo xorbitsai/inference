@@ -691,6 +691,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 is_vllm
                 or ModelActor.is_sglang_backend(self)
                 or _is_backend(self._model, "llm.transformers.core", "PytorchModel")
+                or _is_backend(
+                    self._model,
+                    "llm.transformers.multimodal.minicpmo",
+                    "MiniCPMODuplexModel",
+                )
             )
             and self._model.model_spec.model_format == "pytorch"
         ) or (
@@ -1464,8 +1469,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 "unsupported_task", "Model has no realtime input adapter"
             )
         return self._realtime_runtime.issue_ticket(
-            subject, task, reserve=self.__dict__.get("_replica_concurrency") is not None
+            subject,
+            task,
+            # Reserve before returning to the supervisor. Concurrent handshakes
+            # must see each other even on a fixed pool of duplex replicas.
+            reserve=task == "full_duplex"
+            or self.__dict__.get("_replica_concurrency") is not None,
         )
+
+    def release_realtime_ticket(self, ticket: str) -> bool:
+        runtime = self._realtime_runtime
+        return runtime is not None and runtime.release_ticket(ticket)
 
     async def get_runtime_context_length(self) -> Optional[int]:
         """Read the serving generation, without inferring from registry metadata."""

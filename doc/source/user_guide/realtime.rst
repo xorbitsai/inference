@@ -35,7 +35,9 @@ Send the configuration below, wait for ``session.started``, then send binary mon
      "parameters": {"language": "zh", "hotwords": []}
    }
 
-Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. Browser origins are rejected unless listed in ``XINFERENCE_REALTIME_ALLOWED_ORIGINS``; browser-native ticket authentication is not implemented.
+Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. The Web UI uses the same origin by default. Set ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` to restrict browsers to an explicit list of origins.
+
+To test voice interaction, open **Running Models**, select a full-duplex model and click **Start voice chat**. Use HTTPS or localhost. Speak while the model replies. The panel shows sent and received audio durations and enables text input and explicit interruption only when supported. End the call to release the microphone.
 
 The limits and locking below apply to Nano and VibeVoice. The Qwen3 engines use the separate defaults described later.
 
@@ -216,3 +218,228 @@ Set ``parameters`` in ``session.start`` to override the model’s ``realtime_opt
 Set ``chunk_size_ms`` to 80–2000 ms (default 160) or use ``chunk_size_sec``. The first chunk includes 160 ms of extra audio. Keep ``unfixed_token_num=1`` for quality or set it to ``0`` for lower latency.
 
 Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true.
+
+.. _full_duplex:
+
+Native full-duplex inference
+----------------------------
+
+Look for ``full_duplex`` in ``GET /v1/models/families``. Each session lasts up to 30 minutes by default. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output.
+
+For full-duplex-only models, use ``/v1/models/{model_uid}/realtime``. Both completion endpoints return HTTP 400. If ``capabilities.tools`` is true, use the SDK or WebSocket API to return tool results. The voice chat panel closes these sessions before microphone capture. On SGLang-Omni, ``input.rejected`` with reason ``audio_timeout`` means the text was dropped while waiting for audio processing. The session stays open.
+
+Linux GPU deployment
+~~~~~~~~~~~~~~~~~~~~
+
+Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference starts the native scheduler and shares it across sessions. Scale with replicas. Sharding a session across workers and disaggregated prefill/decode are unsupported.
+
+SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica.
+
+* **vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``.
+* **SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``.
+* **SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode="delegation"`` and ``language="zh"`` at launch for Chinese tool calls.
+
+Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback="stop"``.
+
+With ``input_clock="audio"`` and ``text_trigger="audio_or_input_end"``, queued text takes effect on the next audio unit or at ``input.end``. If text is the first input, send ``initial_text_silence_ms`` of silent PCM before it (2000 ms for AmphionLive).
+
+For MiniCPM-o on vLLM-Omni, set ``replica=1, n_gpu=2`` to run the Thinker on GPU 0 and share GPU 1 between the Talker and Code2Wav. With ``n_gpu=3`` each stage has its own GPU. The preset admits up to 16 sessions. Measure how many maintain real-time audio on your hardware.
+
+On vLLM-Omni, use ``stage_overrides`` to limit context, batch size and KV memory on the Thinker (``"0"``) or Talker (``"1"``). Smaller batches can reduce peak memory during warmup. These limits apply to every session on the replica.
+
+.. warning::
+
+   This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit.
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997")
+   stage_overrides = {
+       "0": {
+           "max_model_len": 8192, "max_num_batched_tokens": 1024,
+           "max_num_seqs": 16, "kv_cache_memory_bytes": 1342177280,
+           "enforce_eager": True,
+       },
+   }
+   uid = client.launch_model(
+       model_name="MiniCPM-o-4.5", model_engine="vLLM-Omni",
+       model_format="pytorch", model_size_in_billions=9, quantization="none",
+       enable_virtual_env=True, replica=1, n_gpu=2, max_sessions=16,
+       stage_overrides=stage_overrides,
+   )
+
+OpenBMB MiniCPM-o 4.5 and GPTQ lack native tool tokens. With a compatible fine-tune such as Realtime-Venus-Omni, check ``session.started.capabilities.tool_names``. SGLang-Omni can emit ``delegate`` with a ``task`` string. Validate the task in your application and return ``tool.result`` with the original ``call_id`` while streaming audio. The vLLM-Omni preset has no tools. Neither engine accepts custom function declarations for this model.
+
+.. code-block:: json
+
+   {"tool_calls": [{"name": "delegate", "arguments": {"task": "Check the UTC time"}, "call_id": "c1"}]}
+
+.. code-block:: json
+
+   {"event": "tool.result", "call_id": "c1", "result": "12:00 UTC"}
+
+For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={"perception": 1, "talker": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={"dtype": "float16"}`` and ``mps="off"`` settings control speech precision and CUDA MPS.
+
+For MiniCPM-o on SGLang-Omni, set ``sampling={"force_listen_count": 1}`` at launch to require only one second of listening at the start of a call. The engine defaults to three seconds. The model still decides when to reply.
+
+Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage.
+
+For SGLang-Omni, ``stage_kv_cache_bytes={"thinker": 3221225472}`` sets a shared 3 GiB Thinker KV pool instead of reserving a full context per session. You can also set a byte limit for ``talker``. A smaller pool limits the total active context. Test long calls before increasing concurrency.
+
+For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights.
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="MiniCPM-o-4.5", model_engine="SGLang-Omni",
+       model_format="gptq", model_size_in_billions=9, quantization="Int4",
+       enable_virtual_env=True, n_gpu=1, mps="off",
+       speech={"dtype": "float16", "enable_chunk_cuda_graph": False},
+       cuda_ipc_pool_size_mb=128,
+   )
+
+For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient.
+
+.. code-block:: bash
+
+   git clone https://github.com/sgl-project/sglang-omni.git
+   git -C sglang-omni checkout a75eaf948027a14a34fbf9a7766bf1a8d9d06a48
+   git clone https://github.com/AmphionTeam/AmphionLive.git
+   python -m pip install ./sglang-omni
+   python sglang-omni/scripts/export_amphionlive.py \
+       --thinker AmphionLive/AmphionLive-1.0-9B \
+       --voices-dir "$PWD/AmphionLive/model_serving/voices" \
+       --output /srv/amphionlive-9b --copy-assets
+   python sglang-omni/scripts/export_amphionlive.py --verify --output /srv/amphionlive-9b
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="AmphionLive-1.0", model_engine="SGLang-Omni",
+       model_format="pytorch", model_size_in_billions=9, quantization="none",
+       model_path="/srv/amphionlive-9b", enable_virtual_env=True,
+       mode="delegation", language="zh",
+   )
+
+Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends.
+
+.. code-block:: bash
+
+   python benchmark/full_duplex_probe.py --model "<model_uid>" --observe \
+       --wav microphone.wav --seconds 30 --concurrency 8 --report run.json
+
+Use two idle GPUs on one worker for ``--compare-gpus``. The probe launches and removes a temporary 9B replica for each engine in sequence, using the same unquantized weights and recording. After warmup it reports P50 and P95 times to first audio and unit receipt, plus the percentage of receipts taking longer than one audio unit. To test ``delegate``, record a request for the current UTC time.
+
+.. code-block:: bash
+
+   python benchmark/full_duplex_probe.py --compare-gpus 0 1 --observe \
+       --wav microphone.wav --seconds 30 --levels 1 4 8 16 \
+       --sglang-thinker-kv-mib 3072 --report engines.json \
+       --vllm-stage-overrides '{"0":{"max_model_len":8192,"max_num_batched_tokens":1024,"max_num_seqs":16,"kv_cache_memory_bytes":1342177280,"enforce_eager":true}}'
+
+   python benchmark/full_duplex_probe.py --model "<delegate_capable_uid>" \
+       --delegate-clock --wav utc-question.wav --seconds 20
+
+MLX and Transformers
+~~~~~~~~~~~~~~~~~~~~
+
+On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend="none"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio.
+
+.. code-block:: bash
+
+   git clone https://github.com/AmphionTeam/AmphionLive.git
+   git -C AmphionLive checkout 81cb554eac734f47f0b5236f49af46a12a375551
+   export PYTHONPATH="$PWD/AmphionLive/mac:${PYTHONPATH}"
+   python -m pip install mlx mlx-lm transformers scipy soundfile librosa silero-vad==6.2.1 onnxruntime
+   xinference-local
+
+.. code-block:: python
+
+   import os
+   import sys
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997", api_key=os.getenv("XINFERENCE_API_KEY"))
+   if sys.platform == "darwin":
+       uid = client.launch_model(
+           model_name="AmphionLive-1.0", model_engine="MLX", model_format="mlx",
+           model_size_in_billions="1_7", quantization="4bit", enable_virtual_env=False,
+       )
+   else:
+       uid = client.launch_model(
+           model_name="MiniCPM-o-4.5", model_engine="Transformers", model_format="pytorch",
+           model_size_in_billions=9, quantization="none", enable_virtual_env=True,
+       )
+   print(uid)
+
+The Python client sends the following start event on ``connect(instructions="Keep answers brief.")``. Wait for ``session.started`` and read ``capabilities``. Keep sending binary mono PCM16 at 16 kHz, including silence, while reading output concurrently. The probe uses silence unless you supply ``--wav``.
+
+.. code-block:: json
+
+   {
+     "event": "session.start",
+     "protocol_version": 1,
+     "task": "full_duplex",
+     "input": {"audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}},
+     "parameters": {"instructions": "Keep answers brief."}
+   }
+
+.. code-block:: bash
+
+   python benchmark/full_duplex_probe.py --model "<model_uid>" --seconds 20
+   python benchmark/full_duplex_probe.py --model "<minicpm_uid>" --seconds 30 \
+       --image still.jpg --frames ./frames --wav microphone.wav
+
+Queue text and instruction updates before the next audio unit. The model chooses when to respond. For an immediate stop, send ``response.interrupt`` before the correction. Clear playback on ``response.interrupted`` or ``yielded=true``. The server discards queued input, pending calls and stale output, retains model history and applies the native interruption on the next unit.
+
+.. code-block:: python
+
+   import json
+
+   with client.get_model(uid).connect() as ws:
+       started = json.loads(ws.recv())
+       assert started["event"] == "session.started"
+       caps = started["capabilities"]
+       silence = bytes(32 * caps["unit_ms"])
+       for _ in range(caps.get("initial_text_silence_ms", 0) // caps["unit_ms"]):
+           ws.send(silence)
+           assert json.loads(ws.recv())["event"] == "output"
+       ws.send(json.dumps({"event": "input.text", "text": "Count to twenty."}))
+       interrupted = False
+       for _ in range(20000 // caps["unit_ms"]):
+           ws.send(silence)
+           data = json.loads(ws.recv())["data"]
+           print(data["text"], end="", flush=True)
+           if data["text"] and not interrupted:
+               ws.send(json.dumps({"event": "response.interrupt"}))
+               assert json.loads(ws.recv())["data"]["type"] == "response.interrupted"
+               ws.send(json.dumps({"event": "session.update", "instructions": "Reply in French."}))
+               ws.send(json.dumps({"event": "input.text", "text": "Name a planet."}))
+               interrupted = True
+       ws.send(json.dumps({"event": "input.end"}))
+       for message in ws:
+           print(json.loads(message))
+
+MiniCPM-o accepts ``input.image`` and ``input.video`` with a base64 JPEG or PNG in ``data`` (one frame per message, 64 KiB including JSON, up to 2,073,600 pixels). Each ``output.data`` of type ``inference.step`` carries a text delta in ``text`` and optional base64 PCM16 in ``audio``. Use ``output_audio_rate`` for playback. Send ``input.end`` after the last reply to flush a partial unit, or ``session.cancel`` to abort.
+
+For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution.
+
+.. code-block:: json
+
+   {"event": "tool.result", "call_id": "<call_id>", "result": "The task is complete."}
+
+.. code-block:: python
+
+   clock = {
+       "name": "get_time",
+       "description": "Get the current UTC time.",
+       "parameters": {"type": "object", "properties": {}},
+   }
+   with client.get_model(uid).connect(mode="delegation", session_tools=[clock]) as ws:
+       print(json.loads(ws.recv())["capabilities"]["tools"])
+
+.. code-block:: bash
+
+   python benchmark/full_duplex_probe.py --model "<amphionlive_uid>" --clock

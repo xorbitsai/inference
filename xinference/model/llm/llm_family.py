@@ -232,6 +232,7 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
             "vision",
             "audio",
             "omni",
+            "full_duplex",
             "reasoning",
             "decision",
             "hybrid",
@@ -434,6 +435,32 @@ class CustomLLMFamilyV2(LLMFamilyV2):
                 f"You must specify `model_family` when registering custom LLM models."
             )
         assert isinstance(llm_spec.model_family, str)
+        if "full_duplex" in llm_spec.model_ability:
+            parent = next(
+                (
+                    f
+                    for f in BUILTIN_LLM_FAMILIES
+                    if f.model_name == llm_spec.model_family
+                    and "full_duplex" in f.model_ability
+                ),
+                None,
+            )
+            if (
+                parent is None
+                or not set(llm_spec.model_ability).issubset(parent.model_ability)
+                or not {s.model_format for s in llm_spec.model_specs}.issubset(
+                    s.model_format for s in parent.model_specs
+                )
+                or (
+                    llm_spec.architectures
+                    and llm_spec.architectures != parent.architectures
+                )
+            ):
+                raise ValueError(
+                    "full_duplex requires a native full-duplex model family and format"
+                )
+            llm_spec.architectures = parent.architectures
+
         # TODO: Currently, tool call and vision models cannot be registered if it is not the builtin model_family
         if (
             "tools" in llm_spec.model_ability
@@ -926,8 +953,10 @@ def check_engine_by_spec_parameters_with_virtual_env(
     ) -> Optional[Type[LLM]]:
         if not engine_classes:
             return None
+        duplex = "full_duplex" in getattr(family, "model_ability", ())
         if (
-            model_engine.lower() == "trt-llm"
+            duplex
+            or model_engine.lower() in ("trt-llm", "vllm-omni", "sglang-omni")
             or model_name in HY_MT3_MODEL_NAMES
             or family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
             or (
@@ -948,7 +977,8 @@ def check_engine_by_spec_parameters_with_virtual_env(
                     (
                         cls
                         for cls in engine_classes
-                        if cls.match_json(family, spec, quantization) is True
+                        if (not duplex or cls.supports_full_duplex)
+                        and cls.match_json(family, spec, quantization) is True
                     ),
                     None,
                 )

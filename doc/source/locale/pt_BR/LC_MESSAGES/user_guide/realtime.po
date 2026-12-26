@@ -67,24 +67,11 @@ msgstr ""
 "final e ``session.closed`` com reason ``completed``."
 
 #: user_guide/realtime.rst:36
-msgid ""
-"Only connection initialization uses Actor routing. Media and results use an "
-"authenticated persistent connection to the model process. Configure "
-"``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST``"
-" when the Worker address is unsuitable. Keep internal ports on a trusted "
-"private network or encrypted tunnel; this endpoint does not provide TLS "
-"itself. Browser origins are rejected unless listed in "
-"``XINFERENCE_REALTIME_ALLOWED_ORIGINS``; browser-native ticket "
-"authentication is not implemented."
-msgstr ""
-"Apenas a inicialização usa roteamento Actor. Mídia e resultados usam uma "
-"conexão persistente autenticada com o processo do modelo. Configure "
-"``XINFERENCE_REALTIME_BIND_HOST`` e ``XINFERENCE_REALTIME_ADVERTISE_HOST`` "
-"quando o endereço Worker for inadequado. Mantenha portas internas em rede "
-"privada confiável ou túnel criptografado; este endpoint não fornece TLS por "
-"si só. Origens de navegador são rejeitadas salvo inclusão em "
-"``XINFERENCE_REALTIME_ALLOWED_ORIGINS``; autenticação nativa por ticket no "
-"navegador não está implementada."
+msgid "Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. The Web UI uses the same origin by default. Set ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` to restrict browsers to an explicit list of origins."
+msgstr "Apenas a inicialização usa roteamento Actor. Mídia e resultados usam uma conexão persistente autenticada com o processo do modelo. Configure ``XINFERENCE_REALTIME_BIND_HOST`` e ``XINFERENCE_REALTIME_ADVERTISE_HOST`` quando o endereço Worker for inadequado. Mantenha portas internas em rede privada confiável ou túnel criptografado; este endpoint não fornece TLS por si só. A interface web usa a mesma origem por padrão. Configure ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` para restringir o navegador a uma lista de origens permitidas."
+
+msgid "To test voice interaction, open **Running Models**, select a full-duplex model and click **Start voice chat**. Use HTTPS or localhost. Speak while the model replies. The panel shows sent and received audio durations and enables text input and explicit interruption only when supported. End the call to release the microphone."
+msgstr "Abra o modelo full-duplex em execução e clique em **Start voice chat** por HTTPS ou localhost. Fale durante a resposta. O painel mostra a duração do áudio enviado e recebido e habilita a entrada de texto e a interrupção manual quando disponíveis. Encerre a chamada para liberar o microfone."
 
 #: user_guide/realtime.rst:38
 msgid ""
@@ -357,3 +344,91 @@ msgstr "Defina ``chunk_size_ms`` entre 80 e 2000 ms (padrão 160) ou use ``chunk
 #: user_guide/realtime.rst:169
 msgid "Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true."
 msgstr "Cada evento ``output`` contém todos os fragmentos confirmados em ``data.sentences`` e apenas o sufixo provisório em ``data.partial``. Substitua o estado anterior a cada atualização. Envie ``input.end`` para processar o áudio restante e leia o texto completo em ``data.text`` uma única vez quando ``data.is_final`` for verdadeiro."
+
+msgid "Native full-duplex inference"
+msgstr "Inferência full-duplex nativa"
+
+msgid "On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend=\"none\"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio."
+msgstr "No Apple Silicon, instale o mecanismo MLX do projeto no ambiente do worker. O AmphionLive processa unidades de 80 ms e retorna áudio a 48 kHz. Use ``talker_backend=\"none\"`` para obter apenas texto. Em CUDA, o MiniCPM-o processa um segundo de áudio com a imagem estática e o quadro de vídeo mais recentes e retorna áudio a 24 kHz."
+
+msgid "The Python client sends the following start event on ``connect(instructions=\"Keep answers brief.\")``. Wait for ``session.started`` and read ``capabilities``. Keep sending binary mono PCM16 at 16 kHz, including silence, while reading output concurrently. The probe uses silence unless you supply ``--wav``."
+msgstr "O cliente Python envia o seguinte evento inicial ao chamar ``connect(instructions=\"Keep answers brief.\")``. Aguarde ``session.started`` e leia ``capabilities``. Envie continuamente PCM16 mono binário a 16 kHz, incluindo silêncio, enquanto lê a saída em paralelo. O teste usa silêncio se você não especificar ``--wav``."
+
+msgid "Queue text and instruction updates before the next audio unit. The model chooses when to respond. For an immediate stop, send ``response.interrupt`` before the correction. Clear playback on ``response.interrupted`` or ``yielded=true``. The server discards queued input, pending calls and stale output, retains model history and applies the native interruption on the next unit."
+msgstr "Envie o texto e as novas instruções antes da próxima unidade de áudio. O modelo decide quando responder. Para parar imediatamente, envie ``response.interrupt`` antes da correção. Limpe a fila de reprodução ao receber ``response.interrupted`` ou ``yielded=true``. Na interrupção explícita, o servidor descarta entradas na fila, chamadas pendentes e saídas desatualizadas, mantém o histórico e interrompe o modelo na unidade seguinte."
+
+msgid "MiniCPM-o accepts ``input.image`` and ``input.video`` with a base64 JPEG or PNG in ``data`` (one frame per message, 64 KiB including JSON, up to 2,073,600 pixels). Each ``output.data`` of type ``inference.step`` carries a text delta in ``text`` and optional base64 PCM16 in ``audio``. Use ``output_audio_rate`` for playback. Send ``input.end`` after the last reply to flush a partial unit, or ``session.cancel`` to abort."
+msgstr "O MiniCPM-o aceita ``input.image`` e ``input.video`` com JPEG ou PNG em base64 em ``data`` (um quadro por mensagem, 64 KiB com o JSON, até 2.073.600 pixels). Cada ``output.data`` do tipo ``inference.step`` traz o texto novo em ``text`` e opcionalmente PCM16 em base64 em ``audio``. Reproduza com ``output_audio_rate``. Após a última resposta, envie ``input.end`` para processar a unidade parcial ou ``session.cancel`` para cancelar."
+
+msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
+msgstr "Para o AmphionLive, defina ``mode`` como ``delegation`` para ferramentas nativas ou ``qa`` para conversar. No início, escolha ``en`` ou ``zh`` em ``language``. Com ``barge_in_ms``, o modelo cede a vez após uma sobreposição prolongada de fala (0 desativa a opção). Confira cada item de ``tool_calls`` na lista de permissões. Execute as ferramentas de forma assíncrona no cliente e responda uma vez por ``call_id``. O áudio continua durante a execução."
+
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each session lasts up to 30 minutes by default. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "Procure ``full_duplex`` em ``GET /v1/models/families``. Por padrão, cada sessão dura até 30 minutos. O modelo ouve enquanto fala. Em modelos de chat comuns, ``stream=True`` transmite apenas a saída."
+
+#, python-brace-format
+msgid "For full-duplex-only models, use ``/v1/models/{model_uid}/realtime``. Both completion endpoints return HTTP 400. If ``capabilities.tools`` is true, use the SDK or WebSocket API to return tool results. The voice chat panel closes these sessions before microphone capture. On SGLang-Omni, ``input.rejected`` with reason ``audio_timeout`` means the text was dropped while waiting for audio processing. The session stays open."
+msgstr "Para modelos exclusivamente full-duplex, use ``/v1/models/{model_uid}/realtime``. Ambos os endpoints de conclusão retornam HTTP 400. Se ``capabilities.tools`` for verdadeiro, retorne os resultados das ferramentas pelo SDK ou pela API WebSocket. O painel de conversa por voz encerra essas sessões antes de ativar o microfone. No SGLang-Omni, ``input.rejected`` com o motivo ``audio_timeout`` indica que o texto foi descartado enquanto se aguardava o processamento de áudio. A sessão continua aberta."
+
+msgid "SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica."
+msgstr "SGLang-Omni e vLLM-Omni usam por padrão a capacidade nativa de sessões. Defina ``max_sessions`` por réplica na inicialização. O SGLang-Omni dimensiona o pipeline de acordo com esse valor. O vLLM-Omni exige uma configuração predefinida compatível. Por exemplo, ``replica=2, max_sessions=8`` permite até 16 sessões se as duas GPUs suportarem a carga e não houver limites menores de solicitações ou de worker. Novas chamadas ignoram réplicas lotadas. Cada chamada permanece na réplica inicial."
+
+msgid "Linux GPU deployment"
+msgstr "Implantação com GPU no Linux"
+
+msgid "Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference starts the native scheduler and shares it across sessions. Scale with replicas. Sharding a session across workers and disaggregated prefill/decode are unsupported."
+msgstr "Use Python 3.12 e um worker com CUDA. Escolha um mecanismo por réplica. O Xinference inicia o agendador nativo e o compartilha entre as sessões. Adicione réplicas para ampliar a capacidade. Não há suporte à divisão de uma sessão entre workers nem à separação de pré-preenchimento e decodificação."
+
+msgid "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``."
+msgstr "**vLLM-Omni** + **MiniCPM-o-4.5** — áudio, texto, imagens, vídeo, ``response.interrupt``."
+
+msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``."
+msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — áudio, imagens, vídeo, ``response.interrupt``."
+
+msgid "**SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode=\"delegation\"`` and ``language=\"zh\"`` at launch for Chinese tool calls."
+msgstr "**SGLang-Omni** + **AmphionLive-1.0** — áudio, texto e interrupção por voz. Para chamadas de ferramentas em chinês, configure ``mode=\"delegation\"`` e ``language=\"zh\"`` ao iniciar o modelo."
+
+msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
+msgstr "Os dois mecanismos aceitam instruções apenas no início da sessão. Consulte ``session.started.capabilities`` antes de enviar comandos. Leia a saída em paralelo. Texto, áudio, chamadas de ferramentas e confirmações ``unit_done`` podem chegar separadamente. Pare a reprodução ao receber ``response.interrupted``, ``yielded=true`` ou ``playback=\"stop\"``."
+
+msgid "With ``input_clock=\"audio\"`` and ``text_trigger=\"audio_or_input_end\"``, queued text takes effect on the next audio unit or at ``input.end``. If text is the first input, send ``initial_text_silence_ms`` of silent PCM before it (2000 ms for AmphionLive)."
+msgstr "Com ``input_clock=\"audio\"`` e ``text_trigger=\"audio_or_input_end\"``, o texto na fila é processado na próxima unidade de áudio ou ao receber ``input.end``. Se a primeira entrada for texto, envie antes ``initial_text_silence_ms`` milissegundos de silêncio em PCM (2000 ms para AmphionLive)."
+
+msgid "For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={\"perception\": 1, \"talker\": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={\"dtype\": \"float16\"}`` and ``mps=\"off\"`` settings control speech precision and CUDA MPS."
+msgstr "Para usar o MiniCPM-o no SGLang-Omni, passe ``n_gpu=2`` e ``stage_gpus={\"perception\": 1, \"talker\": 1}`` para executar a percepção e a geração de fala na segunda GPU visível para a réplica. As outras etapas permanecem na primeira GPU. As opções ``speech={\"dtype\": \"float16\"}`` e ``mps=\"off\"`` controlam a precisão da fala e o CUDA MPS."
+
+msgid "Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage."
+msgstr "Defina ``cuda_ipc_pool_size_mb`` para limitar o tamanho do pool de buffers CUDA IPC em MiB por etapa de envio."
+
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "Para o AmphionLive, exporte o pacote de 1.7B, 4B ou 9B correspondente no worker. Inclua ``serena_en_ref_16k.wav`` no diretório de vozes. Apenas os pesos do Thinker são insuficientes."
+
+msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
+msgstr "Aumente ``max_sessions`` somente após medir a latência sob carga. Limite ``--concurrency`` à capacidade configurada. O teste usa uma pergunta falada em um arquivo WAV PCM16 mono de 16 kHz e verifica se chega áudio antes do fim da entrada."
+
+msgid "MLX and Transformers"
+msgstr "MLX e Transformers"
+
+msgid "For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights."
+msgstr "Em uma única GPU, o SGLang-Omni também aceita o checkpoint GPTQ oficial do MiniCPM-o 4.5. Apenas o modelo de linguagem usa pesos de 4 bits. Os módulos de fala e visão mantêm os pesos originais."
+
+msgid "For MiniCPM-o on SGLang-Omni, set ``sampling={\"force_listen_count\": 1}`` at launch to require only one second of listening at the start of a call. The engine defaults to three seconds. The model still decides when to reply."
+msgstr "Ao iniciar o MiniCPM-o com SGLang-Omni, defina ``sampling={\"force_listen_count\": 1}`` para reduzir o tempo mínimo de escuta no início da chamada dos três segundos padrão para um segundo. O modelo continua decidindo quando responder."
+
+msgid "For MiniCPM-o on vLLM-Omni, set ``replica=1, n_gpu=2`` to run the Thinker on GPU 0 and share GPU 1 between the Talker and Code2Wav. With ``n_gpu=3`` each stage has its own GPU. The preset admits up to 16 sessions. Measure how many maintain real-time audio on your hardware."
+msgstr "Para o MiniCPM-o com vLLM-Omni, defina ``replica=1, n_gpu=2`` para executar o Thinker na GPU 0 e compartilhar a GPU 1 entre o Talker e o Code2Wav. Com ``n_gpu=3``, cada etapa tem sua própria GPU. A configuração aceita até 16 sessões. Meça quantas mantêm o áudio em tempo real no seu hardware."
+
+msgid "OpenBMB MiniCPM-o 4.5 and GPTQ lack native tool tokens. With a compatible fine-tune such as Realtime-Venus-Omni, check ``session.started.capabilities.tool_names``. SGLang-Omni can emit ``delegate`` with a ``task`` string. Validate the task in your application and return ``tool.result`` with the original ``call_id`` while streaming audio. The vLLM-Omni preset has no tools. Neither engine accepts custom function declarations for this model."
+msgstr "O OpenBMB MiniCPM-o 4.5 e o GPTQ não têm tokens nativos de ferramentas. Com um modelo compatível ajustado como o Realtime-Venus-Omni, verifique ``session.started.capabilities.tool_names``. O SGLang-Omni pode emitir uma chamada ``delegate`` com uma string ``task``. Valide a tarefa no aplicativo e devolva ``tool.result`` com o ``call_id`` original enquanto transmite áudio. A configuração do vLLM-Omni não oferece ferramentas. Nenhum dos mecanismos aceita declarações de funções personalizadas para esse modelo."
+
+msgid "Use two idle GPUs on one worker for ``--compare-gpus``. The probe launches and removes a temporary 9B replica for each engine in sequence, using the same unquantized weights and recording. After warmup it reports P50 and P95 times to first audio and unit receipt, plus the percentage of receipts taking longer than one audio unit. To test ``delegate``, record a request for the current UTC time."
+msgstr "Use duas GPUs livres no mesmo worker para ``--compare-gpus``. O teste inicia e remove uma réplica temporária de 9B para cada mecanismo em sequência, usando os mesmos pesos não quantizados e a mesma gravação. Após o aquecimento, informa os tempos P50 e P95 até o primeiro áudio e a confirmação de cada unidade, além da porcentagem de confirmações que demoram mais que a duração de uma unidade de áudio. Para testar ``delegate``, grave uma pergunta sobre a hora UTC atual."
+
+msgid "For SGLang-Omni, ``stage_kv_cache_bytes={\"thinker\": 3221225472}`` sets a shared 3 GiB Thinker KV pool instead of reserving a full context per session. You can also set a byte limit for ``talker``. A smaller pool limits the total active context. Test long calls before increasing concurrency."
+msgstr "No SGLang-Omni, ``stage_kv_cache_bytes={\"thinker\": 3221225472}`` define um cache KV compartilhado de 3 GiB para o Thinker em vez de reservar um contexto completo por sessão. Você também pode definir um limite em bytes para o ``talker``. Um cache menor limita o contexto ativo total. Teste chamadas longas antes de aumentar a simultaneidade."
+
+msgid "On vLLM-Omni, use ``stage_overrides`` to limit context, batch size and KV memory on the Thinker (``\"0\"``) or Talker (``\"1\"``). Smaller batches can reduce peak memory during warmup. These limits apply to every session on the replica."
+msgstr "No vLLM-Omni, use ``stage_overrides`` para limitar o contexto, o tamanho do lote e a memória KV do Thinker (``\"0\"``) ou do Talker (``\"1\"``). Lotes menores podem reduzir o pico de memória durante o aquecimento. Os limites se aplicam a todas as sessões da réplica."
+
+msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
+msgstr "Este exemplo compartilha um pool KV de 1,25 GiB entre todas as chamadas e desativa os grafos CUDA no Thinker. Em duas GPUs RTX 3090 Ti, 16 chamadas de áudio simultâneas passaram no teste de 15 segundos, mas atingiram o tempo limite no teste de 60 segundos. Teste a duração prevista das chamadas antes de definir o limite de sessões."

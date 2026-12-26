@@ -24,12 +24,13 @@ import type { RunningModelDetail as RunningModelDetailType } from '@/types/servi
 
 import { CAPABILITY_CONFIGS } from './capability-config';
 import CapabilityTaskPanel, { CapabilityTaskPanelMethod } from './panels/capability-task-panel';
+import { DuplexPanel } from './panels/duplex-panel';
 import { ChatPanel } from './panels/chat-panel';
 import { Select } from '@/components/ui/select';
 import { useI18n } from '@/contexts/i18n-context';
 import { ReloadDialog } from './components/reload-dialog';
 import { type ModelRuntime, RuntimeContext, useModelRuntime } from './components/runtime-context';
-import { RealtimeTranscription } from './components/realtime-transcription';
+import { RealtimeSessionGuide } from './components/realtime-session-guide';
 import { TryApiDrawer } from './components/try-api-drawer';
 import { RouterStatusBadge } from '@/components/pages/token-router/router-status-badge';
 import {
@@ -75,9 +76,11 @@ function ModelDetails({
           : t('runningModels.detail.modelDetails')
       }
       description={
-        tokenRouterModel
-          ? t('runningModels.detail.tokenRouterDescription')
-          : t('runningModels.detail.modelDetailsDescription')
+        <span className="hidden sm:inline">
+          {tokenRouterModel
+            ? t('runningModels.detail.tokenRouterDescription')
+            : t('runningModels.detail.modelDetailsDescription')}
+        </span>
       }
       icon={<Info className="size-5 text-primary" />}
       className="shrink-0 rounded-xl"
@@ -284,8 +287,13 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       );
     }
 
+    if (selectAbility === ModelAbility.FullDuplex) {
+      return (
+        <DuplexPanel key={modelUid} modelUid={modelUid} modelName={model.model_name || modelUid} />
+      );
+    }
     if (selectAbility === ModelAbility.Audio2textStreamingOnly) {
-      return <RealtimeTranscription modelUid={modelUid} />;
+      return <RealtimeSessionGuide modelUid={modelUid} duplex={false} />;
     }
 
     if (!selectAbility || !CAPABILITY_CONFIGS[selectAbility]) {

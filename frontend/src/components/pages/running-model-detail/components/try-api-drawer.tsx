@@ -29,7 +29,7 @@ import { useI18n, type TFunc } from '@/contexts/i18n-context';
 import { copyToClipboard, getApiUrl } from '@/lib/utils';
 
 import { CAPABILITY_CONFIGS } from '../capability-config';
-import { RealtimeTranscription } from './realtime-transcription';
+import { RealtimeSessionGuide } from './realtime-session-guide';
 export { getDefaultModelAbility as getTryApiAbility } from '../utils';
 
 interface TryApiDrawerProps {
@@ -557,8 +557,12 @@ export function TryApiDrawer({
               {t('generations.apiHint')}
             </p>
           )}
-          {ability === ModelAbility.Audio2textStreamingOnly ? (
-            <RealtimeTranscription modelUid={modelUid} />
+          {ability === ModelAbility.Audio2textStreamingOnly ||
+          ability === ModelAbility.FullDuplex ? (
+            <RealtimeSessionGuide
+              modelUid={modelUid}
+              duplex={ability === ModelAbility.FullDuplex}
+            />
           ) : codeExample ? (
             <Tabs value={language} onValueChange={(value) => setLanguage(value as typeof language)}>
               <TabsList className="grid h-11 w-full grid-cols-5 rounded-xl p-1">

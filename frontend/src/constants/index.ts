@@ -59,6 +59,7 @@ export enum ModelAbility {
   Audio = 'audio',
   Video = 'video',
   Omni = 'omni',
+  FullDuplex = 'full_duplex',
   Hybrid = 'hybrid',
   Embed = 'embed',
   Rerank = 'rerank',

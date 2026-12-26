@@ -383,6 +383,18 @@ async def _read_json_object(request: Request) -> dict:
     return body
 
 
+def _reject_duplex_only_completion(desc: Dict[str, Any]) -> None:
+    abilities = desc.get("model_ability") or ()
+    if "full_duplex" in abilities and not (
+        "chat" in abilities or "generate" in abilities
+    ):
+        raise InferenceRequestRejected(
+            400,
+            "This model requires a full-duplex session. Use WS /v1/models/{model_uid}/realtime.",
+            reason="full_duplex_only",
+        )
+
+
 async def _read_llm_request_body(request: Request) -> dict:
     try:
         raw_body = await request.json()
@@ -1834,21 +1846,26 @@ class RESTfulAPI(CancelMixin):
         return self._advanced_auth_service is not None
 
     def _check_model_access(
-        self, request, model_uid: str, model_type: Optional[str] = None
+        self,
+        request,
+        model_uid: str,
+        model_type: Optional[str] = None,
+        *,
+        token: Optional[str] = None,
     ):
         if not self._advanced_auth_service:
             return
-        token = _request_credential(request)
-        if not token:
-            return
+        # An authenticated browser WebSocket can have no credential headers.
         entry = getattr(request.state, "authenticated_api_key", None)
-        allowed = (
-            entry.has_model_access(model_uid, model_type)
-            if entry is not None
-            else self._advanced_auth_service.validate_model_access(
+        if entry is not None:
+            allowed = entry.has_model_access(model_uid, model_type)
+        else:
+            token = token or _request_credential(request)
+            if not token:
+                return
+            allowed = self._advanced_auth_service.validate_model_access(
                 token, model_uid, model_type
             )
-        )
         if not allowed:
             request.state._audit_model_uid = model_uid
             request.state._audit_model_type = model_type or ""
@@ -3889,6 +3906,7 @@ class RESTfulAPI(CancelMixin):
         model_desc = await (await self._get_supervisor_ref()).describe_model(
             model_uid, selected_replica_uid=model.uid.decode()
         )
+        _reject_duplex_only_completion(model_desc)
         RESTfulAPI._apply_multiple_choice_count(
             kwargs,
             getattr(body, "n", None),
@@ -7279,6 +7297,7 @@ class RESTfulAPI(CancelMixin):
             await self._report_error_event(model_uid, str(e))
             raise HTTPException(status_code=500, detail=str(e))
 
+        _reject_duplex_only_completion(desc)
         from ..model.llm.reasoning_controls import (
             TEMPLATE_THINKING_BUDGET_FAMILIES,
             ReasoningEffortConfig,
