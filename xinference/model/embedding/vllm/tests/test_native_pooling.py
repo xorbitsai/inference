@@ -441,3 +441,16 @@ def test_sync_pooling_reports_scheduler_metrics_while_batch_runs(
     backend.embed.side_effect = embed
     assert model._embed_sync(["queued"] * 8) == []
     assert model.get_engine_load() == (0, 0.0, 0)
+
+
+@pytest.mark.asyncio
+async def test_native_accepts_normalize_embeddings_false(model):
+    seen = []
+
+    async def encode(prompt, params, request_id):
+        seen.append(params)
+        yield output(prompt)
+
+    model._model.encode = encode
+    await model.create_embedding("a", model_uid="public", normalize_embeddings=False)
+    assert seen[0].use_activation is False
