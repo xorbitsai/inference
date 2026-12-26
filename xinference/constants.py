@@ -365,6 +365,12 @@ XINFERENCE_AUDIT_ES_INDEX = os.environ.get(
     "XINFERENCE_AUDIT_ES_INDEX", "xinference-audit-*"
 )
 
+# Web UI generation history retention. The API server can still override this
+# through app.state.generation_task_retention_seconds.
+XINFERENCE_GENERATION_TASK_RETENTION_SECONDS = int(
+    os.environ.get("XINFERENCE_GENERATION_TASK_RETENTION_SECONDS", "86400")
+)
+
 XINFERENCE_VIRTUAL_ENV_DIR = os.path.join(XINFERENCE_HOME, "virtualenv")
 XINFERENCE_VIRTUAL_ENV_FIND_LINKS_ALLOWED_ROOTS = (
     _parse_virtual_env_find_links_allowed_roots(

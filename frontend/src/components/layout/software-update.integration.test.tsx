@@ -178,7 +178,7 @@ async function open() {
 it('puts checking on the sidebar version and offers the mocked newer version', async () => {
   await render();
   assert.equal(gets.length, 0);
-  assert.equal(trigger().textContent, `v:${A}`);
+  assert.equal(trigger().textContent, `v${A}`);
   await open();
   assert.match(document.body.textContent!, /9999\.0\.1[\s\S]*9999\.0\.2/);
   assert.equal(gets.filter((url) => url.endsWith('/updates')).length, 3);
@@ -194,7 +194,7 @@ it('installs Worker, Supervisor and API in order, then shows B and a working ser
   );
   assert.ok(posts.every((item) => item.body.version === B && !('python_executable' in item.body)));
   assert.equal(displayedVersion, B);
-  assert.equal(trigger().textContent, `v:${B}`);
+  assert.equal(trigger().textContent, `v${B}`);
   assert.match(document.body.textContent!, /softwareUpdate.complete/);
   assert.deepEqual(await request.get('/status'), { ready: true });
 });
