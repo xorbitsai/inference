@@ -216,3 +216,11 @@ msgstr "自動スケーリングにはファイルシステム L2 アダプタ�
 #: ../../source/user_guide/vllm_enhancement.rst:239
 msgid "``xavier_cache_backend=\"native\"`` is the default and keeps the existing CPU and GPU cache behavior. The optional ``lmcache`` backend adds external prefix-cache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas. Install ``xinference[xavier-lmcache]`` in the Linux environment hosting storage: each vLLM transfer actor's environment, or the supervisor environment for SGLang and TRT-LLM. Model environments can remain separate. This adapter targets LMCache >= ``0.5.6`` and < ``0.6`` with the native extension for the selected L2 backend, and Python 3.11 through 3.13."
 msgstr "``xavier_cache_backend=\"native\"`` が既定で、既存の CPU/GPU キャッシュ動作を維持します。任意の ``lmcache`` バックエンドは、通常の vLLM V1、SGLang、TRT-LLM レプリカに外部プレフィックスキャッシュストレージを提供します。ストレージを実行する Linux 環境に ``xinference[xavier-lmcache]`` をインストールしてください。vLLM では各転送 actor の環境、SGLang と TRT-LLM では supervisor の環境です。モデル環境は分離できます。このアダプターは選択した L2 バックエンドのネイティブ拡張を備えた LMCache >= ``0.5.6`` かつ < ``0.6`` と Python 3.11～3.13 を対象とします。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:340
+msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
+msgstr "ネイティブの ``generate_async`` メソッドが ``cache_salt`` に対応していれば、通常の TRT-LLM レプリカでも利用できます。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:362
+msgid "TRT-LLM rejects requests that specify ``cache_salt`` if the runtime lacks this parameter or the replica uses ``kv_connector_config``, Xavier or native P/D."
+msgstr "ランタイムが ``cache_salt`` に対応していない場合や、レプリカが ``kv_connector_config``、Xavier、ネイティブ P/D のいずれかを使用する場合、TRT-LLM はこのパラメーターを指定したリクエストを拒否します。"

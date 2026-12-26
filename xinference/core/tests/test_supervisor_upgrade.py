@@ -597,7 +597,14 @@ async def test_image_versions_keep_controlnet_with_model_specific_id(name: str) 
         ("vllm", {"max_long": 1}, True),
         ("vLLM", False, False),
         ("vLLM", "false", False),
-        ("SGLang", None, False),
+        ("SGLang", None, True),
+        ("SGLang", "false", False),
+        ("TRT-LLM", None, True),
+        ("TRT-LLM", False, False),
+        ("MLX", None, True),
+        ("MLX", "false", False),
+        ("Transformers", None, False),
+        ("llama.cpp", True, False),
     ],
 )
 async def test_prefill_routing_survives_worker_replay_and_handoff(

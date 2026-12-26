@@ -898,8 +898,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._handle_pending_requests_task = asyncio.create_task(
             self._handle_pending_requests()
         )
-        if self._publishes_scheduler_metrics and callable(
-            getattr(self._model, "scheduler_metrics", None)
+        if self._publishes_scheduler_metrics and (
+            callable(getattr(self._model, "scheduler_metrics", None))
+            or self.get_prefill_metrics() is not None
         ):
             self._scheduler_metrics_task = asyncio.create_task(
                 self._report_scheduler_metrics()
