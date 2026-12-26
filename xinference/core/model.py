@@ -1491,7 +1491,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         model = self._get_weight_cached_model()
         config = model.get_reload_config()
         if config.get("kv_cache_handoff") and getattr(model, "_kv_generation", None):
-            config["kv_handoff_protocol"] = self.kv_handoff_protocol
+            config["kv_handoff_protocol"] = self.kv_protocol_for(config["engine"])
         config["python_executable"] = sys.executable
         config["supports_reload_operation_id"] = True
         try:

@@ -146,7 +146,7 @@ def _check_generation_capacity(model, caches, config, reused):
             # and NCCL. Use the serving rank's measured startup requirements.
             # The daemon's total footprint is an upper bound
             # on the IPC weights credited by vLLM.
-            startup = math.ceil(total * fraction) - weights
+            startup = math.ceil(total * fraction) - weights if engine == "vllm" else 0
             records = [
                 model._kv_generation / f"{pid}.startup"
                 for pid in engine_pids.intersection(processes)
@@ -194,7 +194,9 @@ def _check_generation_capacity(model, caches, config, reused):
         cache.config.get("tensor_parallel_size", cache.config.get("tp_size", 1))
     )
     if handoff:
-        ranks *= int(cache.config.get("pipeline_parallel_size", 1))
+        ranks *= int(
+            cache.config.get("pipeline_parallel_size", cache.config.get("pp_size", 1))
+        )
     if checked != ranks:
         raise ValueError(
             "Cannot safely account for every serving GPU. Expose driver process "
@@ -240,7 +242,16 @@ class ModelGenerationMixin:
                     pass
 
     kv_handoff_protocol = 5
+    sglang_kv_handoff_protocol = 1
     _kv_pending_replies = 0
+
+    @classmethod
+    def kv_protocol_for(cls, engine: str) -> int:
+        return (
+            cls.sglang_kv_handoff_protocol
+            if engine == "sglang"
+            else cls.kv_handoff_protocol
+        )
 
     def model_generation_protocol(self) -> int:
         return 1
@@ -659,7 +670,9 @@ class ModelGenerationMixin:
             **(
                 dict(
                     kv_source=model._kv_generation.name,
-                    kv_handoff_protocol=self.kv_handoff_protocol,
+                    kv_handoff_protocol=self.kv_protocol_for(
+                        model._weight_cache_engine
+                    ),
                 )
                 if handoff
                 else {}
@@ -766,6 +779,10 @@ class ModelGenerationMixin:
             raise RuntimeError("KV handoff is disabled")
         if operation == "identity":
             return model._kv_generation.name
+        if getattr(model, "_weight_cache_engine", None) == "sglang":
+            from ..model.llm.sglang.kv_handoff import operate
+
+            return await operate(model, operation, payload)
         core = model._engine.engine_core
         call = core.call_utility_async
         if operation == "lend":
@@ -1134,7 +1151,10 @@ class ModelGenerationMixin:
         model = self._get_weight_cached_model()
         if getattr(model, "_kv_handoff", False):
             await asyncio.to_thread(model._weight_cache.client_config)
-            await model._engine.check_health()
+            if getattr(model, "_weight_cache_engine", None) == "sglang":
+                await model.check_kv_health()
+            else:
+                await model._engine.check_health()
             capacity = getattr(model, "get_max_concurrent_requests", None)
             return capacity() if capacity is not None else None
         model._weight_cache.client_config()
@@ -1211,11 +1231,17 @@ def build_generation_model(snapshot):
 
 
 async def probe_environment(executable: str, engine: str, env: Dict[str, str]):
+    protocol = (
+        "getattr(g,'sglang_kv_handoff_protocol',0) if "
+        "m.entry_points(group='sglang.srt.plugins',name='xinference_kv_handoff') else 0"
+        if engine == "sglang"
+        else "getattr(g,'kv_handoff_protocol',0)"
+    )
     script = (
         "import importlib.metadata as m, json; "
         "from xinference.core.model_generation import ModelGenerationMixin as g; "
         f"v={{p:m.version(p) for p in ['xinference','xoscar','torch',{engine!r}]}}; "
-        "v['kv_handoff_protocol']=getattr(g,'kv_handoff_protocol',0); "
+        f"v['kv_handoff_protocol']={protocol}; "
         "v['generation_protocol']=g.model_generation_protocol(None); print(json.dumps(v))"
     )
     if env.get("PYTHONSAFEPATH"):
@@ -1342,17 +1368,19 @@ async def _prepare_generation_environment(
         and versions["torch"] == snapshot["torch_version"]
     )
     if "kv_source" in snapshot:
-        protocol = ModelGenerationMixin.kv_handoff_protocol
+        engine = snapshot["engine"]
+        protocol = ModelGenerationMixin.kv_protocol_for(engine)
         if (
             not reused
             or snapshot.get("kv_handoff_protocol") != protocol
             or versions.get("kv_handoff_protocol") != protocol
         ):
+            label = "SGLang" if engine == "sglang" else "vLLM"
             raise ValueError(
-                "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions "
-                f"(source vLLM {snapshot['engine_version']}, Torch {snapshot['torch_version']}, "
+                f"KV handoff requires matching {label}, Torch and Xinference KV protocol versions "
+                f"(source {label} {snapshot['engine_version']}, Torch {snapshot['torch_version']}, "
                 f"KV protocol {snapshot.get('kv_handoff_protocol', 'missing')}, "
-                f"worker KV protocol {protocol}, target vLLM {versions['vllm']}, "
+                f"worker KV protocol {protocol}, target {label} {versions[engine]}, "
                 f"Torch {versions['torch']}, KV protocol {versions.get('kv_handoff_protocol', 'missing')})"
             )
     return executable, env, reused

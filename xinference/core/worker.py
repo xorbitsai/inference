@@ -9479,7 +9479,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
         config = await self._model_uid_to_model[model_uid].get_reload_config()
         return normalize_reload_config(
-            config, worker_protocol=ModelGenerationMixin.kv_handoff_protocol
+            config,
+            worker_protocol=ModelGenerationMixin.kv_protocol_for(
+                config.get("engine", "")
+            ),
         )
 
     async def _restore_model_generation_config(self, model_uid, ref):

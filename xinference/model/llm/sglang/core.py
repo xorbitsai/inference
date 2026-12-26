@@ -565,7 +565,22 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
 
         # The weight daemon compiles JIT kernels before Runtime starts.
         prepare_jit_cache()
+        from .kv_handoff import start_runtime, supported
+
+        eligible = (
+            self._n_worker == 1
+            and (self._weight_cache is None or getattr(self, "_kv_source", None))
+            and nixl_config is None
+            and not (cache_config or {}).get("role")
+            and supported(self.model_path, self._model_config, sgl.__version__)
+        )
+        if getattr(self, "_kv_source", None) and not eligible:
+            raise ValueError("Replacement does not support the serving SGLang KV pool")
+        if eligible:
+            self._kv_handoff = True
         self._prepare_weight_cache()
+        if eligible and not self._enable_weight_cache:
+            del self._kv_handoff
 
         logged_config = {
             key: "***" if key in ("api_key", "admin_api_key") else value
@@ -621,12 +636,19 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 f"Loading {self.model_uid} with following model config: {logged_config}"
             )
 
-            self._engine = create_runtime(
-                sgl.Runtime,
-                model_path=self.model_path,
-                tokenizer_path=self.model_path,
-                port=sgl_port,
-                **self._model_config,
+            def launch():
+                return create_runtime(
+                    sgl.Runtime,
+                    model_path=self.model_path,
+                    tokenizer_path=self.model_path,
+                    port=sgl_port,
+                    **self._model_config,
+                )
+
+            self._engine = (
+                start_runtime(self, launch)
+                if getattr(self, "_kv_handoff", False)
+                else launch()
             )
             if cache_config is not None and cache_config.get("role"):
                 from .xavier.pd import SGLangXavierHandoff
@@ -676,6 +698,11 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         try:
             self._stop_engine()
         finally:
+            if getattr(self, "_kv_pool", None) is not None:
+                from .kv_handoff import close_pool
+
+                close_pool(self._kv_pool)
+                self._kv_pool = None
             if self._weight_cache is not None:
                 self._weight_cache.stop()
                 self._weight_cache = None
@@ -776,7 +803,12 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             bool(model_config.get("trust_remote_code", XINFERENCE_TRUST_REMOTE_CODE))
             and XINFERENCE_TRUST_REMOTE_CODE
         )
-        model_config.setdefault("tp_size", cuda_count * self._n_worker)
+        if "tp_size" not in model_config:
+            devices = cuda_count * self._n_worker
+            pp = model_config.get("pp_size", 1)
+            if type(pp) is not int or pp < 1 or devices % pp:
+                raise ValueError("SGLang pp_size must divide the available GPU count")
+            model_config["tp_size"] = devices // pp
         if is_muse_family(self.model_family):
             # Both BF16 and NVFP4 require expert tensor parallelism of one.
             tp = model_config["tp_size"]
@@ -1340,6 +1372,19 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         elif reason == "abort":
             raise RuntimeError("SGLang PD decode aborted")
         return reason is not None and str(reason).lower() != "none"
+
+    async def check_kv_health(self) -> None:
+        import aiohttp
+
+        if self._engine is None:
+            raise RuntimeError("SGLang engine is not running")
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=5)
+        ) as session:
+            async with session.get(
+                self._engine.url + "/health", headers=self._engine_headers()
+            ) as response:
+                response.raise_for_status()
 
     def get_runtime_context_length(self) -> Optional[int]:
         import requests
