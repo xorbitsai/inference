@@ -1621,6 +1621,35 @@ def _parse_replica_config(payload: dict) -> Optional[List[ReplicaConfig]]:
         )
 
 
+def _validate_gpu_idx(value: Any) -> Optional[List[int]]:
+    """Validate the top-level ``gpu_idx`` field from a JSON launch payload.
+
+    Accepts ``None``, a single non-negative ``int`` or a list of distinct
+    non-negative ints, matching ``replica_config[].devices[].gpu_idx``. The
+    worker turns the list straight into ``CUDA_VISIBLE_DEVICES``, so a string
+    such as ``"0,1"`` failed there with an empty ``AssertionError`` and
+    duplicates or booleans produced device lists like ``"0,0"`` or ``"True"``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = [value]
+    if (
+        not isinstance(value, list)
+        or any(
+            isinstance(index, bool) or not isinstance(index, int) or index < 0
+            for index in value
+        )
+        or len(set(value)) != len(value)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid input. The `gpu_idx` field must be a non-negative "
+            "integer or a list of distinct non-negative integers.",
+        )
+    return value
+
+
 def _log_setup_required_notice(setup_token: str) -> None:
     """Show the operator's bootstrap secret only while initial setup is pending."""
     logger.warning(
@@ -3025,8 +3054,7 @@ class RESTfulAPI(CancelMixin):
                 detail="Invalid input. Please specify the `model_engine` field.",
             )
 
-        if isinstance(gpu_idx, int):
-            gpu_idx = [gpu_idx]
+        gpu_idx = _validate_gpu_idx(gpu_idx)
         if gpu_idx:
             if len(gpu_idx) % replica:
                 raise HTTPException(
