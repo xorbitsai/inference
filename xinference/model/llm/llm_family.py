@@ -34,6 +34,7 @@ from ...constants import XINFERENCE_CACHE_DIR, XINFERENCE_ENV_MODEL_SRC
 from ..core import VirtualEnvSettings
 from ..utils import (
     ModelInstanceInfoMixin,
+    convert_float_to_int_or_str,
     download_from_csghub,
     download_from_modelscope,
     download_from_openmind_hub,
@@ -666,8 +667,13 @@ def _get_cache_dir_for_model_mem(
 
 
 def match_model_size(
-    model_size: Union[int, str], spec_model_size: Union[int, str]
+    model_size: Union[int, str, float], spec_model_size: Union[int, str, float]
 ) -> bool:
+    # A JSON request body carries sizes such as 0.5 or 7.0 as floats.
+    if isinstance(model_size, float):
+        model_size = convert_float_to_int_or_str(model_size)
+    if isinstance(spec_model_size, float):
+        spec_model_size = convert_float_to_int_or_str(spec_model_size)
     if isinstance(model_size, str):
         model_size = model_size.replace("_", ".")
     if isinstance(spec_model_size, str):
