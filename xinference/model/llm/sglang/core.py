@@ -450,7 +450,43 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if session is not None:
             await session.close()
 
+    def _supports_kv_handoff(self, version: str) -> bool:
+        from .kv_handoff import supported
+
+        return (
+            self._n_worker == 1
+            and self._reload_config.get("_nixl_config") is None
+            and not (self._reload_config.get("_xavier_cache_config") or {}).get("role")
+            and supported(self.model_path, self._model_config or {}, version)
+        )
+
+    def _resolve_weight_cache(self) -> None:
+        # The Worker probes retention before load() sanitizes the config.
+        # PP and Xavier are eligible only together with the shared KV pool.
+        if self._weight_cache is not None:
+            return
+        from ..weight_cache import package_version
+
+        self.__dict__.pop("_kv_handoff", None)
+        option = getattr(self, "_weight_cache_option", self._enable_weight_cache)
+        if option is not False and self._supports_kv_handoff(package_version("sglang")):
+            self._kv_handoff = True
+        super()._resolve_weight_cache()
+        if not self._enable_weight_cache:
+            self.__dict__.pop("_kv_handoff", None)
+
     def load(self):
+        # ModelActor can retry a transient CUDA failure on this same object.
+        # Keep the original launch arguments and any already prepared daemon.
+        config = copy.deepcopy(self._model_config)
+        try:
+            self._load_runtime()
+        except Exception as exc:
+            if "busy or unavailable" in str(exc):
+                self._model_config = config
+            raise
+
+    def _load_runtime(self):
         if self._model_config.get("enable_lmcache") and (
             self._model_config.get("_xavier_cache_config") is not None
             or self._model_config.get("_nixl_config") is not None
@@ -565,6 +601,12 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
 
         # The weight daemon compiles JIT kernels before Runtime starts.
         prepare_jit_cache()
+        from .kv_handoff import start_runtime
+
+        if getattr(self, "_kv_source", None) and not self._supports_kv_handoff(
+            sgl.__version__
+        ):
+            raise ValueError("Replacement does not support the serving SGLang KV pool")
         self._prepare_weight_cache()
 
         logged_config = {
@@ -621,12 +663,19 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 f"Loading {self.model_uid} with following model config: {logged_config}"
             )
 
-            self._engine = create_runtime(
-                sgl.Runtime,
-                model_path=self.model_path,
-                tokenizer_path=self.model_path,
-                port=sgl_port,
-                **self._model_config,
+            def launch():
+                return create_runtime(
+                    sgl.Runtime,
+                    model_path=self.model_path,
+                    tokenizer_path=self.model_path,
+                    port=sgl_port,
+                    **self._model_config,
+                )
+
+            self._engine = (
+                start_runtime(self, launch)
+                if getattr(self, "_kv_handoff", False)
+                else launch()
             )
             if cache_config is not None and cache_config.get("role"):
                 from .xavier.pd import SGLangXavierHandoff
@@ -676,9 +725,16 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         try:
             self._stop_engine()
         finally:
-            if self._weight_cache is not None:
-                self._weight_cache.stop()
-                self._weight_cache = None
+            try:
+                if getattr(self, "_kv_pool", None) is not None:
+                    from .kv_handoff import close_pool
+
+                    close_pool(self._kv_pool)
+                    self._kv_pool = None
+            finally:
+                if self._weight_cache is not None:
+                    self._weight_cache.stop()
+                    self._weight_cache = None
 
     def _stop_engine(self):
         try:
@@ -776,7 +832,12 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             bool(model_config.get("trust_remote_code", XINFERENCE_TRUST_REMOTE_CODE))
             and XINFERENCE_TRUST_REMOTE_CODE
         )
-        model_config.setdefault("tp_size", cuda_count * self._n_worker)
+        if "tp_size" not in model_config:
+            devices = cuda_count * self._n_worker
+            pp = model_config.get("pp_size", 1)
+            if type(pp) is not int or pp < 1 or devices % pp:
+                raise ValueError("SGLang pp_size must divide the available GPU count")
+            model_config["tp_size"] = devices // pp
         if is_muse_family(self.model_family):
             # Both BF16 and NVFP4 require expert tensor parallelism of one.
             tp = model_config["tp_size"]
@@ -1340,6 +1401,21 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         elif reason == "abort":
             raise RuntimeError("SGLang PD decode aborted")
         return reason is not None and str(reason).lower() != "none"
+
+    async def check_kv_health(self) -> None:
+        import aiohttp
+
+        from .kv_handoff import HEALTH_TIMEOUT
+
+        if self._engine is None:
+            raise RuntimeError("SGLang engine is not running")
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=HEALTH_TIMEOUT)
+        ) as session:
+            async with session.get(
+                self._engine.url + "/health", headers=self._engine_headers()
+            ) as response:
+                response.raise_for_status()
 
     def get_runtime_context_length(self) -> Optional[int]:
         import requests

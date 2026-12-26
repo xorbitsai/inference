@@ -422,7 +422,7 @@ class WeightCacheDaemon:
                 "--timeout",
                 str(timeout),
             ]
-            ranks = int(config.get("tp_size", 1))
+            ranks = int(config.get("tp_size", 1)) * int(config.get("pp_size", 1))
             for name, suffix in (
                 ("SGLANG_WEIGHT_CACHE_SOCKET_TEMPLATE", ".sock"),
                 ("SGLANG_WEIGHT_CACHE_READY_TEMPLATE", ".ready"),
@@ -678,7 +678,7 @@ class WeightCachedModel:
             self._n_worker != 1
             or (
                 config.get("pipeline_parallel_size", config.get("pp_size", 1)) != 1
-                and not (engine == "vllm" and getattr(self, "_kv_handoff", False))
+                and not getattr(self, "_kv_handoff", False)
             )
             or config.get("data_parallel_size", config.get("dp_size", 1)) != 1
             or config.get("nnodes", 1) != 1
@@ -687,7 +687,10 @@ class WeightCachedModel:
                 and not (engine == "vllm" and getattr(self, "_kv_handoff", False))
             )
             or getattr(self, "_nixl_config", None) is not None
-            or config.get("_xavier_cache_config") is not None
+            or (
+                config.get("_xavier_cache_config") is not None
+                and not (engine == "sglang" and getattr(self, "_kv_handoff", False))
+            )
             or config.get("_nixl_config") is not None
             or config.get("kv_transfer_config")
             or config.get("disaggregation_mode", "null") not in ("null", None)
@@ -768,6 +771,22 @@ class WeightCachedModel:
         parameters = dict(RELOAD_FIELDS[self._weight_cache_engine])
         if getattr(self, "_kv_handoff", None) is False:
             parameters = dict(HOT_RELOAD_FIELDS)
+        elif (
+            getattr(self, "_kv_handoff", False)
+            and self._weight_cache_engine == "sglang"
+        ):
+            parameters = {
+                k: v
+                for k, v in parameters.items()
+                if k
+                in (
+                    "max_running_requests",
+                    "max_prefill_tokens",
+                    "chunked_prefill_size",
+                    "schedule_conservativeness",
+                    "reasoning_content",
+                )
+            }
         elif getattr(self, "_kv_handoff", False):
             parameters = {
                 k: v
@@ -848,6 +867,8 @@ class WeightCachedModel:
         config = {**copy.deepcopy(self._reload_config), **copy.deepcopy(patch)}
         parameters = self._reload_parameters()
         if getattr(self, "_kv_handoff", False) and set(patch) - parameters.keys():
+            if self._weight_cache_engine == "sglang":
+                raise ValueError("Unsupported execution setting for SGLang KV handoff")
             raise ValueError(
                 "KV handoff only supports changes to max_num_seqs, max_num_batched_tokens and supported parser settings"
             )
@@ -907,6 +928,7 @@ class WeightCachedModel:
             from sglang.srt.server_args import ServerArgs
 
             candidate.pop("launch_timeout", None)
+            candidate.pop("_xavier_cache_config", None)
             ServerArgs(model_path=self.model_path, **candidate)
         return config
 
@@ -922,8 +944,9 @@ class WeightCachedModel:
             return
         if getattr(self, "_kv_handoff", False):
             # Older Workers can still call the destructive, same-process path.
+            label = "SGLang" if self._weight_cache_engine == "sglang" else "vLLM"
             raise ValueError(
-                "vLLM engine replacement requires a Worker supporting KV handoff"
+                f"{label} engine replacement requires a Worker supporting KV handoff"
             )
         previous = copy.deepcopy(self._reload_config)
 
@@ -1055,17 +1078,18 @@ def _run_watched(parent_pid: int, directory: str, command: list) -> int:
             and os.getppid() != parent_pid
         ):
             # SIGKILL bypasses the owner's TemporaryDirectory finalizer. A
-            # live vLLM importer may still need its private KV records.
+            # live importer may still need its private KV records.
             import fcntl
             import shutil
             from contextlib import ExitStack, suppress
 
             root = Path(directory)
             with ExitStack() as stack:
-                for path in (root / "kv").glob("*.ipc"):
-                    with suppress(FileNotFoundError):
-                        lease = stack.enter_context(path.open("rb"))
-                        fcntl.flock(lease, fcntl.LOCK_EX)
+                for pool in ("kv", "sglang-kv"):
+                    for path in (root / pool).glob("*.ipc"):
+                        with suppress(FileNotFoundError):
+                            lease = stack.enter_context(path.open("rb"))
+                            fcntl.flock(lease, fcntl.LOCK_EX)
                 shutil.rmtree(root, ignore_errors=True)
     return child.returncode
 

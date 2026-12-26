@@ -1,0 +1,715 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+# Licensed under the Apache License, Version 2.0.
+# CI: linux
+"""SGLang KV sharing contracts. No SGLang installation or GPU is required."""
+
+import json
+import os
+import sys
+import uuid
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from ....core import model_generation
+from ....core.model_reload import normalize_reload_config
+from ..sglang import kv_handoff, kv_rank
+from ..weight_cache import WeightCachedModel
+
+
+def generation(root, slot):
+    path = root / uuid.uuid4().hex
+    path.mkdir()
+    (path / "slot").write_text(str(slot))
+    return path
+
+
+def test_replacement_reuses_rank_budget(tmp_path, monkeypatch):
+    source = generation(tmp_path, 0)
+    target = generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+    monkeypatch.setattr(kv_rank, "_rank", lambda: (1, 1, 3))
+    profile = Mock(return_value=987654)
+    for path in (source, target):
+        monkeypatch.setenv(kv_handoff.GENERATION, str(path))
+        assert kv_rank._budget(profile, None) == 987654
+        assert (path / "3.budget").read_text() == "987654"
+    profile.assert_called_once()
+
+
+def test_startup_rejects_changed_pipeline_layout_and_restores_env(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "sglang-kv"
+    root.mkdir()
+    source = generation(root, 0)
+    monkeypatch.delenv(kv_handoff.GENERATION, raising=False)
+    monkeypatch.setenv("SGLANG_PLUGINS", "other")
+    model = SimpleNamespace(
+        _weight_cache=SimpleNamespace(directory=tmp_path),
+        _model_config=dict(tp_size=2, pp_size=2),
+        _kv_source=source.name,
+    )
+    runtime = Mock()
+
+    def launch():
+        assert os.environ[kv_handoff.GENERATION] == str(model._kv_generation)
+        assert kv_handoff.PLUGIN in os.environ["SGLANG_PLUGINS"]
+        for rank in range(4):
+            layout = dict(rank=[rank // 2, rank % 2, rank], layers=[rank // 2])
+            kv_handoff.write_record(source / f"{rank}.ready", layout)
+            if rank == 3:
+                layout["layers"] = [0]
+            kv_handoff.write_record(model._kv_generation / f"{rank}.ready", layout)
+        return runtime
+
+    with pytest.raises(ValueError, match="rank 3"):
+        kv_handoff.start_runtime(model, launch)
+    runtime.shutdown.assert_called_once()
+    assert os.environ["SGLANG_PLUGINS"] == "other"
+    assert kv_handoff.GENERATION not in os.environ
+
+
+def test_shutdown_waits_for_last_mapping(monkeypatch):
+    monkeypatch.setattr(kv_handoff.time, "sleep", Mock())
+    pool = SimpleNamespace(close=Mock(side_effect=[BlockingIOError(), None]))
+    kv_handoff.close_pool(pool)
+    assert pool.close.call_count == 2
+
+
+@pytest.mark.parametrize("page", [1, 16, 64])
+@pytest.mark.parametrize("slot", [0, 1])
+def test_partition_protects_peer_during_warmup_and_drain(tmp_path, page, slot):
+    pytest.importorskip("torch")
+    source = generation(tmp_path, slot)
+    replacement = generation(tmp_path, 1 - slot)
+    (replacement / "source").write_text(source.name)
+    a, b = [kv_rank.Rank(directory, 8192, page) for directory in (source, replacement)]
+    left, right = SimpleNamespace(device="cpu"), SimpleNamespace(device="cpu")
+    a.reset(left)
+    b.reset(right)
+
+    def physical(rank, allocator):
+        return set(i + rank.slot * rank.guard for i in allocator.free_pages.tolist())
+
+    assert not physical(a, left) & physical(b, right)
+    b.staging = False
+    b.reset(right)
+    assert physical(a, left) == physical(b, right)
+    assert max(physical(a, left)) == 8192 // page
+    a.peer = replacement.name
+    a.held = left.free_pages[:3]
+    a.pins = [1, 2]
+    left.free_page_ids = Mock()
+    unpin = Mock()
+    scheduler = SimpleNamespace(
+        invariant_checker=SimpleNamespace(),
+        tree_cache=SimpleNamespace(tree_core=SimpleNamespace(dec_full_pin=unpin)),
+        token_to_kv_pool_allocator=left,
+    )
+    a.capacity(scheduler)
+    assert scheduler.invariant_checker.max_total_num_tokens == (a.count - 3) * page
+    with pytest.raises(RuntimeError, match="Cannot clear"):
+        a.reset(left)
+    with pytest.raises(ValueError, match="different generation"):
+        a.reclaim(scheduler, source.name)
+    assert a.reclaim(scheduler, replacement.name) == {"peer": replacement.name}
+    assert a.reclaim(scheduler, None) == {}
+    assert unpin.call_count == 2
+    left.free_page_ids.assert_called_once()
+    assert scheduler.invariant_checker.max_total_num_tokens == a.count * page
+
+
+def test_shared_prefix_and_namespace():
+    entries = [
+        [-1, [0, 1], None, "A", [0]],
+        [0, [2, 3], None, "A", [1]],
+        [0, [2, 4], None, "A", [2]],
+        [-1, [0, 1], None, "B", [3]],
+    ]
+    offer = dict(page=2, count=8, free=[4, 5], entries=entries)
+    assert list(kv_rank.leaves(entries)) == [1, 2, 3]
+    assert kv_rank.validate_offer(offer, 8, 2) == 4
+    for bad in ([0], [8], [-1], [4, 4], []):
+        with pytest.raises(ValueError):
+            kv_rank.validate_offer(dict(offer, free=bad), 8, 2)
+    for bad in (
+        [2, [1, 2], None, "A", [2]],
+        [0, [2, 3], None, "A", [2]],
+        [0, [2, 4], None, "B", [2]],
+        [0, [2], None, "A", [2]],
+    ):
+        with pytest.raises(ValueError):
+            kv_rank.validate_offer(dict(offer, entries=entries[:2] + [bad]), 8, 2)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux CUDA IPC")
+def test_tp_pp_fences_all_writers_before_reclaim(tmp_path, monkeypatch):
+    source = generation(tmp_path, 0)
+    replacement = generation(tmp_path, 1)
+    model = SimpleNamespace(_kv_generation=source, _device_count=4)
+    send = Mock(return_value={})
+    monkeypatch.setattr(kv_handoff, "_send", send)
+    with kv_handoff.writer_lease(tmp_path, 1, 3):
+        with pytest.raises(BlockingIOError):
+            kv_handoff._reclaim(model, replacement.name)
+    send.assert_not_called()
+    kv_handoff._reclaim(model, replacement.name)
+    assert (replacement / "revoked").is_file()
+    send.assert_called_once_with(model, "reclaim", replacement.name)
+
+
+def test_rank_agreement_and_partial_rollback(tmp_path, monkeypatch):
+    import requests
+
+    path = generation(tmp_path, 0)
+    model = SimpleNamespace(
+        _kv_generation=path,
+        _device_count=4,
+        _engine=SimpleNamespace(url="http://localhost"),
+        _model_config={},
+    )
+
+    def post(url, **kwargs):
+        key = next(iter(kwargs["json"]["server_args"])).split("_")[-1]
+        for rank in range(4):
+            kv_handoff.write_record(
+                path / f"{key}.{rank}.result", {"peer": "failed"} if rank else {}
+            )
+        return Mock()
+
+    monkeypatch.setattr(requests, "post", post)
+    with pytest.raises(RuntimeError, match="ranks disagree"):
+        kv_handoff._send(model, "lend", "failed")
+    assert kv_handoff._send(model, "reclaim", "failed") == {"peer": "failed"}
+    assert list(path.iterdir()) == [path / "slot"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux CUDA IPC")
+def test_sglang_eligibility(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 4)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(
+        kv_handoff,
+        "entry_points",
+        lambda **kw: [SimpleNamespace(name=kv_handoff.PLUGIN)],
+    )
+    config = {"tp_size": 2, "pp_size": 2, "enable_hierarchical_cache": True}
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    assert kv_handoff.supported(str(tmp_path), config, "0.5.23")
+    assert not kv_handoff.supported(str(tmp_path), config, "0.5.22")
+    for unsupported in (
+        dict(dp_size=2),
+        dict(pp_size=3),
+        dict(tp_size=1),
+        dict(tp_size="2"),
+        dict(page_size="64", max_total_tokens=8192),
+        dict(page_size=0),
+        dict(max_total_tokens="8192"),
+        dict(max_total_tokens=512, page_size=64),
+        dict(kv_cache_dtype="fp8_e4m3"),
+        dict(enable_lmcache=True),
+        dict(disaggregation_mode="decode"),
+        dict(disable_radix_cache=True),
+        dict(speculative_algorithm="EAGLE"),
+    ):
+        assert not kv_handoff.supported(
+            str(tmp_path), {**config, **unsupported}, "0.5.23"
+        )
+    assert kv_handoff.supported(str(tmp_path), {"pp_size": 2}, "0.5.23")
+    for key in ("SGLANG_USE_HND_KVCACHE", "SGLANG_ENABLE_POST_CAPTURE_KV_SIZING"):
+        monkeypatch.setenv(key, "1")
+        assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
+        monkeypatch.delenv(key)
+    monkeypatch.setattr(torch.version, "hip", "rocm")
+    assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
+    monkeypatch.setattr(torch.version, "hip", None)
+    for spec in (
+        dict(layer_types=["sliding_attention"]),
+        dict(vision_config={"width": 1}),
+        dict(use_sliding_window=True),
+        dict(quantization_config={"kv_cache_quant_algo": "FP8"}),
+    ):
+        (tmp_path / "config.json").write_text(
+            json.dumps(dict(model_type="qwen3", **spec))
+        )
+        assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
+
+
+@pytest.mark.asyncio
+async def test_sglang_preflight_requires_shared_runtime(monkeypatch):
+    model = WeightCachedModel()
+    model._weight_cache_engine = "sglang"
+    model._enable_weight_cache = True
+    model._reload_config = {}
+    model._kv_handoff = True
+    metadata = model.get_reload_config()
+    assert "context_length" not in metadata["parameters"]
+    assert "max_running_requests" in metadata["parameters"]
+    protocol = model_generation.ModelGenerationMixin.sglang_kv_handoff_protocol
+    metadata["kv_handoff_protocol"] = protocol
+    assert normalize_reload_config(dict(metadata), worker_protocol=protocol)["enabled"]
+    assert not normalize_reload_config(dict(metadata), worker_protocol=0)["enabled"]
+    snapshot = dict(
+        engine="sglang",
+        kv_source="old",
+        kv_handoff_protocol=protocol,
+        python_executable=sys.executable,
+        engine_version="0.5.23",
+        torch_version="2.14",
+        env={},
+    )
+    worker = SimpleNamespace(_model_uid_to_launch_args={"replica": {}})
+    versions = dict(sglang="0.5.23", torch="2.14", kv_handoff_protocol=protocol)
+    probe = AsyncMock(return_value=versions)
+    monkeypatch.setattr(model_generation, "probe_environment", probe)
+
+    async def prepare():
+        return await model_generation._prepare_generation_environment(
+            worker, "replica", snapshot, None
+        )
+
+    assert (await prepare())[2]
+    for change in (
+        dict(sglang="0.5.24"),
+        dict(torch="2.13"),
+        dict(kv_handoff_protocol=0),
+    ):
+        probe.return_value = {**versions, **change}
+        with pytest.raises(ValueError, match="matching SGLang"):
+            await prepare()
+
+
+def test_branching_tree_round_trip(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "synchronize", Mock())
+    monkeypatch.setattr(kv_rank, "_rank", lambda: (0, 0, 0))
+
+    class Key(list):
+        is_bigram = False
+
+        def __init__(self, ids, extra_key="adapter", cache_salt="A"):
+            super().__init__(ids)
+            self.extra_key = extra_key
+            self.cache_salt = cache_salt
+
+        def raw_token_ids(self):
+            return self
+
+    for module, fields in (
+        ("base_prefix_cache", dict(EvictParams=dict)),
+        ("radix_cache", dict(RadixKey=Key)),
+        ("unified_cache.component_type", dict(ComponentType=SimpleNamespace(FULL=1))),
+    ):
+        monkeypatch.setitem(
+            sys.modules, "sglang.srt.mem_cache." + module, SimpleNamespace(**fields)
+        )
+
+    source = generation(tmp_path, 0)
+    target = generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+    a, b = [kv_rank.Rank(path, 65536, 2) for path in (source, target)]
+
+    def scheduler(rank):
+        allocator = SimpleNamespace(device="cpu", free_group=None)
+        rank.reset(allocator)
+
+        def alloc(count):
+            pages = allocator.free_pages[: count // 2]
+            allocator.free_pages = allocator.free_pages[count // 2 :]
+            return (pages[:, None] * 2 + torch.arange(2)).flatten()
+
+        allocator.alloc = alloc
+        allocator.available_size = lambda: 2 * len(allocator.free_pages)
+        nodes = []
+
+        def add(parent, key, value):
+            node = SimpleNamespace(
+                id=len(nodes),
+                key=key,
+                children={},
+                parent=parent,
+                component=lambda _: SimpleNamespace(value=value),
+            )
+            parent.children[node.id] = node
+            nodes.append(node)
+            return node
+
+        core = SimpleNamespace(
+            root_node=SimpleNamespace(children={}),
+            _add_new_node=add,
+            inc_full_pin=Mock(),
+            nodes=nodes,
+        )
+        return SimpleNamespace(
+            max_req_len=1024,
+            invariant_checker=SimpleNamespace(),
+            token_to_kv_pool_allocator=allocator,
+            flush_cache=Mock(return_value=True),
+            tree_cache=SimpleNamespace(
+                tree_core=core, protected_size=lambda: sum(len(n.key) for n in nodes)
+            ),
+        )
+
+    src, dst = scheduler(a), scheduler(b)
+    tree = src.tree_cache.tree_core
+    alloc = src.token_to_kv_pool_allocator.alloc
+    prefix = tree._add_new_node(tree.root_node, Key(range(32768)), alloc(32768))
+    for i in range(1024):
+        tree._add_new_node(prefix, Key([i, i]), alloc(2))
+    tree._add_new_node(tree.root_node, Key([0, 1], cache_salt="B"), alloc(2))
+    summary = a.lend(src, target.name)
+    manifest = target / "0.offer"
+    data = manifest.read_bytes()
+    busy = scheduler(kv_rank.Rank(target, 65536, 2))
+    busy.tree_cache.tree_core.root_node.children[1] = object()
+    with pytest.raises(RuntimeError, match="not empty"):
+        kv_rank.Rank(target, 65536, 2).accept(busy, source.name)
+    manifest.write_bytes(data)
+    assert b.accept(dst, source.name) == summary
+    imported = dst.tree_cache.tree_core
+    assert len(a.pins) == len(b.pins) == 1025
+    assert len(imported.nodes) == len(tree.nodes) == 1026
+    assert sum(len(n.key) for n in imported.nodes) == 32768 + 2050
+    assert {n.key.cache_salt for n in imported.root_node.children.values()} == {
+        "A",
+        "B",
+    }
+    assert all(n.key.extra_key == "adapter" for n in imported.nodes)
+    parent = next(n for n in imported.nodes if n.children)
+    assert len(parent.children) == 1024
+    assert torch.equal(
+        parent.component(1).value + b.guard * 2, prefix.component(1).value
+    )
+    assert torch.equal(dst.token_to_kv_pool_allocator.free_pages + b.guard, a.held)
+    assert torch.equal(b.held + b.guard, src.token_to_kv_pool_allocator.free_pages)
+
+    prefix.key.is_bigram = True
+    with pytest.raises(ValueError, match="incomplete"):
+        a.snapshot(tree)
+    prefix.key.is_bigram = False
+    prefix.component(1).value[1] += 1
+    with pytest.raises(ValueError, match="Noncontiguous"):
+        a.snapshot(tree)
+    prefix.key.pop()
+    with pytest.raises(ValueError, match="incomplete"):
+        a.snapshot(tree)
+
+
+def test_worker_info_reports_usable_capacity(tmp_path):
+    state = kv_rank.Rank(generation(tmp_path, 0), 8192, 64)
+    pool = SimpleNamespace(_xinference_rank=state)
+    worker = SimpleNamespace(model_runner=SimpleNamespace(token_to_kv_pool=pool))
+    info = (8192, 128, 4, None, 8191, 8186, 7, "cuda", None, 8, 8192, 8192)
+    result = kv_rank._worker_info(lambda _: info, worker)
+    usable = state.count * state.page
+    assert (result[0], result[4], result[5]) == (usable, usable - 1, usable - 6)
+    assert result[6:] == info[6:]
+
+
+def test_pp_waits_for_late_scheduler(tmp_path, monkeypatch):
+    import requests
+
+    path = generation(tmp_path, 0)
+    model = SimpleNamespace(
+        _kv_generation=path,
+        _device_count=2,
+        _engine=SimpleNamespace(url="http://localhost"),
+        _model_config=dict(pp_size=2, watchdog_timeout=60),
+    )
+    now = 0
+
+    def post(url, **kwargs):
+        nonlocal now
+        assert kwargs["timeout"] == 60
+        key = next(iter(kwargs["json"]["server_args"])).split("_")[-1]
+        kv_handoff.write_record(path / f"{key}.0.result", {})
+        now = 50
+
+        def relay(_):
+            nonlocal now
+            now += 20
+            if now >= 90:
+                assert (path / key).is_file()
+                kv_handoff.write_record(path / f"{key}.1.result", {})
+
+        monkeypatch.setattr(kv_handoff.time, "sleep", relay)
+        return Mock()
+
+    monkeypatch.setattr(kv_handoff.time, "monotonic", lambda: now)
+    monkeypatch.setattr(requests, "post", post)
+    assert kv_handoff._send(model, "accept", "peer") == {}
+    assert list(path.iterdir()) == [path / "slot"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux CUDA IPC")
+async def test_rollback_retries_and_idle_preflight(tmp_path, monkeypatch):
+    source = generation(tmp_path, 0)
+    model = SimpleNamespace(_kv_generation=source, _device_count=2)
+    send = Mock(return_value={})
+    monkeypatch.setattr(kv_handoff, "_send", send)
+    await kv_handoff.operate(model, "reclaim", None)
+    send.assert_not_called()
+    peer = generation(tmp_path, 1)
+    with pytest.raises(ValueError, match="Unknown"):
+        await kv_handoff.operate(model, "wrong", None)
+    with pytest.raises(RuntimeError, match="manifest mismatch"):
+        await kv_handoff.operate(model, "accept", dict(source=peer.name, digest="bad"))
+    lock = kv_handoff.writer_lease(tmp_path, 1, 1)
+    retry = AsyncMock(side_effect=lambda _: lock.close())
+    monkeypatch.setattr(kv_handoff.asyncio, "sleep", retry)
+    await kv_handoff.operate(model, "reclaim", peer.name)
+    retry.assert_awaited_once()
+    assert not peer.exists() and source.exists()
+    monkeypatch.setattr(
+        kv_handoff, "time", SimpleNamespace(monotonic=Mock(side_effect=[0, 31]))
+    )
+    with kv_handoff.writer_lease(tmp_path, 1, 1):
+        with pytest.raises(TimeoutError, match="writer lease"):
+            await kv_handoff.operate(model, "reclaim", None)
+
+
+@pytest.mark.parametrize("failure", ["context", "launch", "provision"])
+def test_first_load_retry_reuses_daemon(tmp_path, monkeypatch, failure):
+    from ..sglang.core import SGLANGModel
+
+    model = object.__new__(SGLANGModel)
+    model._model_config = dict(tp_size=1, _xavier_cache_config={})
+    model._weight_cache = SimpleNamespace(directory=tmp_path)
+    model._kv_handoff = True
+    pool, runtime = Mock(), Mock()
+    root = tmp_path / "sglang-kv"
+    error = RuntimeError("CUDA busy or unavailable")
+
+    def init(directory, size):
+        directory.mkdir()
+        if failure == "context":
+            raise error
+        return pool
+
+    def launch():
+        if failure == "launch":
+            raise error
+        kv_handoff.write_record(
+            model._kv_generation / "0.ready", dict(rank=[0, 0, 0], layers=[0])
+        )
+        return runtime
+
+    def load():
+        assert model._model_config.pop("_xavier_cache_config") == {}
+        model._engine = kv_handoff.start_runtime(model, launch)
+
+    monkeypatch.setattr(kv_handoff, "KVPool", init)
+    monkeypatch.setattr(model, "_load_runtime", load)
+    if failure == "provision":
+        pool.provision.side_effect = error
+    with pytest.raises(RuntimeError, match="busy or unavailable"):
+        model.load()
+    if failure == "provision":
+        runtime.shutdown.assert_called_once()
+    assert not root.exists() and kv_handoff.GENERATION not in os.environ
+    pool.provision.side_effect = None
+    failure = None
+    model.load()
+    assert model._engine is runtime and model._kv_generation.parent == root
+
+
+def test_native_buffers_only_on_first_launch(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    source = generation(tmp_path, 0)
+    target = generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+    monkeypatch.setattr(kv_rank, "_rank", lambda: (0, 0, 0))
+    pool = SimpleNamespace(
+        size=8192,
+        page_size=1,
+        kv_cache_layout="nhd",
+        head_dim=4,
+        v_head_dim=4,
+        store_dtype=torch.uint8,
+    )
+    native = Mock()
+    monkeypatch.setenv(kv_handoff.GENERATION, str(source))
+    kv_rank._buffers(native, pool)
+    assert (source / "unsupported").exists()
+    monkeypatch.setenv(kv_handoff.GENERATION, str(target))
+    with pytest.raises(ValueError, match="dense FP16"):
+        kv_rank._buffers(native, pool)
+    native.assert_called_once_with(pool)
+
+
+def test_daemon_stops_on_pool_close_timeout(monkeypatch):
+    from ..sglang.core import SGLANGModel
+
+    pool = SimpleNamespace(close=Mock(side_effect=BlockingIOError))
+    cache = Mock()
+    model = SimpleNamespace(_stop_engine=Mock(), _kv_pool=pool, _weight_cache=cache)
+    monkeypatch.setattr(kv_handoff.time, "monotonic", Mock(side_effect=[0, 31]))
+    with pytest.raises(TimeoutError, match="hold KV mappings"):
+        SGLANGModel.stop(model)
+    cache.stop.assert_called_once()
+    assert model._kv_pool is pool
+
+
+def test_pp_retention_probe_before_load_and_tp_default(monkeypatch):
+    from .. import weight_cache
+    from ..sglang.core import SGLANGModel
+
+    model = object.__new__(SGLANGModel)
+    model._n_worker = 1
+    model.model_family = SimpleNamespace(has_architecture=lambda *args: False)
+    model.model_spec = SimpleNamespace(model_format="pytorch")
+    model.model_path = "/model"
+    model._model_config = dict(pp_size=2, _xavier_cache_config={})
+    model._init_weight_cache(model._model_config)
+    monkeypatch.setattr(model, "_get_cuda_count", lambda: 4)
+    monkeypatch.setattr(weight_cache, "package_version", lambda _: "0.5.23")
+    monkeypatch.setattr(model, "_weight_cache_unavailable_reason", lambda: None)
+    monkeypatch.setattr(kv_handoff, "supported", lambda *args: True)
+    model._resolve_weight_cache()
+    assert model._kv_handoff and model._enable_weight_cache
+    assert model._sanitize_model_config(dict(pp_size=2))["tp_size"] == 2
+    with pytest.raises(ValueError, match="pp_size must divide"):
+        model._sanitize_model_config(dict(pp_size=3))
+    for config in ({"_nixl_config": {}}, {"_xavier_cache_config": {"role": "decode"}}):
+        model._reload_config = config
+        assert not model._supports_kv_handoff("0.5.23")
+    model._reload_config = {}
+    model._n_worker = 2
+    assert not model._supports_kv_handoff("0.5.23")
+    model._n_worker = 1
+    monkeypatch.setattr(kv_handoff, "supported", lambda *args: False)
+    model._resolve_weight_cache()
+    assert not hasattr(model, "_kv_handoff")
+
+
+def test_initial_native_layout_preserves_runtime(tmp_path, monkeypatch):
+    pool, runtime = Mock(), Mock()
+
+    def init(root, ranks):
+        root.mkdir()
+        return pool
+
+    monkeypatch.setattr(kv_handoff, "KVPool", init)
+    model = WeightCachedModel()
+    model._weight_cache_engine = "sglang"
+    model._model_config = dict(tp_size=1, pp_size=2)
+    model._init_weight_cache(dict(enable_weight_cache=True, **model._model_config))
+    model._weight_cache = SimpleNamespace(directory=tmp_path, client_config=lambda: {})
+    model._kv_handoff = True
+    model.model_path = "/model"
+    model._sanitize_model_config = dict
+    monkeypatch.setitem(
+        sys.modules, "sglang.srt.server_args", SimpleNamespace(ServerArgs=dict)
+    )
+
+    def launch():
+        (model._kv_generation / "unsupported").touch()
+        return runtime
+
+    assert kv_handoff.start_runtime(model, launch) is runtime
+    metadata = normalize_reload_config(model.get_reload_config())
+    assert metadata["enabled"] and "kv_cache_handoff" not in metadata
+    assert "context_length" in metadata["parameters"]
+    assert model.validate_reload({"context_length": 4096})["context_length"] == 4096
+    assert model._kv_generation is model._kv_pool is None
+    pool.close.assert_called_once()
+    runtime.shutdown.assert_not_called()
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_failed_target_preserves_launch_error_and_fences_writers(
+    tmp_path, monkeypatch, timeout
+):
+    root = tmp_path / "sglang-kv"
+    root.mkdir()
+    source = generation(root, 0)
+    model = SimpleNamespace(
+        _model_config=dict(tp_size=1, pp_size=2),
+        _weight_cache=SimpleNamespace(directory=tmp_path),
+        _kv_source=source.name,
+        _kv_target=uuid.uuid4().hex,
+    )
+    target = root / model._kv_target
+    lease = Mock(
+        side_effect=(
+            [BlockingIOError(), BlockingIOError()]
+            if timeout
+            else [BlockingIOError(), nullcontext(), nullcontext()]
+        )
+    )
+    monkeypatch.setattr(kv_handoff, "writer_lease", lease)
+    monkeypatch.setattr(
+        kv_handoff,
+        "time",
+        SimpleNamespace(monotonic=Mock(side_effect=[0, 1, 31]), sleep=Mock()),
+    )
+    with pytest.raises(ValueError, match="rank layout"):
+        kv_handoff.start_runtime(model, Mock(side_effect=ValueError("rank layout")))
+    assert source.exists() and model._kv_generation is None
+    assert (target / "revoked").exists() is timeout
+    assert target.exists() is timeout
+    assert lease.call_count == (2 if timeout else 3)
+
+
+def test_native_hooks_and_expired_reply(tmp_path, monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.managers.io_struct",
+        SimpleNamespace(SetInternalStateReqOutput=SimpleNamespace),
+    )
+    monkeypatch.setattr(kv_rank, "_rank", lambda: (0, 0, 0))
+    pool = SimpleNamespace()
+    allocator = SimpleNamespace(_kvcache=pool)
+    scheduler = SimpleNamespace(token_to_kv_pool_allocator=allocator)
+    key = uuid.uuid4().hex
+    req = SimpleNamespace(server_args={f"{kv_handoff.PLUGIN}_{key}": 1})
+    original = Mock(return_value=allocator)
+    assert kv_rank._allocator(original, None) is allocator
+    kv_rank._init(original, scheduler)
+    original.assert_called_with(scheduler)
+    assert kv_rank._flush(original, scheduler) is allocator
+    assert kv_rank._dispatch(original, scheduler, req) is allocator
+
+    command = tmp_path / key
+    kv_handoff.write_record(command, ["reclaim", None])
+    state = pool._xinference_rank = Mock(path=tmp_path)
+    state.reclaim.side_effect = lambda *_: command.unlink() or {}
+    assert kv_rank._dispatch(original, scheduler, req).updated
+    assert not list(tmp_path.iterdir())
+    assert not kv_rank._dispatch(original, scheduler, req).updated
+    state.reclaim.assert_called_once_with(scheduler, None)
+
+
+@pytest.mark.asyncio
+async def test_sglang_probe_requires_plugin_entrypoint(tmp_path, monkeypatch):
+    # Probe a minimal target without relying on installed engine packages.
+    monkeypatch.chdir(tmp_path)
+    core = tmp_path / "xinference/core"
+    core.mkdir(parents=True)
+    (core.parent / "__init__.py").touch()
+    (core / "__init__.py").touch()
+    (core / "model_generation.py").write_text(
+        "class ModelGenerationMixin:\n"
+        "    sglang_kv_handoff_protocol = 1\n"
+        "    def model_generation_protocol(self): return 1\n"
+    )
+    for name in ("xinference", "xoscar", "torch", "sglang"):
+        info = tmp_path / f"{name}-1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path))
+    entry = tmp_path / "xinference-1.0.dist-info/entry_points.txt"
+    for expected in (0, 1):
+        if expected:
+            entry.write_text(
+                "[sglang.srt.plugins]\nxinference_kv_handoff = package:register\n"
+            )
+        versions = await model_generation.probe_environment(
+            sys.executable, "sglang", env
+        )
+        assert versions["kv_handoff_protocol"] == expected

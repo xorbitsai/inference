@@ -1,0 +1,356 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+# Licensed under the Apache License, Version 2.0.
+"""SGLang shared KV pool lifecycle and rank control via the SRT plugin API."""
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import sys
+import threading
+import time
+import uuid
+from contextlib import ExitStack
+from importlib.metadata import entry_points
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional
+
+from ..vllm.kv_handoff import (
+    KVPool,
+    read_slot,
+    reset_retired_pool,
+    validate_ranks,
+    write_record,
+    writer_lease,
+)
+
+PLUGIN = "xinference_kv_handoff"
+GENERATION = "XINFERENCE_SGLANG_KV_GENERATION"
+HEALTH_TIMEOUT = 5
+logger = logging.getLogger(__name__)
+
+
+def guard_pages(page: int) -> int:
+    # Each generation needs private graph padding and up to 256 warmup tokens.
+    return (256 + page - 1) // page + 1
+
+
+def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
+    """SRT layout and scheduler hooks are version-specific."""
+    if sys.platform != "linux" or version.split("+")[0] != "0.5.23":
+        return False
+    if any(
+        config.get(k)
+        for k in (
+            "disable_radix_cache",
+            "enable_lmcache",
+            "enable_flexkv",
+            "enable_memory_saver",
+            "enable_unified_memory",
+            "enable_page_major_kv_layout",
+            "prefill_only_disable_kv_cache",
+            "enable_kv_cache_sharding",
+            "enable_dp_attention",
+            "enable_session_radix_cache",
+            "enable_unified_cache_external_linker",
+            "enable_hisparse",
+            "radix_cache_backend",
+            "speculative_algorithm",
+            "enable_lora",
+            "lora_paths",
+            "json_model_override_args",
+            "custom_weight_loader",
+            "base_gpu_id",
+            "enable_pdmux",
+            "enable_mixed_chunk",
+            "disable_prefix_cache",
+        )
+    ):
+        return False
+    if any(
+        config.get(k, 1) != 1
+        for k in ("gpu_id_step", "dcp_size", "attn_cp_size", "dp_size", "nnodes")
+    ) or config.get("disaggregation_mode") not in (None, "null"):
+        return False
+    if config.get("kv_cache_dtype", "auto") not in ("auto", "float16", "bfloat16"):
+        return False
+    if os.environ.get("SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND", "python") != "python":
+        return False
+    if any(
+        os.getenv(key, "").lower() in {"1", "true", "yes"}
+        for key in ("SGLANG_USE_HND_KVCACHE", "SGLANG_ENABLE_POST_CAPTURE_KV_SIZING")
+    ):
+        return False
+    import torch
+
+    devices = torch.cuda.device_count()
+    pp = config.get("pp_size", 1)
+    if type(pp) is not int or pp < 1 or devices % pp:
+        return False
+    tp = config.get("tp_size", devices // pp)
+    if not devices or torch.version.hip or type(tp) is not int or tp * pp != devices:
+        return False
+    # SRT chooses the default page size from the resolved attention backend.
+    # Only check geometry here when both sizes are known before launch.
+    page = config.get("page_size")
+    limit = config.get("max_total_tokens")
+    if any(v is not None and (type(v) is not int or v <= 0) for v in (page, limit)):
+        return False
+    if page and limit and (limit // page + 1 - 2 * guard_pages(page)) * page <= 6:
+        return False
+    try:
+        spec = json.loads((Path(model_path) / "config.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return (
+        spec.get("model_type") in ("llama", "qwen2", "qwen3")
+        and not (spec.get("quantization_config") or {}).get("kv_cache_quant_algo")
+        and not spec.get("vision_config")
+        and not spec.get("use_sliding_window")
+        and all(t == "full_attention" for t in spec.get("layer_types") or ())
+        and any(ep.name == PLUGIN for ep in entry_points(group="sglang.srt.plugins"))
+    )
+
+
+def register() -> None:
+    """Run only in a generation using IPC, never in the weight daemon."""
+    if not os.environ.get(GENERATION):
+        return
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    from . import kv_rank
+
+    for name, hook in kv_rank.HOOKS.items():
+        HookRegistry.register("sglang.srt." + name, hook, HookType.AROUND)
+
+
+def start_runtime(model: Any, launch: Any) -> Any:
+    config = model._model_config
+    tp, pp = int(config["tp_size"]), int(config.get("pp_size", 1))
+    model._device_count = tp * pp
+    root = model._weight_cache.directory / "sglang-kv"
+    source = getattr(model, "_kv_source", None)
+    if source:
+        previous = root / uuid.UUID(hex=source).hex
+        slot = 1 - read_slot(previous)
+        model._kv_pool = None
+    else:
+        slot = 0
+        if getattr(model, "_borrow_weights", None) is not None:
+            # A recovered actor borrows weights, never the dead actor's KV.
+            reset_retired_pool(root)
+        try:
+            model._kv_pool = KVPool(root, tp * pp)
+        except FileExistsError:
+            raise
+        except BaseException:
+            # CUDA context initialization may fail after mkdir, before the
+            # constructor returns. Only an empty, newly created root is ours.
+            if root.is_dir():
+                root.rmdir()
+            raise
+    target = getattr(model, "_kv_target", None)
+    path = root / (uuid.UUID(hex=target).hex if target else uuid.uuid4().hex)
+    model._kv_generation = None
+    try:
+        path.mkdir(mode=0o700)
+        model._kv_generation = path
+        runtime = _launch(
+            model, launch, path, slot, previous if source else None, tp, pp
+        )
+    except BaseException:
+        try:
+            if model._kv_pool is not None:
+                close_pool(model._kv_pool)
+                model._kv_pool = None
+                reset_retired_pool(root)
+            elif model._kv_generation is not None:
+                # Refuse late imports while shutdown drains existing writers.
+                (path / "revoked").touch()
+
+                def remove_target():
+                    with ExitStack() as stack:
+                        for rank in range(tp * pp):
+                            stack.enter_context(writer_lease(root, slot, rank))
+                        shutil.rmtree(path)
+
+                _wait_for_release(remove_target)
+        except Exception:
+            # The Worker can reclaim a revoked target after killing the pool.
+            logger.exception("Failed to clean up SGLang KV launch at %s", path)
+        finally:
+            model._kv_generation = None
+        raise
+    model._kv_source = model._kv_target = None
+    return runtime
+
+
+def _launch(model, launch, path, slot, previous, tp, pp):
+    source = previous is not None
+    (path / "slot").write_text(str(slot))
+    if source:
+        (path / "source").write_text(previous.name)
+    # SRT's Python TreeCore exposes the radix nodes and supports full-path
+    # pins. The Rust backend in 0.5.23 does not export node keys.
+    env = {"SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND": "python", GENERATION: str(path)}
+    plugins = os.environ.get("SGLANG_PLUGINS")
+    if plugins and PLUGIN not in plugins.split(","):
+        env["SGLANG_PLUGINS"] = plugins + "," + PLUGIN
+    result = []
+    errors = []
+
+    def load():
+        try:
+            result.append(launch())
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=load)
+    saved = {name: os.environ.get(name) for name in env}
+    try:
+        os.environ.update(env)
+        thread.start()
+        try:
+            if model._kv_pool is not None:
+                model._kv_pool.provision(path, thread)
+        except BaseException:
+            thread.join()
+            if result:
+                result[0].shutdown()
+            raise
+        thread.join()
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+    if errors:
+        raise errors[0]
+    try:
+        if not source and (path / "unsupported").exists():
+            # Native first launch only. A replacement must always import KV.
+            close_pool(model._kv_pool)
+            model._kv_pool = model._kv_generation = None
+            # Absence selects SGLang's existing weight-only reload contract.
+            # False would forbid replacement, as it does for unshared vLLM.
+            model.__dict__.pop("_kv_handoff", None)
+        else:
+            validate_ranks(previous if source else path, path, tp, pp)
+    except BaseException:
+        result[0].shutdown()
+        raise
+    return result[0]
+
+
+def close_pool(pool: KVPool) -> None:
+    _wait_for_release(pool.close)
+
+
+def _wait_for_release(release: Callable[[], None]) -> None:
+    # Runtime.shutdown() signals the children but can return before the last
+    # CUDA mapping closes. KVPool.close checks every lease before cudaFree.
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            release()
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("SGLang schedulers still hold KV mappings")
+            time.sleep(0.1)
+
+
+def _send(model, operation: str, peer: Optional[str]) -> dict:
+    """SRT dispatches set_internal_state on the scheduler thread of each rank."""
+    import requests
+
+    path = model._kv_generation
+    key = uuid.uuid4().hex
+    write_record(path / key, [operation, peer])
+    api_key = model._model_config.get("admin_api_key") or model._model_config.get(
+        "api_key"
+    )
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    replies = [path / f"{key}.{i}.result" for i in range(model._device_count)]
+    # Only stage zero answers HTTP. Each PP stage receives the command
+    # serially and may need a full SRT watchdog interval to make progress.
+    stage_timeout = float(model._model_config.get("watchdog_timeout") or 300)
+    stages = int(model._model_config.get("pp_size", 1))
+    deadline = time.monotonic() + stages * stage_timeout
+    try:
+        response = requests.post(
+            model._engine.url + "/set_internal_state",
+            headers=headers,
+            json={"server_args": {f"{PLUGIN}_{key}": 1}},
+            timeout=stage_timeout,
+        )
+        response.raise_for_status()
+        while not all(p.exists() for p in replies):
+            if time.monotonic() > deadline:
+                raise TimeoutError("Missing SGLang KV rank response")
+            time.sleep(0.01)
+        results = [json.loads(p.read_text()) for p in replies]
+        for rank, r in enumerate(results):
+            if "error" in r:
+                raise RuntimeError(f"SGLang KV rank {rank}: {r['error']}")
+        if operation == "reclaim":
+            # A failed lend may have reached only some ranks. Already
+            # reclaimed ranks return an empty result on retry.
+            results = [r for r in results if r] or [{}]
+        if any(r != results[0] for r in results[1:]):
+            raise RuntimeError("SGLang TP/PP ranks disagree on the KV handoff")
+        return results[0]
+    finally:
+        (path / key).unlink(missing_ok=True)
+        for reply in replies:
+            reply.unlink(missing_ok=True)
+
+
+def _reclaim(model, failed):
+    path = model._kv_generation
+    # A dead actor can leave scheduler processes behind. Fence every rank,
+    # including all PP stages, before returning pages to the active allocator.
+    with ExitStack() as stack:
+        slot = 1 - read_slot(path)
+        for rank in range(model._device_count):
+            stack.enter_context(writer_lease(path.parent, slot, rank))
+        if failed:
+            target = path.parent / uuid.UUID(hex=failed).hex
+            if target == path:
+                raise ValueError("Cannot revoke the serving KV generation")
+            if target.is_dir():
+                (target / "revoked").touch()
+        elif not any(p != path and p.is_dir() for p in path.parent.iterdir()):
+            # Idle preflight still fences orphan writers, without putting a
+            # control request behind a long forward pass on the live engine.
+            return {}
+        return _send(model, "reclaim", failed)
+
+
+async def operate(model, operation: str, payload: Any):
+    if operation == "lend":
+        reply = await asyncio.to_thread(_send, model, operation, payload)
+        return dict(source=model._kv_generation.name, **reply)
+    if operation == "accept":
+        reply = await asyncio.to_thread(_send, model, operation, payload["source"])
+        if reply != {k: v for k, v in payload.items() if k != "source"}:
+            raise RuntimeError("SGLang KV handoff manifest mismatch")
+        return reply["blocks"]
+    if operation != "reclaim":
+        raise ValueError(f"Unknown SGLang KV operation {operation}")
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            result = await asyncio.to_thread(_reclaim, model, payload)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("SGLang KV peer still holds a writer lease")
+            await asyncio.sleep(0.1)
+    peer = result.get("peer") or payload
+    if peer:
+        previous = model._kv_generation.parent / uuid.UUID(hex=peer).hex
+        if previous != model._kv_generation and previous.is_dir():
+            await asyncio.to_thread(shutil.rmtree, previous)
