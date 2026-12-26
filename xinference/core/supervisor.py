@@ -9698,6 +9698,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     ) -> Optional[Dict[str, Any]]:
         return self.get_replica_autoscaling_status(model_uid)
 
+    def _xavier_retirement_owner(
+        self, address: str, original: Optional[str]
+    ) -> Optional[str]:
+        # Registration retires the previous incarnation only after inventory
+        # replay. An uncommitted replacement cannot speak for the old Worker.
+        registry = self._ownership_registry()
+        current = registry.incarnations.get(address)
+        if original == current or original in registry.retired.get(address, ()):
+            return current
+        return None
+
     async def _settle_xavier_retirement(
         self, model_uid: str, state: Any, cache: Any, info: ReplicaInfo
     ) -> None:
@@ -9705,11 +9716,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # write even when another sibling has stayed routed throughout.
         info.pending_xavier_ready = True
         registry = self._ownership_registry()
-        # An empty report or a failed health probe can hide a live or
-        # recovering sibling. Only its own Worker can confirm absence.
+        # Even a committed replacement must prove the resource empty.
         for index, placement in list(info.unconfirmed_xavier.items()):
-            address, incarnation = placement
+            address, original = placement
             worker = self._worker_address_to_worker.get(address)
+            incarnation = self._xavier_retirement_owner(address, original)
             if not incarnation or worker is None or registry.lock(address).locked():
                 continue
             uid = build_replica_model_uid(model_uid, index)
@@ -11780,6 +11791,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # Graceful shutdown acknowledges retirement. Health-check timeouts also
         # remove routing, but cannot prove that these resources are gone.
+        if getattr(self, "_controller_control", None) is not None:
+            # worker_message verified the sender under the registration lock.
+            for uid in self._replica_autoscalers:
+                info = self._model_uid_to_replica_info.get(uid)
+                if info is None:
+                    continue
+                for index, (address, original) in list(info.unconfirmed_xavier.items()):
+                    if address == worker_address and self._xavier_retirement_owner(
+                        address, original
+                    ):
+                        del info.unconfirmed_xavier[index]
+                        info.pending_xavier_ready = True
         worker_ref = self._worker_address_to_worker.get(worker_address)
         for operation in getattr(self, "_initial_model_launches", {}).values():
             if operation.cleanup_pending and not operation.cancelling:

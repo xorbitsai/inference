@@ -2312,6 +2312,76 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["restart", "evict_then_restart", "shutdown"])
+async def test_xavier_retirement_after_sibling_worker_change(event, monkeypatch):
+    sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
+    owner = _make_supervisor([sibling, donor], {})
+    info = owner._model_uid_to_replica_info["demo"] = owner._build_replica_info(2)
+    info.replica_to_worker_refs.update({0: [sibling], 1: [donor]})
+    owner._replica_model_uid_to_worker["demo-rep1"] = donor
+    address = sibling.address
+    registry = owner._ownership_registry()
+    registry.incarnations[address] = "old"
+    owner._controller_control = SupervisorControl(
+        owner,
+        SimpleNamespace(
+            session=ControllerSession("cluster", "candidate", "boot", 1),
+            validate=AsyncMock(),
+        ),
+    )
+    owner._controller_control.fence.ready = True
+    owner._xavier_cache_mapping["demo"] = object()
+    owner._cleanup_distributed_actors = AsyncMock()
+    owner._schedule_autostart = Mock()
+    state = owner._replica_autoscalers["demo"] = SimpleNamespace(
+        draining={1}, reconcile=AsyncMock(), close=Mock()
+    )
+    if event == "shutdown":
+        await owner.remove_worker(address, incarnation="old")
+    elif event == "evict_then_restart":
+        assert await owner._remove_dead_worker(address, sibling)
+
+    async def register_replacement():
+        sibling.uid = b"worker"
+        sibling.worker_incarnation = AsyncMock(return_value="new")
+        sibling.get_extension_resources = AsyncMock(return_value={"extensions": {}})
+        sibling.update_system_settings = AsyncMock()
+        sibling.controller_resource_state = AsyncMock(
+            wraps=replacement.controller_resource_state
+        )
+        owner._refresh_worker_metadata = AsyncMock(return_value=True)
+        monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=sibling))
+        await owner.add_worker(address, replica_states=[], incarnation="new")
+
+    replacement = WorkerActor("supervisor", None, SimpleNamespace(), gpu_devices=[])
+    replacement._incarnation = "new"
+    if event == "restart":
+        replacement._pending_recovery_launch_args["demo-rep0"] = {}
+        await register_replacement()
+    assert await owner._finalize_replica_termination("demo", 1) == 0
+    state.draining.clear()
+    if event != "shutdown":
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert info.unconfirmed_xavier and owner._replica_drain_pending("demo")
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        with pytest.raises(ValueError, match="scale-in is still settling"):
+            await owner.terminate_model("demo")
+        if event == "evict_then_restart":
+            await register_replacement()
+        replacement._pending_recovery_launch_args.clear()
+        # A delayed empty reply from the prior boot cannot prove absence.
+        replacement._incarnation = "old"
+        await owner.reconcile_autoscaled_replicas("demo")
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        replacement._incarnation = "new"
+    await owner.reconcile_autoscaled_replicas("demo")
+    assert not owner._replica_drain_pending("demo")
+    owner._upgrade_state._require_idle()
+    await owner.terminate_model("demo")
+    owner._cleanup_distributed_actors.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("loss", ["inventory", "health", "notification"])
 async def test_xavier_retirement_loses_second_sibling_during_ready(loss):
     workers = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in range(3)]

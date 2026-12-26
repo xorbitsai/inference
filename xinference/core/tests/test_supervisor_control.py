@@ -1780,7 +1780,9 @@ async def test_provider_close_is_attempted_when_runtime_cleanup_fails():
     )
     with pytest.raises(RuntimeError, match="cleanup failed"):
         await owner.__pre_destroy__()
-    assert notification.cancelled()
+    # Task.cancel() schedules cancellation for the next event loop iteration.
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(notification, 1)
     close.assert_awaited_once_with("close")
 
 

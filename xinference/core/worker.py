@@ -1626,10 +1626,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             for uids in self._user_specified_gpu_to_model_uids.values()
         )
         if include_recovery:
-            # A transient gap in registrations is not terminal evidence.
+            # Registration can commit before a replacement has loaded its
+            # recovery file. Neither that gap nor a queued recovery proves exit.
             tracked = (
                 tracked
+                or (self._control_fence is not None and not self._services_started)
                 or self._is_model_recovering(model_uid)
+                or model_uid in self._pending_recovery_launch_args
                 or model_uid in self._drained_model_terminations
                 or model_uid in getattr(self, "_scale_in_drains", ())
             )

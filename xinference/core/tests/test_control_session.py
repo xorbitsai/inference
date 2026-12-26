@@ -2632,6 +2632,9 @@ async def test_startup_recovery_waits_for_explicit_active_session(
         )
         await worker._activate_worker(recover=True)
         assert worker._pending_recovery_launch_args == saved
+        assert not worker.controller_resource_state(
+            "counter-rep0", include_recovery=True
+        )["empty"]
         assert json.loads(path.read_text()) == saved
         assert not pool.sub_processes
         # A different persistence trigger must retain the pending snapshot.
@@ -2738,11 +2741,15 @@ async def test_ready_registration_recovers_persisted_models_after_releasing_lock
                 async with worker._supervisor_init_lock:
                     await worker.install_controller_session(authority.owner.to_dict())
                     assert not worker._pending_recovery_launch_args
+                    assert not worker.controller_resource_state(
+                        "counter-rep0", include_recovery=True
+                    )["empty"]
                     worker._registered = True
             return supervisor, 1
 
         monkeypatch.setattr(worker, "_get_supervisor_ref_with_generation", connect)
         await asyncio.wait_for(worker._activate_worker(recover=True), 15)
+        assert worker._registered
         assert not worker._pending_recovery_launch_args
         assert worker._model_uid_to_model_status["counter-rep0"].model_state == "ready"
         assert "counter-rep0" in json.loads(path.read_text())
