@@ -997,3 +997,7 @@ msgstr "重载成功后，``kv_cache_ranks`` 表示参与的 rank 数。``kv_cac
 #: ../../source/user_guide/launch.rst:707
 msgid "For a multi-replica rollout, Xinference checks the target Python environment of every replica that needs a new engine before switching the first replica. If a check fails, no replica switches engines. The reload status omits ``restored`` because no replacement was attempted. Upgrade any Worker that lacks preflight support before retrying. Each Worker checks the environment again and verifies available GPU memory just before starting the replacement."
 msgstr "多副本升级时，Xinference 会在切换第一个副本前，检查所有需要更换引擎的副本的目标 Python 环境。如果预检失败，所有副本都保留原引擎。由于尚未尝试切换，升级状态中不会返回 ``restored`` 字段。如果有 Worker 不支持预检，请先升级这些 Worker 再重试。每个 Worker 在启动新引擎前还会复查环境并检查可用显存。"
+
+#: ../../source/user_guide/launch.rst:680
+msgid "When a model process crashes, the Worker can reuse the replica's retained weights on the same GPUs if the cache is healthy and the restart budget allows it. Recovery rebuilds the KV cache and interrupts in-flight requests. Terminating the replica or exhausting its restart budget releases the retained weights. If the Worker cannot confirm that the old processes have exited, it keeps the affected GPUs reserved and retries cleanup. After a Worker handoff, the new Worker continues cleanup."
+msgstr "模型进程崩溃后，如果缓存正常且仍有重试机会，Worker 可以在原 GPU 上复用该副本保留的权重。恢复时会重建 KV 缓存，正在处理的请求会中断。终止副本或用尽重试次数后，系统会释放保留的权重。如果无法确认旧进程已退出，Worker 会保留相关 GPU 的占用并重试清理。Worker 交接后，新 Worker 会继续清理。"
