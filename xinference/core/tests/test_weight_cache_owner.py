@@ -203,6 +203,7 @@ time.sleep(180)
         "delete",
         "cancel",
         "cancel-owner-exit",
+        "cancel-owner-unreported",
         "fail-wait",
     ],
 )
@@ -252,7 +253,7 @@ async def test_owner_survives_one_recovery_then_exits(tmp_path, monkeypatch, sce
         session = authority.owner
         await worker.install_controller_session(session.to_dict())
         context = {CONTROL_CONTEXT_KEY: command(session).to_dict()}
-        if scenario in ("cancel", "cancel-owner-exit", "fail-wait"):
+        if scenario.startswith("cancel") or scenario == "fail-wait":
             (
                 Path(path) / ("cancel" if scenario.startswith("cancel") else scenario)
             ).touch()
@@ -272,7 +273,7 @@ async def test_owner_survives_one_recovery_then_exits(tmp_path, monkeypatch, sce
             if scenario.startswith("cancel"):
                 owner = worker._weight_cache_owners[uid]
                 watcher = None
-                if scenario == "cancel-owner-exit":
+                if scenario.startswith("cancel-owner-"):
                     parent = psutil.Process(pool.sub_processes[owner.ref.address].pid)
                     watcher = next(
                         p
@@ -290,10 +291,21 @@ async def test_owner_survives_one_recovery_then_exits(tmp_path, monkeypatch, sce
                                 (owner.registry / "pids").read_bytes()
                             )
                         }
+                        handle = pool.sub_processes[owner.ref.address]
+                        if scenario == "cancel-owner-unreported":
+                            # Delay the exit notification until after the Worker
+                            # sees a dead owner still in the pool registry.
+                            monitor = await pool.start_monitor()
+                            monitor.cancel()
+                            await asyncio.gather(monitor, return_exceptions=True)
                         parent.kill()
                         async with asyncio.timeout(15):
-                            while owner.ref is not None:
-                                await asyncio.sleep(0.05)
+                            if scenario == "cancel-owner-unreported":
+                                await handle.wait()
+                                assert pool.sub_processes[owner.ref.address] is handle
+                            else:
+                                while owner.ref is not None:
+                                    await asyncio.sleep(0.05)
                     await worker.cancel_launch_model(
                         uid, **{CONTROL_CONTEXT_KEY: command(session).to_dict()}
                     )
@@ -305,6 +317,7 @@ async def test_owner_survives_one_recovery_then_exits(tmp_path, monkeypatch, sce
                         )
                         assert uid in worker._gpu_to_model_uids[0]
                         assert owner.cleanup_pending
+                        assert owner.registry.exists()
                 finally:
                     if watcher is not None:
                         watcher.resume()

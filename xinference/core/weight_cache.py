@@ -376,6 +376,12 @@ async def stop_owner(worker, uid, owner: WeightCacheBinding, *, retain=False) ->
             if pool.sub_processes.get(address) is not process:
                 owner.ref = None
         await asyncio.to_thread(owner.reap, address)
+        # A dead owner may still have a pool handle before the exit
+        # notification. Reaping that pool cannot see reparented exporters.
+        if owner.registry is not None and await asyncio.to_thread(
+            owner.exporters_alive
+        ):
+            raise RuntimeError("Weight exporters are still running")
     if owners.get(uid) is owner:
         if owner.registry is not None:
             shutil.rmtree(owner.registry, ignore_errors=True)
