@@ -75,14 +75,12 @@ def _get_sentence_batch_ranges(
     """
     # batch_size can come straight from the request body, so reject non-int
     # values here instead of letting range() raise a TypeError (HTTP 500).
-    if (
-        isinstance(batch_size, bool)
-        or not isinstance(batch_size, int)
-        or batch_size <= 0
-    ):
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
         raise InvalidModelRequestError(
-            f"batch_size must be a positive integer, got {batch_size!r}"
+            f"batch_size must be an integer, got {batch_size!r}"
         )
+    if batch_size <= 0:
+        raise InvalidModelRequestError("batch_size must be greater than 0")
     if not split_by_length or not all(isinstance(s, str) for s in sentences):
         return [
             (start, min(start + batch_size, len(sentences)))
