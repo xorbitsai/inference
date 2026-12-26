@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import os
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
@@ -59,6 +60,18 @@ class KokoroZHModel:
     @property
     def model_ability(self):
         return self._model_spec.model_ability
+
+    def _resolve_voice(self, voice: str) -> str:
+        # KPipeline downloads a bare voice name from the Hugging Face Hub;
+        # use the copy bundled with the model, like KokoroModel does, so
+        # ModelScope and offline deployments work.
+        if voice.endswith(".pt"):
+            return voice
+
+        local_voice = os.path.join(self._model_path, "voices", f"{voice}.pt")
+        if os.path.isfile(local_voice):
+            return local_voice
+        return voice
 
     def load(self):
         if self._device is None:
@@ -111,6 +124,7 @@ class KokoroZHModel:
         else:
             logger.info("Using voice: %s", voice)
         logger.info("Speech kwargs: %s", kwargs)
+        voice = self._resolve_voice(voice)
         generator = self._model(text=input, voice=voice, speed=speed, **kwargs)
         results = list(generator)
         audio = np.concatenate([r[2] for r in results])
