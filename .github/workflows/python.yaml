@@ -766,6 +766,7 @@ jobs:
             xinference/model/audio/tests/test_qwen3_asr.py
             xinference/model/audio/tests/test_qwen3_tts.py
             xinference/model/audio/tests/test_chattts_seed.py
+            xinference/model/embedding/sentence_transformers/tests/test_length_batching.py::test_singular_normalize_embedding_is_honoured
             xinference/model/embedding/flag/tests/test_flag.py::test_flag_rejects_unsupported_request_dimensions
             xinference/model/embedding/llama_cpp/tests/test_llama_cpp.py::test_embedding_model_rejects_unsupported_request_dimensions
             xinference/model/three_d/tests
