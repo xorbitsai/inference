@@ -17,7 +17,6 @@ import io
 import logging
 import os
 import tomllib
-from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Optional, Union
 
@@ -147,7 +146,7 @@ class F5TTSMLXModel(MLXModelThreadMixin):
             split_sentences,
         )
 
-        from .utils import ensure_sample_rate
+        from .utils import encode_soundfile_audio, ensure_sample_rate
 
         if stream:
             raise Exception("F5-TTS does not support stream generation.")
@@ -256,9 +255,4 @@ class F5TTSMLXModel(MLXModelThreadMixin):
             )
 
         # Save the generated audio
-        with BytesIO() as out:
-            with sf.SoundFile(
-                out, "w", SAMPLE_RATE, 1, format=response_format.upper()
-            ) as f:
-                f.write(np.array(wave))
-                return out.getvalue()
+        return encode_soundfile_audio(np.array(wave), SAMPLE_RATE, response_format)

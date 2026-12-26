@@ -207,14 +207,6 @@ class MegaTTSModel:
         self._validate_output_audio(wav_bytes)
 
         # Save the generated audio
-        import soundfile
+        from .utils import encode_soundfile_audio
 
-        fmt = response_format.lower()
-        options = {"format": fmt.upper()}
-        if fmt == "pcm":
-            # SoundFile has no "PCM" format; return raw 16-bit little-endian samples.
-            options.update(format="RAW", subtype="PCM_16", endian="LITTLE")
-        with BytesIO() as out:
-            with soundfile.SoundFile(out, "w", self._model.sr, 1, **options) as f:
-                f.write(wav_bytes)
-            return out.getvalue()
+        return encode_soundfile_audio(wav_bytes, self._model.sr, response_format)

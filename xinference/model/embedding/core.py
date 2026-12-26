@@ -97,6 +97,25 @@ def _get_sentence_batch_ranges(
     return batches
 
 
+def validate_native_dimensions(
+    dimensions: Any, native_dimensions: int, engine: str
+) -> None:
+    """Reject a request ``dimensions`` that an engine cannot honor.
+
+    Engines without truncation support would otherwise return full-size
+    vectors. The native dimension itself is accepted.
+    """
+    if dimensions is not None and (
+        isinstance(dimensions, bool)
+        or not isinstance(dimensions, int)
+        or dimensions != native_dimensions
+    ):
+        raise InvalidModelRequestError(
+            f"The {engine} embedding engine does not support the `dimensions` "
+            f"argument; only the native dimension {native_dimensions} is accepted."
+        )
+
+
 def _is_token_array(item) -> bool:
     return isinstance(item, list) and len(item) > 0 and isinstance(item[0], int)
 

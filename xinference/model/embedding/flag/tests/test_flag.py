@@ -190,6 +190,32 @@ def test_flag_invalid_batch_size_fails_only_its_caller(
     assert model._model.batches == [["hey", "hi"]]
 
 
+@pytest.mark.parametrize("dimensions", [64, 4096, 0, "384", 384.0, True])
+def test_flag_rejects_unsupported_request_dimensions(monkeypatch, tmp_path, dimensions):
+    from xoscar.batch import _ExtensibleWrapper
+
+    from .....core.exceptions import InvalidModelRequestError
+    from ....batch import BatchRequestError
+
+    model = _flag_model_with_fake_encoder(monkeypatch, tmp_path)
+    native = model.model_family.dimensions
+
+    # FlagEmbedding cannot truncate, so a dimensions value it cannot honor
+    # must fail that caller instead of returning full-size vectors.
+    bad, same, plain = model._func.batch(
+        _ExtensibleWrapper.delay(["hello"], dimensions=dimensions),
+        _ExtensibleWrapper.delay(["hi"], dimensions=native),
+        _ExtensibleWrapper.delay(["hey"]),
+    )
+
+    assert isinstance(bad, BatchRequestError)
+    assert isinstance(bad.error, InvalidModelRequestError)
+    assert "dimensions" in str(bad.error)
+    assert [row["embedding"] for row in same["data"]] == [[2.0, 1.0]]
+    assert [row["embedding"] for row in plain["data"]] == [[3.0, 1.0]]
+    assert sorted(model._model.batches) == [["hey"], ["hi"]]
+
+
 @pytest.mark.parametrize(
     "torch_dtype,expected",
     [(None, {}), ("float16", {"use_fp16": True}), ("float32", {"use_fp16": False})],

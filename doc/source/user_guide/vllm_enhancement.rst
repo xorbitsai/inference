@@ -337,6 +337,8 @@ Request-scoped cache isolation
 
 Pass ``cache_salt`` with each inference request to isolate prefix-cache reuse. Requests with the same salt can reuse compatible caches across replicas; different salts cannot reuse each other's cached prefixes. This covers the local engine cache, Xavier shared caches and retained history, and same-engine or cross-engine P/D for vLLM, SGLang and MLX. Both P/D roles receive the same salt; incompatible cache scopes are rejected before importing KV.
 
+Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it.
+
 With the Xinference Python client, include ``cache_salt`` in ``generate_config``. With the OpenAI client, use ``extra_body``:
 
 .. code-block:: python
@@ -357,4 +359,4 @@ Distribution wrappers can supply an authoritative salt through the optional sync
 
 Cache salting limits prefix-cache timing inference across sharing boundaries. It does not provide separate model processes, memory quotas or complete timing-side-channel isolation. Changing a salt starts a new cache scope; existing entries remain subject to normal eviction.
 
-TRT-LLM does not support ``cache_salt`` through this adapter.
+TRT-LLM rejects requests that specify ``cache_salt`` if the runtime lacks this parameter or the replica uses ``kv_connector_config``, Xavier or native P/D.

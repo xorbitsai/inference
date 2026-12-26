@@ -13,7 +13,6 @@
 # limitations under the License.
 import logging
 import math
-from io import BytesIO
 from typing import TYPE_CHECKING, Optional
 
 from ...core.exceptions import InvalidModelRequestError
@@ -94,9 +93,7 @@ class MeloTTSModel:
         ):
             raise InvalidModelRequestError("speed must be a positive number")
 
-        import soundfile
-
-        from .utils import apply_audio_seed
+        from .utils import apply_audio_seed, encode_soundfile_audio
 
         if stream:
             raise Exception("MeloTTS does not support stream mode.")
@@ -114,13 +111,6 @@ class MeloTTSModel:
             text=input, speaker_id=speaker_ids[voice], speed=speed, **kwargs
         )
         # Save the generated audio
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out,
-                "w",
-                self._model.hps.data.sampling_rate,
-                1,
-                format=response_format.upper(),
-            ) as f:
-                f.write(audio)
-            return out.getvalue()
+        return encode_soundfile_audio(
+            audio, self._model.hps.data.sampling_rate, response_format
+        )

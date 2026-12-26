@@ -2058,7 +2058,7 @@ class AsyncClient:
         response = await self.session.get(
             url,
             headers=self._headers,
-            params={"model_name": model_name, "model_uid": model_uid},
+            params=_filter_params({"model_name": model_name, "model_uid": model_uid}),
         )
         if response.status != 200:
             raise RuntimeError("Failed to get instance info")

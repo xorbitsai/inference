@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import os
 import tempfile
 
@@ -50,3 +52,32 @@ def test_melotts(setup):
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=True) as f:
             response.stream_to_file(f.name)
             assert os.stat(f.name).st_size > 0
+
+
+def test_melotts_pcm_response_format_returns_raw_s16le():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from ..melotts import MeloTTSModel
+
+    samples = np.array([0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5], dtype=np.float32)
+    model = MeloTTSModel.__new__(MeloTTSModel)
+    model._model = SimpleNamespace(
+        hps=SimpleNamespace(
+            data=SimpleNamespace(spk2id={"EN": 0}, sampling_rate=44100)
+        ),
+        tts_to_file=lambda **kwargs: samples,
+    )
+
+    output = model.speech("hello", voice="EN", response_format="pcm")
+
+    assert np.frombuffer(output, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]

@@ -526,9 +526,9 @@ msgstr ""
 msgid "LMCache"
 msgstr "LMCache"
 
-#: ../../source/user_guide/vllm_enhancement.rst:213
-msgid "TRT-LLM does not support ``cache_salt`` through this adapter."
-msgstr "TRT-LLM no admite ``cache_salt`` mediante este adaptador."
+#: ../../source/user_guide/vllm_enhancement.rst:362
+msgid "TRT-LLM rejects requests that specify ``cache_salt`` if the runtime lacks this parameter or the replica uses ``kv_connector_config``, Xavier or native P/D."
+msgstr "TRT-LLM rechaza las solicitudes con ``cache_salt`` si el entorno de ejecución carece del parámetro o la réplica usa ``kv_connector_config``, Xavier o P/D nativo."
 
 
 #: source/user_guide/vllm_enhancement.rst:184
@@ -762,3 +762,7 @@ msgstr "Antes de reducir el número de réplicas, Xavier añade a la caché comp
 #: ../../source/user_guide/vllm_enhancement.rst:278
 msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
 msgstr "El escalado automático requiere el adaptador L2 de sistema de archivos y una configuración común de claves de prefijo. Use ``sha256`` o ``sha256_cbor`` y deje ``PYTHONHASHSEED`` sin definir en todos los Workers o asígnele el mismo valor en todos ellos. Durante la retirada, el Worker renueva la reserva de caché. Si pierde el acceso a la caché, la reserva caduca tres minutos después de la última renovación. Si no se puede confirmar la pausa del motor, la copia o la reanudación, el Worker recupera la réplica de origen antes de que vuelva a atender solicitudes."
+
+#: ../../source/user_guide/vllm_enhancement.rst:340
+msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
+msgstr "Las réplicas normales de TRT-LLM también admiten ``cache_salt`` si el método nativo ``generate_async`` acepta el parámetro."

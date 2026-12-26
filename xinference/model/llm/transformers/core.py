@@ -453,6 +453,7 @@ class PytorchModel(LLM):
 
     def _create_chunked_engine(self):
         from .chunked_prefill import ChunkedPrefillEngine, extract_engine_config
+        from .prefill_sdpa import is_device_error
 
         if not self.supports_chunked_prompt_preparation():
             logger.info(
@@ -468,6 +469,8 @@ class PytorchModel(LLM):
             if engine.probe():
                 return engine
         except Exception as e:  # pragma: no cover - defensive
+            if is_device_error(e):
+                raise
             logger.warning(
                 "Could not initialise chunked prefill for %s: %s", self.model_uid, e
             )

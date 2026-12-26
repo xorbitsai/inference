@@ -11,6 +11,7 @@ import copy
 import logging
 import time
 import uuid
+from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from .exceptions import ModelReloadInProgress
@@ -72,6 +73,39 @@ async def _reload_gpu_indices(worker: Any, replica_uid: str) -> Optional[Set[int
             "Cannot determine GPU placement for %s", replica_uid, exc_info=True
         )
         return None
+
+
+async def _preflight_replica_environments(
+    targets: List[Tuple[str, Any]],
+    replacing: List[bool],
+    replicas: List[Dict[str, Any]],
+    python_executable: Optional[str],
+) -> None:
+    # Each probe launches Python. Check independent Workers concurrently
+    # without starting a process per colocated replica at the same time.
+    locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    async def probe(uid: str, worker: Any) -> Optional[str]:
+        async with locks[worker.address]:
+            try:
+                await worker.preflight_model_reload(uid, python_executable)
+            except asyncio.TimeoutError:
+                return "Replacement environment check timed out"
+            except Exception as exc:
+                reason = str(exc) or type(exc).__name__
+                if (
+                    isinstance(exc, AttributeError)
+                    and "preflight_model_reload" in reason
+                ):
+                    return "Upgrade the Worker to support replica environment checks"
+                return reason
+        return None
+
+    indices = [i for i, replace in enumerate(replacing) if replace]
+    errors = await asyncio.gather(*(probe(*targets[i]) for i in indices))
+    for i, error in zip(indices, errors):
+        if error:
+            replicas[i].update(status="error", stage="error", error=error)
 
 
 async def _wait_for_retirement(model_ref: Any, check_only: bool = False) -> None:
@@ -301,8 +335,15 @@ class ModelReloadMixin:
                 continue
             if value.get("operation_id") not in (None, status.get("operation_id")):
                 continue
-            # A queued member may still be reporting its previous operation.
             if member["status"] == "queued" and model_uid in self._model_reload_tasks:
+                continue
+            # An actor that never received this reload may still report a
+            # previous, untagged result after a failed or cancelled preflight.
+            if (
+                member["status"] in ("error", "skipped", "cancelled")
+                and "started_at" not in member
+                and not value.get("operation_id")
+            ):
                 continue
             member.update(value)
         if status["status"] == "reloading":
@@ -489,6 +530,15 @@ class ModelReloadMixin:
                     )
 
                 try:
+                    if len(targets) > 1 and any(replacing):
+                        if self._get_reload_targets(model_uid) != targets:
+                            raise ValueError("Model placement changed during reload")
+                        # Capacity still depends on retirement and is checked at launch.
+                        await _preflight_replica_environments(
+                            targets, replacing, status["replicas"], python_executable
+                        )
+                        if has_failed_replica():
+                            return
                     for index, ((uid, worker), patch, row) in enumerate(
                         zip(targets, patches, status["replicas"])
                     ):
