@@ -1652,7 +1652,13 @@ class RESTfulAPI(CancelMixin):
         # this lifespan owns, keeping the pre-existing owner's policy intact.
         gc.collect()
         gc.freeze()
+        jobs = getattr(getattr(_app, "state", None), "generation_tasks", None)
         try:
+            if jobs is not None and (jobs.root / "tasks.db").is_file():
+                try:
+                    await jobs.start()
+                except Exception:
+                    logger.exception("Unable to initialize generation history")
             if not is_metrics_disabled():
                 self._cluster_metrics_task = asyncio.create_task(
                     self._cluster_metrics_update_loop(),
@@ -1660,6 +1666,8 @@ class RESTfulAPI(CancelMixin):
                 )
             yield
         finally:
+            if jobs is not None:
+                await jobs.close()
             if owns_gc_freeze:
                 gc.unfreeze()
             if getattr(self, "_benchmark_service", None) is not None:
@@ -7953,7 +7961,13 @@ class RESTfulAPI(CancelMixin):
                 _rpc_correlation_id=get_model_request_id(request),
                 _rpc_operation_request_id=request_id,
             )
-            self._cancel_running_task(request_id, block_duration)
+            # Detached generations own their local invocation until the engine
+            # confirms cancellation. Other callers keep the existing API behavior.
+            if (
+                not getattr(request.state, "generation_abort", False)
+                or res.get("msg") == "DONE"
+            ):
+                self._cancel_running_task(request_id, block_duration)
             return JSONResponse(content=res)
         except Exception as e:
             logger.error(e, exc_info=True)

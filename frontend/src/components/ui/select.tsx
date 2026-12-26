@@ -39,6 +39,8 @@ interface SelectProps<T extends SelectValue = SelectValue> {
   customButtonText?: string;
   onCustomAdd?: (value: string) => void;
   dropdownAutoWidth?: boolean;
+
+  'aria-label'?: string;
 }
 
 export function Select<T extends SelectValue = SelectValue>({
@@ -58,6 +60,7 @@ export function Select<T extends SelectValue = SelectValue>({
   customButtonText,
   onCustomAdd,
   dropdownAutoWidth = false,
+  'aria-label': ariaLabel,
 }: SelectProps<T>) {
   const { t } = useI18n();
 
@@ -114,10 +117,7 @@ export function Select<T extends SelectValue = SelectValue>({
     if (dropdownAutoWidth) {
       dropdownLeft = Math.max(
         DROPDOWN_VIEWPORT_PADDING,
-        Math.min(
-          buttonRect.left,
-          window.innerWidth - DROPDOWN_VIEWPORT_PADDING - dropdownWidth
-        )
+        Math.min(buttonRect.left, window.innerWidth - DROPDOWN_VIEWPORT_PADDING - dropdownWidth)
       );
     }
 
@@ -269,6 +269,7 @@ export function Select<T extends SelectValue = SelectValue>({
     <div ref={containerRef} className={cn('relative', className)}>
       <div
         ref={buttonRef}
+        aria-label={ariaLabel}
         onClick={() => {
           if (disabled) return;
 
@@ -320,7 +321,7 @@ export function Select<T extends SelectValue = SelectValue>({
             />
           ) : selectedOption ? (
             <div className="flex items-center gap-1 min-w-0 flex-1">
-              {!!selectedOption.prefix && <span className='shrink-0'>{selectedOption.prefix}</span>}
+              {!!selectedOption.prefix && <span className="shrink-0">{selectedOption.prefix}</span>}
               <span className="font-medium truncate">{selectedOption.label}</span>
             </div>
           ) : (
@@ -353,112 +354,112 @@ export function Select<T extends SelectValue = SelectValue>({
       {open &&
         dropdownStyle &&
         createPortal(
-        <div
-          ref={dropdownRef}
-          data-slot="select-dropdown"
-          style={dropdownStyle}
-          className={cn(
-            'pointer-events-auto fixed z-[9999] flex flex-col rounded-md border border-border bg-popover shadow-lg',
-            dropdownDirection === 'up' && 'origin-bottom'
-          )}
-        >
-          <div ref={optionsContainerRef} className="max-h-60 overflow-auto p-1">
-            {filteredOptions.length === 0 ? (
-              <div className="py-10 text-center text-sm text-muted-foreground">
-                {t('common.noOptions')}
-              </div>
-            ) : (
-              filteredOptions.map((option) => (
-                <button
-                  key={option.value}
-                  data-slot="select-option"
-                  type="button"
-                  disabled={option.disabled}
-                  onClick={() => handleOptionClick(option)}
-                  className={cn(
-                    'w-full rounded-[4px] px-3 py-2 text-left text-sm transition-colors',
-                    !option.disabled &&
-                      (value === option.value
-                        ? 'hover:bg-primary/10 hover:text-primary'
-                        : 'hover:bg-accent hover:text-accent-foreground'),
-                    value === option.value && 'bg-primary/10 text-primary',
-                    option.disabled && 'cursor-not-allowed text-muted-foreground opacity-50'
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-1 items-center gap-1">
-                      {!!option.prefix && <span className='shrink-0'>{option.prefix}</span>}
-                      <span className="truncate font-medium">{option.label}</span>
-                    </div>
-
-                    {option.suffix && (
-                      <div className="flex-shrink-0 text-muted-foreground">{option.suffix}</div>
-                    )}
-                    <span className="flex h-4 w-4 flex-shrink-0 items-center justify-center">
-                      {value === option.value && <Check className="h-4 w-4 text-primary" />}
-                    </span>
-                  </div>
-
-                  {option.description && (
-                    <div
-                      className={cn(
-                        'mt-1 text-xs text-muted-foreground',
-                        option.disabled ? 'whitespace-normal break-words' : 'truncate'
-                      )}
-                    >
-                      {option.description}
-                    </div>
-                  )}
-                </button>
-              ))
+          <div
+            ref={dropdownRef}
+            data-slot="select-dropdown"
+            style={dropdownStyle}
+            className={cn(
+              'pointer-events-auto fixed z-[9999] flex flex-col rounded-md border border-border bg-popover shadow-lg',
+              dropdownDirection === 'up' && 'origin-bottom'
             )}
-          </div>
+          >
+            <div ref={optionsContainerRef} className="max-h-60 overflow-auto p-1">
+              {filteredOptions.length === 0 ? (
+                <div className="py-10 text-center text-sm text-muted-foreground">
+                  {t('common.noOptions')}
+                </div>
+              ) : (
+                filteredOptions.map((option) => (
+                  <button
+                    key={option.value}
+                    data-slot="select-option"
+                    type="button"
+                    disabled={option.disabled}
+                    onClick={() => handleOptionClick(option)}
+                    className={cn(
+                      'w-full rounded-[4px] px-3 py-2 text-left text-sm transition-colors',
+                      !option.disabled &&
+                        (value === option.value
+                          ? 'hover:bg-primary/10 hover:text-primary'
+                          : 'hover:bg-accent hover:text-accent-foreground'),
+                      value === option.value && 'bg-primary/10 text-primary',
+                      option.disabled && 'cursor-not-allowed text-muted-foreground opacity-50'
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-1">
+                        {!!option.prefix && <span className="shrink-0">{option.prefix}</span>}
+                        <span className="truncate font-medium">{option.label}</span>
+                      </div>
 
-          {allowCustom && (
-            <div className="flex shrink-0 gap-2 border-t border-border bg-muted/10 p-2">
-              <input
-                type="text"
-                value={customValue}
-                onChange={(e) => setCustomValue(e.target.value)}
-                placeholder={_customPlaceholder}
-                className="border-input flex h-8 w-full rounded-md border bg-background px-3 py-1 text-sm shadow-sm outline-none transition-all placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
-                onClick={(e) => e.stopPropagation()}
-                onKeyDown={(e) => {
-                  e.stopPropagation();
+                      {option.suffix && (
+                        <div className="flex-shrink-0 text-muted-foreground">{option.suffix}</div>
+                      )}
+                      <span className="flex h-4 w-4 flex-shrink-0 items-center justify-center">
+                        {value === option.value && <Check className="h-4 w-4 text-primary" />}
+                      </span>
+                    </div>
 
-                  if (e.key === 'Enter' && customValue.trim()) {
-                    e.preventDefault();
-
-                    onCustomAdd?.(customValue.trim());
-
-                    setCustomValue('');
-                    setOpen(false);
-                  }
-                }}
-              />
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-
-                  if (customValue.trim()) {
-                    onCustomAdd?.(customValue.trim());
-
-                    setCustomValue('');
-                    setOpen(false);
-                  }
-                }}
-                disabled={!customValue.trim()}
-                className="inline-flex h-8 shrink-0 items-center justify-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
-              >
-                {_customButtonText}
-              </button>
+                    {option.description && (
+                      <div
+                        className={cn(
+                          'mt-1 text-xs text-muted-foreground',
+                          option.disabled ? 'whitespace-normal break-words' : 'truncate'
+                        )}
+                      >
+                        {option.description}
+                      </div>
+                    )}
+                  </button>
+                ))
+              )}
             </div>
-          )}
-        </div>,
-        document.body
-      )}
+
+            {allowCustom && (
+              <div className="flex shrink-0 gap-2 border-t border-border bg-muted/10 p-2">
+                <input
+                  type="text"
+                  value={customValue}
+                  onChange={(e) => setCustomValue(e.target.value)}
+                  placeholder={_customPlaceholder}
+                  className="border-input flex h-8 w-full rounded-md border bg-background px-3 py-1 text-sm shadow-sm outline-none transition-all placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+
+                    if (e.key === 'Enter' && customValue.trim()) {
+                      e.preventDefault();
+
+                      onCustomAdd?.(customValue.trim());
+
+                      setCustomValue('');
+                      setOpen(false);
+                    }
+                  }}
+                />
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+
+                    if (customValue.trim()) {
+                      onCustomAdd?.(customValue.trim());
+
+                      setCustomValue('');
+                      setOpen(false);
+                    }
+                  }}
+                  disabled={!customValue.trim()}
+                  className="inline-flex h-8 shrink-0 items-center justify-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                >
+                  {_customButtonText}
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

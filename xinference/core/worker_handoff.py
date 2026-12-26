@@ -30,6 +30,7 @@ import xoscar as xo
 
 from ..constants import is_metrics_disabled
 from .lifecycle import WorkerPhase, finish_before_cancelling
+from .weight_cache import schedule_weight_cleanup, weight_owners
 
 # Only business state crosses the process boundary. Locks, services and model
 # objects remain in their original processes or are initialized by the target.
@@ -239,7 +240,8 @@ class WorkerSnapshot:
             raise ValueError(
                 "Workers must expose the same GPU devices in the same order"
             )
-        if set(self.state) != set(STATE_FIELDS):
+        # A source only includes live weight owners after capability negotiation.
+        if set(self.state) - {"_weight_cache_owners"} != set(STATE_FIELDS):
             raise ValueError("Incomplete worker handoff state")
 
 
@@ -262,6 +264,11 @@ def pool_transfer_received(pool, snapshot):
     # A prepared target accepts exactly one native transfer. Its completed
     # receipt survives loss of the source's application-level commit reply.
     addresses = set(snapshot.state["_model_uid_to_addr"].values())
+    addresses.update(
+        binding.ref.address
+        for binding in snapshot.state.get("_weight_cache_owners", {}).values()
+        if binding.ref is not None
+    )
     return any(
         addresses <= set(received)
         for received in getattr(pool, "_completed_handoffs", {}).values()
@@ -312,6 +319,9 @@ class WorkerHandoffMixin:
         return os.environ.get("XINFERENCE_WORKER_HOST_SOCKET")
 
     def model_generation_protocol(self):
+        return 1
+
+    def weight_cache_owner_protocol(self):
         return 1
 
     address: str
@@ -505,6 +515,35 @@ class WorkerHandoffMixin:
                                 "Replacement Worker does not support upgraded model processes"
                             ) from error
                         generation_checked = True
+                fields = STATE_FIELDS
+                owners = weight_owners(self)
+                if owners:
+                    if any(
+                        (
+                            uid not in self._model_uid_to_model
+                            and not owner.cleanup_pending
+                        )
+                        or (
+                            owner.ref is not None
+                            and owner.ref.address not in self._main_pool.sub_processes
+                        )
+                        for uid, owner in owners.items()
+                    ):
+                        raise RuntimeError("Weight cache recovery is still in progress")
+                    target_ref = target_ref or await xo.actor_ref(
+                        address=target, uid=self.default_uid()
+                    )
+                    try:
+                        protocol = await xo.wait_for(
+                            target_ref.weight_cache_owner_protocol(), timeout
+                        )
+                    except AttributeError:
+                        protocol = None
+                    if protocol != 1:
+                        raise ValueError(
+                            "Replacement Worker cannot adopt weight cache owners"
+                        )
+                    fields += ("_weight_cache_owners",)
                 snapshot = WorkerSnapshot(
                     PROTOCOL_VERSION,
                     ticket,
@@ -515,7 +554,7 @@ class WorkerHandoffMixin:
                     target_incarnation,
                     self._handoff_generation + 1,
                     list(self._total_gpu_devices),
-                    copy.deepcopy({name: getattr(self, name) for name in STATE_FIELDS}),
+                    copy.deepcopy({name: getattr(self, name) for name in fields}),
                     metrics_port=(
                         None
                         if is_metrics_disabled()
@@ -819,6 +858,9 @@ class WorkerHandoffCoordinator:
                 target._restore_handoff_placements()
                 target._standby = False
                 await target._activate_worker(recover=False)
+                for uid, owner in weight_owners(target).items():
+                    if owner.cleanup_pending:
+                        schedule_weight_cleanup(target, uid, owner)
                 target._persist_launch_args()
             # Ownership is published before repairing bindings so the normal
             # recovery path can rebuild a child lost during the transfer. The
@@ -858,6 +900,7 @@ class WorkerHandoffCoordinator:
             target._incoming_handoff = None
             for name in STATE_FIELDS:
                 getattr(target, name).clear()
+            weight_owners(target).clear()
             raise
         try:
             if old is None:

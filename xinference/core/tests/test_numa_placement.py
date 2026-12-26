@@ -1078,7 +1078,11 @@ def test_recovery_metadata_matches_only_the_saved_generation(
 
 
 @pytest.mark.asyncio
-async def test_process_recovery_captures_devices_before_release(monkeypatch):
+@pytest.mark.parametrize("cache_available", [None, False, True])
+async def test_process_recovery_captures_devices_before_release(
+    monkeypatch, cache_available
+):
+    from ..weight_cache import WeightCacheBinding
     from .test_worker import _RecordingSupervisorRef, _RecoverWorkerStub
 
     monkeypatch.setenv(numa.NUMA_AWARE_ENV, "1")
@@ -1093,12 +1097,30 @@ async def test_process_recovery_captures_devices_before_release(monkeypatch):
     worker = _RecoverWorkerStub(_RecordingSupervisorRef(), recover_raises=False)
     worker._gpu_numa_nodes = {0: 0, 1: 0, 4: 1, 5: 1}
     worker._gpu_to_model_uids = {1: {uid}, 5: {uid}}
-    worker.terminate_model = AsyncMock(
-        side_effect=lambda *a, **kw: worker._gpu_to_model_uids.clear()
-    )
+    worker._weight_cache_owners = {}
+    if cache_available is not None:
+        ref = Mock(address="owner", available=AsyncMock(return_value=cache_available))
+        owner = WeightCacheBinding(ref, ("1", "5"), "/weights")
+        worker._weight_cache_owners[uid] = owner
+        worker._model_uid_to_model_status = {uid: Mock(model_state="ready")}
+
+    async def release(model_uid, is_model_die):
+        worker._weight_cache_owners.pop(model_uid, None)
+        worker._gpu_to_model_uids.clear()
+
+    worker.terminate_model = AsyncMock(side_effect=release)
+    worker._terminate_model = AsyncMock()
     worker.recover_model = AsyncMock()
     await WorkerActor.recover_sub_pool(worker, "addr-1")
-    assert not worker._gpu_to_model_uids
+    if cache_available:
+        worker._terminate_model.assert_awaited_once_with(
+            uid, is_model_die=True, retain_weights=owner
+        )
+        worker.terminate_model.assert_not_awaited()
+        assert worker._gpu_to_model_uids == {1: {uid}, 5: {uid}}
+    else:
+        worker.terminate_model.assert_awaited_once_with(uid, is_model_die=True)
+        assert not worker._gpu_to_model_uids
     assert worker.recover_model.await_args.args[0]["_scheduler_last_gpus"] == [1, 5]
     assert "_scheduler_last_gpus" not in worker._model_uid_to_launch_args[uid]
 

@@ -13,6 +13,7 @@ interface PageHeaderProps {
   loading?: boolean;
   className?: string;
   headerClassName?: string;
+  contentClassName?: string;
 }
 const PageContainer: FC<PropsWithChildren<PageHeaderProps>> = ({
   showPageHeader = true,
@@ -23,6 +24,7 @@ const PageContainer: FC<PropsWithChildren<PageHeaderProps>> = ({
   loading = false,
   className,
   headerClassName,
+  contentClassName,
 }) => {
   const showAssistant = useAssistantAvailable();
   return (
@@ -52,7 +54,7 @@ const PageContainer: FC<PropsWithChildren<PageHeaderProps>> = ({
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>
       ) : (
-        <div>{children}</div>
+        <div className={contentClassName}>{children}</div>
       )}
     </div>
   );

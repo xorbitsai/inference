@@ -361,6 +361,11 @@ XINFERENCE_AUDIT_LOG_RETENTION_DAYS
 Number of days audit log files are retained.
 Default value is 90. See :ref:`user_guide_audit_security`.
 
+XINFERENCE_GENERATION_TASK_RETENTION_SECONDS
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Number of seconds the Web UI keeps finished image and video generation results
+in Recent generations. Default value is 86400 (24 hours).
+
 XINFERENCE_TOKEN_ROUTER_AGENT_STARTUP_RETRY_INITIAL_SECONDS
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Initial delay in seconds between Router Agent bootstrap retries. The delay uses
