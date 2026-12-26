@@ -242,6 +242,28 @@ XINFERENCE_LAUNCH_STRATEGY
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 GPU allocation strategy for replicas. Default is ``IDLE_FIRST_LAUNCH_STRATEGY``.
 
+XINFERENCE_SCHEDULER_NUMA_AWARE
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Set to 1 on the worker to prefer GPUs on the same NUMA node for equal loads on Linux with CUDA. The default is 0. Explicit GPU choices, per-rank NUMA mappings and CUDA device order overrides take precedence. With all four scheduler options off, the worker skips topology discovery and keeps the original placement rules. Binding alone does not change GPU selection.
+
+XINFERENCE_SCHEDULER_NUMA_BIND
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Set to 1 on the worker to bind eligible single-GPU models to nearby CPUs and prefer local memory. The default is 0. This requires a known Linux CUDA topology and skips multi-worker launches, vLLM and SGLang. Multi-GPU Transformers models also qualify when all visible GPUs belong to the same NUMA node.
+
+XINFERENCE_SCHEDULER_XOSCAR_RANK_NUMA_BIND
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Set to 1 on the worker to bind each Xinference-managed Xoscar rank to CPUs near its GPU and prefer local memory. This includes the vLLM Xoscar executor. Native vLLM and SGLang processes keep their own policies. Explicit engine NUMA settings take precedence. The default is 0.
+
+XINFERENCE_SCHEDULER_GPU_TOPOLOGY
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Set to 1 on the worker to query nvidia-smi at startup. For equally loaded GPU groups, prefer stronger NVLink or shorter PCIe paths, comparing the weakest links first, then NUMA locality. Missing data and large searches fall back to NUMA placement. The default is 0.
+
+With NUMA-aware or GPU topology placement, initial launches and batch scale-ups account for other replicas’ pinned GPUs on each worker. Shared GPUs count pending assignments toward load. Exclusive GPUs stay reserved. If workers disagree on the download source, the supervisor retries placement once without topology preferences.
+
+On recovery, explicit assignments take priority. The worker stores previous automatic assignments separately in scheduler_placement.json. It can reuse available GPUs even after you disable placement or if topology discovery fails. Older workers can still read models.json.
+
+For rolling upgrades, upgrade the supervisor first. When an older supervisor cannot report pending GPU reservations, an upgraded worker uses the original GPU selection rules for automatic single-worker launches. Worker handoff keeps matching placement history even when topology detection fails or placement is disabled.
+
 XINFERENCE_MAX_CONCURRENT_LAUNCHES
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Maximum number of model launches that can proceed concurrently on a single

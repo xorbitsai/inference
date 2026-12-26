@@ -143,6 +143,8 @@ from .exceptions import (
     ModelReloadInProgress,
     ScaleInNotStarted,
 )
+from .gpu_topology import GpuLinks
+from .launch_strategy import select_gpu_group
 from .lifecycle import (
     WorkerLifecycle,
     WorkerPhase,
@@ -160,7 +162,18 @@ from .metrics import (
     set_config_info,
     set_vllm_scheduler_gauges,
 )
+from .numa import (
+    GPU_RESERVATION_VERSION,
+    GPU_TOPOLOGY_ENV,
+    NUMA_AWARE_ENV,
+    NUMA_BIND_ENV,
+    RANK_NUMA_BIND_ENV,
+    can_use_numa_topology,
+    discover_gpu_topology,
+    topology_probe_needed,
+)
 from .resource import gather_node_info
+from .scheduler_recovery import read_recovery, valid_devices, write_recovery
 from .status_guard import StatusGuardActor
 from .utils import (
     apply_engine_virtualenv_settings,
@@ -1431,6 +1444,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._recovery_address: Optional[str] = None
         # static attrs.
         self._total_gpu_devices = gpu_devices
+        self._gpu_numa_nodes: Dict[int, int] = {}
+        self._gpu_links: GpuLinks = {}
         self._supervisor_address = supervisor_address
         self._supervisor_endpoint = supervisor_endpoint
         self._colocated_metrics = colocated_metrics
@@ -1511,6 +1526,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._model_uid_to_recover_count: Dict[str, Optional[int]] = {}
         self._model_uid_to_launch_args: Dict[str, Dict] = {}
         self._pending_recovery_launch_args: Dict[str, Dict] = {}
+        self._recovering_gpu_placements: Dict[str, List[int]] = {}
         self._startup_recovery_lock = asyncio.Lock()
         self._model_uid_to_pid: Dict[str, int] = {}
         # Per-replica sub-pool process PIDs (primary ModelActor pool + per-device
@@ -2155,7 +2171,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 {
                     uid: _ControlFaultModel(
                         self._model_uid_to_model.get(uid),
-                        dict(self._model_uid_to_launch_args[uid]),
+                        dict(
+                            WorkerActor._recovery_args(
+                                self, uid, self._model_uid_to_launch_args[uid]
+                            )
+                        ),
                         self._model_uid_to_recover_count.get(uid),
                     )
                     for uid, addr in self._model_uid_to_addr.items()
@@ -2283,6 +2303,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
                     try:
                         if current_ref is not None or saved is None:
+                            # Capture the actual automatic allocation before teardown.
+                            if saved is None:
+                                launch_args = WorkerActor._recovery_args(
+                                    self, model_uid, launch_args
+                                )
                             await self.terminate_model(model_uid, is_model_die=True)
                     except ControlSessionRejected:
                         raise
@@ -2712,6 +2737,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if authority is not None:
             self._control_fence = WorkerControlFence(authority, self._lifecycle)
         self._actor_loop = asyncio.get_running_loop()
+        if topology_probe_needed(self._total_gpu_devices):
+            self._gpu_numa_nodes, self._gpu_links = await asyncio.to_thread(
+                discover_gpu_topology, self._total_gpu_devices
+            )
         if not self._standby:
             self._start_metrics_service()
         self._supervisor_init_lock = asyncio.Lock()
@@ -3573,6 +3602,70 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         recovery_dir = os.path.join(XINFERENCE_HOME, "worker_recovery", safe_addr)
         return os.path.join(recovery_dir, "models.json")
 
+    def _recovery_args(self, uid: str, args: Dict) -> Dict:
+        """Keep the last automatic assignment local to recovery, never scale-up."""
+        if args.get("gpu_idx") is not None or (
+            uid not in getattr(self, "_recovering_gpu_placements", {})
+            and not any(WorkerActor._placement_topology(self))
+        ):
+            return args
+        devices = sorted(
+            dev for dev, owners in self._gpu_to_model_uids.items() if uid in owners
+        )
+        return {**args, "_scheduler_last_gpus": devices} if devices else args
+
+    def _restore_handoff_placements(self) -> None:
+        """Reconcile the source's local recovery file with transferred ownership."""
+        live = self._model_uid_to_launch_args
+        if not live or not self._gpu_to_model_uids:
+            return
+        saved = self._load_persisted_launch_args()
+        if not isinstance(saved, dict):
+            return
+        # Never import launch arguments from disk. The source's live allocation
+        # is authoritative, even when the replacement has no topology data.
+        matched = {}
+        history: Dict[str, List[int]] = {}
+        for uid, record in saved.items():
+            args = live.get(uid)
+            if (
+                not args
+                or not isinstance(record, dict)
+                or any(
+                    args.get(key) != record.get(key)
+                    for key in ("model_uid", "model_name", "launch_ts", "gpu_idx")
+                )
+            ):
+                continue
+            matched[uid] = args
+            previous = record.get("_scheduler_last_gpus")
+            if args.get("gpu_idx") is None and valid_devices(previous):
+                devices = sorted(
+                    d for d, owners in self._gpu_to_model_uids.items() if uid in owners
+                )
+                if devices and devices == sorted(previous):
+                    history[uid] = devices
+        self._recovering_gpu_placements = history
+        # Keep the on-disk pin-first order if the companion file was lost.
+        if len(matched) == len(live):
+            self._model_uid_to_launch_args = matched
+
+    async def _launch_recovered_model(self, launch_args: Dict):
+        """Previously placed replicas can recover without a live topology probe."""
+        devices = launch_args.pop("_scheduler_last_gpus", None)
+        launch_args.pop("_scheduler_reserved_gpus", None)
+        if launch_args.get("gpu_idx") is not None or not valid_devices(devices):
+            return await self.launch_builtin_model(**launch_args)
+        uid = launch_args["model_uid"]
+        history = self.__dict__.setdefault("_recovering_gpu_placements", {})
+        history[uid] = devices
+        try:
+            return await self.launch_builtin_model(**launch_args)
+        except BaseException:
+            if history.get(uid) is devices:
+                history.pop(uid)
+            raise
+
     def _persist_launch_args(self):
         """Atomically persist current launch_args to disk. Failures are non-blocking."""
         try:
@@ -3580,11 +3673,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             os.makedirs(os.path.dirname(filepath), exist_ok=True)
             # Serialize: filter out non-serializable values
             data = {}
-            launch_args = {
-                **self._pending_recovery_launch_args,
-                **self._model_uid_to_launch_args,
-            }
+            # A second interruption must not move already replayed replicas
+            # behind pending ones and change the next round of automatic picks.
+            launch_args = self._model_uid_to_launch_args.copy()
+            for uid, args in self._pending_recovery_launch_args.items():
+                launch_args.setdefault(uid, args)
             for uid, args in launch_args.items():
+                args = WorkerActor._recovery_args(self, uid, args)
                 serializable_args = {}
                 for k, v in args.items():
                     try:
@@ -3593,10 +3688,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     except (TypeError, ValueError):
                         serializable_args[k] = str(v)
                 data[uid] = serializable_args
-            tmp_path = filepath + ".tmp"
-            with open(tmp_path, "w") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp_path, filepath)
+            write_recovery(filepath, data)
             logger.debug(
                 "Persisted launch_args for %d models to %s", len(data), filepath
             )
@@ -3615,14 +3707,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             filepath = self._get_recovery_file_path()
             if not os.path.exists(filepath):
                 return
-            with open(filepath, "r") as f:
-                data = json.load(f)
+            data = read_recovery(filepath)
             if model_uid in data:
                 del data[model_uid]
-                tmp_path = filepath + ".tmp"
-                with open(tmp_path, "w") as f:
-                    json.dump(data, f, ensure_ascii=False)
-                os.replace(tmp_path, filepath)
+                write_recovery(filepath, data)
         except Exception:
             logger.warning("Failed to update persisted launch_args", exc_info=True)
 
@@ -3632,8 +3720,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             filepath = self._get_recovery_file_path()
             if not os.path.exists(filepath):
                 return {}
-            with open(filepath, "r") as f:
-                return json.load(f)
+            return read_recovery(filepath)
         except Exception:
             logger.warning(
                 "Failed to load persisted launch_args, treating as fresh worker",
@@ -3668,7 +3755,26 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         recovered = 0
         skipped = 0
         failed = 0
-        for saved_uid, saved_args in persisted.items():
+        entries = list(persisted.items())
+        has_history = any(
+            valid_devices(args.get("_scheduler_last_gpus"))
+            for args in persisted.values()
+        )
+        # Every successful launch persists immediately. Keep unattempted
+        # records even for legacy snapshots and missing/damaged placement data.
+        if fence is None:
+            self._pending_recovery_launch_args = persisted.copy()
+        pending = self._pending_recovery_launch_args
+        if has_history or any(WorkerActor._placement_topology(self)):
+            # Restore hard pins before soft preferences, then legacy auto
+            # records. Preserve the original order within each class.
+            entries.sort(
+                key=lambda item: (
+                    item[1].get("gpu_idx") is None,
+                    not item[1].get("_scheduler_last_gpus"),
+                )
+            )
+        for saved_uid, saved_args in entries:
             model_uid, launch_args = saved_uid, saved_args.copy()
             if fence is not None:
                 await fence.checkpoint()
@@ -3681,8 +3787,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     "Skipping native PD replica %s on worker startup", model_uid
                 )
                 skipped += 1
-                if fence is not None:
-                    self._pending_recovery_launch_args.pop(saved_uid, None)
+                pending.pop(saved_uid, None)
                 continue
             try:
                 # Cross-validate: check if supervisor still knows about this model
@@ -3735,6 +3840,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             )
                             model_uid = new_uid
                             launch_args["model_uid"] = new_uid
+                            # A launch persists before wait_for_load. Keep a
+                            # single identity even if replay stops in between.
+                            pending.pop(saved_uid, None)
+                            saved_uid = new_uid
+                            pending[saved_uid] = launch_args.copy()
                 if fence is not None:
                     await fence.checkpoint()
                 if model_info is None:
@@ -3743,8 +3853,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         model_uid,
                     )
                     skipped += 1
-                    if fence is not None:
-                        self._pending_recovery_launch_args.pop(saved_uid, None)
+                    pending.pop(saved_uid, None)
                     continue
 
                 try:
@@ -3763,8 +3872,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         model_uid,
                     )
                     skipped += 1
-                    if fence is not None:
-                        self._pending_recovery_launch_args.pop(saved_uid, None)
+                    pending.pop(saved_uid, None)
                     continue
 
                 logger.info("Recovering model %s ...", model_uid)
@@ -3780,7 +3888,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         sorted(_stripped),
                     )
                 if fence is None or model_uid not in self._model_uid_to_model:
-                    await self.launch_builtin_model(**launch_args)
+                    await WorkerActor._launch_recovered_model(self, launch_args)
                 # Mark the recovered replica ready, mirroring the normal launch
                 # path. Same gap as recover_model: launch_builtin_model leaves
                 # model_state="loading"; without this, models recovered on worker
@@ -3802,8 +3910,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     exc_info=True,
                 )
                 failed += 1
-            if fence is not None:
-                self._pending_recovery_launch_args.pop(saved_uid, None)
+            pending.pop(saved_uid, None)
 
         logger.info(
             "Model recovery complete: recovered=%d, skipped=%d, failed=%d",
@@ -3879,6 +3986,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 restore(index, model_uid, model_type)
         return exclusive
 
+    def _placement_topology(self) -> Tuple[Dict[int, int], GpuLinks]:
+        """Expose the same opt-in hints to local and Supervisor scheduling.
+
+        A topology cached for process binding alone must stay private.
+        Interconnect scoring also uses NUMA as its fallback.
+        """
+        links_enabled = os.getenv(GPU_TOPOLOGY_ENV) == "1"
+        if not links_enabled and os.getenv(NUMA_AWARE_ENV) != "1":
+            return {}, {}
+        nodes = getattr(self, "_gpu_numa_nodes", {})
+        return nodes, getattr(self, "_gpu_links", {}) if links_enabled else {}
+
     @management_operation
     def allocate_devices(
         self,
@@ -3892,6 +4011,59 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         )
         exclusive = WorkerActor._exclusive_gpu_allocations(self)
         total_devices = [device for device in total_devices if device not in exclusive]
+        numa_nodes, links = WorkerActor._placement_topology(self)
+        previous = getattr(self, "_recovering_gpu_placements", {}).get(model_uid)
+        use_topology = False
+        pending: Dict[int, int] = {}
+        if numa_nodes or links:
+            launch = self._model_uid_launching_guard.get(model_uid)
+            args = (launch.payload if launch else None) or {}
+            # An old Supervisor cannot report a sibling's explicit pins.
+            # Preserve its order for unnegotiated single-Worker launches.
+            # Shards cannot carry per-replica placements.
+            negotiated = (
+                launch is None
+                or "_scheduler_reserved_gpus" in args
+                or (args.get("n_worker") or 1) > 1
+            )
+            use_topology = (
+                negotiated
+                and n_gpu > 1
+                and can_use_numa_topology(
+                    args, args.get("envs"), os.getenv("CUDA_DEVICE_ORDER")
+                )
+            )
+            # Compare by replica UID: a parallel launch may already have
+            # claimed its pin. Never count both its promise and its live slot.
+            reservations = args.get("_scheduler_reserved_gpus") or {}
+            if isinstance(reservations, list):
+                reservations = {"": reservations}
+            for owner, pins in reservations.items():
+                for dev in pins:
+                    if not any(
+                        uid == owner
+                        for uid, _ in self._user_specified_gpu_to_model_uids.get(
+                            dev, ()
+                        )
+                    ):
+                        pending[dev] = pending.get(dev, 0) + 1
+            if pending and (require_exclusive or not self._allow_multi_replica_per_gpu):
+                total_devices = [dev for dev in total_devices if dev not in pending]
+            previous = previous or args.get("_scheduler_last_gpus")
+        preferred = None
+        if (
+            valid_devices(previous)
+            and len(previous) == n_gpu
+            and all(
+                dev in self._total_gpu_devices
+                and dev in total_devices
+                and dev not in pending
+                and not self._gpu_to_model_uids.get(dev)
+                and not self._user_specified_gpu_to_model_uids.get(dev)
+                for dev in previous
+            )
+        ):
+            preferred = previous
         if n_gpu > len(total_devices):
             raise RuntimeError("Requested GPUs exceed the number of available devices")
 
@@ -3910,6 +4082,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if n_gpu > len(available_devices):
                 raise RuntimeError("No available slot found for the model")
             selected_devices = available_devices[:n_gpu]
+            if preferred:
+                selected_devices = preferred
+            elif use_topology:
+                selected_devices = select_gpu_group(
+                    [(0, dev) for dev in available_devices], n_gpu, numa_nodes, links
+                ).devices
             for dev in selected_devices:
                 self._gpu_to_model_uids[int(dev)].add(model_uid)
             if require_exclusive:
@@ -3926,13 +4104,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 self._user_specified_gpu_to_model_uids.get(dev, set())
             )
             # Prefer devices with fewer existing model processes when loads tie
-            gpu_loads.append((load, running_models, dev))
+            gpu_loads.append((load + pending.get(dev, 0), running_models, dev))
 
-        devices: List[int] = []
-        for _ in range(n_gpu):
-            gpu_loads.sort(key=lambda x: (x[0], x[1], x[2]))
-            _, _, dev = gpu_loads.pop(0)
-            devices.append(dev)
+        gpu_loads.sort()
+        if preferred:
+            devices = preferred
+        elif use_topology:
+            devices = select_gpu_group(gpu_loads, n_gpu, numa_nodes, links).devices
+        else:
+            devices = [dev for _, _, dev in gpu_loads[: max(0, n_gpu)]]
 
         for dev in devices:
             self._gpu_to_model_uids[int(dev)].add(model_uid)
@@ -4035,8 +4215,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             device = get_available_device()
         else:
             memory, device = None, None
+        total = list(self._total_gpu_devices) if allowed is None else allowed
         result = {
-            "total": list(self._total_gpu_devices) if allowed is None else allowed,
+            "total": total,
             "models": {int(k): list(v) for k, v in self._gpu_to_model_uids.items()},
             "user_specified": {
                 int(k): [list(t) for t in v]
@@ -4045,6 +4226,23 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             "allow_multi_replica_per_gpu": self._allow_multi_replica_per_gpu,
             "exclusive": list(WorkerActor._exclusive_gpu_allocations(self)),
         }
+        nodes, links = WorkerActor._placement_topology(self)
+        topology: Dict[str, Any] = {}
+        if links:
+            visible = set(total)
+            topology["gpu_links"] = {
+                dev: {
+                    peer: strength for peer, strength in row.items() if peer in visible
+                }
+                for dev, row in links.items()
+                if dev in visible
+            }
+        if nodes:
+            topology["numa_nodes"] = {dev: nodes[dev] for dev in total if dev in nodes}
+        if topology:
+            topology["cuda_device_order"] = os.getenv("CUDA_DEVICE_ORDER")
+            topology["reservation_version"] = GPU_RESERVATION_VERSION
+            result["scheduler_topology"] = topology
         if memory is not None:
             result.update(memory=memory, device=device)
         return result
@@ -4083,6 +4281,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         WorkerActor._release_devices(self, model_uid)
 
     def _release_devices(self, model_uid: str) -> None:
+        getattr(self, "_recovering_gpu_placements", {}).pop(model_uid, None)
         getattr(self, "_pending_replica_memory", {}).pop(model_uid, None)
         exclusive = getattr(self, "_exclusive_gpu_to_model_uid", {})
         for device in [index for index, uid in exclusive.items() if uid == model_uid]:
@@ -4134,13 +4333,74 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         first_rank = len(rollback_addresses)
         # Pool creation already takes a worker-wide lock. Record each returned
         # address before another await can fail or cancel the launch.
-        for _ in range(rank_count):
+        for local_rank in range(rank_count):
             address = await self._append_sub_pool_protected(
-                env=env.copy(), start_python=start_python, model_uid=model_uid
+                env=env.copy(),
+                start_python=start_python,
+                model_uid=model_uid,
+                rank=(local_rank, rank_count),
             )
             rollback_addresses.append(address)
         await self._ensure_subpool_monitor()
         return rollback_addresses[first_rank:]
+
+    def _model_numa_node(
+        self,
+        model_uid: str,
+        env: Dict[str, str],
+        rank: Optional[Tuple[int, int]] = None,
+    ) -> Optional[int]:
+        """Resolve a primary model process or an explicitly managed local rank."""
+        nodes = getattr(self, "_gpu_numa_nodes", {})
+        switch = RANK_NUMA_BIND_ENV if rank is not None else NUMA_BIND_ENV
+        if not nodes or os.getenv(switch) != "1":
+            return None
+        launch = self._model_uid_launching_guard.get(model_uid)
+        args = (
+            launch.payload if launch else self._model_uid_to_launch_args.get(model_uid)
+        )
+        if not args or args.get("numa_bind") is not None:
+            return None
+        order = os.getenv("CUDA_DEVICE_ORDER")
+        if not can_use_numa_topology(args, env, order):
+            return None
+        engine = (args.get("model_engine") or "").strip().lower().replace("_", "-")
+        if engine in ("sglang", "vllm-omni", "sglang-omni"):
+            return None
+        if rank is not None:
+            # Only Xoscar-created GPU processes have this rank. Keep the full
+            # mask: the executor indexes it with local_rank on each worker.
+            local_rank, count = rank
+            ids = env.get("CUDA_VISIBLE_DEVICES", "").split(",")
+            if (
+                len(ids) != count
+                or len(set(ids)) != count
+                or not all(i.isdecimal() and int(i) in nodes for i in ids)
+                or not can_use_numa_topology(args, args.get("envs"), order)
+            ):
+                return None
+            return nodes[int(ids[local_rank])]
+        # Never constrain an engine launcher or its native subprocesses.
+        if engine == "vllm" or args.get("n_worker", 1) != 1:
+            return None
+        # A reload may omit variables identical to the parent environment.
+        visible = env.get("CUDA_VISIBLE_DEVICES", os.getenv("CUDA_VISIBLE_DEVICES", ""))
+        if "," not in visible:
+            return nodes.get(int(visible)) if visible.isdecimal() else None
+
+        # Transformers can manage several GPUs in one process. Bind only if
+        # every visible device has the same known local node, even on reload.
+        if engine != "transformers" or not can_use_numa_topology(
+            args, args.get("envs"), order
+        ):
+            return None
+        ids = visible.split(",")
+        if len(ids) != len(set(ids)):
+            return None
+        # Match the Worker's canonical CUDA ordinals without rewriting the mask.
+        by_id = {str(device): node for device, node in nodes.items()}
+        group_nodes = {by_id.get(device) for device in ids}
+        return group_nodes.pop() if len(group_nodes) == 1 else None
 
     async def _append_sub_pool_protected(
         self,
@@ -4148,6 +4408,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         start_python: Optional[str] = None,
         model_uid: str = "",
         external_address: Optional[str] = None,
+        rank: Optional[Tuple[int, int]] = None,
     ) -> str:
         """Append a sub-pool under _subpool_creation_lock with a launch timeout.
 
@@ -4161,13 +4422,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         caller can run its own failure-path cleanup (e.g. release_devices).
         env keys are logged (never values) because env may carry secrets.
         """
-        pool_kwargs = (
+        pool_kwargs: Dict[str, Any] = (
             {} if external_address is None else {"external_address": external_address}
         )
         if model_uid:
             # Apply the model process identity to rank and generation subpools
             # as well as to the primary replica.
             env = {**(env or {}), "XINFERENCE_MODEL_UID": model_uid}
+            node = WorkerActor._model_numa_node(self, model_uid, env, rank)
+            if node is not None:
+                # Xoscar imports preloaded modules in the new interpreter before
+                # it accepts actors. Never alter the shared Worker's affinity.
+                env["_XINFERENCE_NUMA_NODE"] = str(node)
+                pool_kwargs["modules"] = ["xinference.core._numa_bootstrap"]
         async with self._subpool_creation_lock:
             # A failed candidate spawn must never reap pools that were already
             # serving before this call, even if their bootstrap command matches.
@@ -4417,12 +4684,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             start_python,
             sorted(env.keys()) if env else [],
         )
-        pool_kwargs = (
-            {} if external_address is None else {"external_address": external_address}
-        )
         try:
             subpool_address = await self._append_sub_pool_protected(
-                env=env, start_python=start_python, model_uid=model_uid, **pool_kwargs
+                env=env,
+                start_python=start_python,
+                model_uid=model_uid,
+                external_address=external_address,
             )
         except asyncio.TimeoutError:
             # Release devices allocated above; otherwise the GPU allocation
@@ -6925,6 +7192,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         launch_args = locals()
         launch_args.pop("self")
         launch_args.pop("kwargs")
+        # Private hints belong only to the reservation phase. Do not forward
+        # them to model constructors or cache them in get_launch_args().
+        placement_hints = {
+            key: kwargs.pop(key)
+            for key in ("_scheduler_reserved_gpus", "_scheduler_last_gpus")
+            if key in kwargs
+        }
         launch_args.update(kwargs)
         launch_args["launch_ts"] = int(time.time())
         if is_cpu_only_model(model_type, model_name):
@@ -7164,7 +7438,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 cleanup_lock = self._download_artifact_cleanup_lock = asyncio.Lock()
             async with cleanup_lock:
                 self._model_uid_launching_guard[model_uid] = launch_info = LaunchInfo(
-                    payload=launch_args
+                    payload=(
+                        {**launch_args, **placement_hints}
+                        if placement_hints
+                        else launch_args
+                    )
                 )
 
             # Launch concurrency control: queue if semaphore is full
@@ -10996,7 +11274,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     address=cache_config["address"], uid=cache_config["uid"]
                 )
                 await directory.unregister_peer(cache_config["rank"])
-        subpool_address = await self.launch_builtin_model(**launch_args)
+        subpool_address = await WorkerActor._launch_recovered_model(self, launch_args)
         if uses_xavier_collective:
             model_ref = self._model_uid_to_model[rep_model_uid]
             await model_ref.start_transfer_for_vllm([])

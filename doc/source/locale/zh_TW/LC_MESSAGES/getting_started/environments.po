@@ -191,6 +191,50 @@ msgid ""
 "``IDLE_FIRST_LAUNCH_STRATEGY``."
 msgstr "副本的GPU分配策略。預設值為 ``IDLE_FIRST_LAUNCH_STRATEGY`` 。"
 
+#: ../../source/getting_started/environments.rst:245
+msgid "XINFERENCE_SCHEDULER_NUMA_AWARE"
+msgstr "XINFERENCE_SCHEDULER_NUMA_AWARE"
+
+#: ../../source/getting_started/environments.rst:247
+msgid "Set to 1 on the worker to prefer GPUs on the same NUMA node for equal loads on Linux with CUDA. The default is 0. Explicit GPU choices, per-rank NUMA mappings and CUDA device order overrides take precedence. With all four scheduler options off, the worker skips topology discovery and keeps the original placement rules. Binding alone does not change GPU selection."
+msgstr "在使用 CUDA 的 Linux Worker 上設為 1，負載相同時優先選擇同一 NUMA 節點上的 GPU。預設值為 0。明確指定的 GPU、各 rank 的 NUMA 對應及 CUDA 裝置順序優先。四個排程選項都關閉時，Worker 會略過拓撲偵測，沿用原有排程規則。單獨啟用綁定不會改變 GPU 選擇。"
+
+#: ../../source/getting_started/environments.rst:249
+msgid "XINFERENCE_SCHEDULER_NUMA_BIND"
+msgstr "XINFERENCE_SCHEDULER_NUMA_BIND"
+
+#: ../../source/getting_started/environments.rst:251
+msgid "Set to 1 on the worker to bind eligible single-GPU models to nearby CPUs and prefer local memory. The default is 0. This requires a known Linux CUDA topology and skips multi-worker launches, vLLM and SGLang. Multi-GPU Transformers models also qualify when all visible GPUs belong to the same NUMA node."
+msgstr "在 Worker 上設為 1，可將符合條件的單卡模型綁定至 GPU 附近的 CPU 並優先使用本機記憶體。預設值為 0。綁定需要可辨識的 Linux CUDA 拓撲，跨 Worker 啟動、vLLM 和 SGLang 會略過此設定。對於多卡 Transformers 模型，僅當所有可見 GPU 都屬於同一 NUMA 節點時才會綁定。"
+
+#: ../../source/getting_started/environments.rst:253
+msgid "XINFERENCE_SCHEDULER_XOSCAR_RANK_NUMA_BIND"
+msgstr "XINFERENCE_SCHEDULER_XOSCAR_RANK_NUMA_BIND"
+
+#: ../../source/getting_started/environments.rst:255
+msgid "Set to 1 on the worker to bind each Xinference-managed Xoscar rank to CPUs near its GPU and prefer local memory. This includes the vLLM Xoscar executor. Native vLLM and SGLang processes keep their own policies. Explicit engine NUMA settings take precedence. The default is 0."
+msgstr "在 Worker 上設為 1，可將 Xinference 管理的每個 Xoscar rank 綁定至對應 GPU 附近的 CPU，並優先使用本機記憶體。此設定適用於 vLLM 的 Xoscar 執行器。原生 vLLM 和 SGLang 行程沿用引擎自身策略。明確指定的引擎 NUMA 設定優先。預設值為 0。"
+
+#: ../../source/getting_started/environments.rst:257
+msgid "XINFERENCE_SCHEDULER_GPU_TOPOLOGY"
+msgstr "XINFERENCE_SCHEDULER_GPU_TOPOLOGY"
+
+#: ../../source/getting_started/environments.rst:259
+msgid "Set to 1 on the worker to query nvidia-smi at startup. For equally loaded GPU groups, prefer stronger NVLink or shorter PCIe paths, comparing the weakest links first, then NUMA locality. Missing data and large searches fall back to NUMA placement. The default is 0."
+msgstr "在 Worker 上設為 1，啟動時會查詢 nvidia-smi。GPU 群組負載相同時，優先選擇 NVLink 連線較強或 PCIe 路徑較短的組合，從最弱的連線開始比較，再考慮 NUMA 親和性。資料缺失或搜尋規模過大時退回 NUMA 選卡。預設值為 0。"
+
+#: ../../source/getting_started/environments.rst:261
+msgid "With NUMA-aware or GPU topology placement, initial launches and batch scale-ups account for other replicas’ pinned GPUs on each worker. Shared GPUs count pending assignments toward load. Exclusive GPUs stay reserved. If workers disagree on the download source, the supervisor retries placement once without topology preferences."
+msgstr "啟用 NUMA 感知或 GPU 拓撲選卡後，首次部署和批次擴容都會依 Worker 考量同一請求中其他副本指定的 GPU。允許共用時，待啟動的指定卡副本計入預估負載。禁止共用或要求獨占時，系統會保留指定的 GPU。若選取的 Worker 使用不同的下載來源，Supervisor 會忽略拓撲偏好重新排程一次。"
+
+#: ../../source/getting_started/environments.rst:263
+msgid "On recovery, explicit assignments take priority. The worker stores previous automatic assignments separately in scheduler_placement.json. It can reuse available GPUs even after you disable placement or if topology discovery fails. Older workers can still read models.json."
+msgstr "復原時優先處理明確指定的 GPU。Worker 將上次自動分配的 GPU 另存於 scheduler_placement.json。即使關閉選卡最佳化或拓撲偵測失敗，復原時仍可重用可用的原 GPU。舊版 Worker 仍能讀取 models.json。"
+
+#: ../../source/getting_started/environments.rst:265
+msgid "For rolling upgrades, upgrade the supervisor first. When an older supervisor cannot report pending GPU reservations, an upgraded worker uses the original GPU selection rules for automatic single-worker launches. Worker handoff keeps matching placement history even when topology detection fails or placement is disabled."
+msgstr "滾動升級時建議先升級 Supervisor。若舊版 Supervisor 無法回報待分配的 GPU，新版 Worker 對單一 Worker 的副本會沿用原有自動選卡規則。熱接管時，即使拓撲偵測失敗或已關閉選卡最佳化，也會保留與實際分配一致的歷史卡位。"
+
 #: ../../source/getting_started/environments.rst:95
 msgid "XINFERENCE_MAX_CONCURRENT_LAUNCHES"
 msgstr "XINFERENCE_MAX_CONCURRENT_LAUNCHES"

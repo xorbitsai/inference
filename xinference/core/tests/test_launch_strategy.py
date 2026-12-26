@@ -21,7 +21,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from xinference.core.launch_strategy import IdleFirstLaunchStrategy
+from xinference.core.launch_strategy import (
+    GpuLocality,
+    IdleFirstLaunchStrategy,
+    reserve_free_gpu_slots,
+    select_gpu_group,
+)
 from xinference.core.model_reload import ModelReloadMixin
 from xinference.core.utils import assign_replica_gpu, build_replica_model_uid
 
@@ -402,6 +407,230 @@ def test_assign_replica_gpu_slicing():
     assert assign_replica_gpu(
         build_replica_model_uid("foo", 2), replica=3, gpu_idx=[0, 1, 2]
     ) == [2]
+
+
+@pytest.mark.parametrize(
+    "loads,nodes,expected",
+    [
+        ([0, 0, 0], {0: 0, 4: 1, 5: 1}, [4, 5]),
+        ([0, 1, 1], {0: 0, 4: 1, 5: 0}, [0, 5]),
+        ([0, 1, 1], {0: 0, 4: 1, 5: 1}, [0, 4]),
+        ([0, 0, 1], {0: 0, 4: 1, 5: 1}, [0, 4]),
+        ([0, 0, 0], {0: -1, 4: 1, 5: 1}, [0, 4]),
+        ([0, 0, 0], {4: 1, 5: 1}, [0, 4]),
+        ([0, 0, 0], None, [0, 4]),
+    ],
+)
+def test_numa_only_breaks_equal_load_ties(loads, nodes, expected):
+    group = select_gpu_group(list(zip(loads, [0, 4, 5])), 2, nodes)
+    assert group.devices == expected
+
+
+def test_numa_group_matches_exhaustive_minimum():
+    # Compare the linear scan to every combination for two interleaved nodes.
+    nodes = {dev: dev % 2 for dev in range(6)}
+
+    def score(group):
+        return (
+            sum(load for load, _ in group),
+            len({nodes[d] for _, d in group}),
+            group,
+        )
+
+    for loads in itertools.product(range(3), repeat=len(nodes)):
+        ranked = sorted((load, dev) for dev, load in enumerate(loads))
+        for count in (2, 3, 4):
+            best = min(itertools.combinations(ranked, count), key=score)
+            chosen = select_gpu_group(ranked, count, nodes)
+            assert chosen.devices == [dev for _, dev in best]
+            assert chosen.locality == (
+                GpuLocality.LOCAL if score(best)[1] == 1 else GpuLocality.CROSS_NUMA
+            )
+
+
+@pytest.mark.parametrize("share", [True, False])
+def test_legacy_idle_first_equivalence_without_placement_opt_in(share):
+    """Compare the original (load sum, address) rule on every small cluster."""
+    strategy = IdleFirstLaunchStrategy({})
+    for loads in itertools.product(range(3), repeat=6):
+        candidates = []
+        expected = []
+        for addr, counts in (("b", loads[:3]), ("a", loads[3:])):
+            alloc = {
+                "total": [0, 1, 2, 3],
+                "exclusive": [3],
+                "models": {str(i): ["m"] * n for i, n in enumerate(counts) if i != 1},
+                "user_specified": {1: [["pinned", "LLM"]] * counts[1]},
+                "allow_multi_replica_per_gpu": share,
+                # A diagnostic snapshot alone must never opt in to scoring.
+                "numa_nodes": {0: 0, 1: 1, 2: 1},
+                "gpu_links": {0: {1: 1, 2: 7}, 1: {0: 1, 2: 1}, 2: {0: 7, 1: 1}},
+            }
+            candidates.append({"ref": DummyRef(addr), "alloc": alloc})
+            eligible = sorted((n, i) for i, n in enumerate(counts) if share or not n)
+            if len(eligible) >= 2:
+                expected.append(
+                    (
+                        sum(n for n, _ in eligible[:2]),
+                        addr,
+                        [i for _, i in eligible[:2]],
+                    )
+                )
+        choice = strategy._select_least_loaded_gpu(candidates, 2)
+        if not expected:
+            assert choice is None
+        else:
+            _, address, devices = min(expected)
+            assert choice is not None
+            assert (choice[0].address, choice[1]) == (address, devices)
+
+
+@pytest.mark.parametrize("unknown", [None, {}, {"0": 0}, {0: 0, 1: -1}])
+def test_unknown_topology_preserves_worker_order_on_ties(unknown):
+    # A third candidate with incomplete topology must not make the outcome
+    # depend on the order in which known local and cross-node groups arrive.
+    strategy = IdleFirstLaunchStrategy({})
+    for order in itertools.permutations("abc"):
+        nodes = {"a": unknown, "b": {0: 0, 1: 1}, "c": {0: 1, 1: 1}}
+        candidates = [
+            {
+                "ref": DummyRef(addr),
+                "count": 0,
+                "alloc": {
+                    "total": [0, 1],
+                    "scheduler_topology": {"numa_nodes": nodes[addr]},
+                },
+            }
+            for addr in order
+        ]
+        if unknown is None:
+            next(c for c in candidates if c["ref"].address == "a")["alloc"].pop(
+                "scheduler_topology"
+            )
+        worker, devices = strategy._select_least_loaded_gpu(candidates, 2)
+        assert (worker.address, devices) == ("a", [0, 1])
+
+
+@pytest.mark.parametrize("nodes,expected", [({0: 0, 1: 0}, "a"), ({0: 0, 1: 1}, "b")])
+def test_single_node_worker_and_busy_legacy_worker(nodes, expected):
+    # A higher-load worker lacking topology does not affect a lower-load tie.
+    strategy = IdleFirstLaunchStrategy({})
+    candidates = [
+        {
+            "ref": DummyRef("a"),
+            "count": 0,
+            "alloc": {"total": [0, 1], "scheduler_topology": {"numa_nodes": nodes}},
+        },
+        {
+            "ref": DummyRef("b"),
+            "count": 0,
+            "alloc": {
+                "total": [4, 5],
+                "scheduler_topology": {"numa_nodes": {4: 1, 5: 1}},
+            },
+        },
+        {
+            "ref": DummyRef("c"),
+            "count": 1,
+            "alloc": {"total": [0, 1], "models": {0: ["busy"]}},
+        },
+    ]
+    worker, _ = strategy.select_worker(candidates, 2)
+    assert worker.address == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine,options,expected",
+    [
+        ("vLLM", {"numa_bind_nodes": [0, 1]}, [0, 4]),
+        ("vLLM", {"numa_bind_cpus": ["0-3", "4-7"]}, [0, 4]),
+        ("SGLang", {"numa_node": [0, 1]}, [0, 4]),
+        ("vLLM", {"envs": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}}, [0, 4]),
+        ("vLLM", {"envs": {"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}}, [4, 5]),
+        ("SGLang", {"envs": {"SGLANG_AUTO_NUMA_BIND": "1"}}, [4, 5]),
+        ("vLLM", {"gpu_idx": [0, 4]}, [0, 4]),
+    ],
+)
+async def test_numa_placement_preserves_engine_options(
+    monkeypatch, engine, options, expected
+):
+    monkeypatch.setattr(
+        "xinference.core.supervisor.XINFERENCE_LAUNCH_STRATEGY", "idlefirst"
+    )
+    # Compare the override to the worker's order, even on a different host.
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    worker = DummyWorkerRef("worker:1", 0, [])
+    alloc = {
+        "total": [0, 4, 5],
+        "scheduler_topology": {
+            "numa_nodes": {0: 0, 4: 1, 5: 1},
+            "cuda_device_order": "FASTEST_FIRST",
+        },
+        "allow_multi_replica_per_gpu": False,
+    }
+    worker.get_gpu_allocation_status = AsyncMock(return_value=alloc)
+    supervisor = DummySupervisor({worker.address: worker})
+    await supervisor.launch_builtin_model(
+        model_uid="demo",
+        model_name="demo",
+        model_size_in_billions=None,
+        model_format="pytorch",
+        quantization=None,
+        model_type="LLM",
+        model_engine=engine,
+        n_gpu=2,
+        **options,
+    )
+    launch = worker.launch_kwargs[0]
+    assert launch["gpu_idx"] == expected
+    assert all(launch[key] == value for key, value in options.items())
+    assert "scheduler_topology" in alloc and "models" not in alloc
+
+
+@pytest.mark.asyncio
+async def test_numa_initial_placement_and_scale_up(monkeypatch):
+    from xinference.core.supervisor import SupervisorActor
+
+    monkeypatch.setattr(
+        "xinference.core.supervisor.XINFERENCE_LAUNCH_STRATEGY", "idlefirst"
+    )
+    remote, local = [DummyWorkerRef(addr, 0, []) for addr in ("a:1", "b:2")]
+    remote.get_gpu_allocation_status = AsyncMock(
+        return_value={
+            "total": [0, 1],
+            "scheduler_topology": {"numa_nodes": {0: 0, 1: 1}},
+            "allow_multi_replica_per_gpu": False,
+        }
+    )
+    alloc = {
+        "total": [0, 1, 2, 4, 5],
+        "exclusive": [1],
+        "user_specified": {"2": [["busy", "LLM"]]},
+        "scheduler_topology": {"numa_nodes": {"0": 0, "1": 0, "2": 0, "4": 1, "5": 1}},
+        "allow_multi_replica_per_gpu": False,
+    }
+    local.get_gpu_allocation_status = AsyncMock(side_effect=alloc.copy)
+    supervisor = DummySupervisor({w.address: w for w in (remote, local)})
+    assert await SupervisorActor._select_worker_for_scale_up(supervisor, 2) == (
+        local,
+        [4, 5],
+    )
+    await supervisor.launch_builtin_model(
+        model_uid="demo",
+        model_name="demo",
+        model_size_in_billions=None,
+        model_format="pytorch",
+        quantization=None,
+        model_type="LLM",
+        model_engine="vLLM",
+        n_gpu=2,
+        replica=2,
+    )
+    assert local.launch_kwargs[0]["gpu_idx"] == [4, 5]
+    assert remote.launch_kwargs[0]["gpu_idx"] == [0, 1]
+    reserve_free_gpu_slots(alloc, 2)
+    assert set(alloc["models"]) == {4, 5}
 
 
 def test_idle_first_prefers_empty_gpu(monkeypatch):

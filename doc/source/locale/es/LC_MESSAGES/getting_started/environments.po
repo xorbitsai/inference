@@ -225,6 +225,50 @@ msgstr ""
 "La estrategia de asignación de GPU para réplicas. El valor predeterminado"
 " es ``IDLE_FIRST_LAUNCH_STRATEGY``."
 
+#: ../../source/getting_started/environments.rst:245
+msgid "XINFERENCE_SCHEDULER_NUMA_AWARE"
+msgstr "XINFERENCE_SCHEDULER_NUMA_AWARE"
+
+#: ../../source/getting_started/environments.rst:247
+msgid "Set to 1 on the worker to prefer GPUs on the same NUMA node for equal loads on Linux with CUDA. The default is 0. Explicit GPU choices, per-rank NUMA mappings and CUDA device order overrides take precedence. With all four scheduler options off, the worker skips topology discovery and keeps the original placement rules. Binding alone does not change GPU selection."
+msgstr "Con el valor 1, el worker de Linux con CUDA prefiere las GPU del mismo nodo NUMA en caso de empate de carga. El valor predeterminado es 0. Las GPU explícitas, la asignación NUMA por rango y el orden de dispositivos CUDA especificado tienen prioridad. Con las cuatro opciones de planificación desactivadas, el worker omite la detección de la topología y conserva las reglas de asignación originales. Activar solo la afinidad no cambia la selección de GPU."
+
+#: ../../source/getting_started/environments.rst:249
+msgid "XINFERENCE_SCHEDULER_NUMA_BIND"
+msgstr "XINFERENCE_SCHEDULER_NUMA_BIND"
+
+#: ../../source/getting_started/environments.rst:251
+msgid "Set to 1 on the worker to bind eligible single-GPU models to nearby CPUs and prefer local memory. The default is 0. This requires a known Linux CUDA topology and skips multi-worker launches, vLLM and SGLang. Multi-GPU Transformers models also qualify when all visible GPUs belong to the same NUMA node."
+msgstr "Con el valor 1 el worker vincula los modelos compatibles de una GPU a las CPU cercanas y da prioridad a la memoria local. El valor predeterminado es 0. Requiere una topología CUDA conocida en Linux y excluye los lanzamientos en varios workers, vLLM y SGLang. También se aplica a los modelos de Transformers con varias GPU si todas las GPU visibles pertenecen al mismo nodo NUMA."
+
+#: ../../source/getting_started/environments.rst:253
+msgid "XINFERENCE_SCHEDULER_XOSCAR_RANK_NUMA_BIND"
+msgstr "XINFERENCE_SCHEDULER_XOSCAR_RANK_NUMA_BIND"
+
+#: ../../source/getting_started/environments.rst:255
+msgid "Set to 1 on the worker to bind each Xinference-managed Xoscar rank to CPUs near its GPU and prefer local memory. This includes the vLLM Xoscar executor. Native vLLM and SGLang processes keep their own policies. Explicit engine NUMA settings take precedence. The default is 0."
+msgstr "Con el valor 1 el worker vincula cada rango de Xoscar gestionado por Xinference a las CPU cercanas a su GPU y prioriza la memoria local. Incluye el ejecutor Xoscar de vLLM. Los procesos nativos de vLLM y SGLang mantienen sus propias políticas. Los ajustes NUMA explícitos del motor tienen prioridad. El valor predeterminado es 0."
+
+#: ../../source/getting_started/environments.rst:257
+msgid "XINFERENCE_SCHEDULER_GPU_TOPOLOGY"
+msgstr "XINFERENCE_SCHEDULER_GPU_TOPOLOGY"
+
+#: ../../source/getting_started/environments.rst:259
+msgid "Set to 1 on the worker to query nvidia-smi at startup. For equally loaded GPU groups, prefer stronger NVLink or shorter PCIe paths, comparing the weakest links first, then NUMA locality. Missing data and large searches fall back to NUMA placement. The default is 0."
+msgstr "Con el valor 1 el worker consulta nvidia-smi al iniciarse. A igual carga, se prefieren enlaces NVLink más fuertes o rutas PCIe más cortas, comparando primero los enlaces más débiles y luego la proximidad NUMA. Si faltan datos o la búsqueda es demasiado amplia, se usa la asignación NUMA. El valor predeterminado es 0."
+
+#: ../../source/getting_started/environments.rst:261
+msgid "With NUMA-aware or GPU topology placement, initial launches and batch scale-ups account for other replicas’ pinned GPUs on each worker. Shared GPUs count pending assignments toward load. Exclusive GPUs stay reserved. If workers disagree on the download source, the supervisor retries placement once without topology preferences."
+msgstr "Con la asignación basada en NUMA o en la topología de GPU, el despliegue inicial y la ampliación por lotes tienen en cuenta las GPU asignadas explícitamente a otras réplicas de cada worker. En las GPU compartidas, las asignaciones pendientes cuentan para la carga. Las GPU exclusivas se reservan. Si las fuentes de descarga difieren, el supervisor reintenta la asignación una vez sin preferencias de topología."
+
+#: ../../source/getting_started/environments.rst:263
+msgid "On recovery, explicit assignments take priority. The worker stores previous automatic assignments separately in scheduler_placement.json. It can reuse available GPUs even after you disable placement or if topology discovery fails. Older workers can still read models.json."
+msgstr "Al restaurar se priorizan las asignaciones explícitas. El worker guarda las asignaciones automáticas en scheduler_placement.json y puede reutilizar las GPU disponibles aunque se desactive la optimización o falle la detección de topología. Los workers antiguos pueden seguir leyendo models.json."
+
+#: ../../source/getting_started/environments.rst:265
+msgid "For rolling upgrades, upgrade the supervisor first. When an older supervisor cannot report pending GPU reservations, an upgraded worker uses the original GPU selection rules for automatic single-worker launches. Worker handoff keeps matching placement history even when topology detection fails or placement is disabled."
+msgstr "En una actualización gradual, actualice primero el supervisor. Si un supervisor anterior no puede comunicar las reservas de GPU pendientes, el worker actualizado aplica las reglas originales de selección automática a las réplicas de un solo worker. El traspaso conserva las asignaciones coincidentes aunque falle la detección de topología o se desactive la optimización."
+
 #: ../../source/getting_started/environments.rst:95
 msgid "XINFERENCE_MAX_CONCURRENT_LAUNCHES"
 msgstr "XINFERENCE_MAX_CONCURRENT_LAUNCHES"

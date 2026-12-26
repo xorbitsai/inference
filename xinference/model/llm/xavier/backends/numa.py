@@ -22,6 +22,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, FrozenSet, Iterator, List, Optional, Tuple
 
+from xinference.core.numa import local_node_cpus, parse_cpu_list
+
 # Smaller mappings are not worth recording.
 _MIN_MAPPING_BYTES = 64 << 20
 # Below this share on one node, the memory is spread and no node is preferable.
@@ -37,15 +39,6 @@ _MADV_DONTFORK = 10
 logger = logging.getLogger(__name__)
 
 
-def parse_cpu_list(text: str) -> FrozenSet[int]:
-    cpus: set = set()
-    for part in text.strip().split(","):
-        if part:
-            first, _, last = part.partition("-")
-            cpus.update(range(int(first), int(last or first) + 1))
-    return frozenset(cpus)
-
-
 def cuda_local_cpus(device) -> FrozenSet[int]:
     """Resolve the actual cache GPU, even with reordered CUDA_VISIBLE_DEVICES."""
     import torch
@@ -58,12 +51,7 @@ def cuda_local_cpus(device) -> FrozenSet[int]:
         node = int((_PCI / pci / "numa_node").read_text())
         if node < 0:
             return frozenset()
-        status = _THREAD_STATUS.read_text()
-        allowed = re.search(r"^Mems_allowed_list:[ \t]*(.*)$", status, re.M)
-        if not allowed or node not in parse_cpu_list(allowed[1]):
-            return frozenset()
-        cpus = parse_cpu_list((_NODES / f"node{node}" / "cpulist").read_text())
-        return cpus.intersection(os.sched_getaffinity(0))
+        return local_node_cpus(node, _NODES, _THREAD_STATUS)
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
         logger.debug("Cannot locate Xavier staging CPUs", exc_info=True)
         return frozenset()

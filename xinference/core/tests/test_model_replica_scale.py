@@ -16,6 +16,7 @@
 
 import asyncio
 import itertools
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -2936,6 +2937,32 @@ async def test_scale_up_rejects_duplicate_replica_uid():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({"model_engine": "vLLM", "numa_bind_nodes": [0, 1]}, [0, 4]),
+        ({"model_engine": "SGLang", "numa_node": [0, 1]}, [0, 4]),
+        ({"envs": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}}, [0, 4]),
+        ({"model_engine": "vLLM"}, [4, 5]),
+    ],
+)
+async def test_scale_up_respects_source_numa_mapping(monkeypatch, options, expected):
+    monkeypatch.setattr(
+        "xinference.core.supervisor.XINFERENCE_LAUNCH_STRATEGY", "idlefirst"
+    )
+    args = {"n_gpu": "auto", "gpu_idx": [6, 7], "n_worker": 1, **options}
+    worker = _FakeScaleWorker("worker:9978", args, total=(0, 4, 5))
+    alloc = await worker.get_gpu_allocation_status()
+    alloc["scheduler_topology"] = {"numa_nodes": {0: 0, 4: 1, 5: 1}}
+    worker.get_gpu_allocation_status = AsyncMock(return_value=alloc)
+    supervisor = _make_supervisor([worker], args)
+    await supervisor.add_model_replica("demo")
+    assert worker.launches[0]["gpu_idx"] == expected
+    assert all(worker.launches[0][k] == v for k, v in options.items())
+    assert alloc["models"] == {} and "scheduler_topology" in alloc
+
+
+@pytest.mark.asyncio
 async def test_scale_up_auto_selection_skips_worker_without_gpu_capacity():
     launch_args = {"n_gpu": 1, "gpu_idx": None, "n_worker": 1}
     full_worker = _FakeScaleWorker(
@@ -3569,6 +3596,9 @@ async def test_xavier_drain_preserves_target_route_during_worker_recovery(
 ):
     from ...model.llm.xavier.constants import DEFAULT_TRANSFER_ACTOR_UID
 
+    # This fake worker has no GPUs. Recovery would otherwise wait for VRAM
+    # on every GPU that NVML discovers on the test host.
+    monkeypatch.setitem(sys.modules, "pynvml", None)
     worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
     supervisor = _make_supervisor([worker], worker.launch_args)
     await supervisor.add_model_replica("demo")
