@@ -13,9 +13,12 @@
 # limitations under the License.
 # CI: linux
 
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 from ....types import LoRA, PeftModelConfig
 from ..llm_family import match_llm
@@ -67,3 +70,75 @@ async def test_worker_launch_rejects_peft_for_gguf_any_case(model_format):
                 peft_model=[LoRA(lora_name="lora", local_path="/tmp/lora")]
             ),
         )
+
+
+@pytest.mark.asyncio
+async def test_worker_launch_rejects_non_string_model_format():
+    from ....core.worker import WorkerActor
+
+    worker = _WorkerStub()
+    worker._check_model_is_valid = MagicMock(
+        side_effect=AssertionError("launch got past the format check")
+    )
+
+    with pytest.raises(ValueError, match="model_format must be a string"):
+        await WorkerActor.launch_builtin_model(
+            worker,
+            model_uid="qwen-0",
+            model_name="qwen1.5-chat",
+            model_size_in_billions=None,
+            model_format=123,
+            quantization="none",
+            model_engine="transformers",
+        )
+
+
+class _SupervisorStub:
+    pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"model_format": 123},
+        {"model_format": ["pytorch"]},
+        {"replica_config": [{"engine_config": {"model_format": 123}}]},
+    ],
+)
+async def test_launch_rejects_non_string_model_format(payload):
+    from ....api.restful_api import RESTfulAPI
+    from ....core.supervisor import SupervisorActor
+
+    supervisor = _SupervisorStub()
+    supervisor._launch_builtin_model = MethodType(
+        SupervisorActor._launch_builtin_model, supervisor
+    )
+
+    async def launch_builtin_model(**kwargs):
+        return await SupervisorActor.launch_builtin_model(supervisor, **kwargs)
+
+    api = SimpleNamespace(
+        _get_supervisor_ref=AsyncMock(
+            return_value=SimpleNamespace(launch_builtin_model=launch_builtin_model)
+        ),
+        _uid_to_model_name={},
+    )
+    app = FastAPI()
+    app.add_api_route(
+        "/v1/models", RESTfulAPI.launch_model.__get__(api), methods=["POST"]
+    )
+    body = {
+        "model_name": "qwen1.5-chat",
+        "model_engine": "transformers",
+        "quantization": "none",
+        "enable_tensorizer": True,
+        **payload,
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/v1/models", json=body)
+
+    assert response.status_code == 400
+    assert "model_format must be a string" in response.json()["detail"]

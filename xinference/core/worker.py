@@ -6854,9 +6854,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         **kwargs,
     ):
         n_worker = normalize_n_worker(n_worker)
-        if model_type == "LLM" and model_format:
-            # LLM spec formats are lowercase; normalize before any format check.
-            model_format = model_format.lower()
+        if model_type == "LLM":
+            if model_format is not None and not isinstance(model_format, str):
+                raise ValueError(
+                    f"model_format must be a string, got {type(model_format).__name__}"
+                )
+            if model_format:
+                # LLM spec formats are lowercase; normalize before any format check.
+                model_format = model_format.lower()
         # !!! Note that The following code must be placed at the very beginning of this function,
         # or there will be problems with auto-recovery.
         # Because `locals()` will collect all the local parameters of this function and pass to this function again.
