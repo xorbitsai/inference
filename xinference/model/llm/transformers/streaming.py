@@ -2,10 +2,62 @@
 # Licensed under the Apache License, Version 2.0.
 
 from threading import Event, Thread
-from typing import Any, Callable, Dict, Iterator
+from typing import Any, Callable, Dict, Generator, Iterator
 
 
-def generate_stream(generate: Callable, kwargs: Dict[str, Any]) -> Iterator:
+class GenerationStream:
+    """Text of one generation thread.
+
+    ``finish_reason`` is final once the stream is exhausted.
+    """
+
+    def __init__(self, chunks: Generator, state: Dict[str, str]) -> None:
+        self._chunks = chunks
+        self._state = state
+
+    @property
+    def finish_reason(self) -> str:
+        return self._state["finish_reason"]
+
+    def __iter__(self) -> Iterator:
+        return self
+
+    def __next__(self) -> Any:
+        return next(self._chunks)
+
+    def close(self) -> None:
+        self._chunks.close()
+
+
+def _reached_token_limit(
+    generate: Callable, kwargs: Dict[str, Any], output: Any, steps: int
+) -> bool:
+    """Whether generation ran out of tokens instead of ending with an EOS token."""
+    sequences = getattr(output, "sequences", output)
+    if not hasattr(sequences, "shape"):  # Not token ids, e.g. ids with audio.
+        return False
+    if kwargs.get("max_new_tokens") is not None:
+        # Count steps: the output only includes the prompt for some models.
+        limit_hit = steps >= kwargs["max_new_tokens"]
+    elif kwargs.get("max_length") is not None:
+        limit_hit = sequences.shape[-1] >= kwargs["max_length"]
+    else:
+        return False
+    if not limit_hit:
+        return False
+    eos_token_id = kwargs.get("eos_token_id")
+    if eos_token_id is None:
+        config = getattr(getattr(generate, "__self__", None), "generation_config", None)
+        eos_token_id = getattr(config, "eos_token_id", None)
+    if eos_token_id is None:
+        return True
+    eos_token_ids = (
+        eos_token_id if isinstance(eos_token_id, (list, tuple)) else [eos_token_id]
+    )
+    return int(sequences[0, -1]) not in eos_token_ids
+
+
+def generate_stream(generate: Callable, kwargs: Dict[str, Any]) -> GenerationStream:
     """Own a Transformers generation thread through cancellation and completion."""
     from transformers import StoppingCriteria, StoppingCriteriaList
 
@@ -13,18 +65,28 @@ def generate_stream(generate: Callable, kwargs: Dict[str, Any]) -> Iterator:
     streamer = kwargs["streamer"]
     cancelled = Event()
     errors = []
+    # The thread must not reference the stream itself: dropping an unfinished
+    # stream has to close it and cancel the generation.
+    state = {"finish_reason": "stop"}
 
     class Cancelled(StoppingCriteria):
+        steps = 0
+
         def __call__(self, input_ids, scores, **kwargs):
+            self.steps += 1  # Called once for every generated token.
             return cancelled.is_set()
 
+    criterion = Cancelled()
+
     kwargs["stopping_criteria"] = StoppingCriteriaList(
-        [*(kwargs.get("stopping_criteria") or []), Cancelled()]
+        [*(kwargs.get("stopping_criteria") or []), criterion]
     )
 
     def run():
         try:
-            generate(**kwargs)
+            output = generate(**kwargs)
+            if _reached_token_limit(generate, kwargs, output, criterion.steps):
+                state["finish_reason"] = "length"
         except Exception as exc:
             errors.append(exc)
             streamer.end()
@@ -43,6 +105,6 @@ def generate_stream(generate: Callable, kwargs: Dict[str, Any]) -> Iterator:
             cancelled.set()
             thread.join()
 
-    result = iterate()
-    next(result)
-    return result
+    chunks = iterate()
+    next(chunks)
+    return GenerationStream(chunks, state)
