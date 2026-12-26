@@ -20,7 +20,7 @@ import os.path
 import sys
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import openai
 import pytest
@@ -2705,13 +2705,15 @@ async def _build_mock_pd_chat_api(monkeypatch, engine, family):
     model.is_vllm_backend.side_effect = pd_model.is_vllm_backend
     model.prepare_reasoning_request.side_effect = pd_model.prepare_reasoning_request
     model.chat.side_effect = pd_model.chat
-    prefill = SimpleNamespace(
+    prefill = Mock(
+        spec_set=["uid", "chat"],
         uid=b"prefill",
         chat=AsyncMock(
             return_value={"_pd_kv_transfer_params": {"do_remote_prefill": True}}
         ),
     )
-    decode = SimpleNamespace(
+    decode = Mock(
+        spec_set=["uid", "chat", "prepare_reasoning_request"],
         uid=b"decode",
         chat=AsyncMock(return_value=b'{"choices":[]}'),
         prepare_reasoning_request=AsyncMock(),
