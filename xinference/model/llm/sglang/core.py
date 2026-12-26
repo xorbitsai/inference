@@ -468,9 +468,8 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         from ..weight_cache import package_version
 
         self.__dict__.pop("_kv_handoff", None)
-        if self._weight_cache_option is not False and self._supports_kv_handoff(
-            package_version("sglang")
-        ):
+        option = getattr(self, "_weight_cache_option", self._enable_weight_cache)
+        if option is not False and self._supports_kv_handoff(package_version("sglang")):
             self._kv_handoff = True
         super()._resolve_weight_cache()
         if not self._enable_weight_cache:
@@ -482,8 +481,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         config = copy.deepcopy(self._model_config)
         try:
             self._load_runtime()
-        except BaseException:
-            self._model_config = config
+        except Exception as exc:
+            if "busy or unavailable" in str(exc):
+                self._model_config = config
             raise
 
     def _load_runtime(self):
@@ -1405,10 +1405,12 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     async def check_kv_health(self) -> None:
         import aiohttp
 
+        from .kv_handoff import HEALTH_TIMEOUT
+
         if self._engine is None:
             raise RuntimeError("SGLang engine is not running")
         async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=5)
+            timeout=aiohttp.ClientTimeout(total=HEALTH_TIMEOUT)
         ) as session:
             async with session.get(
                 self._engine.url + "/health", headers=self._engine_headers()

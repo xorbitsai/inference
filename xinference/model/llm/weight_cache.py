@@ -1078,17 +1078,18 @@ def _run_watched(parent_pid: int, directory: str, command: list) -> int:
             and os.getppid() != parent_pid
         ):
             # SIGKILL bypasses the owner's TemporaryDirectory finalizer. A
-            # live vLLM importer may still need its private KV records.
+            # live importer may still need its private KV records.
             import fcntl
             import shutil
             from contextlib import ExitStack, suppress
 
             root = Path(directory)
             with ExitStack() as stack:
-                for path in (root / "kv").glob("*.ipc"):
-                    with suppress(FileNotFoundError):
-                        lease = stack.enter_context(path.open("rb"))
-                        fcntl.flock(lease, fcntl.LOCK_EX)
+                for pool in ("kv", "sglang-kv"):
+                    for path in (root / pool).glob("*.ipc"):
+                        with suppress(FileNotFoundError):
+                            lease = stack.enter_context(path.open("rb"))
+                            fcntl.flock(lease, fcntl.LOCK_EX)
                 shutil.rmtree(root, ignore_errors=True)
     return child.returncode
 

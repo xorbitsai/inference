@@ -193,7 +193,9 @@ def _check_generation_capacity(model, caches, config, reused):
     ranks = int(
         cache.config.get("tensor_parallel_size", cache.config.get("tp_size", 1))
     )
-    if handoff:
+    # SGLang may have resolved a native KV layout after starting a TP x PP
+    # weight daemon. The weights still span every stage in that case.
+    if handoff or engine == "sglang":
         ranks *= int(
             cache.config.get("pipeline_parallel_size", cache.config.get("pp_size", 1))
         )
@@ -202,6 +204,18 @@ def _check_generation_capacity(model, caches, config, reused):
             "Cannot safely account for every serving GPU. Expose driver process "
             "memory accounting before replacing the model; the current engine remains serving."
         )
+
+
+def _generation_probe_timeout(model) -> float:
+    if (
+        getattr(model, "_kv_handoff", False)
+        and getattr(model, "_weight_cache_engine", None) == "sglang"
+    ):
+        from ..model.llm.sglang.kv_handoff import HEALTH_TIMEOUT
+
+        # Allow for aiohttp's whole-second rounding and actor RPC overhead.
+        return HEALTH_TIMEOUT + 2
+    return 1
 
 
 class ModelGenerationMixin:
@@ -898,7 +912,10 @@ class ModelGenerationMixin:
                     # A private lender can exit before it returns an engine
                     # error. Probe that exact actor before claiming recovery.
                     try:
-                        await xo.wait_for(previous.generation_ready(), timeout=1)
+                        await xo.wait_for(
+                            previous.generation_ready(),
+                            timeout=_generation_probe_timeout(self._model),
+                        )
                     except Exception:
                         restored = False
                 if restored is False:
@@ -1034,7 +1051,7 @@ class ModelGenerationMixin:
                                 if previous is None
                                 else previous.generation_ready()
                             ),
-                            timeout=1,
+                            timeout=_generation_probe_timeout(self._model),
                         )
                     count = (
                         self._serve_count

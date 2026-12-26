@@ -46,8 +46,16 @@ def alive(pid):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
-@pytest.mark.parametrize("mode", ["graceful", "ignores_term", "parent_death"])
-def test_watcher_waits_for_ranks_and_escalates(tmp_path, mode):
+@pytest.mark.parametrize(
+    "mode,pool",
+    [
+        ("graceful", None),
+        ("ignores_term", None),
+        ("parent_death", "kv"),
+        ("parent_death", "sglang-kv"),
+    ],
+)
+def test_watcher_waits_for_ranks_and_escalates(tmp_path, mode, pool):
     rank_pid = tmp_path / "rank.pid"
     cleaned = tmp_path / "cleaned"
     watcher_pid = tmp_path / "watcher.pid"
@@ -100,8 +108,8 @@ def test_watcher_waits_for_ranks_and_escalates(tmp_path, mode):
             )
             import fcntl
 
-            (directory / "kv").mkdir(parents=True)
-            lease = (directory / "kv/0.ipc").open("wb")
+            (directory / pool).mkdir(parents=True)
+            lease = (directory / pool / "0.ipc").open("wb")
             fcntl.flock(lease, fcntl.LOCK_SH)
             parent = subprocess.Popen([sys.executable, "-c", parent_code], env=env)
             wait_until(watcher_pid.exists)

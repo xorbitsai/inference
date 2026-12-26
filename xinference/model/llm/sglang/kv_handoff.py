@@ -4,6 +4,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import sys
@@ -13,7 +14,7 @@ import uuid
 from contextlib import ExitStack
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from ..vllm.kv_handoff import (
     KVPool,
@@ -26,6 +27,8 @@ from ..vllm.kv_handoff import (
 
 PLUGIN = "xinference_kv_handoff"
 GENERATION = "XINFERENCE_SGLANG_KV_GENERATION"
+HEALTH_TIMEOUT = 5
+logger = logging.getLogger(__name__)
 
 
 def guard_pages(page: int) -> int:
@@ -85,15 +88,16 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
     pp = config.get("pp_size", 1)
     if type(pp) is not int or pp < 1 or devices % pp:
         return False
-    if (
-        not devices
-        or torch.version.hip
-        or config.get("tp_size", devices // pp) * pp != devices
-    ):
+    tp = config.get("tp_size", devices // pp)
+    if not devices or torch.version.hip or type(tp) is not int or tp * pp != devices:
         return False
-    page = config.get("page_size") or 1
+    # SRT chooses the default page size from the resolved attention backend.
+    # Only check geometry here when both sizes are known before launch.
+    page = config.get("page_size")
     limit = config.get("max_total_tokens")
-    if limit and (limit // page + 1 - 2 * guard_pages(page)) * page <= 6:
+    if any(v is not None and (type(v) is not int or v <= 0) for v in (page, limit)):
+        return False
+    if page and limit and (limit // page + 1 - 2 * guard_pages(page)) * page <= 6:
         return False
     try:
         spec = json.loads((Path(model_path) / "config.json").read_text())
@@ -156,18 +160,27 @@ def start_runtime(model: Any, launch: Any) -> Any:
             model, launch, path, slot, previous if source else None, tp, pp
         )
     except BaseException:
-        if model._kv_pool is not None:
-            close_pool(model._kv_pool)
-            model._kv_pool = None
-            reset_retired_pool(root)
-        elif model._kv_generation is not None:
-            # Never reuse a target while a failed child still owns its slot.
-            (path / "revoked").touch()
-            with ExitStack() as stack:
-                for rank in range(tp * pp):
-                    stack.enter_context(writer_lease(root, slot, rank))
-                shutil.rmtree(path)
-        model._kv_generation = None
+        try:
+            if model._kv_pool is not None:
+                close_pool(model._kv_pool)
+                model._kv_pool = None
+                reset_retired_pool(root)
+            elif model._kv_generation is not None:
+                # Refuse late imports while shutdown drains existing writers.
+                (path / "revoked").touch()
+
+                def remove_target():
+                    with ExitStack() as stack:
+                        for rank in range(tp * pp):
+                            stack.enter_context(writer_lease(root, slot, rank))
+                        shutil.rmtree(path)
+
+                _wait_for_release(remove_target)
+        except Exception:
+            # The Worker can reclaim a revoked target after killing the pool.
+            logger.exception("Failed to clean up SGLang KV launch at %s", path)
+        finally:
+            model._kv_generation = None
         raise
     model._kv_source = model._kv_target = None
     return runtime
@@ -220,7 +233,9 @@ def _launch(model, launch, path, slot, previous, tp, pp):
             # Native first launch only. A replacement must always import KV.
             close_pool(model._kv_pool)
             model._kv_pool = model._kv_generation = None
-            model._kv_handoff = False
+            # Absence selects SGLang's existing weight-only reload contract.
+            # False would forbid replacement, as it does for unshared vLLM.
+            model.__dict__.pop("_kv_handoff", None)
         else:
             validate_ranks(previous if source else path, path, tp, pp)
     except BaseException:
@@ -230,12 +245,16 @@ def _launch(model, launch, path, slot, previous, tp, pp):
 
 
 def close_pool(pool: KVPool) -> None:
+    _wait_for_release(pool.close)
+
+
+def _wait_for_release(release: Callable[[], None]) -> None:
     # Runtime.shutdown() signals the children but can return before the last
     # CUDA mapping closes. KVPool.close checks every lease before cudaFree.
     deadline = time.monotonic() + 30
     while True:
         try:
-            pool.close()
+            release()
             return
         except BlockingIOError:
             if time.monotonic() >= deadline:

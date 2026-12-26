@@ -1110,6 +1110,15 @@ def test_capacity_requires_shared_gpu_peer_retirement(monkeypatch, engine, reuse
         _check_generation_capacity(model, [], model._reload_config, reused)
     processes.pop(67891)
     _check_generation_capacity(model, [], model._reload_config, reused)
+    if engine == "sglang":
+        # The weight daemon can span PP stages even with native KV buffers.
+        model._weight_cache.config.update(tp_size=1, pp_size=2)
+        with pytest.raises(ValueError, match="every serving GPU"):
+            _check_generation_capacity(model, [], model._reload_config, reused)
+        snapshot = weight_cache._gpu_memory_snapshot()
+        snapshot[1] = snapshot[0]
+        monkeypatch.setattr(weight_cache, "_gpu_memory_snapshot", lambda: snapshot)
+        _check_generation_capacity(model, [], model._reload_config, reused)
 
 
 def test_capacity_refuses_unknown_driver_pid_namespace(monkeypatch):
@@ -1704,9 +1713,12 @@ async def test_overlap_switches_before_old_stream_retires(reject):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fraction,kv,execution", [(0.9, 2, 2), (0.625, 6, 6)])
+@pytest.mark.parametrize(
+    "engine,fraction,kv,execution",
+    [("vllm", 0.9, 2, 2), ("vllm", 0.625, 6, 6), ("sglang", 0.9, 2, 2)],
+)
 async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
-    monkeypatch, tmp_path, fraction, kv, execution
+    monkeypatch, tmp_path, engine, fraction, kv, execution
 ):
     import os
 
@@ -1721,12 +1733,14 @@ async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
         gpu_memory_utilization=fraction,
         kv_cache_memory_bytes=kv * gib,
     )
+    if engine == "sglang":
+        config = dict(tp_size=2, pp_size=2, mem_fraction_static=fraction)
     anchor, target = KVGeneration("old"), KVGeneration("new")
     for actor in (anchor, target):
         actor._model._weight_cache = SimpleNamespace(
             process=SimpleNamespace(pid=12345), config=config
         )
-        actor._model._weight_cache_engine = "vllm"
+        actor._model._weight_cache_engine = engine
         actor._model._reload_config = config
         actor._model._kv_generation = tmp_path
     anchor._model._kv_pool = object()
@@ -1750,7 +1764,7 @@ async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
             )
         message = ("check_generation_capacity", 0, (config, True), {})
         await anchor.__on_receive__(message)
-        if fraction == 0.9:
+        if engine == "vllm" and fraction == 0.9:
             # Two GiB of weights, two of KV and five of serving runtime.
             devices[3] = (
                 24 * gib,
@@ -2617,7 +2631,10 @@ async def test_kv_forwarded_iterator_in_transit_occupies_exactly_one_slot():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["dead", "retiring", "superseded", None])
-async def test_restore_rechecks_native_health_and_route_after_probe(failure):
+@pytest.mark.parametrize("engine", ["sglang", "vllm"])
+async def test_restore_rechecks_native_health_and_route_after_probe(
+    failure, engine, monkeypatch
+):
     actor = KVGeneration("old")
     actor._model._kv_retired = True
     actor._serve_count = 1
@@ -2635,9 +2652,19 @@ async def test_restore_rechecks_native_health_and_route_after_probe(failure):
         if failure == "superseded":
             actor._serving_generation = SimpleNamespace(uid=b"last", address="last")
 
-    actor._model._engine.check_health.side_effect = check_health
+    actor._model._weight_cache_engine = engine
+    health = actor._model._engine.check_health
+    if engine == "sglang":
+        health = actor._model.check_kv_health = AsyncMock()
+    health.side_effect = check_health
+    wait_for = AsyncMock(wraps=xo.wait_for)
+    monkeypatch.setattr(xo, "wait_for", wait_for)
     action = await actor.handle_generation_pool_exit("new")
-    actor._model._engine.check_health.assert_awaited_once()
+    health.assert_awaited_once()
+    if engine == "sglang":
+        from ...model.llm.sglang.kv_handoff import HEALTH_TIMEOUT
+
+        assert wait_for.await_args_list[0].kwargs["timeout"] > HEALTH_TIMEOUT
     if failure:
         assert action == ("retiring" if failure == "superseded" else "recover")
         assert actor._serving_generation is not None and actor._model._kv_retired

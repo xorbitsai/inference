@@ -625,15 +625,29 @@ async def _exercise_generation(
                     status = (await http.get(url)).json()
                     return status if status["status"] in ("ready", "error") else None
 
+                invalid = await http.post(
+                    url, json={"python_executable": "/does/not/exist"}
+                )
+                invalid.raise_for_status()
+                rejected = await until(finish)
+                assert rejected["status"] == "error", rejected
+                assert (await model.export_model_generation({}))["kv_source"] == before[
+                    "kv_source"
+                ]
+                assert (await generate())["usage"]["prompt_tokens_details"][
+                    "cached_tokens"
+                ] >= 512
+
                 marker = root / before["kv_source"] / "inject-bad-offer"
                 marker.touch()
+                upgrade = {"model_config": {"max_running_requests": 8}}
+                if target_python:
+                    upgrade["python_executable"] = target_python
                 for failed in (True, False):
                     if not failed:
                         marker.unlink()
                         await model.get_reload_status(probe=True, arm=True)
-                    response = await http.post(
-                        url, json={"model_config": {"max_running_requests": 8}}
-                    )
+                    response = await http.post(url, json=upgrade)
                     response.raise_for_status()
                     if not failed:
 
@@ -687,6 +701,11 @@ async def _exercise_generation(
                 # A second cutover reuses the original slot with a fresh
                 # generation. Exercise the reverse page offset after drain.
                 serving = await model.export_model_generation({})
+                assert serving["model_python_executable"] == target_python
+                assert (
+                    serving["python_executable"]
+                    == report["installations"]["target"]["python"]
+                )
                 response = await http.post(
                     url, json={"model_config": {"max_running_requests": 4}}
                 )
@@ -707,9 +726,9 @@ async def _exercise_generation(
                 assert replay["usage"]["prompt_tokens_details"]["cached_tokens"] >= 768
                 cold = await generate(salt="tenant-2")
                 assert cold["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
-                assert (await model.export_model_generation({}))["kv_source"] != before[
-                    "kv_source"
-                ]
+                latest = await model.export_model_generation({})
+                assert latest["kv_source"] != before["kv_source"]
+                assert latest["python_executable"] == serving["python_executable"]
                 (await http.delete(endpoint + f"/v1/models/{uid}")).raise_for_status()
                 report["passed"] = True
                 return
