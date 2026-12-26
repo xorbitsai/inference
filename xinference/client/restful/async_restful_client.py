@@ -2547,17 +2547,153 @@ class AsyncClient:
         await _release_response(response)
         return response_data
 
+    async def check_component_update(
+        self, component: str, worker_address: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Check the package source on the selected component's machine."""
+        await self._ensure_initialized()
+        if component not in {"api", "supervisor", "worker"}:
+            raise ValueError("Unknown component")
+        if component == "worker":
+            if not worker_address:
+                raise ValueError("worker_address is required")
+            path = f"workers/{quote(worker_address, safe='')}"
+        else:
+            path = component
+        response = await self.session.get(
+            f"{self.base_url}/v1/{path}/updates", headers=self._headers
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to check updates: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def relaunch_api(
+        self,
+        python_executable: Optional[str] = None,
+        request_id: Optional[str] = None,
+        *,
+        version: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Replace the distributed API process while existing requests drain."""
+        await self._ensure_initialized()
+        response = await self.session.post(
+            f"{self.base_url}/v1/api/relaunch",
+            json={
+                "python_executable": python_executable,
+                "request_id": request_id,
+                **({"version": version} if version is not None else {}),
+            },
+            headers=self._headers,
+        )
+        if response.status != 202:
+            raise RuntimeError(
+                f"Failed to relaunch API: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def get_api_relaunch(self, operation_id: str) -> Dict[str, Any]:
+        await self._ensure_initialized()
+        response = await self.session.get(
+            f"{self.base_url}/v1/api-relaunches/{quote(operation_id, safe='')}",
+            headers=self._headers,
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to get API relaunch: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def list_api_relaunches(self) -> List[Dict[str, Any]]:
+        await self._ensure_initialized()
+        response = await self.session.get(
+            f"{self.base_url}/v1/api-relaunches", headers=self._headers
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to list API relaunches: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def relaunch_supervisor(
+        self,
+        python_executable: Optional[str] = None,
+        request_id: Optional[str] = None,
+        *,
+        version: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Replace the distributed Supervisor process while models remain running."""
+        await self._ensure_initialized()
+        response = await self.session.post(
+            f"{self.base_url}/v1/supervisor/relaunch",
+            json={
+                "python_executable": python_executable,
+                "request_id": request_id,
+                **({"version": version} if version is not None else {}),
+            },
+            headers=self._headers,
+        )
+        if response.status != 202:
+            raise RuntimeError(
+                f"Failed to relaunch Supervisor: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def get_supervisor_relaunch(self, operation_id: str) -> Dict[str, Any]:
+        await self._ensure_initialized()
+        response = await self.session.get(
+            f"{self.base_url}/v1/supervisor-relaunches/{quote(operation_id, safe='')}",
+            headers=self._headers,
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to get Supervisor relaunch: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def list_supervisor_relaunches(self) -> List[Dict[str, Any]]:
+        await self._ensure_initialized()
+        response = await self.session.get(
+            f"{self.base_url}/v1/supervisor-relaunches", headers=self._headers
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to list Supervisor relaunches: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
     async def relaunch_worker(
         self,
         worker_address: str,
         python_executable: Optional[str] = None,
         request_id: Optional[str] = None,
+        *,
+        version: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Relaunch a Worker and return its asynchronous operation status."""
         await self._ensure_initialized()
         response = await self.session.post(
             f"{self.base_url}/v1/workers/{quote(worker_address, safe='')}/relaunch",
-            json={"python_executable": python_executable, "request_id": request_id},
+            json={
+                "python_executable": python_executable,
+                "request_id": request_id,
+                **({"version": version} if version is not None else {}),
+            },
             headers=self._headers,
         )
         if response.status != 202:
