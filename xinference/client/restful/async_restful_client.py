@@ -1579,7 +1579,7 @@ class AsyncClient:
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to get cluster information, detail: {await _get_error_string(response)}"
+                f"Failed to fetch VLLM models. detail: {await _get_error_string(response)}"
             )
 
         try:
@@ -1600,7 +1600,7 @@ class AsyncClient:
         response = await self.session.post(url, json=payload)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to get cluster information, detail: {await _get_error_string(response)}"
+                f"Failed to login, detail: {await _get_error_string(response)}"
             )
 
         response_data = await response.json()
