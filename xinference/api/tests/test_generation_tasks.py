@@ -441,6 +441,23 @@ async def test_noop_abort_keeps_slot_until_engine_finishes(tmp_path, monkeypatch
         api._cancel_running_task.assert_not_called()
         assert result["status"] == "cancelling"
         assert result["error"] == "abort_unsupported"
+
+        # A public abort of a task-owned request id must not cancel its waiter.
+        async def receive():
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        public = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/models/uid/requests/rid/abort",
+                "headers": [],
+                "query_string": b"",
+            },
+            receive,
+        )
+        await api.abort_request(public, task["model_uid"], task["request_id"])
+        api._cancel_running_task.assert_not_called()
         assert (
             await client.post(BASE, json=_payload("text_to_video"))
         ).status_code == 409
@@ -522,7 +539,8 @@ async def test_background_request_events(tmp_path, monkeypatch, prompt, status):
             assert "/v1/images/generations" in call.args[0].values()
         audit = api._record_admin_audit.call_args
         assert audit.args[0].state.audit_identity["user"] == "alice"
-        assert audit.args[1] == status
+        # The audit vocabulary stays success/error, not task status strings.
+        assert audit.args[1] == ("success" if status == "success" else "error")
 
 
 async def test_reconcile_keeps_live_generation(tmp_path, monkeypatch):
@@ -769,3 +787,31 @@ async def test_shutdown_cancel_keeps_completed_result(tmp_path, monkeypatch):
             await asyncio.sleep(0.01)
         assert row["status"] == "succeeded"
         assert json.loads(row["artifacts"])
+
+
+async def test_generation_store_uses_wal(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, *_):
+        await client.get(BASE)  # start the store
+        store = api._app.state.generation_tasks.store
+        with store.connect() as db:
+            mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+        assert mode.lower() == "wal"
+
+
+async def test_stop_passes_abort_block_duration(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        seen = {}
+
+        async def abort(request, model_uid, request_id):
+            seen.update(await request.json())
+            seen["task_abort"] = getattr(request.state, "generation_abort", False)
+            return JSONResponse({"msg": "DONE"})
+
+        api.abort_request = abort
+        task = (await client.post(BASE, json=_payload())).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await client.post(f"{BASE}/{task['task_id']}/cancel")
+        assert seen["task_abort"] is True
+        assert (
+            seen["block_duration"] == routes.XINFERENCE_GENERATION_ABORT_BLOCK_DURATION
+        )

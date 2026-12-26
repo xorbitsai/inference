@@ -872,3 +872,35 @@ LLM probabilities are normalized over the allowed answer labels, and
 ``diagnostics.label_mass`` reports the total model probability assigned to the
 allowed labels before normalization. Use it with ``argmax_is_label`` to interpret
 cases where the model favored a token outside the allowed answers.
+
+Recent generations
+==================
+
+The Web UI keeps text-to-image and text-to-video tasks that were started from a
+model page after the page is refreshed, or left and reopened. Only requests
+submitted from the Web UI are recorded; direct calls to
+``/v1/images/generations`` and ``/v1/video/generations`` keep their synchronous
+contract and do not appear in the history.
+
+Records live in ``<XINFERENCE_HOME>/generations``: a SQLite database plus one
+directory per task for the generated media. They are scoped to the signed-in
+user, or to an anonymous browser profile when authentication is disabled.
+Removing that browser profile (the IndexedDB record, or the localStorage
+fallback) loses the link to the history. Finished results expire after 24 hours
+by default; set ``XINFERENCE_GENERATION_TASK_RETENTION_SECONDS`` to change it.
+
+One task per owner, model and type may run at a time. Submitting the same
+``client_request_id`` with the same parameters replays the existing task instead
+of starting another one. A server restart marks tasks that were still running as
+interrupted: inference is not resumed, but their artifacts stay until expiry.
+
+**Stop** uses the engine's request-abort mechanism. It works for text-to-image
+backends that implement abort; no text-to-video backend implements it today, so
+the Stop control is hidden for video tasks and they run to completion. A Stop
+that arrives before the worker registers the request is remembered for
+``XINFERENCE_GENERATION_ABORT_BLOCK_DURATION`` seconds (default 300) so the late
+dispatch is rejected.
+
+The history is stored on the API server, so a deployment that spreads requests
+over several API processes must route them to the same instance to see one
+consistent list.

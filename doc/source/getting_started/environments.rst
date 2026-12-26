@@ -366,6 +366,11 @@ XINFERENCE_GENERATION_TASK_RETENTION_SECONDS
 Number of seconds the Web UI keeps finished image and video generation results
 in Recent generations. Default value is 86400 (24 hours).
 
+XINFERENCE_GENERATION_ABORT_BLOCK_DURATION
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Number of seconds a Stop keeps rejecting a late dispatch of a Web UI generation
+task that had not reached its worker yet. Default value is 300.
+
 XINFERENCE_TOKEN_ROUTER_AGENT_STARTUP_RETRY_INITIAL_SECONDS
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Initial delay in seconds between Router Agent bootstrap retries. The delay uses

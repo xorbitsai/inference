@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
+import { useState, useRef, useEffect, useCallback, useLayoutEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '@/lib/utils';
 import { ChevronDown, Check, X } from 'lucide-react';
@@ -76,6 +76,7 @@ export function Select<T extends SelectValue = SelectValue>({
 
   const [searchValue, setSearchValue] = useState('');
 
+  const listboxId = useId();
   const buttonRef = useRef<HTMLDivElement>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -269,7 +270,21 @@ export function Select<T extends SelectValue = SelectValue>({
     <div ref={containerRef} className={cn('relative', className)}>
       <div
         ref={buttonRef}
+        role="combobox"
+        tabIndex={!showSearch && !disabled ? 0 : -1}
         aria-label={ariaLabel}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        aria-controls={open ? listboxId : undefined}
+        onKeyDown={(event) => {
+          if (disabled || showSearch) return;
+          if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+            event.preventDefault();
+            setOpen(true);
+          } else if (event.key === 'Escape') {
+            setOpen(false);
+          }
+        }}
         onClick={() => {
           if (disabled) return;
 
@@ -356,6 +371,8 @@ export function Select<T extends SelectValue = SelectValue>({
         createPortal(
           <div
             ref={dropdownRef}
+            id={listboxId}
+            role="listbox"
             data-slot="select-dropdown"
             style={dropdownStyle}
             className={cn(
@@ -373,6 +390,8 @@ export function Select<T extends SelectValue = SelectValue>({
                   <button
                     key={option.value}
                     data-slot="select-option"
+                    role="option"
+                    aria-selected={value === option.value}
                     type="button"
                     disabled={option.disabled}
                     onClick={() => handleOptionClick(option)}

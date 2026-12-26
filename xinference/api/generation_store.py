@@ -49,6 +49,9 @@ class GenerationStore:
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         db = sqlite3.connect(self.database)
+        # Match the other repository stores: readers should not block the
+        # single writer while a generation is being committed.
+        db.execute("PRAGMA journal_mode=WAL")
         db.row_factory = sqlite3.Row
         try:
             with db:
@@ -62,6 +65,7 @@ class GenerationStore:
         )
         digest = hashlib.sha256((kind + payload).encode()).hexdigest()
         task_id = uuid.uuid4().hex
+        expired: Optional[str] = None
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
@@ -76,8 +80,10 @@ class GenerationStore:
                 # The cleaner runs once a minute. An expired row is already gone
                 # from the caller's view, so retrying the submission must be
                 # admitted instead of returning 404 or 409 from the create route.
-                shutil.rmtree(self.root / existing["task_id"], ignore_errors=True)
-                db.execute("DELETE FROM tasks WHERE task_id=?", (existing["task_id"],))
+                # Artifacts are removed after the transaction commits so the write
+                # lock is not held across filesystem work.
+                expired = existing["task_id"]
+                db.execute("DELETE FROM tasks WHERE task_id=?", (expired,))
                 existing = None
             if existing:
                 if existing["digest"] != digest or existing["model_name"] != name:
@@ -110,7 +116,19 @@ class GenerationStore:
                 raise HTTPException(
                     409, "A generation is already active for this model"
                 )
+        if expired is not None:
+            shutil.rmtree(self.root / expired, ignore_errors=True)
         return self.get(owner, task_id), True
+
+    def owns_request(self, request_id: str) -> bool:
+        """Whether an active task of this store owns the request id."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT 1 FROM tasks WHERE request_id=? "
+                "AND status IN ('running','cancelling')",
+                (request_id,),
+            ).fetchone()
+        return row is not None
 
     def get(self, owner: str, task_id: str) -> Dict[str, Any]:
         with self.connect() as db:

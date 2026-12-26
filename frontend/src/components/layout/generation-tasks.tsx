@@ -145,6 +145,12 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
     ++revision.current;
   }, []);
   const [unread, setUnread] = useState(false);
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const sync = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
+  }, []);
   const notices = useRef(new Set<string>());
   useEffect(() => {
     const ids = notices.current;
@@ -273,7 +279,7 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
         );
       }
     }
-  }, [enabled, tasks, t, open, drawer]);
+  }, [enabled, tasks, t, open, drawer, visible]);
 
   const remove = async (id: string) => {
     try {

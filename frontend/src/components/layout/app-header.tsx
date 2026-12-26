@@ -141,12 +141,18 @@ export function AppHeader() {
           type="button"
           className={tool}
           aria-expanded={open}
-          aria-label={username || settingsLabel}
+          aria-haspopup="true"
+          aria-controls={open ? 'account-menu-panel' : undefined}
+          aria-label={username ? `${settingsLabel} (${username})` : settingsLabel}
           onClick={() => setOpen((current) => !current)}
         >
           {showLoginOut ? <UserRound className="size-5" /> : <Settings2 className="size-5" />}
         </button>
-        <div hidden={!open} className="absolute right-0 top-full z-40 w-56 pt-2">
+        <div
+          id="account-menu-panel"
+          hidden={!open}
+          className="absolute right-0 top-full z-40 w-56 pt-2"
+        >
           <div className="rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-md">
             {username && (
               <div className="mb-1 flex items-center gap-2 border-b px-3 py-2 text-sm font-medium">

@@ -217,7 +217,10 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       }
       const ability =
         input.type === 'text_to_image' ? ModelAbility.Text2image : ModelAbility.Text2video;
-      if (!model.model_ability.includes(ability)) return;
+      if (!model.model_ability.includes(ability)) {
+        toast.error(t('generations.modelMismatch'));
+        return;
+      }
       setSelectAbility(ability);
       chosenUid.current = modelUid;
       setReuse(input);

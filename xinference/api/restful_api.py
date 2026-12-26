@@ -5824,6 +5824,14 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=500, detail=str(e))
 
     async def create_images(self, request: Request) -> Response:
+        """Generate images for a direct call or a detached generation task.
+
+        ``GenerationTasks`` reuses this handler with a synthetic ASGI request
+        whose path is rewritten to ``/v1/images/generations`` and whose state
+        carries the model request id and audit identity. Keep the request-scoped
+        reads (``request.json()``, ``request.state``) and the response shape
+        compatible with that reuse.
+        """
         try:
             body = TextToImageRequest.parse_obj(await request.json())
         except RecursionError:
@@ -6698,6 +6706,12 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=500, detail=str(e))
 
     async def create_videos(self, request: Request) -> Response:
+        """Generate videos for a direct call or a detached generation task.
+
+        Same contract as :meth:`create_images`: the generation task store reuses
+        this handler through a synthetic request whose path is
+        ``/v1/video/generations``.
+        """
         try:
             body = TextToVideoRequest.parse_obj(await request.json())
         except RecursionError:
@@ -8053,10 +8067,15 @@ class RESTfulAPI(CancelMixin):
                 _rpc_operation_request_id=request_id,
             )
             # Detached generations own their local invocation until the engine
-            # confirms cancellation. Other callers keep the existing API behavior.
-            if (
-                not getattr(request.state, "generation_abort", False)
-                or res.get("msg") == "DONE"
+            # confirms cancellation. Other callers keep the existing API behavior;
+            # a public abort of a task-owned request id must not drop its waiter.
+            aborting_task = getattr(request.state, "generation_abort", False)
+            owned = False
+            generations = getattr(self._app.state, "generation_tasks", None)
+            if not aborting_task and generations is not None:
+                owned = await asyncio.to_thread(generations.owns_request, request_id)
+            if (not aborting_task and not owned) or (
+                aborting_task and res.get("msg") == "DONE"
             ):
                 self._cancel_running_task(request_id, block_duration)
             return JSONResponse(content=res)

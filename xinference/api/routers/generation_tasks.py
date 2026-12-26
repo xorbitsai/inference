@@ -18,7 +18,11 @@ from fastapi import Depends, HTTPException, Request, Response, Security
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from ...constants import XINFERENCE_GENERATION_TASK_RETENTION_SECONDS, XINFERENCE_HOME
+from ...constants import (
+    XINFERENCE_GENERATION_ABORT_BLOCK_DURATION,
+    XINFERENCE_GENERATION_TASK_RETENTION_SECONDS,
+    XINFERENCE_HOME,
+)
 from .. import model_request_logging as request_log
 from ..generation_store import ACTIVE, GenerationStore
 from ..schemas.requests import TextToImageRequest, TextToVideoRequest
@@ -258,7 +262,9 @@ class GenerationTasks:
             request.state.audit_model_name = item["model_name"]
             self.api._record_admin_audit(
                 request,
-                "success" if code == 200 else status,
+                # Keep the closed audit vocabulary: the Audit Center and all
+                # locales render success/error, not task status strings.
+                "success" if code == 200 else "error",
                 time.perf_counter() - started,
                 status_code=code,
                 category="inference",
@@ -362,14 +368,20 @@ class GenerationTasks:
             # Shutdown abandons executors. A result whose media is already saved
             # keeps its terminal state; only an unfinished task is interrupted.
             if status != "succeeded":
-                status = (
-                    "cancelled"
-                    if (await asyncio.to_thread(self.store.get, owner, task_id))[
-                        "status"
-                    ]
-                    == "cancelling"
-                    else "interrupted"
-                )
+                try:
+                    cancelled = (
+                        await asyncio.to_thread(self.store.get, owner, task_id)
+                    )["status"] == "cancelling"
+                except Exception:
+                    # A failed classification read must not record a Stop or a
+                    # shutdown as a failed task.
+                    logger.warning(
+                        "Could not classify cancelled generation %s",
+                        task_id,
+                        exc_info=True,
+                    )
+                    cancelled = False
+                status = "cancelled" if cancelled else "interrupted"
         except Exception as exc:
             if status == "succeeded":
                 # The media is already saved; only observer teardown can raise
@@ -388,12 +400,16 @@ class GenerationTasks:
                 error = _failure_reason(exc)
         finally:
             if model_request is not None:
+                outcome = asyncio.ensure_future(
+                    self._record_outcome(model_request, item, status, started)
+                )
+                # The shielded task outlives an abandoned executor; retrieve its
+                # error so asyncio does not warn and the diagnostic is kept.
+                outcome.add_done_callback(self._log_outcome_error)
                 try:
                     # Logging is best effort: cancellation of an abandoned
                     # executor must not skip the terminal write below.
-                    await asyncio.shield(
-                        self._record_outcome(model_request, item, status, started)
-                    )
+                    await asyncio.shield(outcome)
                 except asyncio.CancelledError:
                     logger.warning("Outcome logging was interrupted for %s", task_id)
                 except Exception:
@@ -416,6 +432,18 @@ class GenerationTasks:
                         break
                     await asyncio.sleep(delay)
                     delay = min(delay * 2, 5.0)
+
+    @staticmethod
+    def _log_outcome_error(task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error("Failed to log generation outcome", exc_info=error)
+
+    def owns_request(self, request_id: str) -> bool:
+        store = getattr(self, "store", None)
+        return store is not None and store.owns_request(request_id)
 
     async def progress(self, item):
         if item["status"] in ACTIVE:
@@ -510,7 +538,11 @@ def register_routes(api) -> None:
             jobs.store.cancelling, identity, task_id
         ):
             try:
-                abort = _model_request(request, {}, item["request_id"])
+                abort = _model_request(
+                    request,
+                    {"block_duration": XINFERENCE_GENERATION_ABORT_BLOCK_DURATION},
+                    item["request_id"],
+                )
                 abort.state.generation_abort = True
                 response = await api.abort_request(
                     abort,

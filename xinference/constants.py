@@ -370,6 +370,11 @@ XINFERENCE_AUDIT_ES_INDEX = os.environ.get(
 XINFERENCE_GENERATION_TASK_RETENTION_SECONDS = int(
     os.environ.get("XINFERENCE_GENERATION_TASK_RETENTION_SECONDS", "86400")
 )
+# A Stop can arrive before the worker registers the request. Keep the abort
+# tombstone longer than the default 30 s so a late dispatch is still rejected.
+XINFERENCE_GENERATION_ABORT_BLOCK_DURATION = int(
+    os.environ.get("XINFERENCE_GENERATION_ABORT_BLOCK_DURATION", "300")
+)
 
 XINFERENCE_VIRTUAL_ENV_DIR = os.path.join(XINFERENCE_HOME, "virtualenv")
 XINFERENCE_VIRTUAL_ENV_FIND_LINKS_ALLOWED_ROOTS = (
