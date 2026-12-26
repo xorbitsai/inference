@@ -965,7 +965,9 @@ class ChatModelMixin:
                 # Join only text parts, so an image part adds no stray newline.
                 texts = [item["text"] for item in msg_content if "text" in item]
                 # Text parts can all be empty, e.g. a tool that returned nothing.
-                if texts or not msg_content:
+                # A lone non-text part is kept as is; several non-text parts
+                # flatten to "" so a text-only template never sees a list.
+                if texts or len(msg_content) != 1:
                     message["content"] = "\n".join(texts)
         return messages
 
