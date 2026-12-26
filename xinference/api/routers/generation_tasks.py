@@ -359,12 +359,17 @@ class GenerationTasks:
                 if observation is not None and trace_id:
                     observation["response_body"] = response.body
         except asyncio.CancelledError:
-            status = (
-                "cancelled"
-                if (await asyncio.to_thread(self.store.get, owner, task_id))["status"]
-                == "cancelling"
-                else "interrupted"
-            )
+            # Shutdown abandons executors. A result whose media is already saved
+            # keeps its terminal state; only an unfinished task is interrupted.
+            if status != "succeeded":
+                status = (
+                    "cancelled"
+                    if (await asyncio.to_thread(self.store.get, owner, task_id))[
+                        "status"
+                    ]
+                    == "cancelling"
+                    else "interrupted"
+                )
         except Exception as exc:
             if status == "succeeded":
                 # The media is already saved; only observer teardown can raise
@@ -384,7 +389,13 @@ class GenerationTasks:
         finally:
             if model_request is not None:
                 try:
-                    await self._record_outcome(model_request, item, status, started)
+                    # Logging is best effort: cancellation of an abandoned
+                    # executor must not skip the terminal write below.
+                    await asyncio.shield(
+                        self._record_outcome(model_request, item, status, started)
+                    )
+                except asyncio.CancelledError:
+                    logger.warning("Outcome logging was interrupted for %s", task_id)
                 except Exception:
                     logger.exception("Failed to log generation outcome")
             # Keep the executor and artifacts until the terminal write commits.

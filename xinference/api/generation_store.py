@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -17,6 +18,7 @@ from typing import Any, Dict, Iterator, Optional
 import psutil
 from fastapi import HTTPException
 
+logger = logging.getLogger(__name__)
 ACTIVE = ("running", "cancelling")
 
 
@@ -63,8 +65,7 @@ class GenerationStore:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
-                "SELECT task_id,digest,model_name,expires_at FROM tasks "
-                "WHERE owner=? AND client_id=?",
+                "SELECT * FROM tasks WHERE owner=? AND client_id=?",
                 (owner, client_id),
             ).fetchone()
             if (
@@ -83,7 +84,9 @@ class GenerationStore:
                     raise HTTPException(
                         409, "Submission ID already used with other parameters"
                     )
-                return self.get(owner, existing["task_id"]), False
+                # Reuse the row read in this transaction: re-querying through
+                # get() could see it expire in between and answer 404.
+                return self._item(existing), False
             try:
                 db.execute(
                     """INSERT INTO tasks(task_id,owner,client_id,digest,model_uid,model_name,type,
@@ -192,6 +195,9 @@ class GenerationStore:
             shutil.rmtree(directory)
         except FileNotFoundError:
             pass
+        except OSError:
+            # A foreign-owned or locked directory must not abort the sweep.
+            logger.warning("Could not remove generation artifacts at %s", directory)
         with self.connect() as db:
             db.execute("DELETE FROM tasks WHERE task_id=?", (task_id,))
 

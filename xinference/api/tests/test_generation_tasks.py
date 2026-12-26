@@ -737,3 +737,35 @@ async def test_save_media_sniffs_jpeg_and_rejects_bad_payloads(tmp_path, monkeyp
             with pytest.raises(Exception):
                 store.save_media(task_id, payload, "text_to_image")
             assert not (store.root / task_id).exists()
+
+
+async def test_shutdown_cancel_keeps_completed_result(tmp_path, monkeypatch):
+    monkeypatch.setattr(routes, "SHUTDOWN_EXECUTOR_TIMEOUT", 0.1)
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        jobs = api._app.state.generation_tasks
+        entered, gate = asyncio.Event(), asyncio.Event()
+
+        async def outcome(*args):
+            entered.set()
+            await gate.wait()
+
+        task = (await client.post(BASE, json=_payload())).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        monkeypatch.setattr(jobs, "_record_outcome", outcome)
+        release.set()
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        # close() abandons the executor once the timeout expires and cancels it.
+        await asyncio.wait_for(jobs.close(), timeout=3)
+        gate.set()
+        store = jobs.store
+        for _ in range(200):
+            with store.connect() as db:
+                row = db.execute(
+                    "SELECT status, artifacts FROM tasks WHERE task_id=?",
+                    (task["task_id"],),
+                ).fetchone()
+            if row["status"] == "succeeded":
+                break
+            await asyncio.sleep(0.01)
+        assert row["status"] == "succeeded"
+        assert json.loads(row["artifacts"])
