@@ -118,6 +118,7 @@ from .launch_strategy import (
 from .lifecycle import finish_before_cancelling
 from .metrics import record_metrics
 from .model_reload import ModelReloadMixin
+from .numa import GPU_RESERVATION_VERSION, can_use_numa_topology
 from .realtime.protocol import RealtimeError
 from .replica_config import (
     ReplicaConfig,
@@ -245,6 +246,46 @@ def _merge_worker_engine_params(
             elif isinstance(current, list) and isinstance(params, list):
                 current.extend(param for param in params if param not in current)
     return merged or None
+
+
+def _reservation_version(allocation: Any) -> int:
+    topology = (
+        allocation.get("scheduler_topology") if isinstance(allocation, dict) else None
+    )
+    if not isinstance(topology, dict) or not topology:
+        return 0
+    version = topology.get("reservation_version", 1)
+    return (
+        version
+        if type(version) is int and version in (1, GPU_RESERVATION_VERSION)
+        else 0
+    )
+
+
+def _set_gpu_reservations(
+    options: Dict, version: int, pins: Dict[str, List[int]]
+) -> None:
+    """Use only the protocol advertised by the destination of this launch."""
+    if version == GPU_RESERVATION_VERSION:
+        # An empty map explicitly confirms that the Supervisor checked for pins.
+        options["_scheduler_reserved_gpus"] = pins
+    elif version == 1 and pins:
+        options["_scheduler_reserved_gpus"] = [
+            dev for group in pins.values() for dev in group
+        ]
+
+
+def _placement_snapshot(
+    allocation: Dict, options: Dict, envs: Optional[Dict[str, str]]
+) -> Dict:
+    """Keep reservations local and use only topology valid for this launch."""
+    snapshot = copy.deepcopy(allocation)
+    topology = snapshot.get("scheduler_topology")
+    if topology and not can_use_numa_topology(
+        options, envs, topology.get("cuda_device_order")
+    ):
+        snapshot.pop("scheduler_topology")
+    return snapshot
 
 
 def callback_for_async_launch(
@@ -4189,6 +4230,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_config: List[ReplicaConfig],
         *,
         cpu_only_model: Optional[str] = None,
+        reservation_versions: Optional[Dict[str, int]] = None,
     ) -> Tuple[
         List[
             Tuple[
@@ -4265,6 +4307,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         f"validating replica_config: {snap}"
                     )
                 alloc_results[a] = snap
+                if reservation_versions is not None:
+                    reservation_versions[a] = _reservation_version(snap)
 
         # 3. Validate GPU existence + static cross-replica conflicts per worker.
         per_worker_used: Dict[str, Set[int]] = {}
@@ -4336,6 +4380,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         worker_refs: List[xo.ActorRefType["WorkerActor"]],
         download_hub: Optional[str],
         model_path: Optional[str],
+        *,
+        fallback: Optional[Callable[[], List[xo.ActorRefType["WorkerActor"]]]] = None,
     ) -> Optional[str]:
         """Resolve one concrete hub from the selected workers' environments."""
         unique_workers = {worker_ref.address: worker_ref for worker_ref in worker_refs}
@@ -4350,6 +4396,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             ]
         )
         worker_hubs = dict(zip(addresses, resolved_hubs))
+        if len(set(resolved_hubs)) != 1 and fallback is not None:
+            # Topology is a preference. Retry placement once, only on a real
+            # mismatch, and reuse the hub answers of any overlapping Workers.
+            retry = {worker.address: worker for worker in fallback()}
+            missing = sorted(retry.keys() - worker_hubs.keys())
+            hubs = await asyncio.gather(
+                *(
+                    retry[a].resolve_download_hub(download_hub, model_path)
+                    for a in missing
+                )
+            )
+            worker_hubs.update(zip(missing, hubs))
+            addresses = sorted(retry)
+            resolved_hubs = [worker_hubs[a] for a in addresses]
         if len(set(resolved_hubs)) != 1:
             details = ", ".join(
                 f"{address}={worker_hubs[address] or 'none'}" for address in addresses
@@ -4882,6 +4942,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             ]
         ] = None
         replica_uid_map: Dict[int, Optional[str]] = {}
+        reservation_versions: Dict[str, int] = {}
+        reserved_gpus: Dict[str, Dict[str, List[int]]] = {}
         if replica_config is not None:
             (
                 resolved_targets,
@@ -4891,7 +4953,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 replica,
                 replica_config,
                 cpu_only_model=model_name if cpu_only else None,
+                reservation_versions=reservation_versions,
             )
+            for idx, (ref, pins, _) in enumerate(resolved_targets):
+                if pins and reservation_versions.get(ref.address):
+                    owner = build_replica_model_uid(model_uid, idx)
+                    reserved_gpus.setdefault(ref.address, {})[owner] = pins
 
         pd_enabled = validate_pd_replica_configs(
             replica_config,
@@ -5525,6 +5592,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 launch_n_gpu = n_gpu if replica_n_gpu is None else replica_n_gpu
                 if replica_n_gpu == 0:
                     launch_n_gpu = None
+                if replica_gpu_idx is None and launch_n_gpu:
+                    _set_gpu_reservations(
+                        replica_kwargs,
+                        reservation_versions.get(_addr, 0),
+                        reserved_gpus.get(_addr, {}),
+                    )
                 subpool_address = await worker_ref.launch_builtin_model(
                     model_uid=_replica_model_uid,
                     model_name=model_name,
@@ -5753,9 +5826,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             "Launch strategy %s not recognized, fallback to load-first",
                             strategy_name,
                         )
+                worker_candidates = []
                 if resolved_targets is None:
                     # Pre-fetch worker loads for balanced scheduling
-                    worker_candidates = []
 
                     if target_worker_refs:
                         workers = target_worker_refs
@@ -5798,12 +5871,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             if get_extensions():
                                 continue
                             alloc = None
+                        reservation_versions[w_ref.address] = _reservation_version(
+                            alloc
+                        )
                         worker_candidates.append(
                             {
                                 "ref": w_ref,
                                 "count": count,
                                 "alloc": (
-                                    copy.deepcopy(alloc)
+                                    _placement_snapshot(alloc, kwargs, envs)
                                     if isinstance(alloc, dict)
                                     else alloc
                                 ),
@@ -5832,82 +5908,135 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             f"Model is already in the model list, uid: {_pre_check_uid}"
                         )
 
-                placements: List[
-                    Tuple[
-                        int,
-                        str,
-                        xo.ActorRefType["WorkerActor"],
-                        Optional[List[int]],
-                        Optional[Union[int, str]],
-                    ]
-                ] = []
-                for _idx, rep_model_uid in enumerate(
-                    iter_replica_model_uid(model_uid, replica)
-                ):
-                    if resolved_targets is not None:
-                        worker_ref, target_gpu_idx, target_n_gpu = resolved_targets[
-                            _idx
+                def plan_placements(worker_candidates, strategy, *, retry=False):
+                    placements: List[
+                        Tuple[
+                            int,
+                            str,
+                            xo.ActorRefType["WorkerActor"],
+                            Optional[List[int]],
+                            Optional[Union[int, str]],
                         ]
-                        logger.debug(
-                            f"Replica {_idx} pinned by replica_config to "
-                            f"{worker_ref.address} (gpu_idx: {target_gpu_idx})"
-                        )
-                    else:
-                        replica_candidates = (
-                            SupervisorActor._filter_gpu_worker_candidates(
-                                worker_candidates, n_gpu
-                            )
-                            if gpu_idx is None and use_gpu
-                            else worker_candidates
-                        )
-                        if strategy is not None:
-                            target_n_gpu = n_gpu
-                            requested_gpu = n_gpu if isinstance(n_gpu, int) else None
-                            worker_ref, target_gpu_idx = strategy.select_worker(
-                                replica_candidates, n_gpu=requested_gpu
-                            )
-                            current_count = None
-                            for candidate in replica_candidates:
-                                if candidate["ref"] == worker_ref:
-                                    candidate["count"] += 1
-                                    current_count = candidate["count"]
-                                    break
+                    ] = []
+                    for _idx, rep_model_uid in enumerate(
+                        iter_replica_model_uid(model_uid, replica)
+                    ):
+                        if resolved_targets is not None:
+                            worker_ref, target_gpu_idx, target_n_gpu = resolved_targets[
+                                _idx
+                            ]
                             logger.debug(
-                                f"Replica {_idx} assigned to {worker_ref.address} (count: {current_count})"
+                                f"Replica {_idx} pinned by replica_config to "
+                                f"{worker_ref.address} (gpu_idx: {target_gpu_idx})"
                             )
                         else:
-                            target_n_gpu = n_gpu
-                            replica_candidates.sort(
-                                key=lambda x: (x["count"], x["ref"].address)
-                            )
-                            best_candidate = replica_candidates[0]
-                            worker_ref = best_candidate["ref"]
-                            target_gpu_idx = None
-                            best_candidate["count"] += 1
-                            if gpu_idx is None and use_gpu and best_candidate["alloc"]:
-                                reserve_free_gpu_slots(
-                                    best_candidate["alloc"],
-                                    n_gpu if isinstance(n_gpu, int) else 1,
+                            replica_candidates = (
+                                SupervisorActor._filter_gpu_worker_candidates(
+                                    worker_candidates, n_gpu
                                 )
-                            logger.debug(
-                                f"Replica {_idx} assigned to {worker_ref.address} (count: {best_candidate['count']})"
+                                if gpu_idx is None and use_gpu
+                                else worker_candidates
                             )
-                    self._model_uid_to_replica_info[model_uid].replica_to_worker_refs[
-                        _idx
-                    ].append(worker_ref)
-                    placements.append(
-                        (
-                            _idx,
-                            rep_model_uid,
-                            worker_ref,
-                            target_gpu_idx,
-                            target_n_gpu,
+                            if strategy is not None:
+                                target_n_gpu = n_gpu
+                                requested_gpu = (
+                                    n_gpu if isinstance(n_gpu, int) else None
+                                )
+                                worker_ref, target_gpu_idx = strategy.select_worker(
+                                    replica_candidates, n_gpu=requested_gpu
+                                )
+                                current_count = None
+                                for candidate in replica_candidates:
+                                    if candidate["ref"] == worker_ref:
+                                        candidate["count"] += 1
+                                        current_count = candidate["count"]
+                                        break
+                                logger.debug(
+                                    f"Replica {_idx} assigned to {worker_ref.address} (count: {current_count})"
+                                )
+                            else:
+                                target_n_gpu = n_gpu
+                                replica_candidates.sort(
+                                    key=lambda x: (x["count"], x["ref"].address)
+                                )
+                                best_candidate = replica_candidates[0]
+                                worker_ref = best_candidate["ref"]
+                                target_gpu_idx = None
+                                best_candidate["count"] += 1
+                                if (
+                                    gpu_idx is None
+                                    and use_gpu
+                                    and best_candidate["alloc"]
+                                ):
+                                    reserve_free_gpu_slots(
+                                        best_candidate["alloc"],
+                                        n_gpu if isinstance(n_gpu, int) else 1,
+                                    )
+                                logger.debug(
+                                    f"Replica {_idx} assigned to {worker_ref.address} (count: {best_candidate['count']})"
+                                )
+                        refs = self._model_uid_to_replica_info[
+                            model_uid
+                        ].replica_to_worker_refs[_idx]
+                        if retry:
+                            refs.clear()
+                        refs.append(worker_ref)
+                        placements.append(
+                            (
+                                _idx,
+                                rep_model_uid,
+                                worker_ref,
+                                target_gpu_idx,
+                                target_n_gpu,
+                            )
                         )
+
+                    return placements
+
+                # Only idle-first topology scoring can change the Worker set.
+                # Snapshot before selection mutates the per-replica load maps.
+                resolve_hub = self._resolve_download_hub_from_workers
+                if (
+                    strategy is not None
+                    and replica > 1
+                    and isinstance(n_gpu, int)
+                    and n_gpu > 1
+                    and len(worker_candidates) > 1
+                    and any(
+                        (c["alloc"] or {}).get("scheduler_topology")
+                        for c in worker_candidates
                     )
+                ):
+                    legacy = []
+                    for candidate in worker_candidates:
+                        allocation = candidate["alloc"]
+                        if allocation:
+                            allocation = allocation.copy()
+                            allocation.pop("scheduler_topology", None)
+                            # Only the local model reservations are mutable.
+                            if "models" in allocation:
+                                allocation["models"] = copy.deepcopy(
+                                    allocation["models"]
+                                )
+                        legacy.append({**candidate, "alloc": allocation})
+
+                    def retry_without_topology():
+                        placements[:] = plan_placements(
+                            legacy,
+                            IdleFirstLaunchStrategy(self._worker_status),
+                            retry=True,
+                        )
+                        return [item[2] for item in placements]
+
+                    resolve_hub = functools.partial(
+                        resolve_hub, fallback=retry_without_topology
+                    )
+
+                placements = plan_placements(worker_candidates, strategy)
 
                 download_hub = typing.cast(
                     Optional[Literal["huggingface", "modelscope", "csghub"]],
-                    await self._resolve_download_hub_from_workers(
+                    await resolve_hub(
                         [placement[2] for placement in placements],
                         download_hub,
                         model_path,
@@ -7586,6 +7715,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         n_gpu: Optional[Union[int, str]],
         *,
         decision_version: Optional[str] = None,
+        launch_args: Optional[Dict[str, Any]] = None,
+        reservation_versions: Optional[Dict[str, int]] = None,
     ) -> Tuple[xo.ActorRefType["WorkerActor"], Optional[List[int]]]:
         """Select a scale-up target using launch-time load/GPU snapshots."""
         from ..extensions import get_extensions
@@ -7615,6 +7746,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             ),
         )
         candidates: List[Dict[str, Any]] = []
+        options = launch_args or {}
         for worker_ref, count, alloc in zip(workers, counts, allocations):
             if isinstance(count, Exception):
                 logger.warning(
@@ -7633,6 +7765,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if get_extensions():
                     continue
                 alloc = None
+            if reservation_versions is not None:
+                reservation_versions[worker_ref.address] = _reservation_version(alloc)
+            if isinstance(alloc, dict) and alloc.get("scheduler_topology"):
+                alloc = _placement_snapshot(alloc, options, options.get("envs"))
             candidates.append({"ref": worker_ref, "count": count, "alloc": alloc})
 
         if not candidates:
@@ -7706,6 +7842,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             config,
                             model_engine=model_engine,
                             n_gpu=n_gpu,
+                            pending_configs=itertools.islice(
+                                replica_configs or (), index + 1, None
+                            ),
                         )
                     )
             except Exception:
@@ -7729,6 +7868,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_config: Optional[ReplicaConfig] = None,
         model_engine: Optional[str] = None,
         n_gpu: Optional[Union[int, str]] = None,
+        *,
+        pending_configs: Iterable[ReplicaConfig] = (),
     ) -> Dict[str, Any]:
         """Add a new replica to an already-running model (scale-up).
 
@@ -7843,6 +7984,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
         default_replica_uid = f"{model_uid}-{new_replica_id}"
         target_n_gpu: Optional[Union[int, str]]
+        pending_pins: Dict[str, List[int]] = {}
+        reservation_versions: Dict[str, int] = {}
         if replica_config is not None:
             # normalize_replica_configs aligns defaults to the list index. Scale-up
             # resolves one item at a time, so supply the actual replica id default.
@@ -7856,8 +7999,33 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 replica=1,
                 replica_config=[scale_config],
                 cpu_only_model=model_name if cpu_only else None,
+                reservation_versions=reservation_versions,
             )
             target_worker_ref, target_gpu_idx, target_n_gpu = _resolved_targets[0]
+            # Earlier additions already appear in the live snapshot. Account
+            # only for later pins on this Worker, without extra allocation RPCs.
+            if (
+                not target_gpu_idx
+                and target_n_gpu
+                and reservation_versions.get(target_worker_ref.address)
+            ):
+                for offset, cfg in enumerate(pending_configs, 1):
+                    if len(cfg.devices) != 1:
+                        continue  # Validated in order by _resolve_replica_config.
+                    device = cfg.devices[0]
+                    if not device.gpu_idx:
+                        continue
+                    destination = self._get_worker_ref_by_address(device.worker_ip)
+                    if destination is None and self.is_local_deployment():
+                        destination = target_worker_ref
+                    if (
+                        destination is not None
+                        and destination.address == target_worker_ref.address
+                    ):
+                        owner = build_replica_model_uid(
+                            model_uid, new_replica_id + offset
+                        )
+                        pending_pins[owner] = list(device.gpu_idx)
             replica_uid_label = _replica_uid_map.get(0)
             if decision_version:
                 await self._resolve_decision_version_workers(
@@ -7881,7 +8049,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # discarding those stale worker-local indexes.
                 target_n_gpu = len(cached_gpu_idx)
             target_worker_ref, target_gpu_idx = await self._select_worker_for_scale_up(
-                target_n_gpu, decision_version=decision_version
+                target_n_gpu,
+                decision_version=decision_version,
+                launch_args=launch_args,
+                reservation_versions=reservation_versions,
             )
 
         # The placement/API layer uses 0 to express an explicit CPU choice,
@@ -7924,6 +8095,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # Always overwrite gpu_idx so a placement config without explicit GPUs
         # does not inherit an old replica's pinned indexes.
         modified_args["gpu_idx"] = target_gpu_idx
+        if target_gpu_idx is None and target_n_gpu:
+            _set_gpu_reservations(
+                modified_args,
+                reservation_versions.get(target_worker_ref.address, 0),
+                pending_pins,
+            )
         # Strip internal fields that must not be forwarded verbatim.
         modified_args.pop("replica", None)
         modified_args.pop("replica_config", None)

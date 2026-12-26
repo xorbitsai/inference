@@ -853,6 +853,9 @@ class WorkerHandoffCoordinator:
             )
             await xo.wait_for(supervisor.commit_worker_handoff(snapshot), timeout)
             if not target._services_started:
+                # The original recovery path is local to both Workers. Adopt
+                # its placement history without changing the v1 wire format.
+                target._restore_handoff_placements()
                 target._standby = False
                 await target._activate_worker(recover=False)
                 for uid, owner in weight_owners(target).items():
