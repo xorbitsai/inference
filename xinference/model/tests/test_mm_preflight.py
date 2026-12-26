@@ -7,8 +7,8 @@ from types import SimpleNamespace as NS
 import pytest
 
 from ... import inference_diagnostics as diagnostics
+from ..llm.prefill import PrefillPolicy
 from ..llm.vllm import mm_preflight as preflight
-from ..llm.vllm.prefill import PrefillPolicy
 
 
 def _messages(url="data:image/png;base64,AA==", text="hello"):

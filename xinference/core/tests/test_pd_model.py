@@ -505,6 +505,7 @@ async def test_failure_releases_cache(router, failure):
     with pytest.raises(type(error)):
         await actor._infer("chat", [], {"max_tokens": 32}, request_id="r")
     assert not actor._request_set
+    assert not actor._prefill_load and not actor._decode_load
     prefill.free_model_cache.assert_not_awaited()
 
 
@@ -1358,6 +1359,7 @@ async def test_late_stream_cleanup_preserves_reused_pd_request(
         prefill.release_trt_pd_request.assert_not_awaited()
         assert actor._direct_transfers["r"] is handoff
         assert actor._pd_load["r"] == (prefill, decode, 0)
+        assert not actor._prefill_load and actor._decode_load == {decode: 1}
         with pytest.raises(RequestIdConflictError):
             await actor._infer("generate", "duplicate", {}, request_id="r")
     finally:
@@ -1366,6 +1368,7 @@ async def test_late_stream_cleanup_preserves_reused_pd_request(
     assert decode.decrease_serve_count.await_count == 2
     assert not actor._request_set and not actor._trt_prefill_requests
     assert not actor._pd_load and not actor._direct_transfers
+    assert not actor._prefill_load and not actor._decode_load
 
 
 @pytest.mark.asyncio
@@ -1507,7 +1510,13 @@ async def test_sglang_releases_pressure_before_decode_completes(router, monkeypa
 @pytest.mark.asyncio
 async def test_role_pressure_is_independent_and_cleared_on_release(monkeypatch):
     monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+
+    class NoScan(dict):
+        def values(self):
+            pytest.fail("replica selection scanned the live requests")
+
     router = PDModelActor("pair")
+    router._pd_load = NoScan()
     router._prefill_replicas = {"a": "p1", "b": "p2"}
     router._decode_replicas = {"c": "d1", "d": "d2"}
     router._prefill_policy = RoundRobinSchedulingPolicy(["p1", "p2"])
@@ -1523,3 +1532,36 @@ async def test_role_pressure_is_independent_and_cleared_on_release(monkeypatch):
     for name in ["a", "b", "c"]:
         await router.free_prefill_model_cache(name)
     assert not router._pd_load
+    assert not router._prefill_load and not router._decode_load
+
+
+@pytest.mark.asyncio
+async def test_pd_load_tracks_draining_actors_across_replacement(monkeypatch):
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+    router = PDModelActor("pd")
+    p = xo.ActorRef("host:1", "p")
+    d = xo.ActorRef("host:2", "d")
+    await router.add_prefill_actor("p", p)
+    await router.add_decode_actor("d", d)
+    old = router._start_request("old")
+    router._record_pair("old", p, d)
+
+    # A replacement can reuse a replica UID while the old prefill is draining.
+    replacement = xo.ActorRef("host:3", "p")
+    other = xo.ActorRef("host:4", "other-d")
+    await router.add_prefill_actor("p", replacement)
+    await router.add_prefill_actor("other-p", xo.ActorRef("host:5", "other-p"))
+    await router.add_decode_actor("other-d", other)
+    assert router._select_pair() == (replacement, other)
+
+    current = router._start_request("current")
+    router._record_pair("current", replacement, d)
+    await router._finish_request("old", old)
+    assert router._prefill_load == {replacement: 1}
+    assert router._decode_load == {d: 1}
+    router._prefill_done("current", replacement, d)
+    router._prefill_done("current", replacement, d)
+    assert not router._prefill_load
+    assert router._decode_load == {d: 1}
+    await router._finish_request("current", current)
+    assert not router._prefill_load and not router._decode_load

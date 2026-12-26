@@ -20,7 +20,7 @@ import os.path
 import sys
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import openai
 import pytest
@@ -2020,6 +2020,23 @@ async def test_chat_completion_preflight_with_required_tool_choice(monkeypatch):
     assert chat_config["max_tokens"] == 128
 
 
+def _bind_vllm_chat(model, backend):
+    """Encode vLLM results as the model actor would for the REST handler."""
+
+    async def chat(messages, config, *, request_id, **kwargs):
+        result = await backend.async_chat(messages, config, request_id=request_id)
+        if not config.get("stream"):
+            return json.dumps(result)
+
+        async def encoded():
+            async for item in result:
+                yield json.dumps(item)
+
+        return encoded()
+
+    model.chat.side_effect = chat
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
@@ -2095,18 +2112,7 @@ async def test_deepseek_v41_openai_forces_tool_choice(
     method = vllm_core.VLLMMultiModel.async_chat.__wrapped__
     backend.async_chat = lambda *args, **kwargs: method(backend, *args, **kwargs)
 
-    async def chat(messages, config, *, request_id, **kwargs):
-        result = await backend.async_chat(messages, config, request_id=request_id)
-        if not stream:
-            return json.dumps(result)
-
-        async def encoded():
-            async for item in result:
-                yield json.dumps(item)
-
-        return encoded()
-
-    model.chat.side_effect = chat
+    _bind_vllm_chat(model, backend)
     request = _DummyRequest(
         {
             "model": "deepseek",
@@ -2380,6 +2386,130 @@ async def test_deepseek_v41_forced_tools_thinking(
     backend.async_generate.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+@pytest.mark.parametrize("named", [False, True], ids=["required", "named"])
+@pytest.mark.parametrize(
+    "runtime", ["ready", "hidden", "no-parser", "early-constraints"]
+)
+async def test_glm53_forced_tool_choice(monkeypatch, stream, named, runtime):
+    from ...model.llm.vllm import core as vllm_core
+
+    family = "glm-5.3"
+    api, model = _build_mock_chat_api(
+        monkeypatch, {"model_family": family, "model_engine": "vLLM"}
+    )
+    model.is_vllm_backend.return_value = True
+    backend = object.__new__(vllm_core.VLLMChatModel)
+    backend.model_uid = family
+    backend.model_family = next(
+        f for f in vllm_core.BUILTIN_LLM_FAMILIES if f.model_name == family
+    )
+    backend.prepare_parse_reasoning_content(runtime != "hidden")
+    backend._get_tokenizer = AsyncMock(return_value=None)
+    backend._structured_outputs_config = lambda: SimpleNamespace(
+        reasoning_parser=None if runtime == "no-parser" else "xinference_auto",
+        enable_in_reasoning=runtime == "early-constraints",
+    )
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", version.parse("0.34.0"))
+    monkeypatch.setattr(vllm_core, "StructuredOutputsParams", object)
+
+    async def preflight(config, **kwargs):
+        try:
+            return backend.prepare_reasoning_request(config)
+        except NotImplementedError as exc:
+            return {"error": {"status": 501, "message": str(exc)}}
+
+    model.prepare_reasoning_request.side_effect = preflight
+
+    async def generate(prompt, config, tools, request_id=None):
+        assert not tools and not config["stream"]
+        assert prompt.endswith("<|assistant|><think>")
+        assert "save_plan" in prompt and "get_weather" not in prompt
+        assert config["_structured_reasoning"] and config["_require_structured_output"]
+        assert config["chat_template_kwargs"]["enable_thinking"] is True
+        schema = backend._sanitize_generate_config(config.copy())["guided_json"]
+        assert schema["minItems"] == 1
+        (variant,) = schema["items"]["oneOf"]
+        assert variant["properties"]["name"] == {"const": "save_plan"}
+        calls = [{"name": "save_plan", "arguments": {"goal": "Check Berlin weather"}}]
+        return {
+            "id": "completion",
+            "created": 1,
+            "model": family,
+            "choices": [
+                {
+                    "index": 0,
+                    "text": "plan</think>" + json.dumps(calls),
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        }
+
+    backend.async_generate = AsyncMock(side_effect=generate)
+
+    _bind_vllm_chat(model, backend)
+    # The weather question suggests the wrong tool, or a plain text reply
+    # when the only declared function is unrelated to the question.
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "parameters": {
+                    "type": "object",
+                    "properties": {key: {"type": "string"}},
+                    "required": [key],
+                },
+            },
+        }
+        for name, key in (("get_weather", "city"), ("save_plan", "goal"))
+    ]
+    request = _DummyRequest(
+        {
+            "model": family,
+            "messages": [{"role": "user", "content": "How warm is it in Berlin?"}],
+            "tools": tools if named else tools[1:],
+            "tool_choice": (
+                {"type": "function", "function": {"name": "save_plan"}}
+                if named
+                else "required"
+            ),
+            "stream": stream,
+        }
+    )
+    request.is_disconnected = AsyncMock(return_value=False)
+    if runtime in {"no-parser", "early-constraints"}:
+        with pytest.raises(HTTPException, match="reasoning boundary") as exc:
+            await api.create_chat_completion(request)
+        assert exc.value.status_code == 501
+        model.chat.assert_not_awaited()
+        return
+
+    response = await api.create_chat_completion(request)
+    assert response.status_code == 200
+    if stream:
+        frames = [item async for item in response.body_iterator]
+        assert frames[-1] == "[DONE]"
+        choice = json.loads(frames[0])["choices"][0]
+    else:
+        choice = json.loads(response.body)["choices"][0]
+    model.prepare_reasoning_request.assert_awaited_once()
+    backend.async_generate.assert_awaited_once()
+    assert choice["finish_reason"] == "tool_calls"
+    message = choice["delta" if stream else "message"]
+    assert not message["content"]
+    if runtime == "hidden":
+        assert "reasoning_content" not in message
+    else:
+        assert message["reasoning_content"].strip() == "plan"
+    (call,) = message["tool_calls"]
+    assert call["id"] and call["type"] == "function"
+    assert call["function"]["name"] == "save_plan"
+    assert json.loads(call["function"]["arguments"]) == {"goal": "Check Berlin weather"}
+
+
 _GUIDED_KEYS = (
     "guided_json",
     "guided_regex",
@@ -2575,13 +2705,15 @@ async def _build_mock_pd_chat_api(monkeypatch, engine, family):
     model.is_vllm_backend.side_effect = pd_model.is_vllm_backend
     model.prepare_reasoning_request.side_effect = pd_model.prepare_reasoning_request
     model.chat.side_effect = pd_model.chat
-    prefill = SimpleNamespace(
+    prefill = Mock(
+        spec_set=["uid", "chat"],
         uid=b"prefill",
         chat=AsyncMock(
             return_value={"_pd_kv_transfer_params": {"do_remote_prefill": True}}
         ),
     )
-    decode = SimpleNamespace(
+    decode = Mock(
+        spec_set=["uid", "chat", "prepare_reasoning_request"],
         uid=b"decode",
         chat=AsyncMock(return_value=b'{"choices":[]}'),
         prepare_reasoning_request=AsyncMock(),
@@ -2613,16 +2745,19 @@ def _mock_decoder_reasoning_preflight(decode, backend, family):
 @pytest.mark.parametrize("engine", ["SGLang", "vLLM"])
 @pytest.mark.parametrize(
     "family",
-    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+    [
+        "DeepSeek-V4.1-Flash",
+        "DeepSeek-V4.1-Flash-1017",
+        "DeepSeek-V4.1-Flash-1214",
+        "glm-5.3",
+    ],
 )
 @pytest.mark.parametrize(
     "choice",
     ["required", {"type": "function", "function": {"name": "time"}}],
     ids=["required", "named"],
 )
-async def test_pd_deepseek_v41_openai_forced_tool_routing(
-    monkeypatch, engine, family, choice
-):
+async def test_pd_openai_forced_tool_routing(monkeypatch, engine, family, choice):
     from ...model.llm.vllm.core import VLLMMultiModel
 
     api, model, prefill, decode = await _build_mock_pd_chat_api(
@@ -2665,14 +2800,19 @@ async def test_pd_deepseek_v41_openai_forced_tool_routing(
 @pytest.mark.parametrize("engine", ["SGLang", "vLLM"])
 @pytest.mark.parametrize(
     "family",
-    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+    [
+        "DeepSeek-V4.1-Flash",
+        "DeepSeek-V4.1-Flash-1017",
+        "DeepSeek-V4.1-Flash-1214",
+        "glm-5.3",
+    ],
 )
 @pytest.mark.parametrize(
     "choice",
     ["required", {"type": "function", "name": "time"}, "auto"],
     ids=["required", "named", "auto"],
 )
-async def test_pd_deepseek_v41_responses_forced_tool_routing(
+async def test_pd_responses_forced_tool_routing(
     monkeypatch, stream, engine, family, choice
 ):
     from ...model.llm.vllm.core import VLLMMultiModel

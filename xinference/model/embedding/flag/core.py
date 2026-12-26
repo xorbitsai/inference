@@ -41,6 +41,7 @@ from ..core import (
     EmbeddingModelFamilyV2,
     EmbeddingSpecV1,
     _get_sentence_batch_ranges,
+    validate_native_dimensions,
 )
 
 
@@ -153,8 +154,12 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
                 )
                 torch_dtype = torch.float16
 
-        if torch_dtype and torch_dtype == torch.float16:
+        if torch_dtype == torch.float16:
             model_kwargs = {"use_fp16": True}
+        elif torch_dtype == torch.float32:
+            # BGEM3FlagModel defaults to use_fp16=True, so an explicit float32
+            # request has to turn it off.
+            model_kwargs = {"use_fp16": False}
         else:
             model_kwargs = {}
         with _transformers_dtype_compat():
@@ -170,6 +175,9 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
     def _prepare_batch_inputs(self, sentences: List[Any], **kwargs) -> List[Any]:
         if "batch_size" in kwargs:
             _validate_batch_size(kwargs["batch_size"])
+        validate_native_dimensions(
+            kwargs.get("dimensions"), self.model_family.dimensions, "FlagEmbedding"
+        )
         return super()._prepare_batch_inputs(sentences, **kwargs)
 
     def _create_embedding(
@@ -184,6 +192,8 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
         model_uid = kwargs.pop("model_uid", None)
         if "batch_size" in kwargs:
             _validate_batch_size(kwargs["batch_size"])
+        # Validated per request in _prepare_batch_inputs; not an encode option.
+        kwargs.pop("dimensions", None)
 
         @no_type_check
         def encode(

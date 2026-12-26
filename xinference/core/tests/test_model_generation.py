@@ -737,10 +737,18 @@ async def test_private_preparation_never_stops_public_engine(
         else:
             worker._append_sub_pool_protected.assert_not_called()
     else:
+        await module.preflight_model_generation(worker, "model", None)
+        anchor.begin_generation_reload.assert_not_awaited()
+        anchor.check_generation_capacity.assert_not_awaited()
+        anchor.create_generation_cache.assert_not_awaited()
+        anchor.kv_overlap_operation.assert_not_awaited()
+        worker._append_sub_pool_protected.assert_not_awaited()
         assert (
             await replace_model_generation(worker, "model", {}, operation_id="job")
             is reused
         )
+        assert module.probe_environment.await_count == 2
+        assert anchor.export_model_generation.await_count == 2
         worker._main_pool.remove_sub_pool.assert_not_called()
         anchor.fail_generation_reload.assert_not_called()
         # After a prior upgrade, the active model's interpreter can differ

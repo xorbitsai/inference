@@ -35,6 +35,34 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _check_whisper_language(language: str, generation_config) -> None:
+    # Mirror the lookup transformers does in generate(), where an unknown
+    # language raises a plain ValueError that the API reports as a server error.
+    from transformers.models.whisper.tokenization_whisper import TO_LANGUAGE_CODE
+
+    lang_to_id = getattr(generation_config, "lang_to_id", None)
+    if not isinstance(lang_to_id, dict):
+        lang_to_id = None
+    normalized = language.lower()
+    if lang_to_id is not None:
+        if normalized in lang_to_id:
+            return
+    elif normalized.startswith("<|") and normalized.endswith("|>"):
+        # No checkpoint map to consult: accept any well-formed language token.
+        if normalized[2:-2] in TO_LANGUAGE_CODE.values():
+            return
+    if normalized in TO_LANGUAGE_CODE:
+        language_token = f"<|{TO_LANGUAGE_CODE[normalized]}|>"
+    elif normalized in TO_LANGUAGE_CODE.values():
+        language_token = f"<|{normalized}|>"
+    else:
+        raise InvalidModelRequestError(f"Unsupported Whisper language: {language}")
+    if lang_to_id is not None and language_token not in lang_to_id:
+        raise InvalidModelRequestError(
+            f"Unsupported Whisper language for this model: {language}"
+        )
+
+
 class WhisperModelConfig(TypedDict, total=False):
     chunk_length_s: Optional[float]
     stride_length_s: Optional[float]
@@ -123,17 +151,17 @@ class WhisperModel:
 
     def _generation_kwargs(self, task: str, language: Optional[str]) -> Dict:
         generate_kwargs: Dict = {}
+        # The ASR pipeline applies checkpoint task-specific generation settings.
+        generation_config = getattr(self._model, "generation_config", None)
+        multilingual = getattr(generation_config, "is_multilingual", None)
+        if not isinstance(multilingual, bool):
+            backend = getattr(self._model, "model", None)
+            generation_config = getattr(backend, "generation_config", None)
+            multilingual = getattr(generation_config, "is_multilingual", None)
         if task == "transcribe":
             # Let Whisper's generation config account for the decoder prefix by default.
             if self._max_new_tokens is not None:
                 generate_kwargs["max_new_tokens"] = self._max_new_tokens
-            # The ASR pipeline applies checkpoint task-specific generation settings.
-            generation_config = getattr(self._model, "generation_config", None)
-            multilingual = getattr(generation_config, "is_multilingual", None)
-            if not isinstance(multilingual, bool):
-                backend = getattr(self._model, "model", None)
-                generation_config = getattr(backend, "generation_config", None)
-                multilingual = getattr(generation_config, "is_multilingual", None)
             if multilingual is False:
                 # Transformers rejects both task and language for these checkpoints.
                 if language and language.lower() not in ("en", "english", "<|en|>"):
@@ -142,7 +170,9 @@ class WhisperModel:
                     )
                 return generate_kwargs
         generate_kwargs["task"] = task
-        if language is not None:
+        # A blank form field means no language, as for English-only checkpoints.
+        if language is not None and language.strip():
+            _check_whisper_language(language, generation_config)
             generate_kwargs["language"] = language
         return generate_kwargs
 

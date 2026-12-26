@@ -275,7 +275,11 @@ def test_megatts_pcm_response_format_returns_raw_s16le(monkeypatch):
     model._model = SimpleNamespace(
         sr=24000,
         preprocess=Mock(return_value="context"),
-        forward=Mock(return_value=np.array([0.0, 0.5, -0.5, 1.0], dtype=np.float32)),
+        forward=Mock(
+            return_value=np.array(
+                [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5], dtype=np.float32
+            )
+        ),
     )
 
     response = model.speech(
@@ -286,4 +290,12 @@ def test_megatts_pcm_response_format_returns_raw_s16le(monkeypatch):
         prompt_latent=b"latent",
     )
 
-    assert np.frombuffer(response, dtype="<i2").tolist() == [0, 16384, -16384, 32767]
+    assert np.frombuffer(response, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]

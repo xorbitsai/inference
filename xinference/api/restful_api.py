@@ -1664,7 +1664,13 @@ class RESTfulAPI(CancelMixin):
         # this lifespan owns, keeping the pre-existing owner's policy intact.
         gc.collect()
         gc.freeze()
+        jobs = getattr(getattr(_app, "state", None), "generation_tasks", None)
         try:
+            if jobs is not None and (jobs.root / "tasks.db").is_file():
+                try:
+                    await jobs.start()
+                except Exception:
+                    logger.exception("Unable to initialize generation history")
             if not is_metrics_disabled():
                 self._cluster_metrics_task = asyncio.create_task(
                     self._cluster_metrics_update_loop(),
@@ -1672,6 +1678,8 @@ class RESTfulAPI(CancelMixin):
                 )
             yield
         finally:
+            if jobs is not None:
+                await jobs.close()
             if owns_gc_freeze:
                 gc.unfreeze()
             if getattr(self, "_benchmark_service", None) is not None:
@@ -4814,15 +4822,15 @@ class RESTfulAPI(CancelMixin):
         )
 
     @staticmethod
-    def _needs_deepseek_forced_tool_preflight(
+    def _needs_vllm_forced_tool_preflight(
         desc: Dict[str, Any], kwargs: Dict[str, Any], is_vllm_backend: bool
     ) -> bool:
-        """Whether a request forces a DeepSeek V4.1 tool call on a vLLM engine."""
-        from ..model.llm.tool_controls import is_deepseek_v41_forced_tool_choice
+        """Whether vLLM will use constrained decoding for this tool choice."""
+        from ..model.llm.tool_controls import is_vllm_forced_tool_choice
 
         return RESTfulAPI._is_vllm_reasoning_backend(
             desc, is_vllm_backend
-        ) and is_deepseek_v41_forced_tool_choice(kwargs, desc.get("model_family"))
+        ) and is_vllm_forced_tool_choice(kwargs, desc.get("model_family"))
 
     @staticmethod
     def _load_reasoning_preflight(prepared: Any) -> Dict[str, Any]:
@@ -4844,7 +4852,7 @@ class RESTfulAPI(CancelMixin):
     async def _preflight_responses_forced_tools(
         self, request: Request, model: Any, model_uid: str, kwargs: Dict[str, Any]
     ) -> Union[Dict[str, Any], JSONResponse, None]:
-        """Run the DeepSeek V4.1 forced-tool preflight Chat Completions uses.
+        """Run the same forced-tool preflight as Chat Completions.
 
         Returns the prepared config, an error response, or None when the
         request does not need the preflight.
@@ -4858,7 +4866,7 @@ class RESTfulAPI(CancelMixin):
             desc = await supervisor_ref.describe_model(
                 model_uid, selected_replica_uid=model.uid.decode()
             )
-            if not self._needs_deepseek_forced_tool_preflight(
+            if not self._needs_vllm_forced_tool_preflight(
                 desc, kwargs, await model.is_vllm_backend()
             ):
                 return None
@@ -5229,6 +5237,11 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        encoding_format = payload.get("encoding_format")
+        if encoding_format is not None and encoding_format not in ("float", "base64"):
+            raise HTTPException(
+                status_code=400, detail="encoding_format must be 'float' or 'base64'"
+            )
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("embedding")
@@ -5272,7 +5285,7 @@ class RESTfulAPI(CancelMixin):
             try:
                 kwargs["model_uid"] = model_uid
                 embedding = await model.create_embedding(embedding_input, **kwargs)
-                if payload.get("encoding_format") == "base64":
+                if encoding_format == "base64":
                     embedding = _encode_embeddings_base64(embedding)
                 return Response(embedding, media_type="application/json")
             except InvalidModelRequestError as e:
@@ -5517,6 +5530,11 @@ class RESTfulAPI(CancelMixin):
                 audio=await file.read(), model_uid=model_uid
             )
             return Response(content=embedding, media_type="application/json")
+        except (InvalidAudioInputError, InvalidModelRequestError) as e:
+            logger.warning(
+                "Invalid audio embedding request for model %s: %s", model_uid, e
+            )
+            raise HTTPException(status_code=400, detail=e.client_message) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -7490,7 +7508,7 @@ class RESTfulAPI(CancelMixin):
                 )
 
         if (
-            self._needs_deepseek_forced_tool_preflight(desc, kwargs, is_vllm_backend)
+            self._needs_vllm_forced_tool_preflight(desc, kwargs, is_vllm_backend)
             or (
                 controls_requested
                 and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
@@ -7962,7 +7980,13 @@ class RESTfulAPI(CancelMixin):
                 _rpc_correlation_id=get_model_request_id(request),
                 _rpc_operation_request_id=request_id,
             )
-            self._cancel_running_task(request_id, block_duration)
+            # Detached generations own their local invocation until the engine
+            # confirms cancellation. Other callers keep the existing API behavior.
+            if (
+                not getattr(request.state, "generation_abort", False)
+                or res.get("msg") == "DONE"
+            ):
+                self._cancel_running_task(request_id, block_duration)
             return JSONResponse(content=res)
         except Exception as e:
             logger.error(e, exc_info=True)

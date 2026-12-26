@@ -73,6 +73,12 @@ def _get_sentence_batch_ranges(
     Short inputs stay together even when their relative lengths differ widely.
     Structured inputs and non-sentence outputs retain fixed-size batches.
     """
+    # batch_size can come straight from the request body, so reject non-int
+    # values here instead of letting range() raise a TypeError (HTTP 500).
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise InvalidModelRequestError(
+            f"batch_size must be an integer, got {batch_size!r}"
+        )
     if batch_size <= 0:
         raise InvalidModelRequestError("batch_size must be greater than 0")
     if not split_by_length or not all(isinstance(s, str) for s in sentences):
@@ -95,6 +101,25 @@ def _get_sentence_batch_ranges(
         batches.append((start, end))
         start = end
     return batches
+
+
+def validate_native_dimensions(
+    dimensions: Any, native_dimensions: int, engine: str
+) -> None:
+    """Reject a request ``dimensions`` that an engine cannot honor.
+
+    Engines without truncation support would otherwise return full-size
+    vectors. The native dimension itself is accepted.
+    """
+    if dimensions is not None and (
+        isinstance(dimensions, bool)
+        or not isinstance(dimensions, int)
+        or dimensions != native_dimensions
+    ):
+        raise InvalidModelRequestError(
+            f"The {engine} embedding engine does not support the `dimensions` "
+            f"argument; only the native dimension {native_dimensions} is accepted."
+        )
 
 
 def _is_token_array(item) -> bool:

@@ -13,8 +13,8 @@ from packaging.version import Version
 
 from ... import inference_diagnostics as diagnostics
 from ..llm.llm_family import match_llm
+from ..llm.prefill import PrefillPolicy
 from ..llm.vllm import core
-from ..llm.vllm.prefill import PrefillPolicy
 
 
 def test_reuse_token_ids_switch():

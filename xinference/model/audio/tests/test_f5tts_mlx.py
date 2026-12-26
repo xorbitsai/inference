@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import os
 import tempfile
 
@@ -94,3 +96,70 @@ def test_f5tts_mlx(setup_real_cluster):
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=True) as f:
             response.stream_to_file(f.name)
             assert os.stat(f.name).st_size > 0
+
+
+def test_f5tts_mlx_pcm_response_format_returns_raw_s16le(monkeypatch):
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    import numpy as np
+
+    sf = pytest.importorskip("soundfile")
+
+    from .. import utils as audio_utils
+    from ..f5tts_mlx import F5TTSMLXModel
+
+    ref = np.array([0.1, 0.2], dtype=np.float32)
+    samples = np.array([0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5], dtype=np.float32)
+    full_wave = np.concatenate([ref, samples], axis=0)
+
+    mx = ModuleType("mlx.core")
+    mx.array = lambda value: np.asarray(value, dtype=np.float32)
+    mx.sqrt = np.sqrt
+    mx.mean = np.mean
+    mx.square = np.square
+    mx.expand_dims = np.expand_dims
+    mx.eval = lambda *args: None
+    mlx = ModuleType("mlx")
+    mlx.__path__ = []
+    mlx.core = mx
+
+    f5_gen = ModuleType("f5_tts_mlx.generate")
+    f5_gen.FRAMES_PER_SEC = 1
+    f5_gen.SAMPLE_RATE = 24000
+    f5_gen.TARGET_RMS = 0.1
+    f5_gen.convert_char_to_pinyin = lambda texts: texts
+    f5_gen.split_sentences = lambda text: [text]
+    f5_pkg = ModuleType("f5_tts_mlx")
+    f5_pkg.__path__ = []
+    f5_pkg.generate = f5_gen
+
+    monkeypatch.setitem(sys.modules, "mlx", mlx)
+    monkeypatch.setitem(sys.modules, "mlx.core", mx)
+    monkeypatch.setitem(sys.modules, "f5_tts_mlx", f5_pkg)
+    monkeypatch.setitem(sys.modules, "f5_tts_mlx.generate", f5_gen)
+    monkeypatch.setattr(sf, "read", lambda path: (ref, 24000))
+    monkeypatch.setattr(
+        audio_utils, "ensure_sample_rate", lambda audio, old, new: audio
+    )
+
+    model = F5TTSMLXModel.__new__(F5TTSMLXModel)
+    model._model = SimpleNamespace(sample=lambda *args, **kwargs: (full_wave, None))
+
+    output = model._speech(
+        "hello",
+        voice="default",
+        response_format="pcm",
+        prompt_speech=b"RIFF",
+        prompt_text="ref",
+    )
+
+    assert np.frombuffer(output, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]

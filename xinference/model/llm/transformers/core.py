@@ -453,6 +453,7 @@ class PytorchModel(LLM):
 
     def _create_chunked_engine(self):
         from .chunked_prefill import ChunkedPrefillEngine, extract_engine_config
+        from .prefill_sdpa import is_device_error
 
         if not self.supports_chunked_prompt_preparation():
             logger.info(
@@ -468,6 +469,8 @@ class PytorchModel(LLM):
             if engine.probe():
                 return engine
         except Exception as e:  # pragma: no cover - defensive
+            if is_device_error(e):
+                raise
             logger.warning(
                 "Could not initialise chunked prefill for %s: %s", self.model_uid, e
             )
@@ -1423,7 +1426,11 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 "previous_tool_texts", [""]
             )
             tool_call_state = req.extra_kwargs.setdefault("tool_call_state", {})
-            if self.reasoning_parser and self.reasoning_parser.is_enable_thinking():
+            if (
+                self.reasoning_parser
+                and self.reasoning_parser.reasoning_end_tag
+                and self.reasoning_parser.is_enable_thinking()
+            ):
                 tool_reasoning_parser = self.reasoning_parser
                 inline_reasoning = not tool_reasoning_parser.check_content_parser()
         for i, c in enumerate(req.completion):

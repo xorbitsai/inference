@@ -1,5 +1,14 @@
 'use client';
 
+import { toast } from 'sonner';
+import { useGenerationTasks } from '@/components/layout/generation-context';
+import {
+  generationReuseEvent,
+  takeGeneration,
+  matchesGenerationModel,
+  isActive,
+  type GenerationInput,
+} from '@/lib/generation-tasks';
 import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Info, WandSparkles, Code } from 'lucide-react';
@@ -74,7 +83,7 @@ function ModelDetails({
         </span>
       }
       icon={<Info className="size-5 text-primary" />}
-      className="rounded-xl"
+      className="shrink-0 rounded-xl"
       contentClassName="p-5"
     >
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -160,7 +169,7 @@ function ModelDetails({
 const EmptyForAbility = () => {
   const { t } = useI18n();
   return (
-    <div className="flex min-h-[calc(100vh-216px)] flex-col items-center justify-center rounded-3xl border bg-card text-center">
+    <div className="flex min-h-64 flex-1 flex-col items-center justify-center rounded-3xl border bg-card text-center">
       <WandSparkles className="mb-4 size-10 text-muted-foreground" />
       <h2 className="text-lg font-semibold">{t('runningModels.detail.noInteractiveCapability')}</h2>
       <p className="mt-2 text-sm text-muted-foreground">
@@ -182,6 +191,41 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
   const routerCanServe =
     !tokenRouterModel || ['ready', 'degraded'].includes(model?.router_status || '');
   const [selectAbility, setSelectAbility] = useState<ModelAbility | undefined>(undefined);
+  const [reuse, setReuse] = useState<GenerationInput>();
+  const tasks = useGenerationTasks()?.tasks;
+  const chosenUid = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!model || loading || !tasks || chosenUid.current === modelUid) return;
+    chosenUid.current = modelUid;
+    const task = tasks.find(
+      (item) =>
+        item.model_uid === modelUid && item.model_name === model.model_name && isActive(item)
+    );
+    if (!task) return;
+    const ability =
+      task.type === 'text_to_image' ? ModelAbility.Text2image : ModelAbility.Text2video;
+    if (model.model_ability.includes(ability)) setSelectAbility(ability);
+  }, [model, modelUid, loading, tasks]);
+  useEffect(() => {
+    if (!model || loading) return;
+    const receive = () => {
+      const input = takeGeneration(modelUid);
+      if (!input) return;
+      if (!matchesGenerationModel(input, modelUid, model.model_name || modelUid)) {
+        toast.error(t('generations.modelMismatch'));
+        return;
+      }
+      const ability =
+        input.type === 'text_to_image' ? ModelAbility.Text2image : ModelAbility.Text2video;
+      if (!model.model_ability.includes(ability)) return;
+      setSelectAbility(ability);
+      chosenUid.current = modelUid;
+      setReuse(input);
+    };
+    receive();
+    window.addEventListener(generationReuseEvent, receive);
+    return () => window.removeEventListener(generationReuseEvent, receive);
+  }, [model, modelUid, loading, t]);
   const [tryApiOpen, setTryApiOpen] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   const capabilityTaskPanelRef = useRef<CapabilityTaskPanelMethod>(null);
@@ -225,6 +269,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
   const handleAbility = (value?: ModelAbility) => {
     if (!value) return;
+    chosenUid.current = modelUid;
+    setReuse(undefined);
     setSelectAbility(value as ModelAbility);
     capabilityTaskPanelRef.current?.reset?.();
   };
@@ -256,7 +302,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
     return (
       <CapabilityTaskPanel
-        key={selectAbility}
+        key={modelUid + selectAbility}
+        reuse={reuse}
         config={CAPABILITY_CONFIGS[selectAbility]}
         model={model}
         modelUid={modelUid}
@@ -285,7 +332,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
         </div>
       }
       loading={loading}
-      className="gap-5"
+      className="h-full min-h-0 gap-5"
+      contentClassName="min-h-0 flex-1"
       headerClassName="flex-col items-stretch gap-3 sm:flex-row sm:items-center"
       extraContent={
         <div className="flex min-w-0 items-center gap-2">
@@ -313,7 +361,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       }
     >
       {model && (
-        <div className="space-y-5">
+        <div className="flex h-full flex-col gap-5">
           <ModelDetails model={model} modelUid={modelUid} runtime={runtime} />
           {!routerCanServe && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">

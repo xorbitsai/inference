@@ -55,6 +55,14 @@ logger = logging.getLogger(__name__)
 SUPPORTED_MODELS_PREFIXES = ["bge", "gte", "text2vec", "m3e", "Qwen3", "Yuanbao"]
 
 
+def _reject_max_chunks_per_doc(max_chunks_per_doc: Optional[int]) -> None:
+    # vLLM scores whole documents and never chunks them.
+    if max_chunks_per_doc is not None:
+        raise InvalidModelRequestError(
+            "rerank hasn't support `max_chunks_per_doc` parameter."
+        )
+
+
 @dataclass(frozen=True)
 class _PreparedNemotronPrompt:
     original: Any
@@ -238,6 +246,8 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         is_nemotron = self.model_family.model_name in NEMOTRON_RERANK_MODELS
         if is_nemotron:
             validate_nemotron_rerank_options(max_chunks_per_doc)
+        elif not is_instinct:
+            _reject_max_chunks_per_doc(max_chunks_per_doc)
         if is_instinct and (
             not documents or not isinstance(documents[0], _PreparedInstinctPrompt)
         ):
@@ -619,6 +629,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     ) -> Rerank:
         from vllm.outputs import ScoringRequestOutput
 
+        _reject_max_chunks_per_doc(max_chunks_per_doc)
         documents, query = self._unwrap_text_inputs(documents, query)
         inputs = await asyncio.to_thread(
             self._prepare_native_inputs, documents, query, **kwargs
@@ -833,6 +844,13 @@ class VLLMRerankModel(RerankModel, BatchMixin):
 
             documents, query, extra_kwargs = self._extract_rerank_kwargs(args, kwargs)
             documents, query = self._unwrap_text_inputs(documents, query)
+            if not is_nemotron and not is_instinct:
+                # Fail only this request instead of its whole kwargs group.
+                try:
+                    _reject_max_chunks_per_doc(extra_kwargs.get("max_chunks_per_doc"))
+                except InvalidModelRequestError as error:
+                    results_with_index.append((i, BatchRequestError(error)))
+                    continue
             if is_nemotron:
                 try:
                     validate_nemotron_rerank_options(

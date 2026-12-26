@@ -54,6 +54,18 @@ def test_token_router_management_endpoints_are_admin_audited():
         ("GET", "/v1/auth/me", 500, False),
         ("POST", "/v1/auth/me", 200, False),
         ("GET", "/v1/auth/me/details", 200, False),
+        # The Web UI polls its own generation list and detail views.
+        ("GET", "/v1/generation-tasks", 200, True),
+        ("GET", "/v1/generation-tasks/", 200, True),
+        ("GET", "/v1/generation-tasks/abc123", 200, True),
+        ("GET", "/v1/generation-tasks/abc123", 404, False),
+        ("GET", "/v1/generation-tasks/abc123", 500, False),
+        ("POST", "/v1/generation-tasks", 202, False),
+        ("POST", "/v1/generation-tasks/abc123/cancel", 200, False),
+        ("DELETE", "/v1/generation-tasks/abc123", 204, False),
+        # Downloads and lookalike routes stay audited.
+        ("GET", "/v1/generation-tasks/abc123/artifacts/0.png", 200, False),
+        ("GET", "/v1/generation-tasks-admin", 200, False),
     ],
 )
 def test_completed_audit_skip_rules(method, endpoint, status_code, expected):

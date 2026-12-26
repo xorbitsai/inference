@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 
 from .....api.restful_api import RESTfulAPI
 from .....api.routers import embeddings
+from .....core.exceptions import InvalidModelRequestError
 from ...core import EmbeddingModelFamilyV2, TransformersEmbeddingSpecV1
 from ..core import SentenceTransformerEmbeddingModel, _get_sentence_batch_ranges
 
@@ -135,6 +136,17 @@ def test_prompt_and_dimensions_are_preserved_without_normalization(monkeypatch):
     assert result["usage"]["prompt_tokens"] == sum(len(text) + 2 for text in prompted)
 
 
+def test_singular_normalize_embedding_is_honoured(monkeypatch):
+    model = _make_model(monkeypatch)
+    texts = ["short", "long " * 100]
+    result = model._create_embedding(
+        texts, normalize_embedding=False, show_progress_bar=False
+    )
+    assert [item["embedding"] for item in result["data"]] == [
+        _vector(text) for text in texts
+    ]
+
+
 def test_multimodal_family_retains_fixed_batches_for_text(monkeypatch):
     model = _make_model(monkeypatch, ["embed_vision"])
     model._create_embedding(["x" * 512, "y"] * 16, show_progress_bar=False)
@@ -166,6 +178,60 @@ def test_batch_ranges_handle_empty_and_structured_inputs():
 def test_invalid_batch_size_does_not_stall(batch_size):
     with pytest.raises(ValueError, match="batch_size"):
         _get_sentence_batch_ranges(["text"], batch_size, split_by_length=True)
+
+
+@pytest.mark.parametrize("batch_size", ["8", 2.5, True])
+def test_non_integer_batch_size_is_a_request_error(monkeypatch, batch_size):
+    model = _make_model(monkeypatch)
+    with pytest.raises(InvalidModelRequestError, match="batch_size"):
+        model._create_embedding(
+            ["text"], batch_size=batch_size, show_progress_bar=False
+        )
+    assert model._model.batches == []
+
+
+@pytest.mark.parametrize("batch_size", ["8", 2.5])
+async def test_non_integer_batch_size_returns_400(monkeypatch, batch_size):
+    model = _make_model(monkeypatch)
+    model.batch_size = 8
+    model.batch_interval = 0.01
+
+    async def create_embedding(sentences, **kwargs):
+        return json.dumps(await model.create_embedding(sentences, **kwargs))
+
+    supervisor = AsyncMock()
+    supervisor.get_model.return_value = SimpleNamespace(
+        uid=b"test-replica", create_embedding=create_embedding
+    )
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    api._router = APIRouter()
+    api._advanced_auth_service = None
+    api._auth_service = None
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._report_error_event = AsyncMock()
+    embeddings.register_routes(api)
+    app = FastAPI()
+    app.include_router(api._router)
+
+    payload = {"model": "test", "input": "text", "show_progress_bar": False}
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            invalid, valid = await asyncio.gather(
+                client.post(
+                    "/v1/embeddings", json=dict(payload, batch_size=batch_size)
+                ),
+                client.post("/v1/embeddings", json=dict(payload, batch_size=8)),
+            )
+    finally:
+        if model._process_batch_task is not None:
+            model._process_batch_task.cancel()
+            await asyncio.gather(model._process_batch_task, return_exceptions=True)
+
+    assert valid.status_code == 200
+    assert invalid.status_code == 400
+    assert "batch_size" in invalid.json()["detail"]
 
 
 async def test_concurrent_requests_are_split_back_after_length_batching(monkeypatch):
