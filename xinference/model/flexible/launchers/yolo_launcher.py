@@ -26,13 +26,17 @@ class UltralyticsModel(FlexibleModel):
     def load(self):
         from ultralytics import YOLO
 
-        config = dict(self.config or {})
-        if self._device:
-            config["device"] = self._device
-
-        self._model = YOLO(model=self._model_path, **config)
+        config = self.config or {}
+        # YOLO() only takes task/verbose. The device and worker options such
+        # as enable_virtual_env are not constructor arguments.
+        init_kwargs = {
+            key: config[key] for key in ("task", "verbose") if config.get(key)
+        }
+        self._model = YOLO(model=self._model_path, **init_kwargs)
 
     def infer(self, *args, **kwargs):
+        if self._device is not None:
+            kwargs.setdefault("device", self._device)
         predict_func = self._model.predict
 
         sig = inspect.signature(predict_func)
