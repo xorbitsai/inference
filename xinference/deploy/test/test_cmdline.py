@@ -1773,3 +1773,27 @@ def test_assistant_bootstrap_reuses_generated_admin_credentials(monkeypatch, tmp
     assert json.loads(admin_file.read_text()) == credentials
     assert credentials["username"] == "admin"
     assert len(credentials["password"]) > 32
+
+
+@pytest.mark.parametrize(
+    ("gpu_idx", "expected"),
+    [("0", [0]), ("0,1", [0, 1]), ("0,1,", [0, 1]), ("0, 1", [0, 1])],
+)
+def test_launch_gpu_idx_is_parsed(monkeypatch, gpu_idx, expected):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, gpu_idx, "--gpu-idx"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls["launch_kwargs"]["gpu_idx"] == expected
+
+
+@pytest.mark.parametrize("gpu_idx", ["", ",", "0,a", "gpu0"])
+def test_launch_gpu_idx_rejects_invalid_value(monkeypatch, gpu_idx):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, gpu_idx, "--gpu-idx"
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "--gpu-idx" in result.output
+    assert "launch_kwargs" not in calls

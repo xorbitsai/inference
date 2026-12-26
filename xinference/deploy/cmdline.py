@@ -1177,9 +1177,17 @@ def model_launch(
         else None
     )
 
-    _gpu_idx: Optional[List[int]] = (
-        None if gpu_idx is None else [int(idx) for idx in gpu_idx.split(",")]
-    )
+    _gpu_idx: Optional[List[int]] = None
+    if gpu_idx is not None:
+        try:
+            _gpu_idx = [int(idx) for idx in gpu_idx.split(",") if idx.strip()]
+        except ValueError:
+            _gpu_idx = None
+        if not _gpu_idx:
+            raise click.BadParameter(
+                f"expected comma-separated GPU indices such as '0,1', got {gpu_idx!r}",
+                param_hint="--gpu-idx",
+            )
 
     endpoint = get_endpoint(endpoint)
     model_size: Optional[Union[str, int]] = (
