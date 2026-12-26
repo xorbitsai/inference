@@ -199,29 +199,11 @@ class ReasoningParser:
                 delta["content"] = None
                 return self._log_streaming_result(previous_text, delta_text, delta)
         elif self.reasoning_start_tag in delta_text:
-            start_idx = delta_text.find(self.reasoning_start_tag)
-            if self.reasoning_end_tag in delta_text:
-                # <think> in delta, </think> in delta, extract reasoning content
-                end_idx = delta_text.find(self.reasoning_end_tag)
-                reasoning_content = delta_text[
-                    start_idx + len(self.reasoning_start_tag) : end_idx
-                ]
-                content = delta_text[end_idx + len(self.reasoning_end_tag) :]
-                delta["reasoning_content"] = reasoning_content
-                if content:
-                    delta["content"] = content
-                else:
-                    delta["content"] = None
-                return self._log_streaming_result(previous_text, delta_text, delta)
-            else:
-                # <think> in delta, no </think> in delta,
-                # reasoning content continues
-                reasoning_content = delta_text[
-                    start_idx + len(self.reasoning_start_tag) :
-                ]
-                delta["reasoning_content"] = reasoning_content
-                delta["content"] = None
-                return self._log_streaming_result(previous_text, delta_text, delta)
+            # A start tag quoted after the end tag belongs to the answer.
+            prefix, _, content = delta_text.partition(self.reasoning_end_tag)
+            delta["reasoning_content"] = prefix.split(self.reasoning_start_tag, 1)[-1]
+            delta["content"] = content or None
+            return self._log_streaming_result(previous_text, delta_text, delta)
         elif self.reasoning_start_tag in previous_text + delta_text:
             # <|channel>thought\n in previous and delta, but not in the same chunk, reasoning content continues
             combined_text = previous_text + delta_text
