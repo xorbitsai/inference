@@ -976,7 +976,8 @@ def _live_group_members(pgid: int, exclude_pid: Optional[int]):
     for process in psutil.process_iter(["pid", "status"]):
         try:
             if (
-                process.pid != exclude_pid
+                process.pid > 0
+                and process.pid != exclude_pid
                 and process.info["status"] != psutil.STATUS_ZOMBIE
                 and os.getpgid(process.pid) == pgid
             ):
@@ -1029,6 +1030,16 @@ def _run_watched(parent_pid: int, directory: str, command: list) -> int:
         stopping = True
 
     signal.signal(signal.SIGTERM, request_stop)
+    # Publish liveness before any rank can allocate GPU memory. Even if the
+    # owner dies before exporting the descriptor, the Worker can see this lease.
+    registry = os.environ.pop("_XINFERENCE_WEIGHT_REGISTRY", None)
+    if registry:
+        import fcntl
+
+        lease_file = open(registry, "ab")
+        fcntl.flock(lease_file, fcntl.LOCK_SH)
+        if os.getppid() != parent_pid:
+            return 1
     child = subprocess.Popen([sys.executable, *command])
     try:
         while child.poll() is None and not stopping:

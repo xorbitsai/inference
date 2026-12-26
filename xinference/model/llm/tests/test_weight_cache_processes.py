@@ -17,6 +17,18 @@ import pytest
 from ..weight_cache import WeightCacheDaemon, _process_group_alive, _watcher_command
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_watcher_ignores_pid_zero(monkeypatch):
+    from types import SimpleNamespace
+
+    from ..weight_cache import _live_group_members
+
+    zero = SimpleNamespace(pid=0, info={"status": psutil.STATUS_RUNNING})
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs: [zero])
+    monkeypatch.setattr(os, "getpgid", lambda pid: os.getpgrp())
+    assert not list(_live_group_members(os.getpgrp(), os.getpid()))
+
+
 def wait_until(predicate, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

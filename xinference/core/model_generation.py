@@ -1457,8 +1457,6 @@ async def replace_model_generation(
                     snapshot, executable, env
                 )
                 cache_directory = snapshot["cache"]["directory"]
-                if owner is not None:
-                    await asyncio.to_thread(owner.track_exporters, worker._main_pool)
 
             # Record the exact directory before cancellation can run rollback.
             await finish_before_cancelling(prepare_cache())

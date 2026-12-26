@@ -202,6 +202,7 @@ time.sleep(180)
         "cold-failure",
         "delete",
         "cancel",
+        "cancel-owner-exit",
         "fail-wait",
     ],
 )
@@ -251,8 +252,10 @@ async def test_owner_survives_one_recovery_then_exits(tmp_path, monkeypatch, sce
         session = authority.owner
         await worker.install_controller_session(session.to_dict())
         context = {CONTROL_CONTEXT_KEY: command(session).to_dict()}
-        if scenario in ("cancel", "fail-wait"):
-            (Path(path) / scenario).touch()
+        if scenario in ("cancel", "cancel-owner-exit", "fail-wait"):
+            (
+                Path(path) / ("cancel" if scenario.startswith("cancel") else scenario)
+            ).touch()
             launch = asyncio.create_task(
                 worker.launch_builtin_model(**counter_launch_args(), **context)
             )
@@ -266,12 +269,48 @@ async def test_owner_survives_one_recovery_then_exits(tmp_path, monkeypatch, sce
                 return psutil.Process(int(child_file.read_text()))
 
             child = await asyncio.wait_for(wait_for_child(), 40)
-            if scenario == "cancel":
-                await worker.cancel_launch_model(
-                    uid, **{CONTROL_CONTEXT_KEY: command(session).to_dict()}
-                )
-                with pytest.raises((Exception, asyncio.CancelledError)):
-                    await launch
+            if scenario.startswith("cancel"):
+                owner = worker._weight_cache_owners[uid]
+                watcher = None
+                if scenario == "cancel-owner-exit":
+                    parent = psutil.Process(pool.sub_processes[owner.ref.address].pid)
+                    watcher = next(
+                        p
+                        for p in parent.children()
+                        if any(arg.endswith("weight_cache.py") for arg in p.cmdline())
+                    )
+                    rank = watcher.children()[0]
+                    watcher.suspend()
+                try:
+                    if watcher is not None:
+                        # The Worker already knows the exporter before load returns.
+                        assert rank.pid in {
+                            int(pid)
+                            for pid in json.loads(
+                                (owner.registry / "pids").read_bytes()
+                            )
+                        }
+                        parent.kill()
+                        async with asyncio.timeout(15):
+                            while owner.ref is not None:
+                                await asyncio.sleep(0.05)
+                    await worker.cancel_launch_model(
+                        uid, **{CONTROL_CONTEXT_KEY: command(session).to_dict()}
+                    )
+                    with pytest.raises((Exception, asyncio.CancelledError)):
+                        await launch
+                    if watcher is not None:
+                        assert (
+                            rank.is_running() and rank.status() != psutil.STATUS_ZOMBIE
+                        )
+                        assert uid in worker._gpu_to_model_uids[0]
+                        assert owner.cleanup_pending
+                finally:
+                    if watcher is not None:
+                        watcher.resume()
+                if watcher is not None:
+                    await _wait_for_cleanup(worker, uid)
+                    assert not owner.registry.exists()
             else:
                 await launch
                 with pytest.raises(RuntimeError, match="asynchronous startup failure"):
@@ -583,7 +622,6 @@ async def test_interrupted_generation_keeps_matching_cache_and_config(
     owner = SimpleNamespace(
         directory="old",
         track=Mock(),
-        track_exporters=Mock(),
         reap=Mock(),
         reusable=AsyncMock(return_value=True),
     )
@@ -998,3 +1036,16 @@ async def test_unpublished_importer_is_tracked_until_exit(monkeypatch):
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+def test_watcher_lease_covers_interrupted_exporter_registration(tmp_path):
+    import fcntl
+
+    from ..weight_cache import WeightCacheBinding
+
+    owner = WeightCacheBinding(None, ("0",), registry=tmp_path)
+    with (tmp_path / "watchers").open("ab") as watcher:
+        fcntl.flock(watcher, fcntl.LOCK_SH)
+        (tmp_path / "pids.tmp").write_bytes(b"{")
+        assert owner.exporters_alive()
+    assert not owner.exporters_alive()

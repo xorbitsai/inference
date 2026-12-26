@@ -3,9 +3,12 @@
 """The lifetime of retained weights follows a replica, including engine recovery."""
 
 import asyncio
+import json
 import logging
 import os
+import shutil
 import sys
+import tempfile
 import uuid
 from contextlib import nullcontext, suppress
 from contextvars import Context
@@ -41,8 +44,8 @@ class WeightCacheBinding:
     directory: Optional[str] = None
     gpu_uuids: Optional[Tuple[str, ...]] = None
     cleanup_pending: bool = False
-    # Exporters outlive an unexpected owner exit. Never reap them as borrowers.
-    exporters: Dict[int, int] = field(default_factory=dict)
+    # Shared with all watcher processes, including overlapping generations.
+    registry: Optional[Path] = None
     # Native ranks can outlive a killed model pool. Snapshot their identities
     # before they are reparented. The owner is a sibling, never in this tree.
     children: Dict[str, Dict[int, int]] = field(default_factory=dict)
@@ -91,19 +94,23 @@ class WeightCacheBinding:
 
         return identities
 
-    def track_exporters(self, pool) -> None:
-        import psutil
-
-        handle = pool.sub_processes[self.ref.address]
-        if handle.returncode is not None:
-            raise RuntimeError("Weight owner exited during startup")
-        process = psutil.Process(handle.pid)
-        self.exporters = self._identities(process.children(recursive=True))
-
     def exporters_alive(self) -> bool:
+        import fcntl
+
         import psutil
 
-        for pid, started in self.exporters.items():
+        assert self.registry is not None
+        with (self.registry / "watchers").open("ab") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            # A watcher may itself have been killed. Check the last known
+            # ranks as well, without signalling a potentially reused PID.
+            snapshot = self.registry / "pids"
+            identities = json.loads(snapshot.read_bytes()) if snapshot.exists() else {}
+        for key, started in identities.items():
+            pid = int(key)
             try:
                 if (
                     _start_ticks(pid) == started
@@ -204,8 +211,9 @@ class WeightCacheActor(xo.Actor):
     this process when Xoscar transfers it to a replacement Worker.
     """
 
-    def __init__(self):
+    def __init__(self, registry: Path):
         super().__init__()
+        self._registry = registry
         self._caches: Dict[str, Tuple[Any, tuple]] = {}
 
     async def prepare(self, engine, model_path, config, executable, environment):
@@ -213,6 +221,9 @@ class WeightCacheActor(xo.Actor):
 
         identity = await asyncio.to_thread(_checkpoint_identity, model_path)
         cache = WeightCacheDaemon(engine, model_path, config)
+        environment = dict(
+            environment, _XINFERENCE_WEIGHT_REGISTRY=str(self._registry / "watchers")
+        )
         try:
             await finish_before_cancelling(
                 asyncio.to_thread(
@@ -220,11 +231,24 @@ class WeightCacheActor(xo.Actor):
                 )
             )
             descriptor = await asyncio.to_thread(cache.export)
+            # Snapshot before the engine can borrow, not after load() returns.
+            await asyncio.to_thread(self._register_exporters)
         except BaseException:
             await asyncio.to_thread(cache.stop)
             raise
         self._caches[descriptor["directory"]] = (cache, identity)
         return descriptor
+
+    def _register_exporters(self):
+        import psutil
+
+        identities = WeightCacheBinding._identities(
+            psutil.Process().children(recursive=True)
+        )
+        # An interrupted replacement must leave the previous snapshot intact.
+        pending = self._registry / "pids.tmp"
+        pending.write_bytes(json.dumps(identities).encode())
+        pending.replace(self._registry / "pids")
 
     async def _matching_cache(self, directory):
         entry = self._caches.get(directory)
@@ -280,18 +304,26 @@ async def start_owner(worker, uid, devices, env, executable):
     address = await worker._append_sub_pool_protected(
         env=env, start_python=executable, model_uid=uid
     )
+    registry = None
     try:
+        registry = Path(tempfile.mkdtemp(prefix="xinf-exporters-"))
         ref = await xo.create_actor(
-            WeightCacheActor, address=address, uid=f"weights-{uuid.uuid4().hex}"
+            WeightCacheActor,
+            registry,
+            address=address,
+            uid=f"weights-{uuid.uuid4().hex}",
         )
         owner = WeightCacheBinding(
             ref,
             tuple(devices),
+            registry=registry,
             gpu_uuids=await asyncio.to_thread(_gpu_identity, devices),
         )
         worker._weight_cache_owners[uid] = owner
         return owner
     except BaseException:
+        if registry is not None:
+            shutil.rmtree(registry, ignore_errors=True)
         await worker._main_pool.remove_sub_pool(address, force=True)
         raise
 
@@ -312,7 +344,7 @@ async def stop_owner(worker, uid, owner: WeightCacheBinding, *, retain=False) ->
         return False
     pool = worker._main_pool
     address = owner.ref.address if owner.ref is not None else None
-    if owner.exporters and address not in pool.sub_processes:
+    if owner.registry is not None and address not in pool.sub_processes:
         # Allow normal watcher shutdown to finish during cold recovery.
         # A slow exporter keeps the reservation until a later cleanup attempt.
         deadline = asyncio.get_running_loop().time() + (
@@ -345,6 +377,8 @@ async def stop_owner(worker, uid, owner: WeightCacheBinding, *, retain=False) ->
                 owner.ref = None
         await asyncio.to_thread(owner.reap, address)
     if owners.get(uid) is owner:
+        if owner.registry is not None:
+            shutil.rmtree(owner.registry, ignore_errors=True)
         del owners[uid]
         return True
     return False
