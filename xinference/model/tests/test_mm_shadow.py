@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ..llm.prefill import PrefillAdmission, PrefillPolicy
 from ..llm.vllm import mm_shadow as shadow
 from ..llm.vllm.mm_blocks import ImageBlocks
-from ..llm.vllm.prefill import PrefillAdmission, PrefillPolicy
 from ..llm.vllm.prefill_cache import GPUBlocks, SnapshotPrefix
 
 
@@ -719,7 +719,7 @@ def test_wait_key_includes_media_and_scope_but_tolerates_different_tails(monkeyp
     ["available", "kv", "backlog", "stale", "max_long", "latency", "text", "native"],
 )
 async def test_cold_reservation_is_bounded(case):
-    from ..llm.vllm.prefill import EnginePressure
+    from ..llm.prefill import EnginePressure
 
     gate = PrefillAdmission(
         PrefillPolicy(
@@ -827,7 +827,7 @@ async def test_warm_burst_yields_once_and_revalidates(outcome):
 
 
 def test_large_cold_heads_get_at_most_two_reserved_slots():
-    from ..llm.vllm.prefill import EnginePressure
+    from ..llm.prefill import EnginePressure
 
     gate = PrefillAdmission(
         PrefillPolicy(),
@@ -1205,7 +1205,7 @@ async def test_work_cancel_and_failure(case, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_total_work_limits_additional_cold_and_allows_aging():
-    from ..llm.vllm.prefill import EnginePressure
+    from ..llm.prefill import EnginePressure
 
     gate = PrefillAdmission(
         PrefillPolicy(long_tokens=8, mm_inflight_tokens=26, mm_replay_tokens=128),
@@ -1265,7 +1265,7 @@ async def test_queued_cold_repriced_hot_reenters_budget():
 
 @pytest.mark.asyncio
 async def test_work_credit_returns_before_cold_timer():
-    from ..llm.vllm.prefill import EnginePressure
+    from ..llm.prefill import EnginePressure
 
     gate = PrefillAdmission(
         PrefillPolicy(long_tokens=8, mm_inflight_tokens=26),
@@ -1458,7 +1458,7 @@ async def test_cancel_during_prefill_releases_full_reservation(hit):
 
 @pytest.mark.asyncio
 async def test_cold_work_held_until_first_token_while_hot_request_runs():
-    from ..llm.vllm.prefill import EnginePressure
+    from ..llm.prefill import EnginePressure
 
     gate = PrefillAdmission(
         PrefillPolicy(long_tokens=8, mm_inflight_tokens=20, max_long=2),

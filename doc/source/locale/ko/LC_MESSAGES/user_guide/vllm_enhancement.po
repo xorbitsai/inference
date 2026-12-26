@@ -472,9 +472,9 @@ msgstr ""
 msgid "LMCache"
 msgstr "LMCache"
 
-#: ../../source/user_guide/vllm_enhancement.rst:213
-msgid "TRT-LLM does not support ``cache_salt`` through this adapter."
-msgstr "이 어댑터의 TRT-LLM은 ``cache_salt`` 를 지원하지 않습니다."
+#: ../../source/user_guide/vllm_enhancement.rst:362
+msgid "TRT-LLM rejects requests that specify ``cache_salt`` if the runtime lacks this parameter or the replica uses ``kv_connector_config``, Xavier or native P/D."
+msgstr "런타임에서 ``cache_salt`` 를 지원하지 않거나 복제본에서 ``kv_connector_config``, Xavier 또는 기본 P/D를 사용하면 TRT-LLM은 이 매개변수가 포함된 요청을 거부합니다."
 
 
 #: source/user_guide/vllm_enhancement.rst:184
@@ -693,3 +693,7 @@ msgstr "축소 전에 Xavier는 공유 LMCache에 없는 재사용 가능한 GPU
 #: ../../source/user_guide/vllm_enhancement.rst:278
 msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
 msgstr "자동으로 확장 및 축소되는 복제본에는 파일 시스템 L2 어댑터와 공통 접두사 키 설정이 필요합니다. ``sha256`` 또는 ``sha256_cbor`` 를 사용하고 모든 Worker에서 ``PYTHONHASHSEED`` 를 설정하지 않거나 동일한 값으로 설정합니다. 복제본을 제거하는 동안 Worker가 캐시 예약을 갱신합니다. Worker가 캐시에 액세스할 수 없게 되면 마지막 갱신으로부터 3분 후에 예약이 만료됩니다. 엔진 일시 중지, 복사 또는 재개의 완료를 확인할 수 없으면 Worker가 먼저 원본 복제본을 복구한 후 요청 처리를 재개합니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst:340
+msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
+msgstr "기본 ``generate_async`` 메서드가 ``cache_salt`` 매개변수를 지원하면 일반 TRT-LLM 복제본에서도 사용할 수 있습니다."

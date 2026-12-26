@@ -41,6 +41,7 @@ def make_replicas(count=2):
         ref.address, ref.uid = actor.address, actor.uid
         ref.wait_for_generation_retirement = AsyncMock()
         worker.get_model = AsyncMock(return_value=ref)
+        worker.preflight_model_reload = AsyncMock(return_value=None)
         actors.append(actor)
         workers.append(worker)
     owner._iter_active_replica_model_uids = lambda model_uid: iter(uids)
@@ -720,6 +721,183 @@ async def test_environment_upgrade_preflights_retention_on_every_replica():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("failure", ["missing", "vllm", "torch", "kv_handoff_protocol"])
+async def test_bad_replica_environment_stops_before_first_cutover(
+    monkeypatch, explicit, failure
+):
+    from .. import model_generation
+
+    owner, workers, actors, uids = make_replicas()
+    protocol = model_generation.ModelGenerationMixin.kv_handoff_protocol
+    versions = {"vllm": "1", "torch": "2", "kv_handoff_protocol": protocol}
+    for index, (worker, actor, uid) in enumerate(zip(workers, actors, uids)):
+        del worker.preflight_model_reload  # Exercise the real Worker probe.
+        worker.address = f"worker-{index}"
+        worker.reload_model = AsyncMock()
+        ref = worker._model_uid_to_model[uid]
+        ref.model_generation_protocol = AsyncMock(return_value=1)
+        ref.export_model_generation = AsyncMock(
+            return_value={
+                "engine": "vllm",
+                "engine_version": versions["vllm"],
+                "torch_version": versions["torch"],
+                "kv_source": "source",
+                "kv_handoff_protocol": protocol,
+                "env": {"CUDA_VISIBLE_DEVICES": str(index)},
+                "python_executable": f"/current/{uid}/python",
+                "runtime_env": {"PYTHONPATH": "serving"},
+            }
+        )
+        actor._reload_status = {"status": "ready"}
+
+    async def probe(executable, engine, env):
+        uid = env["XINFERENCE_MODEL_UID"]
+        assert executable == ("/new/python" if explicit else f"/current/{uid}/python")
+        assert engine == "vllm"
+        assert env["CUDA_VISIBLE_DEVICES"] == str(uids.index(uid))
+        assert env["PYTHONPATH"] == ("" if explicit else "serving")
+        if uid == uids[0]:
+            return versions
+        if failure == "missing":
+            raise FileNotFoundError("missing interpreter")
+        return {**versions, failure: "incompatible"}
+
+    monkeypatch.setattr(model_generation, "probe_environment", probe)
+    await owner.reload_model(
+        "test",
+        {} if explicit else {"max_num_seqs": 32},
+        python_executable="/new/python" if explicit else None,
+    )
+    await owner._model_reload_tasks["test"]
+    status = await owner.get_model_reload_status("test")
+    assert status["status"] == "error" and uids[1] in status["error"]
+    reason = "missing interpreter" if failure == "missing" else "KV handoff requires"
+    assert reason in status["error"]
+    assert status["completed_replicas"] == 0 and not status["partial"]
+    assert [row["status"] for row in status["replicas"]] == ["skipped", "error"]
+    assert "restored" not in status and "restored" not in status["replicas"][1]
+    for worker, actor, uid in zip(workers, actors, uids):
+        worker._model_uid_to_model[
+            uid
+        ].export_model_generation.assert_awaited_once_with({})
+        worker.reload_model.assert_not_awaited()
+        worker._persist_launch_args.assert_not_called()
+        assert actor._reload_status == {"status": "ready"}
+    owner._launch_history_store.update_autostart_launch_config.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "attribute_error, expected",
+    [
+        (
+            "Worker has no attribute 'preflight_model_reload'",
+            "Upgrade the Worker to support replica environment checks",
+        ),
+        ("unrelated", "unrelated"),
+    ],
+)
+async def test_preflight_reports_each_incompatible_worker(attribute_error, expected):
+    owner, workers, actors, uids = make_replicas(3)
+    workers[1].preflight_model_reload = AsyncMock(
+        side_effect=AttributeError(attribute_error)
+    )
+    workers[2].preflight_model_reload = AsyncMock(side_effect=asyncio.TimeoutError)
+    await owner.reload_model("test", {}, python_executable="/new/python")
+    await owner._model_reload_tasks["test"]
+    status = await owner.get_model_reload_status("test")
+    assert status["status"] == "error"
+    assert status["error"] == f"Replica {uids[1]}: {expected}"
+    assert [row["status"] for row in status["replicas"]] == [
+        "skipped",
+        "error",
+        "error",
+    ]
+    assert status["replicas"][1]["error"] == expected
+    assert "timed out" in status["replicas"][2]["error"]
+    assert all(actor._model.stops == 0 for actor in actors)
+
+
+@pytest.mark.asyncio
+async def test_placement_change_during_preflight_prevents_dispatch():
+    owner, workers, _, uids = make_replicas()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def probe(uid, python_executable):
+        entered.set()
+        await release.wait()
+
+    workers[1].preflight_model_reload = probe
+    for worker in workers:
+        worker.reload_model = AsyncMock()
+    await owner.reload_model("test", {"max_num_seqs": 32})
+    task = owner._model_reload_tasks["test"]
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        uids.pop(0)
+    finally:
+        release.set()
+        await task
+    status = await owner.get_model_reload_status("test")
+    assert status["status"] == "error" and "placement changed" in status["error"]
+    assert [row["status"] for row in status["replicas"]] == ["skipped", "skipped"]
+    for worker in workers:
+        worker.reload_model.assert_not_awaited()
+    owner._launch_history_store.update_autostart_launch_config.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_reload_probes_one_interpreter_per_worker_before_first_replacement():
+    owner, workers, _, uids = make_replicas(3)
+    workers[2].address = "other-worker"
+    entered = [asyncio.Event() for _ in workers]
+    first, release = asyncio.Event(), asyncio.Event()
+
+    async def probe(uid, python_executable):
+        entered[uids.index(uid)].set()
+        await (first if uid == uids[0] else release).wait()
+
+    for worker in workers:
+        worker.preflight_model_reload = AsyncMock(side_effect=probe)
+    workers[0].reload_model = AsyncMock(wraps=workers[0].reload_model)
+    await owner.reload_model("test", {"max_num_seqs": 32})
+    task = owner._model_reload_tasks["test"]
+    try:
+        await asyncio.wait_for(asyncio.gather(entered[0].wait(), entered[2].wait()), 2)
+        assert not entered[1].is_set()
+        first.set()
+        await asyncio.wait_for(entered[1].wait(), 2)
+        workers[0].reload_model.assert_not_awaited()
+        assert (await owner.get_model_reload_status("test"))["completed_replicas"] == 0
+    finally:
+        first.set()
+        release.set()
+        await task
+    for worker, uid in zip(workers, uids):
+        worker.preflight_model_reload.assert_awaited_once_with(uid, None)
+    assert (await owner.get_model_reload_status("test"))["completed_replicas"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count, parser_only", [(1, False), (2, True)])
+async def test_no_extra_environment_probe_for_single_replica_or_hot_reload(
+    count, parser_only
+):
+    from ...model.llm.reasoning_parser import ReasoningParser
+
+    owner, workers, actors, _ = make_replicas(count)
+    for actor in actors:
+        actor._model.reasoning_parser = ReasoningParser(False, "<think>", "</think>")
+    patch = {"reasoning_content": True} if parser_only else {"max_num_seqs": 32}
+    await owner.reload_model("test", patch)
+    await owner._model_reload_tasks["test"]
+    assert (await owner.get_model_reload_status("test"))["status"] == "ready"
+    for worker in workers:
+        worker.preflight_model_reload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_normalized_replica_limits_and_model_autostart_preserve_other_modalities(
     tmp_path,
 ):
@@ -897,6 +1075,9 @@ async def test_placement_change_preserves_committed_rows_and_skips_untouched_rep
     if not after_commit:
         uids.pop(0)
     await task
+    if not after_commit:
+        for worker in workers:
+            worker.preflight_model_reload.assert_not_awaited()
     status = await owner.get_model_reload_status("test")
     assert status["status"] == "error" and "placement changed" in status["error"]
     assert [row["status"] for row in status["replicas"]] == [
@@ -1112,7 +1293,10 @@ async def test_autostart_failure_does_not_misreport_a_committed_replica_as_faile
 
 
 @pytest.mark.asyncio
-async def test_force_termination_cancels_rollout_before_later_replicas_start():
+@pytest.mark.parametrize("in_preflight", [False, True])
+async def test_force_termination_cancels_rollout_before_later_replicas_start(
+    in_preflight,
+):
     owner, workers, _, _ = make_replicas()
     entered = asyncio.Event()
 
@@ -1120,7 +1304,11 @@ async def test_force_termination_cancels_rollout_before_later_replicas_start():
         entered.set()
         await asyncio.Event().wait()
 
-    workers[0]._replace_model_generation = blocked
+    if in_preflight:
+        workers[0].preflight_model_reload = blocked
+        workers[0]._replace_model_generation = AsyncMock()
+    else:
+        workers[0]._replace_model_generation = blocked
     workers[1]._replace_model_generation = AsyncMock(return_value=True)
     owner._terminate_model = AsyncMock()
     await owner.reload_model("test", {"max_num_seqs": 32})
@@ -1136,6 +1324,8 @@ async def test_force_termination_cancels_rollout_before_later_replicas_start():
         "cancelled",
     ]
     workers[1]._replace_model_generation.assert_not_called()
+    if in_preflight:
+        workers[0]._replace_model_generation.assert_not_called()
     owner._terminate_model.assert_awaited_once()
 
 
@@ -1148,6 +1338,9 @@ async def test_worker_preflight_rejects_an_existing_reload_without_resetting_sta
 
     with pytest.raises(ModelReloadInProgress, match="reload in progress"):
         await workers[0].validate_model_reload(uids[0], {"max_num_seqs": 32})
+    del workers[0].preflight_model_reload
+    with pytest.raises(ModelReloadInProgress, match="reload in progress"):
+        await workers[0].preflight_model_reload(uids[0], "/new/python")
     assert actors[0]._reload_status["operation_id"] == "active"
 
 

@@ -443,6 +443,36 @@ class GPUTransfer:
 
         self.metrics["load_calls"] += 1
         self.metrics["load_requests"] += len(requests)
+        indices: dict[tuple[int, ...], torch.Tensor] = {}
+        try:
+            await self._load_ranks(ranks, request_bytes, indices)
+        finally:
+            # A failed transfer's traceback can outlive the load and keep
+            # all previous slabs' device indices alive.
+            indices.clear()
+
+    async def _load_ranks(
+        self,
+        ranks: dict[int, dict[str, dict[int, int]]],
+        request_bytes: dict[int, int],
+        indices: dict[tuple[int, ...], torch.Tensor],
+    ) -> None:
+        # All caches belong to one device. Only the ordered destinations
+        # determine whether two layers can share an index.
+        def destination_index(destinations: list[int]) -> torch.Tensor:
+            key = tuple(destinations)
+            index = indices.get(key)
+            if index is None:
+                # Constructing directly on CUDA synchronizes the index upload.
+                index = torch.tensor(
+                    key,
+                    dtype=torch.long,
+                    device="cpu",
+                    pin_memory=self.device.type == "cuda",
+                ).to(self.device, non_blocking=True)
+                indices[key] = index
+            return index
+
         async with self.recv_lock:
             if self._slab_fence_failed:
                 raise RuntimeError("Xavier CUDA slab synchronization failed")
@@ -505,13 +535,9 @@ class GPUTransfer:
                         async with self._fence_slab():
                             for read, blocks in unpack_reads(payload, batch):
                                 cache = self.caches[read.layer]
-                                cache[
-                                    torch.tensor(
-                                        read.destinations,
-                                        dtype=torch.long,
-                                        device=cache.device,
-                                    )
-                                ] = blocks.to(cache.device, non_blocking=True)
+                                cache[destination_index(read.destinations)] = blocks.to(
+                                    cache.device, non_blocking=True
+                                )
                             # Both producer's IPC ownership and receiver slab reuse
                             # require the cache writes to finish before acknowledging.
                         self.metrics[tier + "_batches"] += 1

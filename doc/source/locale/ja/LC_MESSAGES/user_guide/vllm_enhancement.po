@@ -477,9 +477,9 @@ msgstr ""
 msgid "LMCache"
 msgstr "LMCache"
 
-#: ../../source/user_guide/vllm_enhancement.rst:213
-msgid "TRT-LLM does not support ``cache_salt`` through this adapter."
-msgstr "このアダプターの TRT-LLM は ``cache_salt`` に未対応です。"
+#: ../../source/user_guide/vllm_enhancement.rst:362
+msgid "TRT-LLM rejects requests that specify ``cache_salt`` if the runtime lacks this parameter or the replica uses ``kv_connector_config``, Xavier or native P/D."
+msgstr "ランタイムが ``cache_salt`` に対応していない場合や、レプリカが ``kv_connector_config``、Xavier、ネイティブ P/D のいずれかを使用する場合、TRT-LLM はこのパラメーターを指定したリクエストを拒否します。"
 
 
 #: source/user_guide/vllm_enhancement.rst:184
@@ -700,3 +700,7 @@ msgstr "スケールインの前に、Xavier は再利用可能な GPU プレフ
 #: ../../source/user_guide/vllm_enhancement.rst:278
 msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
 msgstr "自動スケーリングにはファイルシステム L2 アダプターと共通のプレフィックスキー設定が必要です。``sha256`` または ``sha256_cbor`` を使用します。すべての Worker で ``PYTHONHASHSEED`` を未設定にするか、同じ値に設定します。レプリカの削除中は Worker がキャッシュの予約を更新します。Worker がキャッシュにアクセスできなくなると、最後の更新から 3 分後に予約が失効します。エンジンの一時停止、コピー、再開の完了を確認できない場合、Worker は転送元レプリカを復旧してからリクエストの受け付けを再開します。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:340
+msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
+msgstr "ネイティブの ``generate_async`` メソッドが ``cache_salt`` に対応していれば、通常の TRT-LLM レプリカでも利用できます。"

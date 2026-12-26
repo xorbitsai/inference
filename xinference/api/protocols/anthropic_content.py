@@ -69,7 +69,12 @@ def _image(
     return {"type": "image_url", "image_url": {"url": url}}
 
 
-def _document(block: Dict[str, Any], budget: ContentBudget) -> List[Dict[str, Any]]:
+def _document(
+    block: Dict[str, Any],
+    budget: ContentBudget,
+    tool_names: Optional[Set[str]] = None,
+    image_origin: str = "direct",
+) -> List[Dict[str, Any]]:
     source = block.get("source") or {}
     if not isinstance(source, dict):
         raise ValueError("Anthropic document source must be an object")
@@ -81,7 +86,12 @@ def _document(block: Dict[str, Any], budget: ContentBudget) -> List[Dict[str, An
         return [{"type": "text", "text": data}]
     if kind == "content":
         content = source.get("content")
-        result = normalize_content(content, budget=budget)
+        result = normalize_content(
+            content,
+            tool_names=tool_names,
+            budget=budget,
+            image_origin=image_origin,
+        )
         return [{"type": "text", "text": result}] if isinstance(result, str) else result
     if kind not in {"base64", "url"}:
         raise ValueError("Unsupported Anthropic document source")
@@ -139,7 +149,12 @@ def normalize_content(
                 parts.append({"type": "text", "text": prefix})
             key = id(block)
             if key not in budget.documents:
-                budget.documents[key] = _document(block, budget)
+                budget.documents[key] = _document(
+                    block,
+                    budget,
+                    tool_names=tool_names,
+                    image_origin=image_origin,
+                )
             parts.extend(budget.documents[key])
         elif kind == "tool_reference":
             name = block.get("tool_name")

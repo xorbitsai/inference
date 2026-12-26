@@ -60,6 +60,7 @@ from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import MINICPM5_MOE_ARCHITECTURE
 from ..media import materialize_messages_media, media_workspace
 from ..muse_logprobs import MuseSGLangStream, prepare_sglang_scores
+from ..prefill import RECOVERY_SECONDS, EnginePressure, PrefillMixin
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
@@ -94,6 +95,7 @@ logger = logging.getLogger(__name__)
 
 
 class SGLANGModelConfig(TypedDict, total=False):
+    prefill_admission: Union[bool, Dict[str, int]]
     enable_priority_scheduling: bool
     schedule_low_priority_values_first: bool
     page_size: int
@@ -323,7 +325,7 @@ def _minicpmv47_compatibility_error(
     return None
 
 
-class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
+class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     replica_autoscaling = "native"
     supports_native_request_priority = True
     supports_cache_salt = True
@@ -367,7 +369,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         self._driver_info = model_config.pop("driver_info", None)  # type: ignore
         self._loading_thread = None
         self._loading_error = None
+        # Snapshot the policy for replacements before admission consumes it.
         self._init_weight_cache(model_config or {})
+        self._init_prefill(cast(dict, model_config))
+        self._prefill_tokenizer: Any = None
+        self._prefill_tokenizer_lock = asyncio.Lock()
         if getattr(
             self, "_weight_cache_option", False
         ) is None and model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
@@ -429,9 +435,15 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         waiting = counts[names[0]] + counts.get(names[2], 0)
         now = time.monotonic()
         self._replica_load_backlog.update(waiting, now)
+        # Reuse the existing load poll. A stale sample cannot throttle new work.
+        self._prefill_busy_until = now + RECOVERY_SECONDS if waiting else 0.0
         return EngineLoad(
             waiting, self._replica_load_backlog.age(now), counts[names[1]]
         )
+
+    def _prefill_pressure(self) -> EnginePressure:
+        busy = time.monotonic() < getattr(self, "_prefill_busy_until", 0.0)
+        return EnginePressure(waiting=int(busy))
 
     async def close_engine_load_reporting(self) -> None:
         session = self.__dict__.pop("_replica_load_session", None)
@@ -675,6 +687,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 self._engine.shutdown()
                 self._engine = None
         finally:
+            self._prefill_tokenizer = None
             self._gc_freeze.close()
 
     # Generic fallback for NEXTN families without a model-specific recipe.
@@ -742,6 +755,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
     ) -> SGLANGModelConfig:
         if model_config is None:
             model_config = SGLANGModelConfig()
+        cast(dict, model_config).pop("prefill_admission", None)
         self._apply_draft_model(model_config)
 
         cuda_count = self._get_cuda_count()
@@ -1354,6 +1368,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
     async def abort_request(self, request_id: str) -> str:
         import aiohttp
 
+        if self._prefill is not None and self._prefill.abort(request_id):
+            return "DONE"
         # Explicit abort and interrupted-stream cleanup share one native operation.
         pending = self.__dict__.setdefault("_abort_request_futures", {})
         if request_id in pending:
@@ -1669,6 +1685,34 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             else result
         )
 
+    async def _prefill_size(self, prompt: Union[str, List[int]], config: dict) -> int:
+        if self._prefill is None:
+            return 0
+        ids = config.get("_xavier_input_ids")
+        if ids is not None:
+            return len(ids)
+        if isinstance(prompt, list):
+            return len(prompt)
+        threshold = self._prefill.policy.long_tokens
+        if len(prompt) * 4 + 8 < threshold:
+            return len(prompt.encode("utf-8", errors="replace")) + 8
+        try:
+            # Runtime.get_tokenizer() can reconstruct the tokenizer on each
+            # call. Keep construction and encoding off the actor loop. Small
+            # prompts and pretokenized requests never wait on this lock.
+            async with self._prefill_tokenizer_lock:
+                tokenizer = self._prefill_tokenizer
+                if tokenizer is None:
+                    engine = self._engine
+                    tokenizer = await asyncio.to_thread(self._get_tokenizer)
+                    if self._engine is engine:
+                        self._prefill_tokenizer = tokenizer
+                return len(await asyncio.to_thread(tokenizer.encode, prompt))
+        except Exception:
+            # Tokenization can be delegated to the native HTTP server.
+            logger.debug("Prefill token estimate unavailable", exc_info=True)
+            return threshold
+
     async def async_generate(
         self,
         prompt: Union[str, List[int]],
@@ -1827,7 +1871,14 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
 
         if not request_id:
             request_id = str(uuid.uuid1())
-        if not stream:
+        admission = self._admit_prefill(
+            request_id,
+            await self._prefill_size(prompt, cast(dict, sanitized_generate_config)),
+            sanitized_generate_config.get("cache_salt"),
+        )
+
+        async def non_stream(observe):
+            nonlocal pending_handoff
             completed = False
             self._active_request_ids.add(request_id)
             try:
@@ -1838,8 +1889,13 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     request_id=request_id,
                     **sanitized_generate_config,
                 )
+                # The JSON endpoint reports final usage, not first-token time.
+                meta = state["meta_info"]
+                observe(
+                    meta.get("prompt_tokens"), meta.get("cached_tokens"), timed=False
+                )
                 if handoff is not None:
-                    await pd.check_hit(state["meta_info"], handoff)
+                    await pd.check_hit(meta, handoff)
                 result = self._convert_state_to_completion(
                     request_id,
                     model=self.model_uid,
@@ -1885,11 +1941,15 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     await release_handoff(handoff, failed=not completed)
                 if pending_handoff is not None:
                     await release_handoff(pending_handoff, failed=True)
+
+        if not stream:
+            async with admission as observe:
+                return await non_stream(observe)
         else:
 
             diagnostics = inference_diagnostics.current_chat.get()
 
-            async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
+            async def stream_results(observe) -> AsyncGenerator[CompletionChunk, None]:
                 prompt_tokens, completion_tokens, total_tokens = 0, 0, 0
                 usage = CompletionUsage(
                     prompt_tokens=0, completion_tokens=0, total_tokens=0
@@ -1910,6 +1970,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     request_id=request_id,
                     **sanitized_generate_config,
                 ):
+                    if not saw_usage:
+                        observe(
+                            meta_info["prompt_tokens"], meta_info.get("cached_tokens")
+                        )
                     if handoff is not None and not handoff_checked:
                         await pd.check_hit(meta_info, handoff)
                         # Native decode starts only after the full KV handoff.
@@ -2035,31 +2099,32 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     yield chunk
 
             async def pd_stream():
-                completed = False
-                self._active_request_ids.add(request_id)
-                try:
-                    await prepare_handoff()
-                    async for chunk in stream_results():
-                        yield chunk
-                    completed = True
-                finally:
+                async with admission as observe:
+                    completed = False
+                    self._active_request_ids.add(request_id)
                     try:
-                        if not completed:
-                            try:
-                                await self.abort_request(request_id)
-                            except Exception:
-                                logger.warning(
-                                    "Failed to abort SGLang request %s",
-                                    request_id,
-                                    exc_info=True,
-                                )
+                        await prepare_handoff()
+                        async for chunk in stream_results(observe):
+                            yield chunk
+                        completed = True
                     finally:
-                        self._active_request_ids.discard(request_id)
-                        self.__dict__.get("_abort_request_futures", {}).pop(
-                            request_id, None
-                        )
-                    if handoff is not None:
-                        await release_handoff(handoff, failed=not completed)
+                        try:
+                            if not completed:
+                                try:
+                                    await self.abort_request(request_id)
+                                except Exception:
+                                    logger.warning(
+                                        "Failed to abort SGLang request %s",
+                                        request_id,
+                                        exc_info=True,
+                                    )
+                        finally:
+                            self._active_request_ids.discard(request_id)
+                            self.__dict__.get("_abort_request_futures", {}).pop(
+                                request_id, None
+                            )
+                        if handoff is not None:
+                            await release_handoff(handoff, failed=not completed)
 
             return pd_stream()
 

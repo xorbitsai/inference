@@ -481,6 +481,7 @@ def test_with_prompt_reasoning_overrides_caller_flag():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_engine_chat_paths_carry_prompt_opened_reasoning(stream):
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from ...mlx.core import MLXChatModel, MLXVisionModel
@@ -603,6 +604,7 @@ async def test_engine_chat_paths_carry_prompt_opened_reasoning(stream):
     )
 
     mlx_chat = init_model(MLXChatModel)
+    mlx_chat._tokenizer = SimpleNamespace(encode=lambda prompt: list(prompt.encode()))
     mlx_chat.model_family = type(
         "Family",
         (),
