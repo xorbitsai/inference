@@ -766,6 +766,8 @@ jobs:
             xinference/model/audio/tests/test_qwen3_asr.py
             xinference/model/audio/tests/test_qwen3_tts.py
             xinference/model/audio/tests/test_chattts_seed.py
+            xinference/model/embedding/flag/tests/test_flag.py::test_flag_rejects_unsupported_request_dimensions
+            xinference/model/embedding/llama_cpp/tests/test_llama_cpp.py::test_embedding_model_rejects_unsupported_request_dimensions
             xinference/model/three_d/tests
             xinference/model/image/tests/test_image_continuous_batching.py
             xinference/model/llm/tests/test_audio_url.py
