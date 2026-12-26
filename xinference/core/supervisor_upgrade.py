@@ -23,6 +23,7 @@ INFERENCE_READS = {
     "get_model",
     "get_chat_model",
     "get_realtime_endpoint",
+    "release_realtime_ticket",
     "abort_request",
     "describe_model",
     "describe_running_model",

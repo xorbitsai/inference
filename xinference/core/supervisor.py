@@ -9395,6 +9395,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
         raise RealtimeError("endpoint_unavailable", "Model is not ready", 1013)
 
+    async def release_realtime_ticket(
+        self, replica_model_uid: str, ticket: str
+    ) -> bool:
+        """Return a failed handshake to its issuing replica without rescheduling."""
+        model_uid, replica_id = parse_replica_model_uid(replica_model_uid)
+        if replica_id < 0:
+            return False
+        model = await self._get_replica_model(model_uid, replica_id)
+        return await model.release_realtime_ticket(ticket)
+
     async def _is_replica_stopping(self, uid: str) -> bool:
         """Whether the worker routed for ``uid`` reports it as stopping or stopped.
 

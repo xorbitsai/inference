@@ -1826,21 +1826,26 @@ class RESTfulAPI(CancelMixin):
         return self._advanced_auth_service is not None
 
     def _check_model_access(
-        self, request, model_uid: str, model_type: Optional[str] = None
+        self,
+        request,
+        model_uid: str,
+        model_type: Optional[str] = None,
+        *,
+        token: Optional[str] = None,
     ):
         if not self._advanced_auth_service:
             return
-        token = _request_credential(request)
-        if not token:
-            return
+        # An authenticated browser WebSocket can have no credential headers.
         entry = getattr(request.state, "authenticated_api_key", None)
-        allowed = (
-            entry.has_model_access(model_uid, model_type)
-            if entry is not None
-            else self._advanced_auth_service.validate_model_access(
+        if entry is not None:
+            allowed = entry.has_model_access(model_uid, model_type)
+        else:
+            token = token or _request_credential(request)
+            if not token:
+                return
+            allowed = self._advanced_auth_service.validate_model_access(
                 token, model_uid, model_type
             )
-        )
         if not allowed:
             request.state._audit_model_uid = model_uid
             request.state._audit_model_type = model_type or ""

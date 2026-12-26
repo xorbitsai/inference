@@ -756,10 +756,7 @@ def create_llm_model_instance(
         )
     logger.debug(f"Launching {model_uid} with {llm_cls.__name__}")
 
-    if (
-        getattr(llm_cls, "supports_full_duplex", False)
-        and kwargs.get("n_worker", 1) != 1
-    ):
+    if kwargs.get("n_worker", 1) != 1 and llm_cls.supports_full_duplex:
         raise ValueError("Native full-duplex sessions require one worker per replica")
     if (
         getattr(llm_cls, "requires_serving_bundle", False)

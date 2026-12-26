@@ -45,12 +45,15 @@ class OmniModel(FullDuplexModel):
         return cls._is_linux() and (3, 11) <= sys.version_info[:2] < cls.python_max
 
     @classmethod
+    def _runtime_requirement(cls) -> str:
+        return (
+            f"{cls.package} requires Linux and Python 3.11 to 3.{cls.python_max[1] - 1}"
+        )
+
+    @classmethod
     def check_lib(cls):
         if not cls._supported_runtime():
-            return (
-                False,
-                f"{cls.package} requires Linux and Python 3.11 to 3.{cls.python_max[1] - 1}",
-            )
+            return False, cls._runtime_requirement()
         # Do not import CUDA or the scheduler in the supervisor. An older
         # installation used for TTS may not ship the duplex implementation.
         spec = importlib.util.find_spec(cls.package)
@@ -70,10 +73,7 @@ class OmniModel(FullDuplexModel):
     @classmethod
     def match_json(cls, llm_family, llm_spec, quantization):
         if not cls._supported_runtime():
-            return (
-                False,
-                f"{cls.package} requires Linux and Python 3.11 to 3.{cls.python_max[1] - 1}",
-            )
+            return False, cls._runtime_requirement()
         return super().match_json(llm_family, llm_spec, quantization)
 
     def __init__(self, *args, **kwargs):

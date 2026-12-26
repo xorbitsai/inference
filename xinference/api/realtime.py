@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
+from typing import AsyncIterator
 
 import aiohttp
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -48,6 +49,43 @@ async def _browser_token(websocket: WebSocket, timeout: float) -> str | None:
     ):
         raise HTTPException(401, "Expected browser authentication")
     return token
+
+
+@asynccontextmanager
+async def _connect_backend(
+    client: aiohttp.ClientSession,
+    supervisor,
+    descriptor: dict,
+    model_uid: str,
+    limits: RealtimeLimits,
+) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+    connected = False
+    try:
+        if not descriptor.get("readiness") or descriptor.get("model_uid") != model_uid:
+            raise RealtimeError(
+                "endpoint_unavailable", "Realtime endpoint is not ready", 1013
+            )
+        async with client.ws_connect(
+            descriptor["endpoint"],
+            headers={"Authorization": "Bearer " + descriptor["ticket"]},
+            heartbeat=25,
+            # aiohttp treats max_msg_size as an exclusive limit.
+            max_msg_size=limits.max_output_bytes + 1,
+            compress=0,
+        ) as backend:
+            connected = True
+            yield backend
+    finally:
+        if not connected:
+            # Admission consumes the ticket before upgrade. If the worker is
+            # unreachable, expiry remains the fallback for this bounded RPC.
+            with suppress(Exception):
+                await asyncio.wait_for(
+                    supervisor.release_realtime_ticket(
+                        descriptor["replica_model_uid"], descriptor["ticket"]
+                    ),
+                    timeout=limits.start_timeout,
+                )
 
 
 async def realtime_session(api, websocket: WebSocket, model_uid: str) -> None:
@@ -100,7 +138,15 @@ async def realtime_session(api, websocket: WebSocket, model_uid: str) -> None:
         # Metadata lookup does not select a replica; model-type key permissions
         # must be checked as well as UID permissions before routing.
         description = await supervisor.describe_model(model_uid)
-        api._check_model_access(request, model_uid, description.get("model_type"))
+        model_type = description.get("model_type")
+        try:
+            api._check_model_access(request, model_uid, model_type, token=token)
+        except HTTPException as exc:
+            # WebSocket requests do not pass through the HTTP audit middleware.
+            if getattr(request.state, "audit_status", None) == "denied":
+                request.state.audit_status_code = exc.status_code
+                api._record_audit(request, model_uid, model_type or "", "denied")
+            raise
         if not accepted:
             await websocket.accept()
             accepted = True
@@ -112,22 +158,13 @@ async def realtime_session(api, websocket: WebSocket, model_uid: str) -> None:
         config = validate_start(parse_event(message["text"]))
         # Discovery finishes before media forwarding begins. The backend
         # WebSocket remains pinned to the selected replica for its lifetime.
-        descriptor = await supervisor.get_realtime_endpoint(
-            model_uid, subject, config["task"]
-        )
-        if not descriptor.get("readiness") or descriptor.get("model_uid") != model_uid:
-            raise RealtimeError(
-                "endpoint_unavailable", "Realtime endpoint is not ready", 1013
-            )
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=limits.start_timeout)
         async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as client:
-            async with client.ws_connect(
-                descriptor["endpoint"],
-                headers={"Authorization": "Bearer " + descriptor["ticket"]},
-                heartbeat=25,
-                # aiohttp treats max_msg_size as an exclusive limit.
-                max_msg_size=limits.max_output_bytes + 1,
-                compress=0,
+            descriptor = await supervisor.get_realtime_endpoint(
+                model_uid, subject, config["task"]
+            )
+            async with _connect_backend(
+                client, supervisor, descriptor, model_uid, limits
             ) as backend:
                 await backend.send_json(config)
 

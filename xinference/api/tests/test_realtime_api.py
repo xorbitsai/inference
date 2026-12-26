@@ -19,7 +19,7 @@ from contextlib import ExitStack, asynccontextmanager
 from dataclasses import replace
 from itertools import cycle
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import aiohttp
 import pytest
@@ -67,7 +67,7 @@ async def serve_gateway(authenticated=False, backend_model=None, api_instance=No
         _router=APIRouter(),
         _get_supervisor_ref=AsyncMock(return_value=supervisor),
         is_authenticated=lambda: authenticated,
-        _check_model_access=lambda *args: None,
+        _check_model_access=lambda *args, **kwargs: None,
         _is_ip_allowed=lambda ip: True,
         _auth_service=AsyncMock(return_value={"id": 7}),
     )
@@ -175,6 +175,75 @@ async def test_autoscaled_realtime_skips_full_or_draining_replica():
             0,
             2,
         ]
+
+
+@pytest.mark.parametrize("error", [aiohttp.ClientConnectionError, asyncio.TimeoutError])
+async def test_gateway_releases_duplex_slot_on_connect_failure(error):
+    from ...core.model import ModelActor
+
+    async with serve_gateway() as service:
+        runtime = service.runtime
+        runtime.replica_model_uid = "fake-rep3"
+        runtime.capabilities["tasks"]["full_duplex"] = {}
+        model = SimpleNamespace(_realtime_runtime=runtime, _require_ready=lambda: None)
+        service.actor.get_realtime_endpoint.side_effect = (
+            ModelActor.get_realtime_endpoint.__get__(model)
+        )
+        service.actor.release_realtime_ticket = AsyncMock(
+            side_effect=ModelActor.release_realtime_ticket.__get__(model)
+        )
+        supervisor = service.supervisor
+        supervisor._get_replica_model = AsyncMock(return_value=service.actor)
+        supervisor.release_realtime_ticket = (
+            SupervisorActor.release_realtime_ticket.__get__(supervisor)
+        )
+        config = {**CONFIG, "task": "full_duplex"}
+        async with aiohttp.ClientSession() as client:
+            async with client.ws_connect(service.url) as ws:
+                # Fail only the gateway's internal handshake, before the
+                # worker has received the single-use ticket.
+                with patch.object(aiohttp.ClientSession, "ws_connect") as connect:
+                    connect.return_value.__aenter__.side_effect = error()
+                    await ws.send_json(config)
+                    event = await ws.receive_json(timeout=3)
+                    assert event["code"] == "endpoint_unavailable"
+                    connect.assert_called_once()
+            assert runtime.active_count == runtime.pending_admissions == 0
+            supervisor._get_replica_model.assert_awaited_once_with("fake", 3)
+            async with client.ws_connect(service.url) as ws:
+                await ws.send_json(config)
+                assert (await ws.receive_json(timeout=3))["event"] == "session.started"
+        await wait_empty(runtime)
+        supervisor._get_replica_model.assert_awaited_once()
+
+
+async def test_cancelled_backend_handshake_releases_ticket():
+    connecting = asyncio.Event()
+
+    async def pending():
+        connecting.set()
+        await asyncio.Future()
+
+    client = MagicMock()
+    client.ws_connect.return_value.__aenter__.side_effect = pending
+    supervisor = SimpleNamespace(release_realtime_ticket=AsyncMock())
+    async with serve_gateway() as service:
+        descriptor = service.runtime.issue_ticket("u", "binary.echo", reserve=True)
+
+        async def connect():
+            async with gateway._connect_backend(
+                client, supervisor, descriptor, "fake", RealtimeLimits()
+            ):
+                pytest.fail("The cancelled connection must not reach the worker")
+
+        task = asyncio.create_task(connect())
+        await asyncio.wait_for(connecting.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        supervisor.release_realtime_ticket.assert_awaited_once_with(
+            descriptor["replica_model_uid"], descriptor["ticket"]
+        )
 
 
 async def test_gateway_media_frame_below_limit_completes():
@@ -302,7 +371,7 @@ async def test_reject_before_routing(failure, monkeypatch):
             service.api._auth_service.side_effect = HTTPException(401, "denied")
         if failure == "permission":
 
-            def deny(*args):
+            def deny(*args, **kwargs):
                 raise HTTPException(403, "denied")
 
             service.api._check_model_access = deny
@@ -392,6 +461,83 @@ async def test_browser_auth_before_session(monkeypatch, authenticated):
                 await ws.send_bytes(b"1234")
                 assert (await ws.receive_json())["data"]["received_bytes"] == 4
         await wait_empty(service.runtime)
+
+
+@pytest.mark.parametrize(
+    "permission,value,allowed",
+    [
+        ("model_id", "other", False),
+        ("model_type", "LLM", False),
+        ("model_id", "fake", True),
+        ("model_type", "audio", True),
+        ("jwt", None, True),
+    ],
+)
+async def test_browser_model_permissions(
+    monkeypatch, tmp_path, permission, value, allowed
+):
+    from ..oauth2.advanced import audit
+    from ..oauth2.advanced.auth_service import AdvancedAuthService
+    from ..restful_api import RESTfulAPI
+
+    monkeypatch.delenv("XINFERENCE_REALTIME_ALLOWED_ORIGINS", raising=False)
+    auth = AdvancedAuthService(
+        db_path=str(tmp_path / "auth.db"),
+        jwt_secret_key="test-secret",
+        encryption_key="test-encryption-key",
+    )
+    user = auth.db.create_user(
+        username="voice",
+        password_hash="unused",
+        source="local",
+        enabled=1,
+        must_change_password=0,
+        permissions=["models:read"],
+    )
+    if permission == "jwt":
+        token = auth.create_access_token(user, "voice", ["models:read"])
+    else:
+        token = auth.create_api_key_for_user(
+            user,
+            "browser",
+            model_permissions=[
+                {"permission_type": permission, "permission_value": value}
+            ],
+        )["key"]
+    validate = Mock(wraps=auth.validate_model_access)
+    monkeypatch.setattr(auth, "validate_model_access", validate)
+    record = Mock()
+    monkeypatch.setattr(audit, "record_audit_event", record)
+    async with serve_gateway(authenticated=True) as service:
+        api = service.api
+        api._advanced_auth_service = api._auth_service = auth
+        api._uid_to_model_name = {}
+        api._check_model_access = RESTfulAPI._check_model_access.__get__(api)
+        api._record_audit = RESTfulAPI._record_audit.__get__(api)
+        async with aiohttp.ClientSession() as client:
+            async with client.ws_connect(
+                service.url,
+                protocols=[gateway.BROWSER_PROTOCOL],
+                origin=service.url.replace("ws:", "http:").split("/v1/")[0],
+            ) as ws:
+                await ws.send_json({"event": "session.authenticate", "token": token})
+                await ws.send_json(CONFIG)
+                if allowed:
+                    event = await ws.receive_json(timeout=3)
+                    assert event["event"] == "session.started"
+                    service.actor.get_realtime_endpoint.assert_awaited_once()
+                else:
+                    assert (await ws.receive(timeout=3)).data == 1008
+                    service.supervisor.get_model.assert_not_awaited()
+                    service.actor.get_realtime_endpoint.assert_not_awaited()
+                    record.assert_called_once()
+                    assert record.call_args.kwargs["model_id"] == "fake"
+                    assert record.call_args.kwargs["status"] == "denied"
+                    assert record.call_args.kwargs["status_code"] == 403
+                if permission == "jwt":
+                    validate.assert_called_once_with(token, "fake", "audio")
+                else:
+                    validate.assert_not_called()
 
 
 async def test_browser_rejects_before_model_lookup(monkeypatch):

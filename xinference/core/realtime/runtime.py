@@ -206,6 +206,15 @@ class RealtimeRuntime:
                 text="Invalid internal realtime credential"
             ) from exc
 
+    def release_ticket(self, ticket: str) -> bool:
+        """Revoke an unused handshake using the same checks as admission."""
+        try:
+            self._consume_ticket("Bearer " + ticket)
+        except web.HTTPForbidden:
+            # The worker may already have consumed it, or restarted.
+            return False
+        return True
+
     async def invoke(self, fn: Callable, *args, **kwargs):
         """Serialize with file inference; never release a running GPU operation."""
         waiting = time.monotonic()

@@ -207,6 +207,32 @@ async def test_capacity_cancel_disconnect_and_draining(runtime):
     assert all(session._closed for session in runtime.model.sessions)
 
 
+async def test_release_revokes_only_the_issued_ticket(runtime):
+    descriptor = runtime.issue_ticket("u", "binary.echo", reserve=True)
+    ticket = descriptor["ticket"]
+    assert not runtime.release_ticket(ticket + "invalid")
+    runtime.generation = "replacement"
+    assert not runtime.release_ticket(ticket)
+    assert runtime.pending_admissions == 1
+    runtime.generation = descriptor["runtime_generation"]
+    assert runtime.release_ticket(ticket)
+    assert runtime.pending_admissions == 0
+    assert not runtime.release_ticket(ticket)
+    async with aiohttp.ClientSession() as client:
+        with pytest.raises(aiohttp.WSServerHandshakeError) as error:
+            await connect(client, runtime, descriptor=descriptor)
+        assert error.value.status == 403
+        current = runtime.issue_ticket("u", "binary.echo", reserve=True)
+        assert not runtime.release_ticket(ticket)
+        assert runtime.pending_admissions == 1
+        ws = await connect(client, runtime, descriptor=current)
+        assert (await ws.receive_json())["event"] == "session.started"
+        assert not runtime.release_ticket(current["ticket"])
+        assert runtime.active_count == 1
+        await ws.close()
+        await wait_empty(runtime)
+
+
 async def test_reserved_realtime_ticket_owns_capacity_until_connected(runtime):
     ticket = runtime.issue_ticket("u", "binary.echo", reserve=True)
     assert runtime.pending_admissions == 1

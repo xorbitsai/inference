@@ -1437,6 +1437,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             or self.__dict__.get("_replica_concurrency") is not None,
         )
 
+    def release_realtime_ticket(self, ticket: str) -> bool:
+        runtime = self._realtime_runtime
+        return runtime is not None and runtime.release_ticket(ticket)
+
     async def get_runtime_context_length(self) -> Optional[int]:
         """Read the serving generation, without inferring from registry metadata."""
         from ..model.llm.core import LLM
