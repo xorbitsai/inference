@@ -76,9 +76,9 @@ def _result(text="", calls=()):
 
 
 @asynccontextmanager
-async def _connection(model, **params):
+async def _connection(model, *, limits=None, **params):
     runtime = RealtimeRuntime(
-        model, "live", "live-0", limits=RealtimeLimits(max_sessions=4)
+        model, "live", "live-0", limits=limits or RealtimeLimits(max_sessions=4)
     )
     await runtime.start("127.0.0.1")
     try:
@@ -301,6 +301,40 @@ def test_ordinary_model_cannot_register_duplex_or_use_chat_engine():
         CustomLLMFamilyV2.parse_raw(json.dumps(spec))
     family.model_ability.append("chat")
     assert not PytorchChatModel.match(family, family.model_specs[0], "none")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", [AmphionLiveModel, MiniCPMODuplexModel])
+async def test_native_session_admission_fails_before_started(backend):
+    model = _model(backend)
+    params = {}
+    if backend is AmphionLiveModel:
+        params = dict(
+            mode="delegation",
+            session_tools=[
+                {"name": "unknown", "description": "test", "parameters": {}}
+            ],
+        )
+        code = "invalid_config"
+    else:
+        model.engine.prepare.side_effect = RuntimeError("prepare failed")
+        code = "inference_failed"
+    runtime = RealtimeRuntime(model, "live", "live-0")
+    await runtime.start("127.0.0.1")
+    try:
+        ticket = runtime.issue_ticket("test", TASK)
+        async with aiohttp.ClientSession() as client:
+            async with client.ws_connect(
+                ticket["endpoint"],
+                headers={"Authorization": "Bearer " + ticket["ticket"]},
+            ) as ws:
+                await ws.send_json(_duplex_start(params))
+                first = await ws.receive_json(timeout=3)
+                assert first["event"] == "error" and first["code"] == code
+    finally:
+        await runtime.stop()
+    model.engine.step_pcm16_frame.assert_not_called()
+    model.engine.streaming_prefill.assert_not_called()
 
 
 @pytest.mark.asyncio

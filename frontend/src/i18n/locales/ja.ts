@@ -1067,6 +1067,8 @@ const ja = {
       apiExamplesDescription: '選択したモデル機能の API リクエスト例。',
       getApiKey: 'API キーを取得',
       duplexSecure: 'HTTPS または localhost、127.0.0.1 で開き、マイクを許可してください。',
+      duplexToolsRequired:
+        'このセッションではツール呼び出しの処理が必要です。SDK または WebSocket API でツールの結果を返してください。',
       duplexError: '接続が切れました。マイクの権限とモデルの状態を確認してください。',
       duplexMuted: 'ミュート中',
       duplexLive: '聞き取り中',
@@ -1098,6 +1100,8 @@ const ja = {
       duplexQuiet:
         '直近の 3 秒間はマイクの入力が非常に小さい状態です。話している場合はマイクを切り替えるか、入力音量を確認してください。',
       duplexProcessed: 'モデルが処理した音声',
+      duplexInputRejected:
+        '音声処理がタイムアウトしました。通話を続けたままテキストを再送してください。',
       duplexSendError: '送信できませんでした。再接続してください。',
       duplexPrefix: '答えてください。',
       duplexAddPrefix: '送信時に「{{prefix}}」を先頭に追加',

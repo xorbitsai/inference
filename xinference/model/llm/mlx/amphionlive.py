@@ -97,6 +97,26 @@ class AmphionLiveSession(ClockedSession):
         self.engine = model.engine
         self.native = None
 
+    def _open(self) -> None:
+        try:
+            self.native = self.engine.open_session(
+                session_id=uuid.uuid4().hex,
+                mode=self.mode,
+                language=self.language,
+                instructions=self.instructions,
+                session_tools=self.session_tools,
+                decode_overrides={"force_yield_after": self.barge_in_ms / 1000},
+            )
+        except ValueError as exc:
+            raise RealtimeError(
+                "invalid_config", "AmphionLive rejected session options"
+            ) from exc
+        available = {
+            tool["function"]["name"] for tool in self.native.thinker.system_tools or ()
+        }
+        if any(tool["name"] not in available for tool in self.session_tools):
+            raise RealtimeError("invalid_config", "Unsupported session tool")
+
     def step(
         self,
         block: bytes,
@@ -105,26 +125,6 @@ class AmphionLiveSession(ClockedSession):
         interrupt: bool,
         final: bool,
     ) -> Dict[str, Any]:
-        if self.native is None:
-            try:
-                self.native = self.engine.open_session(
-                    session_id=uuid.uuid4().hex,
-                    mode=self.mode,
-                    language=self.language,
-                    instructions=self.instructions,
-                    session_tools=self.session_tools,
-                    decode_overrides={"force_yield_after": self.barge_in_ms / 1000},
-                )
-            except ValueError as exc:
-                raise RealtimeError(
-                    "invalid_config", "AmphionLive rejected session options"
-                ) from exc
-            available = {
-                tool["function"]["name"]
-                for tool in self.native.thinker.system_tools or ()
-            }
-            if any(tool["name"] not in available for tool in self.session_tools):
-                raise RealtimeError("invalid_config", "Unsupported session tool")
         state = self.native.thinker
         if interrupt:
             state.pending_inserts.clear()

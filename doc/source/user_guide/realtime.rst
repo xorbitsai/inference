@@ -226,6 +226,8 @@ Native full-duplex inference
 
 Look for ``full_duplex`` in ``GET /v1/models/families``. Each session lasts up to 30 minutes by default. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output.
 
+For full-duplex-only models, use ``/v1/models/{model_uid}/realtime``. Both completion endpoints return HTTP 400. If ``capabilities.tools`` is true, use the SDK or WebSocket API to return tool results. The voice chat panel closes these sessions before microphone capture. On SGLang-Omni, ``input.rejected`` with reason ``audio_timeout`` means the text was dropped while waiting for audio processing. The session stays open.
+
 Linux GPU deployment
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -399,10 +401,14 @@ Queue text and instruction updates before the next audio unit. The model chooses
    with client.get_model(uid).connect() as ws:
        started = json.loads(ws.recv())
        assert started["event"] == "session.started"
-       silence = bytes(32 * started["capabilities"]["unit_ms"])
+       caps = started["capabilities"]
+       silence = bytes(32 * caps["unit_ms"])
+       for _ in range(caps.get("initial_text_silence_ms", 0) // caps["unit_ms"]):
+           ws.send(silence)
+           assert json.loads(ws.recv())["event"] == "output"
        ws.send(json.dumps({"event": "input.text", "text": "Count to twenty."}))
        interrupted = False
-       for _ in range(20000 // started["capabilities"]["unit_ms"]):
+       for _ in range(20000 // caps["unit_ms"]):
            ws.send(silence)
            data = json.loads(ws.recv())["data"]
            print(data["text"], end="", flush=True)

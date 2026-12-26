@@ -187,12 +187,14 @@ export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelNa
         },
         microphones: setMics,
         interrupted: () => setInterrupting(false),
+        inputRejected: () => setError(t('runningModels.detail.duplexInputRejected')),
         closed: (reason) => {
           current.current = null;
           setActive(false);
           setStats((prev) => ({ ...prev, playing: false, queued: 0 }));
           setCaps(undefined);
-          if (reason) setError(t('runningModels.detail.duplexError') + ' (' + reason + ')');
+          if (reason === 'tools_required') setError(t('runningModels.detail.duplexToolsRequired'));
+          else if (reason) setError(t('runningModels.detail.duplexError') + ' (' + reason + ')');
         },
       });
       current.current = session;

@@ -332,6 +332,10 @@ msgstr "AmphionLive では ``mode`` にツール用の ``delegation`` か会話�
 msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each session lasts up to 30 minutes by default. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
 msgstr "``GET /v1/models/families`` の ``full_duplex`` を確認してください。既定のセッション時間は最長 30 分です。モデルは話しながら聞くことができます。通常のチャットモデルの ``stream=True`` は出力だけをストリーミングします。"
 
+#, python-brace-format
+msgid "For full-duplex-only models, use ``/v1/models/{model_uid}/realtime``. Both completion endpoints return HTTP 400. If ``capabilities.tools`` is true, use the SDK or WebSocket API to return tool results. The voice chat panel closes these sessions before microphone capture. On SGLang-Omni, ``input.rejected`` with reason ``audio_timeout`` means the text was dropped while waiting for audio processing. The session stays open."
+msgstr "全二重専用モデルには ``/v1/models/{model_uid}/realtime`` を使用してください。両方の補完エンドポイントは HTTP 400 を返します。``capabilities.tools`` が真の場合は、SDK または WebSocket API でツールの結果を返してください。音声チャットパネルはマイクの使用前にこのセッションを閉じます。SGLang-Omni で ``input.rejected`` の理由が ``audio_timeout`` の場合、音声処理の待機がタイムアウトし、該当するテキストが破棄されました。セッションは継続します。"
+
 msgid "SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica."
 msgstr "SGLang-Omni と vLLM-Omni は、既定でエンジンのセッション容量を使用します。起動時にレプリカごとの ``max_sessions`` を指定できます。SGLang-Omni はその値に合わせてパイプラインの規模を決めます。vLLM-Omni では対応するプリセットが必要です。例えば、両方の GPU が負荷に耐え、リクエストやワーカーの上限がこれより低くなければ、 ``replica=2, max_sessions=8`` で最大 16 セッションを処理できます。新しい通話は空きのあるレプリカに割り当てられ、終了まで同じレプリカを使用します。"
 

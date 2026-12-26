@@ -7,6 +7,7 @@ import { refreshAccessTokenIfExpiring } from '@/lib/request';
 export interface DuplexCapabilities {
   input: string[];
   initial_text_silence_ms?: number;
+  tools?: boolean;
   interrupt: boolean;
   unit_ms: number;
   output_audio_rate: number;
@@ -76,6 +77,7 @@ export interface DuplexHandlers {
   activity: (stats: DuplexActivity) => void;
   microphones: (inputs: Microphones) => void;
   interrupted: () => void;
+  inputRejected?: () => void;
   closed: (reason?: string) => void;
 }
 
@@ -207,6 +209,7 @@ export class DuplexSession {
   }
 
   private async startMic(caps: DuplexCapabilities) {
+    if (caps.tools) return this.close('tools_required');
     if (!caps.input.includes('audio') || this.caps) return this.close('audio');
     this.caps = caps;
     await this.capture.audioWorklet.addModule('/duplex-pcm.js');
@@ -277,6 +280,7 @@ export class DuplexSession {
   }
 
   private output(data: Output) {
+    if (data.type === 'input.rejected') return this.handlers.inputRejected?.();
     // Omni engines acknowledge each unit separately. Clocked models return a
     // listening decision with each step. Text/audio deltas alone aren't acks.
     if (this.caps && (data.unit_done || data.listening !== undefined)) {

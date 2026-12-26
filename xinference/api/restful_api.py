@@ -383,6 +383,18 @@ async def _read_json_object(request: Request) -> dict:
     return body
 
 
+def _reject_duplex_only_completion(desc: Dict[str, Any]) -> None:
+    abilities = desc.get("model_ability") or ()
+    if "full_duplex" in abilities and not (
+        "chat" in abilities or "generate" in abilities
+    ):
+        raise InferenceRequestRejected(
+            400,
+            "This model requires a full-duplex session. Use WS /v1/models/{model_uid}/realtime.",
+            reason="full_duplex_only",
+        )
+
+
 async def _read_llm_request_body(request: Request) -> dict:
     try:
         raw_body = await request.json()
@@ -3886,6 +3898,7 @@ class RESTfulAPI(CancelMixin):
         model_desc = await (await self._get_supervisor_ref()).describe_model(
             model_uid, selected_replica_uid=model.uid.decode()
         )
+        _reject_duplex_only_completion(model_desc)
         RESTfulAPI._apply_multiple_choice_count(
             kwargs,
             getattr(body, "n", None),
@@ -7266,6 +7279,7 @@ class RESTfulAPI(CancelMixin):
             await self._report_error_event(model_uid, str(e))
             raise HTTPException(status_code=500, detail=str(e))
 
+        _reject_duplex_only_completion(desc)
         from ..model.llm.reasoning_controls import (
             TEMPLATE_THINKING_BUDGET_FAMILIES,
             ReasoningEffortConfig,

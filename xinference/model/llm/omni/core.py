@@ -221,7 +221,6 @@ class OmniSession(DuplexInputSession):
         async with self._submitting:
             await self._cancel_reply()
             await self._cleared.wait()
-            await self.emit({"type": "response.interrupted", "epoch": self.epoch})
 
     async def finish_input(self) -> None:
         await self._flush()
@@ -270,7 +269,11 @@ class OmniSession(DuplexInputSession):
         if kind == self.clear_event:
             if rid:
                 self._cancelled = rid
-            self._cleared.set()
+            if not self._cleared.is_set():
+                # Serialize the ack with native output, before the reader can
+                # project any buffered chunks belonging to the new epoch.
+                await self.emit({"type": "response.interrupted", "epoch": self.epoch})
+                self._cleared.set()
             return
         if kind == "response.created":
             self._response = rid

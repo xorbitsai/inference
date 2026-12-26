@@ -73,7 +73,16 @@ class MiniCPMOSession(ClockedSession):
         self.native = model.engine
         self.voice = model.voice
         self.reference_audio = model.reference_audio
-        self.prepared = False
+
+    def _open(self) -> None:
+        import torch
+
+        with torch.inference_mode():
+            self.native.prepare(
+                prefix_system_prompt=self.instructions or None,
+                ref_audio=self.reference_audio,
+                prompt_wav_path=self.voice,
+            )
 
     def step(
         self,
@@ -89,14 +98,7 @@ class MiniCPMOSession(ClockedSession):
         native = self.native
         images = [decode_image(data) for data in frames.values()]
         with torch.inference_mode():
-            if not self.prepared:
-                native.prepare(
-                    prefix_system_prompt=self.instructions or None,
-                    ref_audio=self.reference_audio,
-                    prompt_wav_path=self.voice,
-                )
-                self.prepared = True
-            elif interrupt:
+            if interrupt:
                 # Upstream's break flag alone leaves a partially spoken turn
                 # active. Stop the vocoder and force a listen unit, keeping KV.
                 native.current_turn_ended = True

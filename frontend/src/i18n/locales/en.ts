@@ -1082,6 +1082,8 @@ const en = {
       apiExamplesDescription: 'API request examples for the selected model ability.',
       getApiKey: 'Get API key',
       duplexSecure: 'Open over HTTPS or on localhost or 127.0.0.1 and allow microphone access.',
+      duplexToolsRequired:
+        'This session requires a client that handles tool calls. Use the SDK or WebSocket API to return tool results.',
       duplexError: 'Session interrupted. Check microphone access and model status, then retry.',
       duplexMuted: 'Muted',
       duplexLive: 'Listening',
@@ -1113,6 +1115,8 @@ const en = {
       duplexQuiet:
         'Very low microphone signal for 3 seconds. If you are speaking, switch microphones or check the input volume.',
       duplexProcessed: 'Audio processed',
+      duplexInputRejected:
+        'Audio processing timed out. Send the text again without ending the call.',
       duplexSendError: 'Message not sent. Please reconnect.',
       duplexPrefix: 'Please reply: ',
       duplexAddPrefix: 'Prefix messages with “{{prefix}}”',

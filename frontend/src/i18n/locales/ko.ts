@@ -1063,6 +1063,8 @@ const ko = {
       apiExamplesDescription: '선택한 모델 기능의 API 요청 예시입니다.',
       getApiKey: 'API 키 받기',
       duplexSecure: 'HTTPS 또는 localhost, 127.0.0.1에서 열고 마이크 접근을 허용하세요.',
+      duplexToolsRequired:
+        '이 세션에서는 도구 호출을 처리해야 합니다. SDK 또는 WebSocket API로 도구 결과를 반환하세요.',
       duplexError: '연결이 끊겼습니다. 마이크 권한과 모델 상태를 확인하고 다시 시도하세요.',
       duplexMuted: '음소거 중',
       duplexLive: '듣는 중',
@@ -1094,6 +1096,8 @@ const ko = {
       duplexQuiet:
         '최근 3초 동안 마이크 신호가 매우 약합니다. 말하고 있다면 마이크를 전환하거나 입력 음량을 확인하세요.',
       duplexProcessed: '모델이 처리한 오디오',
+      duplexInputRejected:
+        '오디오 처리 시간이 초과되었습니다. 통화를 유지한 채 메시지를 다시 보내세요.',
       duplexSendError: '메시지를 보내지 못했습니다. 다시 연결하세요.',
       duplexPrefix: '답변해 주세요: ',
       duplexAddPrefix: '메시지 앞에 “{{prefix}}” 추가',

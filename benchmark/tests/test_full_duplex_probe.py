@@ -14,6 +14,7 @@ import pytest
 from xinference.api.tests.test_realtime_api import serve_gateway
 from xinference.client.restful.async_restful_client import AsyncRESTfulDuplexModelHandle
 from xinference.model.llm.omni.sglang import SGLangMiniCPMO
+from xinference.model.llm.tests.test_full_duplex import _model, _result
 from xinference.model.llm.tests.test_omni_duplex import _Handle, _sglang, _vllm
 
 spec = importlib.util.spec_from_file_location(
@@ -82,6 +83,33 @@ async def test_probe_via_realtime_gateway(monkeypatch, args):
     assert report == json.loads(args.report.read_text())
     assert report["receipts"] == 1
     assert len(report["wav_sha256"]) == 64
+
+
+@pytest.mark.asyncio
+async def test_clock_sends_silence_before_first_text(args):
+    args.observe, args.clock, args.report, args.wav = False, True, None, None
+    model = _model()
+    engine = model.engine
+    engine.open_session.return_value.thinker.system_tools = [{"function": probe.CLOCK}]
+    blocks, roles = [], []
+
+    def insert(session, role, text, **kwargs):
+        if role == "user":
+            assert blocks == [bytes(model.unit_ms * 32)] * (2000 // model.unit_ms)
+        roles.append(role)
+
+    def step(session, block, eos):
+        blocks.append(block)
+        if roles == ["user"] and len(blocks) == 2000 // model.unit_ms + 1:
+            return _result(calls=[SimpleNamespace(name="get_time", arguments={})])
+        return _result("done" if "tool" in roles else "")
+
+    engine.queue_text_insert.side_effect = insert
+    engine.step_pcm16_frame.side_effect = step
+    async with serve_gateway(backend_model=model) as service:
+        args.endpoint = service.url.split("/v1/")[0].replace("ws:", "http:")
+        await probe.run(args)
+    assert roles == ["user", "tool"]
 
 
 @pytest.mark.asyncio

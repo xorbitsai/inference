@@ -263,16 +263,24 @@ class SGLangSession(OmniSession):
         await self.native.append(block, self.units, None, f"audio-{self.units}")
 
     async def _insert(self, role: str, text: str) -> None:
+        # Wait for prior PCM outside the submission lock so a slow receipt
+        # cannot block cancellation. Bound the whole wait, not each receipt.
+        epoch = self.epoch
+        try:
+            async with asyncio.timeout(self.runtime.limits.send_timeout):
+                while self._consumed < self.units:
+                    self._progress.clear()
+                    await self._progress.wait()
+                    if self.epoch != epoch:
+                        return
+        except asyncio.TimeoutError:
+            await self.emit(
+                {"type": "input.rejected", "reason": "audio_timeout", "epoch": epoch}
+            )
+            return
         await self._submit_control(self._insert_message, role, text)
 
     async def _insert_message(self, role: str, text: str) -> None:
-        # AmphionLive uses a timed text chunk on its input sequence. Wait for
-        # prior PCM to reach the adapter; output generation continues meanwhile.
-        while self._consumed < self.units:
-            self._progress.clear()
-            await asyncio.wait_for(
-                self._progress.wait(), self.runtime.limits.queue_timeout
-            )
         adapter = self.native.adapter
         async with adapter.input_lock:
             await adapter.insert_message({"role": role, "text": text, "spoken": None})
@@ -282,6 +290,7 @@ class SGLangSession(OmniSession):
         await self._submit_control(self.native.answer_call, key, text)
 
     async def _cancel_reply(self) -> None:
+        self._progress.set()
         await self.native.cancel()
         await self.native.clear(f"clear-{self.epoch}")
 

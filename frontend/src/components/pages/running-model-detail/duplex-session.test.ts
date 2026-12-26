@@ -476,7 +476,7 @@ it('discards the microphone prefix and voice evidence on mute or device change',
   assert.ok(sent.every((frame) => frame === current));
 });
 
-it('uses the custom model clock and the same prefix for example and typed messages', async () => {
+it('gates tools before capture and uses the custom model clock and prefix for text', async () => {
   const { JSDOM } = require('jsdom');
   const dom = new JSDOM('<body></body>', { url: 'https://localhost' });
   Object.assign(dom.window, { isSecureContext: true, AudioContext: FakeAudio });
@@ -510,6 +510,22 @@ it('uses the custom model clock and the same prefix for example and typed messag
       root.render(createElement(DuplexPanel, { modelName: 'custom-voice', modelUid: 'live' }))
     );
     await click('runningModels.detail.duplexStart');
+    const delegation = sockets.at(-1)!;
+    const previousWorklets = worklets.length;
+    delegation.onopen();
+    await act(async () =>
+      delegation.message({
+        event: 'session.started',
+        capabilities: { ...amphionCapabilities, tools: true, tool_names: ['delegate'] },
+      })
+    );
+    assert.equal(
+      document.querySelector('[role="alert"]')?.textContent,
+      'runningModels.detail.duplexToolsRequired'
+    );
+    assert.deepEqual(JSON.parse(delegation.sent.at(-1) as string), { event: 'session.cancel' });
+    assert.equal(worklets.length, previousWorklets);
+    await click('runningModels.detail.duplexStart');
     const socket = sockets.at(-1)!;
     socket.onopen();
     await act(async () =>
@@ -536,6 +552,12 @@ it('uses the custom model clock and the same prefix for example and typed messag
         { event: 'input.text', text: 'Please reply: Next question' },
       ]
     );
+    await act(async () => socket.message({ event: 'output', data: { type: 'input.rejected' } }));
+    assert.equal(
+      document.querySelector('[role="alert"]')?.textContent,
+      'runningModels.detail.duplexInputRejected'
+    );
+    assert.equal(socket.readyState, FakeSocket.OPEN);
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

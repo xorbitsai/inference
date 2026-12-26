@@ -1282,6 +1282,44 @@ async def test_duplex_ticket_rechecks_after_each_rpc(change):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replace_again", [False, True])
+async def test_duplex_retries_replaced_replica_once_after_siblings(replace_again):
+    worker, supervisor, runtime = _make_fallback_supervisor()
+    runtime._model_uid_to_model["demo-rep0"] = SimpleNamespace(
+        get_realtime_endpoint=AsyncMock(
+            side_effect=RealtimeError("capacity_exceeded", "Full", 1013)
+        )
+    )
+    replacement = SimpleNamespace(
+        get_realtime_endpoint=AsyncMock(return_value={"ticket": "new"})
+    )
+    lookups = []
+
+    async def lookup(model_uid):
+        lookups.append(model_uid)
+        assert len(lookups) <= 4
+        model = runtime.get_model(model_uid)
+        if model_uid == "demo-rep2" and (model is not replacement or replace_again):
+            supervisor._replica_instances[("demo", 2)] = len(lookups)
+            runtime._model_uid_to_model[model_uid] = replacement
+        return model
+
+    worker.get_model = lookup
+    request = supervisor.get_realtime_endpoint("demo", "user", "full_duplex")
+    if replace_again:
+        with pytest.raises(RealtimeError) as exc:
+            await asyncio.wait_for(request, 2)
+        assert exc.value.code == "capacity_exceeded"
+        replacement.get_realtime_endpoint.assert_not_awaited()
+    else:
+        assert (await request)["ticket"] == "new"
+        replacement.get_realtime_endpoint.assert_awaited_once_with(
+            "user", "full_duplex"
+        )
+    assert lookups == ["demo-rep1", "demo-rep2", "demo-rep0", "demo-rep2"]
+
+
+@pytest.mark.asyncio
 async def test_inference_fallback_discards_reply_from_replaced_replica():
     # Replica 2 is removed and scaled up again on the same worker (same ID)
     # while the reply of its lookup is held. The old reference must not be

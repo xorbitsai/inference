@@ -431,12 +431,12 @@ async def test_vllm_interrupt_during_text_submission(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cls", [SGLangMiniCPMO, SGLangAmphionLive])
-async def test_sglang_aligned_tool_result_before_end(monkeypatch, cls):
+async def test_sglang_aligned_tool_result_before_end(monkeypatch, tmp_path, cls):
     delegate = cls is SGLangMiniCPMO
     model, handle = _sglang(monkeypatch, cls, delegate=delegate)
     if not delegate:
-        model.tools = True
-        model._bind_tools(("get_time",))
+        model.config["mode"] = "delegation"
+        await _start_amphion_pipeline(monkeypatch, tmp_path, model)
     unit = bytes(model.unit_ms * 32)
 
     async def append(block, index, *args):
@@ -464,17 +464,74 @@ async def test_sglang_aligned_tool_result_before_end(monkeypatch, cls):
     assert handle.append.await_count == 2
     handle.append.assert_awaited_with(unit, 1, None, "audio-1")
     handle.adapter.insert_message.assert_not_awaited()
+    if not delegate:
+        await asyncio.to_thread(model.stop)
+
+
+@pytest.mark.asyncio
+async def test_sglang_interrupt_wakes_pending_text_and_acks_before_fresh_output(
+    monkeypatch,
+):
+    model, handle = _sglang(monkeypatch, SGLangAmphionLive)
+    model.interrupt = True
+    runtime = RealtimeRuntime(model, "live", "live-0")
+    session = model.create_realtime_session(_duplex_start({}), runtime)
+
+    async def clear(event_id):
+        handle.publish("input_audio_buffer.cleared")
+        handle.publish("response.output_audio_transcript.delta", delta="fresh")
+
+    handle.clear = clear
+    await session.start()
+    try:
+        async with asyncio.timeout(3):
+            await session.receive_input(bytes(2560))
+            insert = asyncio.create_task(
+                session.receive_event({"event": "input.text", "text": "old"})
+            )
+            await asyncio.sleep(0)
+            assert not insert.done()
+            await session.interrupt()
+            await insert
+            handle.adapter.insert_message.assert_not_awaited()
+            outputs = session.iter_outputs()
+            assert await anext(outputs) == {"type": "response.interrupted", "epoch": 1}
+            assert (await anext(outputs))["text"] == "fresh"
+    finally:
+        await session.close("completed")
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_sglang_missing_receipt_rejects_only_text(monkeypatch):
+    model, handle = _sglang(monkeypatch, SGLangAmphionLive)
+    limits = RealtimeLimits(send_timeout=0.1, input_queue_size=1)
+    async with _connection(model, limits=limits) as (_, ws):
+        await ws.send_bytes(bytes(2560))
+        await ws.send_json({"event": "input.text", "text": "skip"})
+        await ws.send_bytes(bytes(2560))
+        await ws.send_bytes(bytes(2560))
+        rejected = await _receive(ws)
+        assert rejected["type"] == "input.rejected"
+        assert rejected["reason"] == "audio_timeout"
+        await ws.send_json({"event": "input.end"})
+        assert (await ws.receive_json(timeout=3))["reason"] == "completed"
+        assert handle.append.await_count == 3
+        handle.adapter.insert_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_sglang_ordered_text_and_unsupported_controls(monkeypatch):
     model, handle = _sglang(monkeypatch, SGLangAmphionLive)
-    async with _connection(model) as (_, ws):
+    limits = RealtimeLimits(queue_timeout=0.05)
+    async with _connection(model, limits=limits) as (_, ws):
         await ws.send_bytes(bytes(2560))
         await ws.send_json({"event": "input.text", "text": "next"})
         async with asyncio.timeout(3):
             while not handle.append.await_count:
                 await asyncio.sleep(0.005)
+        # A receipt can legitimately take longer than queue admission.
+        await asyncio.sleep(2 * limits.queue_timeout)
         handle.adapter.insert_message.assert_not_awaited()
         handle.publish("sglang.unit.done", unit_id="unit_0")
         assert (await _receive(ws))["unit_done"]
@@ -710,8 +767,11 @@ async def test_vllm_rejects_turn_based_deploy(monkeypatch, vllm_presets):
     engine.aclose.assert_awaited_once()
 
 
-def test_amphionlive_bundle_uses_native_voice_discovery(monkeypatch, tmp_path):
-    model = _gpu_model(SGLangAmphionLive)
+def _amphion_bundle(monkeypatch, tmp_path, model):
+    class Pipeline(SimpleNamespace):
+        realtime_deployment_factory = "native"
+        stages = [MagicMock()]
+
     model.model_path = str(tmp_path)
     for name in ("amphionlive.json", "duplex_heads.safetensors"):
         (tmp_path / name).touch()
@@ -723,9 +783,9 @@ def test_amphionlive_bundle_uses_native_voice_discovery(monkeypatch, tmp_path):
         "sglang_omni.models.amphionlive.config",
         SimpleNamespace(
             DEFAULT_VOICE="serena",
-            AmphionLive4BPipelineConfig=SimpleNamespace,
-            AmphionLive9BPipelineConfig=SimpleNamespace,
-            AmphionLive17BPipelineConfig=SimpleNamespace,
+            AmphionLive4BPipelineConfig=Pipeline,
+            AmphionLive9BPipelineConfig=Pipeline,
+            AmphionLive17BPipelineConfig=Pipeline,
         ),
     )
     discover = MagicMock(return_value=("serena",))
@@ -734,6 +794,12 @@ def test_amphionlive_bundle_uses_native_voice_discovery(monkeypatch, tmp_path):
         "sglang_omni.models.amphionlive.realtime",
         SimpleNamespace(discover_packaged_voices=discover),
     )
+    return discover
+
+
+def test_amphionlive_bundle_uses_native_voice_discovery(monkeypatch, tmp_path):
+    model = _gpu_model(SGLangAmphionLive)
+    discover = _amphion_bundle(monkeypatch, tmp_path, model)
     assert model._pipeline().model_path == str(tmp_path)
     discover.assert_called_once_with(str(tmp_path))
     discover.return_value = ("ryan",)
@@ -741,16 +807,12 @@ def test_amphionlive_bundle_uses_native_voice_discovery(monkeypatch, tmp_path):
         model._pipeline()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("options,expected", [({}, 8), ({"max_sessions": 2}, 2)])
-async def test_sglang_pipeline_start_and_shutdown(monkeypatch, options, expected):
-    model = _gpu_model(SGLangAmphionLive, mode="delegation", **options)
+async def _start_amphion_pipeline(monkeypatch, tmp_path, model):
+    _amphion_bundle(monkeypatch, tmp_path, model)
     model.set_loop(asyncio.get_running_loop())
-    stage = MagicMock()
-    cfg = type(
-        "Pipeline", (), {"realtime_deployment_factory": "native", "stages": [stage]}
-    )()
-    runner = SimpleNamespace(start=AsyncMock(), coordinator=object(), stop=AsyncMock())
+    runner = SimpleNamespace(
+        start=AsyncMock(), coordinator=object(), stop=AsyncMock(), fatal_error=None
+    )
     caps = SimpleNamespace(
         interaction="native",
         input_sample_rate_hz=16000,
@@ -758,13 +820,16 @@ async def test_sglang_pipeline_start_and_shutdown(monkeypatch, options, expected
         input_modalities=("audio",),
         output_sample_rate_hz=48000,
         supports_cancel=False,
-        function_names=("delegate",),
+        function_names=("get_time",),
     )
     deployment = SimpleNamespace(
-        capabilities=caps, max_connections=8, warmup=AsyncMock()
+        capabilities=caps,
+        max_connections=8,
+        warmup=AsyncMock(),
+        adapter_factory=None,
+        limits=None,
     )
     factory = MagicMock(return_value=deployment)
-    monkeypatch.setattr(model, "_pipeline", lambda: cfg)
     monkeypatch.setitem(
         sys.modules,
         "sglang_omni.client",
@@ -781,11 +846,29 @@ async def test_sglang_pipeline_start_and_shutdown(monkeypatch, options, expected
         SimpleNamespace(import_string=lambda path: factory),
     )
     await asyncio.to_thread(model.load)
-    assert model.realtime_max_sessions == model.realtime_session_limit == expected
-    stage.check_launch_inputs.assert_called_once()
+    cfg = factory.call_args.args[1]
+    cfg.stages[0].check_launch_inputs.assert_called_once()
     runner.start.assert_awaited_once()
     factory.assert_called_once_with(runner.coordinator, cfg)
     deployment.warmup.assert_awaited_once()
+    return cfg
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,expected", [({}, 8), ({"mode": "delegation", "max_sessions": 2}, 2)]
+)
+async def test_sglang_pipeline_start_and_shutdown(
+    monkeypatch, tmp_path, options, expected
+):
+    model = _gpu_model(SGLangAmphionLive, **options)
+    cfg = await _start_amphion_pipeline(monkeypatch, tmp_path, model)
+    runner = model.engine
+    assert model.realtime_max_sessions == model.realtime_session_limit == expected
+    assert cfg.default_mode == options.get("mode", "qa")
+    caps = model.get_realtime_capabilities()["tasks"][TASK]
+    assert caps["tools"] is (cfg.default_mode == "delegation")
+    assert caps["tool_names"] == (["get_time"] if caps["tools"] else [])
     await asyncio.to_thread(model.stop)
     runner.stop.assert_awaited_once()
 

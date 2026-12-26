@@ -233,6 +233,13 @@ class DuplexInputSession(DuplexSession):
 class ClockedSession(DuplexInputSession):
     """One processor owns all native state. Microphone samples drive model time."""
 
+    async def start(self) -> None:
+        await self.runtime.invoke(self._open)
+
+    @abstractmethod
+    def _open(self) -> None:
+        """Prepare and validate the native session on the inference thread."""
+
     async def finish_input(self) -> None:
         await self._flush()
         await self.end_outputs()

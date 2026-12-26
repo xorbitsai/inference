@@ -106,6 +106,9 @@ async def run_session(args, ready: asyncio.Barrier):
             raise ValueError("No explicit interrupt. Use --observe --wav speech.wav")
         await ready.wait()
         if not voice:
+            silence_ms = caps.get("initial_text_silence_ms", 0)
+            if silence_ms:
+                await ws.send_bytes(bytes(32 * silence_ms))
             await ws.send_json({"event": "input.text", "text": prompt})
 
         async def send_image(kind: str, path: Path) -> None:
