@@ -1389,7 +1389,12 @@ class _ScaleInDrain:
 
 
 async def _renew_scale_in_lease(cache, lease: str) -> None:
+    task = asyncio.current_task()
     while True:
+        # On Python 3.11, asyncio.wait_for inside xo.wait_for can lose a
+        # cancellation when the RPC completes in the same event loop turn.
+        if task is not None and task.cancelling():
+            raise asyncio.CancelledError
         await asyncio.sleep(_SCALE_IN_RENEW_INTERVAL)
         try:
             if not await xo.wait_for(cache.renew_scale_in(lease), 5):

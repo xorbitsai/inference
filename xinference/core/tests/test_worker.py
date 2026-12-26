@@ -6445,6 +6445,26 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
 
 
 @pytest.mark.asyncio
+async def test_scale_in_renewal_cancelled_as_rpc_completes(monkeypatch):
+    monkeypatch.setattr(worker_module, "_SCALE_IN_RENEW_INTERVAL", 0)
+    calls = []
+
+    async def renew(lease):
+        calls.append(lease)
+        if len(calls) > 1:
+            return False  # Bound the test if cancellation was lost.
+        # Cancel in the same event loop turn that xo.wait_for relays the reply.
+        asyncio.get_running_loop().call_soon(renewal.cancel)
+        return True
+
+    cache = SimpleNamespace(renew_scale_in=renew)
+    renewal = asyncio.create_task(worker_module._renew_scale_in_lease(cache, "lease"))
+    await asyncio.gather(renewal, return_exceptions=True)
+    assert calls == ["lease"]
+    assert renewal.cancelled()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("exited", [True, False])
 @pytest.mark.parametrize("ticketed", [True, False])
 async def test_scale_in_bounds_sibling_config_sync(
