@@ -73,6 +73,12 @@ def _get_sentence_batch_ranges(
     Short inputs stay together even when their relative lengths differ widely.
     Structured inputs and non-sentence outputs retain fixed-size batches.
     """
+    # batch_size can come straight from the request body, so reject non-int
+    # values here instead of letting range() raise a TypeError (HTTP 500).
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise InvalidModelRequestError(
+            f"batch_size must be an integer, got {batch_size!r}"
+        )
     if batch_size <= 0:
         raise InvalidModelRequestError("batch_size must be greater than 0")
     if not split_by_length or not all(isinstance(s, str) for s in sentences):
