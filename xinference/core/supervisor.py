@@ -9024,6 +9024,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     ),
                     5,
                 )
+            except asyncio.TimeoutError:
+                # The Worker may still be settling. Retry the same ticket
+                # before reading the donor state or restoring its route.
+                return False
             except ControlSessionRejected as exc:
                 if exc.reason in {"scale_in_pending", "scale_in_unconfirmed"}:
                     return False

@@ -1905,7 +1905,7 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
     )
     worker.reconcile_scaled_in_model = runtime.reconcile_scaled_in_model
     # Exercise the Supervisor side of the Worker handoff contract.
-    worker.release_scale_in_drain = AsyncMock()
+    worker.release_scale_in_drain = AsyncMock(side_effect=asyncio.TimeoutError)
     worker.get_drain_replica_tokens = AsyncMock(
         side_effect=[asyncio.TimeoutError(), {}, {}]
     )
@@ -1919,6 +1919,11 @@ async def test_scale_in_reconciles_missing_route_only_for_original_registration(
             "demo", 1, model, handoff
         )
 
+    assert not await reconcile()
+    assert handoff.termination_dispatched and status.drain_instance == "token"
+    assert uid not in supervisor._replica_model_uid_to_worker
+    cache.release_scale_in.assert_not_awaited()
+    worker.release_scale_in_drain.side_effect = None
     async with registry.lock(worker.address):
         with pytest.raises(ModelNotReadyError):
             await reconcile()
@@ -2312,7 +2317,9 @@ async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("event", ["restart", "evict_then_restart", "shutdown"])
+@pytest.mark.parametrize(
+    "event", ["restart", "evict_then_restart", "shutdown", "replace_then_shutdown"]
+)
 async def test_xavier_retirement_after_sibling_worker_change(event, monkeypatch):
     sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
     owner = _make_supervisor([sibling, donor], {})
@@ -2358,9 +2365,15 @@ async def test_xavier_retirement_after_sibling_worker_change(event, monkeypatch)
     if event == "restart":
         replacement._pending_recovery_launch_args["demo-rep0"] = {}
         await register_replacement()
+    elif event == "replace_then_shutdown":
+        await register_replacement()
+        assert info.unconfirmed_xavier == {0: (address, "old")}
+        assert "old" in registry.retired[address]
+        await owner.remove_worker(address, incarnation="new")
+        assert not info.unconfirmed_xavier and info.pending_xavier_ready
     assert await owner._finalize_replica_termination("demo", 1) == 0
     state.draining.clear()
-    if event != "shutdown":
+    if event in {"restart", "evict_then_restart"}:
         await owner.reconcile_autoscaled_replicas("demo")
         assert info.unconfirmed_xavier and owner._replica_drain_pending("demo")
         owner._cleanup_distributed_actors.assert_not_awaited()
