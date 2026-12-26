@@ -5,6 +5,7 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -12,11 +13,12 @@ import uuid
 from contextlib import ExitStack
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from ..vllm.kv_handoff import (
     KVPool,
     read_slot,
+    reset_retired_pool,
     validate_ranks,
     write_record,
     writer_lease,
@@ -26,7 +28,12 @@ PLUGIN = "xinference_kv_handoff"
 GENERATION = "XINFERENCE_SGLANG_KV_GENERATION"
 
 
-def supported(model_path: str, config: dict, version: str) -> bool:
+def guard_pages(page: int) -> int:
+    # Each generation needs private graph padding and up to 256 warmup tokens.
+    return (256 + page - 1) // page + 1
+
+
+def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
     """SRT layout and scheduler hooks are version-specific."""
     if sys.platform != "linux" or version.split("+")[0] != "0.5.23":
         return False
@@ -74,8 +81,19 @@ def supported(model_path: str, config: dict, version: str) -> bool:
         return False
     import torch
 
-    ranks = config.get("tp_size", 1) * config.get("pp_size", 1)
-    if not ranks or torch.version.hip or torch.cuda.device_count() != ranks:
+    devices = torch.cuda.device_count()
+    pp = config.get("pp_size", 1)
+    if type(pp) is not int or pp < 1 or devices % pp:
+        return False
+    if (
+        not devices
+        or torch.version.hip
+        or config.get("tp_size", devices // pp) * pp != devices
+    ):
+        return False
+    page = config.get("page_size") or 1
+    limit = config.get("max_total_tokens")
+    if limit and (limit // page + 1 - 2 * guard_pages(page)) * page <= 6:
         return False
     try:
         spec = json.loads((Path(model_path) / "config.json").read_text())
@@ -83,6 +101,7 @@ def supported(model_path: str, config: dict, version: str) -> bool:
         return False
     return (
         spec.get("model_type") in ("llama", "qwen2", "qwen3")
+        and not (spec.get("quantization_config") or {}).get("kv_cache_quant_algo")
         and not spec.get("vision_config")
         and not spec.get("use_sliding_window")
         and all(t == "full_attention" for t in spec.get("layer_types") or ())
@@ -114,11 +133,48 @@ def start_runtime(model: Any, launch: Any) -> Any:
         model._kv_pool = None
     else:
         slot = 0
-        model._kv_pool = KVPool(root, tp * pp)
+        if getattr(model, "_borrow_weights", None) is not None:
+            # A recovered actor borrows weights, never the dead actor's KV.
+            reset_retired_pool(root)
+        try:
+            model._kv_pool = KVPool(root, tp * pp)
+        except FileExistsError:
+            raise
+        except BaseException:
+            # CUDA context initialization may fail after mkdir, before the
+            # constructor returns. Only an empty, newly created root is ours.
+            if root.is_dir():
+                root.rmdir()
+            raise
     target = getattr(model, "_kv_target", None)
     path = root / (uuid.UUID(hex=target).hex if target else uuid.uuid4().hex)
-    path.mkdir(mode=0o700)
-    model._kv_generation = path
+    model._kv_generation = None
+    try:
+        path.mkdir(mode=0o700)
+        model._kv_generation = path
+        runtime = _launch(
+            model, launch, path, slot, previous if source else None, tp, pp
+        )
+    except BaseException:
+        if model._kv_pool is not None:
+            close_pool(model._kv_pool)
+            model._kv_pool = None
+            reset_retired_pool(root)
+        elif model._kv_generation is not None:
+            # Never reuse a target while a failed child still owns its slot.
+            (path / "revoked").touch()
+            with ExitStack() as stack:
+                for rank in range(tp * pp):
+                    stack.enter_context(writer_lease(root, slot, rank))
+                shutil.rmtree(path)
+        model._kv_generation = None
+        raise
+    model._kv_source = model._kv_target = None
+    return runtime
+
+
+def _launch(model, launch, path, slot, previous, tp, pp):
+    source = previous is not None
     (path / "slot").write_text(str(slot))
     if source:
         (path / "source").write_text(previous.name)
@@ -145,8 +201,12 @@ def start_runtime(model: Any, launch: Any) -> Any:
         try:
             if model._kv_pool is not None:
                 model._kv_pool.provision(path, thread)
-        finally:
+        except BaseException:
             thread.join()
+            if result:
+                result[0].shutdown()
+            raise
+        thread.join()
     finally:
         for name, value in saved.items():
             if value is None:
@@ -156,7 +216,13 @@ def start_runtime(model: Any, launch: Any) -> Any:
     if errors:
         raise errors[0]
     try:
-        validate_ranks(previous if source else path, path, tp, pp)
+        if not source and (path / "unsupported").exists():
+            # Native first launch only. A replacement must always import KV.
+            close_pool(model._kv_pool)
+            model._kv_pool = model._kv_generation = None
+            model._kv_handoff = False
+        else:
+            validate_ranks(previous if source else path, path, tp, pp)
     except BaseException:
         result[0].shutdown()
         raise
@@ -189,15 +255,19 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
     )
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     replies = [path / f"{key}.{i}.result" for i in range(model._device_count)]
+    # Only stage zero answers HTTP. Each PP stage receives the command
+    # serially and may need a full SRT watchdog interval to make progress.
+    stage_timeout = float(model._model_config.get("watchdog_timeout") or 300)
+    stages = int(model._model_config.get("pp_size", 1))
+    deadline = time.monotonic() + stages * stage_timeout
     try:
         response = requests.post(
             model._engine.url + "/set_internal_state",
             headers=headers,
             json={"server_args": {f"{PLUGIN}_{key}": 1}},
-            timeout=30,
+            timeout=stage_timeout,
         )
         response.raise_for_status()
-        deadline = time.monotonic() + 10
         while not all(p.exists() for p in replies):
             if time.monotonic() > deadline:
                 raise TimeoutError("Missing SGLang KV rank response")
@@ -233,6 +303,10 @@ def _reclaim(model, failed):
                 raise ValueError("Cannot revoke the serving KV generation")
             if target.is_dir():
                 (target / "revoked").touch()
+        elif not any(p != path and p.is_dir() for p in path.parent.iterdir()):
+            # Idle preflight still fences orphan writers, without putting a
+            # control request behind a long forward pass on the live engine.
+            return {}
         return _send(model, "reclaim", failed)
 
 
@@ -258,8 +332,6 @@ async def operate(model, operation: str, payload: Any):
             await asyncio.sleep(0.1)
     peer = result.get("peer") or payload
     if peer:
-        import shutil
-
         previous = model._kv_generation.parent / uuid.UUID(hex=peer).hex
         if previous != model._kv_generation and previous.is_dir():
             await asyncio.to_thread(shutil.rmtree, previous)

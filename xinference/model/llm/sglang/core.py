@@ -450,7 +450,43 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if session is not None:
             await session.close()
 
+    def _supports_kv_handoff(self, version: str) -> bool:
+        from .kv_handoff import supported
+
+        return (
+            self._n_worker == 1
+            and self._reload_config.get("_nixl_config") is None
+            and not (self._reload_config.get("_xavier_cache_config") or {}).get("role")
+            and supported(self.model_path, self._model_config or {}, version)
+        )
+
+    def _resolve_weight_cache(self) -> None:
+        # The Worker probes retention before load() sanitizes the config.
+        # PP and Xavier are eligible only together with the shared KV pool.
+        if self._weight_cache is not None:
+            return
+        from ..weight_cache import package_version
+
+        self.__dict__.pop("_kv_handoff", None)
+        if self._weight_cache_option is not False and self._supports_kv_handoff(
+            package_version("sglang")
+        ):
+            self._kv_handoff = True
+        super()._resolve_weight_cache()
+        if not self._enable_weight_cache:
+            self.__dict__.pop("_kv_handoff", None)
+
     def load(self):
+        # ModelActor can retry a transient CUDA failure on this same object.
+        # Keep the original launch arguments and any already prepared daemon.
+        config = copy.deepcopy(self._model_config)
+        try:
+            self._load_runtime()
+        except BaseException:
+            self._model_config = config
+            raise
+
+    def _load_runtime(self):
         if self._model_config.get("enable_lmcache") and (
             self._model_config.get("_xavier_cache_config") is not None
             or self._model_config.get("_nixl_config") is not None
@@ -565,22 +601,13 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
 
         # The weight daemon compiles JIT kernels before Runtime starts.
         prepare_jit_cache()
-        from .kv_handoff import start_runtime, supported
+        from .kv_handoff import start_runtime
 
-        eligible = (
-            self._n_worker == 1
-            and (self._weight_cache is None or getattr(self, "_kv_source", None))
-            and nixl_config is None
-            and not (cache_config or {}).get("role")
-            and supported(self.model_path, self._model_config, sgl.__version__)
-        )
-        if getattr(self, "_kv_source", None) and not eligible:
+        if getattr(self, "_kv_source", None) and not self._supports_kv_handoff(
+            sgl.__version__
+        ):
             raise ValueError("Replacement does not support the serving SGLang KV pool")
-        if eligible:
-            self._kv_handoff = True
         self._prepare_weight_cache()
-        if eligible and not self._enable_weight_cache:
-            del self._kv_handoff
 
         logged_config = {
             key: "***" if key in ("api_key", "admin_api_key") else value
@@ -698,14 +725,16 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         try:
             self._stop_engine()
         finally:
-            if getattr(self, "_kv_pool", None) is not None:
-                from .kv_handoff import close_pool
+            try:
+                if getattr(self, "_kv_pool", None) is not None:
+                    from .kv_handoff import close_pool
 
-                close_pool(self._kv_pool)
-                self._kv_pool = None
-            if self._weight_cache is not None:
-                self._weight_cache.stop()
-                self._weight_cache = None
+                    close_pool(self._kv_pool)
+                    self._kv_pool = None
+            finally:
+                if self._weight_cache is not None:
+                    self._weight_cache.stop()
+                    self._weight_cache = None
 
     def _stop_engine(self):
         try:

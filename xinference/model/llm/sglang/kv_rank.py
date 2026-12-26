@@ -17,7 +17,11 @@ from array import array
 from pathlib import Path
 
 from ..vllm.kv_handoff import read_slot, write_record, writer_lease
-from .kv_handoff import GENERATION, PLUGIN
+from .kv_handoff import GENERATION, PLUGIN, guard_pages
+
+
+class UnsupportedLayout(ValueError):
+    """A native first launch can still use this SRT buffer layout."""
 
 
 def _rank():
@@ -46,11 +50,11 @@ class Rank:
         self.slot = read_slot(path)
         self.staging = (path / "source").is_file()
         self.page = page
-        self.guard = (256 + page - 1) // page + 1
+        self.guard = guard_pages(page)
         self.first = (2 - self.slot) * self.guard
         self.count = (size // page + 1) - 2 * self.guard
-        if size % page or self.count <= 0:
-            raise ValueError("Insufficient SGLang KV pages for private warmup")
+        if size % page or self.count * page <= 6:
+            raise UnsupportedLayout("Insufficient SGLang KV pages for private warmup")
         self.peer = None
         self.pins: list[int] = []
         self.held = None
@@ -171,23 +175,27 @@ class Rank:
             "count": self.count,
             "page": self.page,
         }
-        summary = validate_offer(offer, self.count, self.page)
-        if tree.protected_size() != summary["blocks"] * self.page:
+        blocks = validate_offer(offer, self.count, self.page)
+        if tree.protected_size() != blocks * self.page:
             raise RuntimeError("SGLang failed to pin all source KV pages")
-        write_record(target / f"{_rank()[2]}.offer", offer)
-        return summary
+        data = json.dumps(offer, separators=(",", ":")).encode()
+        manifest = target / f"{_rank()[2]}.offer"
+        temp = manifest.with_suffix(".tmp")
+        temp.write_bytes(data)
+        temp.replace(manifest)
+        return dict(blocks=blocks, digest=hashlib.sha256(data).hexdigest())
 
     def accept(self, scheduler, peer):
         import torch
-        from sglang.srt.mem_cache.base_prefix_cache import InsertParams
         from sglang.srt.mem_cache.radix_cache import RadixKey
 
         if not self.staging or self.peer or (self.path / "source").read_text() != peer:
             raise ValueError("Incorrect KV source")
         manifest = self.path / f"{_rank()[2]}.offer"
-        offer = json.loads(manifest.read_text())
+        data = manifest.read_bytes()
+        offer = json.loads(data)
         manifest.unlink()
-        summary = validate_offer(offer, self.count, self.page)
+        blocks = validate_offer(offer, self.count, self.page)
         if not scheduler.flush_cache(empty_cache=False):
             raise RuntimeError("Replacement SGLang engine is not idle")
         tree = scheduler.tree_cache
@@ -211,46 +219,38 @@ class Rank:
         )
         self.staging = False
         self.capacity(scheduler)
-        for i in leaves(offer["entries"]):
-            extra, salt = offer["entries"][i][2:4]
-            chain = []
-            while i >= 0:
-                item = offer["entries"][i]
-                chain.append(item)
-                i = item[0]
-            tokens = array("q")
-            pages = []
-            for item in reversed(chain):
-                tokens.extend(item[1])
-                pages.extend(item[4])
-            ids = torch.tensor(pages, dtype=torch.int64, device=device) + self.first
-            slots = (
-                ids[:, None] * self.page + torch.arange(self.page, device=device)
-            ).flatten()
-            key = RadixKey(tokens, extra_key=extra, cache_salt=salt)
-            # All supplied pages belong to the source. In particular, when
-            # two leaves share a parent, SRT must not free the overlapping
-            # portion as it would for a newly computed duplicate prefix.
-            tree.insert(
-                InsertParams(
-                    key=key,
-                    value=slots,
-                    prev_prefix_len=len(tokens),
-                    inserted_len=len(tokens),
-                )
+        # The snapshot is a preorder of complete, disjoint edges. Use the
+        # same dense node commit as SRT 0.5.23's _insert_commit_step, once per
+        # edge. A normal insert from the root replays the shared prefix for
+        # every leaf and can release the duplicate slots to the allocator.
+        entries = offer["entries"]
+        if core.root_node.children:
+            raise RuntimeError("Replacement SGLang radix tree is not empty")
+        pages = [p for entry in entries for p in entry[4]]
+        ids = torch.tensor(pages, dtype=torch.int64, device=device) + self.first
+        slots = (
+            ids[:, None] * self.page + torch.arange(self.page, device=device)
+        ).flatten()
+        nodes = []
+        offset = 0
+        for parent, tokens, extra, salt, _ in entries:
+            key = RadixKey(array("q", tokens), extra_key=extra, cache_salt=salt)
+            end = offset + len(tokens)
+            node = core._add_new_node(
+                core.root_node if parent < 0 else nodes[parent], key, slots[offset:end]
             )
-            matched, node, pinned = core.match_full_device_prefix(key)
-            if matched != len(tokens) or pinned != matched:
-                raise RuntimeError("Incomplete SGLang radix import")
-            core.inc_full_pin(node)
-            self.pins.append(node)
+            nodes.append(node)
+            offset = end
+        for i in leaves(entries):
+            core.inc_full_pin(nodes[i].id)
+            self.pins.append(nodes[i].id)
         if (
-            tree.protected_size() != summary["blocks"] * self.page
+            tree.protected_size() != blocks * self.page
             or allocator.available_size() != len(offer["free"]) * self.page
         ):
             raise RuntimeError("SGLang KV import changed page ownership")
         torch.cuda.synchronize()
-        return summary
+        return dict(blocks=blocks, digest=hashlib.sha256(data).hexdigest())
 
     def reclaim(self, scheduler, peer):
         if self.peer is None:
@@ -292,12 +292,7 @@ def validate_offer(offer, count, page):
         type(i) is not int or not 0 <= i < count for i in ids
     ):
         raise ValueError("Overlapping or out-of-range KV pages")
-    return dict(
-        blocks=len(ids) - len(offer["free"]),
-        digest=hashlib.sha256(
-            json.dumps(offer, separators=(",", ":")).encode()
-        ).hexdigest(),
-    )
+    return len(ids) - len(offer["free"])
 
 
 def _buffers(original, pool):
@@ -309,14 +304,24 @@ def _buffers(original, pool):
 
     path = Path(os.environ[GENERATION])
     stage, shard, rank = _rank()
-    state = Rank(path, pool.size, pool.page_size)
+    try:
+        state = Rank(path, pool.size, pool.page_size)
+        if (
+            pool.kv_cache_layout != "nhd"
+            or pool.head_dim != pool.v_head_dim
+            or pool.store_dtype not in (torch.float16, torch.bfloat16)
+        ):
+            raise UnsupportedLayout(
+                "SGLang KV handoff requires dense FP16/BF16 NHD buffers"
+            )
+    except UnsupportedLayout:
+        if (path / "source").exists():
+            raise
+        # No IPC allocation can start until every rank has posted its size.
+        # An unsupported first launch keeps native buffers on every rank.
+        (path / "unsupported").touch()
+        return original(pool)
     device = torch.cuda.current_device()
-    if (
-        pool.kv_cache_layout != "nhd"
-        or pool.head_dim != pool.v_head_dim
-        or pool.store_dtype not in (torch.float16, torch.bfloat16)
-    ):
-        raise ValueError("SGLang KV handoff requires dense FP16/BF16 NHD buffers")
     width = pool.head_num * pool.head_dim
     rows = pool.size + pool.page_size
     guard = state.guard * pool.page_size
@@ -337,6 +342,8 @@ def _buffers(original, pool):
         write_record(path / f"{rank}.bytes", size)
         deadline = time.monotonic() + 180
         while not (path / "pool_ready").exists():
+            if (path / "unsupported").exists():
+                return original(pool)
             if time.monotonic() > deadline or (path / "allocation_failed").exists():
                 raise RuntimeError("Cannot allocate shared SGLang KV pool")
             time.sleep(0.02)
@@ -383,25 +390,44 @@ def _clear(original, allocator):
 
 def _allocator(original, configurator, *args, **kwargs):
     allocator = original(configurator, *args, **kwargs)
-    if not allocator._kvcache._xinference_rank.initialized:
+    state = getattr(allocator._kvcache, "_xinference_rank", None)
+    if state and not state.initialized:
         raise RuntimeError("SGLang KV allocator was not partitioned before warmup")
     return allocator
 
 
+def _worker_info(original, worker):
+    info = list(original(worker))
+    state = getattr(worker.model_runner.token_to_kv_pool, "_xinference_rank", None)
+    if state:
+        # Report usable tokens before the scheduler builds its admission,
+        # observer and metrics snapshots. Keep the physical slot range intact.
+        info[0] = state.count * state.page
+        limit = min(info[4], info[0] - 1)
+        info[5] -= info[4] - limit
+        info[4] = limit
+    return tuple(info)
+
+
 def _state(scheduler):
-    return scheduler.token_to_kv_pool_allocator._kvcache._xinference_rank
+    return getattr(
+        scheduler.token_to_kv_pool_allocator._kvcache, "_xinference_rank", None
+    )
 
 
 def _init(original, scheduler):
     original(scheduler)
     state = _state(scheduler)
+    if state is None:
+        return
     if scheduler.tree_cache.tree_core.__class__.__name__ != "UnifiedTreeCore":
         raise RuntimeError("SGLang KV handoff needs Python UnifiedTreeCore")
     state.capacity(scheduler)
 
 
 def _flush(original, scheduler, *args, **kwargs):
-    if _state(scheduler).peer:
+    state = _state(scheduler)
+    if state and state.peer:
         return False
     return original(scheduler, *args, **kwargs)
 
@@ -415,6 +441,8 @@ def _dispatch(original, scheduler, recv_req):
     if not field.startswith(PLUGIN + "_"):
         return original(scheduler, recv_req)
     state = _state(scheduler)
+    if state is None:
+        return original(scheduler, recv_req)
     rank = _rank()[2]
     try:
         key = uuid.UUID(hex=field[len(PLUGIN) + 1 :]).hex
@@ -431,7 +459,11 @@ def _dispatch(original, scheduler, recv_req):
         result = action(scheduler, peer)
     except Exception as exc:
         result = {"error": str(exc) or type(exc).__name__}
-    write_record(state.path / f"{key}.{rank}.result", result)
+    reply = state.path / f"{key}.{rank}.result"
+    write_record(reply, result)
+    if not command.exists():
+        # A genuine watchdog expiry cancels commands still in transit.
+        reply.unlink(missing_ok=True)
     return SetInternalStateReqOutput(updated="error" not in result)
 
 
@@ -441,6 +473,7 @@ HOOKS = {
     "mem_cache.memory_pool.MHATokenToKVPool._create_buffers_normal": _buffers,
     "mem_cache.allocator.token.TokenToKVPoolAllocator.clear": _clear,
     "mem_cache.allocator.paged.PagedTokenToKVPoolAllocator.clear": _clear,
+    "managers.tp_worker.TpModelWorker.get_worker_info": _worker_info,
     "managers.scheduler.Scheduler.init_invariant_checker": _init,
     "managers.scheduler.Scheduler.set_internal_state": _dispatch,
     "managers.scheduler.Scheduler.flush_cache": _flush,

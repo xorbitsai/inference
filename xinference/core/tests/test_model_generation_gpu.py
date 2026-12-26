@@ -480,7 +480,7 @@ async def _exercise_generation(
                     tp_size=tp,
                     attention_backend="triton",
                 )
-            if engine == "sglang" and graph:
+            if engine == "sglang" and graph and not handoff:
                 options.update(
                     cuda_graph_max_bs_decode=4,
                     cuda_graph_bs_decode=[1, 2, 4],
@@ -684,6 +684,27 @@ async def _exercise_generation(
                     model.wait_for_generation_retirement(model.address, model.uid), 90
                 )
                 assert not (root / before["kv_source"]).exists()
+                # A second cutover reuses the original slot with a fresh
+                # generation. Exercise the reverse page offset after drain.
+                serving = await model.export_model_generation({})
+                response = await http.post(
+                    url, json={"model_config": {"max_running_requests": 4}}
+                )
+                response.raise_for_status()
+                result = await until(finish)
+                assert result["status"] == "ready", result
+                assert result["kv_cache_ranks"] == tp * pp
+                assert result["kv_cache_reused_blocks"] > 0
+                await asyncio.wait_for(
+                    model.wait_for_generation_retirement(model.address, model.uid), 90
+                )
+                assert not (root / serving["kv_source"]).exists()
+                assert handles == [
+                    (root / f"{i}.ipc").read_bytes() for i in range(tp * pp)
+                ]
+                replay = await generate(branch)
+                assert replay["choices"][0]["text"] == other["choices"][0]["text"]
+                assert replay["usage"]["prompt_tokens_details"]["cached_tokens"] >= 768
                 cold = await generate(salt="tenant-2")
                 assert cold["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
                 assert (await model.export_model_generation({}))["kv_source"] != before[
