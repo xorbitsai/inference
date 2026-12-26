@@ -4543,6 +4543,16 @@ def test_single_image_content_is_kept():
     assert messages == original
 
 
+def test_mixed_text_and_image_content_has_no_stray_newline():
+    image = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "Describe it"}, image]},
+        {"role": "user", "content": [image, {"type": "text", "text": "Hi"}]},
+    ]
+    ChatModelMixin().convert_messages_with_content_list_to_str_conversion(messages)
+    assert [m["content"] for m in messages] == ["Describe it", "Hi"]
+
+
 def test_raw_template_supports_strftime_now():
     template = "{{ strftime_now('%Y-%m-%d') }}"
     prompt = ChatModelMixin()._build_from_raw_template([], template)

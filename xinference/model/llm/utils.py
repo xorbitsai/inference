@@ -962,10 +962,11 @@ class ChatModelMixin:
         for message in messages:
             msg_content = message.get("content")
             if isinstance(msg_content, list):
-                texts = "\n".join(item.get("text", "") for item in msg_content)
+                # Join only text parts, so an image part adds no stray newline.
+                texts = [item["text"] for item in msg_content if "text" in item]
                 # Text parts can all be empty, e.g. a tool that returned nothing.
-                if texts or all("text" in item for item in msg_content):
-                    message["content"] = texts
+                if texts or not msg_content:
+                    message["content"] = "\n".join(texts)
         return messages
 
     @staticmethod
