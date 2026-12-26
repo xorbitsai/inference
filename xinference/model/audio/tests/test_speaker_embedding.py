@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -20,6 +22,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 
+from ....core.exceptions import InvalidAudioInputError
 from ..core import create_audio_model_instance, match_audio
 from ..speaker_embedding import ModelScopeSpeakerEmbeddingModel
 
@@ -82,7 +85,7 @@ def test_create_speaker_embedding_rejects_empty_audio():
     model = _new_model()
     model._pipeline = object()
 
-    with pytest.raises(ValueError, match="must not be empty"):
+    with pytest.raises(InvalidAudioInputError, match="must not be empty"):
         model.create_embedding(b"")
 
 

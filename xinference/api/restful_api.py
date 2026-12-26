@@ -5499,6 +5499,11 @@ class RESTfulAPI(CancelMixin):
                 audio=await file.read(), model_uid=model_uid
             )
             return Response(content=embedding, media_type="application/json")
+        except (InvalidAudioInputError, InvalidModelRequestError) as e:
+            logger.warning(
+                "Invalid audio embedding request for model %s: %s", model_uid, e
+            )
+            raise HTTPException(status_code=400, detail=e.client_message) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
