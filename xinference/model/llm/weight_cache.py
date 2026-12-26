@@ -957,8 +957,6 @@ class WeightCachedModel:
 
 
 def _process_group_alive(pgid: int, exclude_pid: Optional[int] = None) -> bool:
-    import psutil
-
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -967,6 +965,12 @@ def _process_group_alive(pgid: int, exclude_pid: Optional[int] = None) -> bool:
         # Darwin can report EPERM for an orphaned group containing only
         # zombies. Inspect live members before treating it as still running.
         pass
+    return any(_live_group_members(pgid, exclude_pid))
+
+
+def _live_group_members(pgid: int, exclude_pid: Optional[int]):
+    import psutil
+
     # Zombies have released GPU memory but can keep killpg(pgid, 0) alive until
     # reaped by init. The watcher itself must not count as a surviving rank.
     for process in psutil.process_iter(["pid", "status"]):
@@ -976,10 +980,9 @@ def _process_group_alive(pgid: int, exclude_pid: Optional[int] = None) -> bool:
                 and process.info["status"] != psutil.STATUS_ZOMBIE
                 and os.getpgid(process.pid) == pgid
             ):
-                return True
+                yield process
         except (ProcessLookupError, psutil.NoSuchProcess):
             continue
-    return False
 
 
 def _terminate_process_group(
@@ -990,7 +993,18 @@ def _terminate_process_group(
 ) -> None:
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(pgid, sig)
+            if sig == signal.SIGKILL and exclude_pid is not None:
+                # The watcher leads this group. It must survive escalation to
+                # wait for IPC leases and remove the dead owner's directory.
+                import psutil
+
+                for member in _live_group_members(pgid, exclude_pid):
+                    try:
+                        member.kill()
+                    except psutil.NoSuchProcess:
+                        continue
+            else:
+                os.killpg(pgid, sig)
         except ProcessLookupError:
             return
         except PermissionError:

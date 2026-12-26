@@ -8013,6 +8013,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                     binding.directory = await model_ref.load(
                                         binding.ref, binding.directory
                                     )
+                                    await asyncio.to_thread(
+                                        binding.track_exporters, self._main_pool
+                                    )
                                 else:
                                     await model_ref.load()
                                 await check_control_session(self)

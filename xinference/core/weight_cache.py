@@ -5,6 +5,7 @@
 import asyncio
 import logging
 import os
+import sys
 import uuid
 from contextlib import nullcontext, suppress
 from contextvars import Context
@@ -20,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 
 def _start_ticks(pid: int) -> int:
+    if sys.platform != "linux":
+        import psutil
+
+        return int(psutil.Process(pid).create_time() * 1_000_000)
     # Linux /proc/<pid>/stat field 22 is relative to boot. Converting it to
     # wall time can make a still-live rank look like a reused PID after clock
     # adjustments. The comm field may contain spaces and ')'.
@@ -36,6 +41,8 @@ class WeightCacheBinding:
     directory: Optional[str] = None
     gpu_uuids: Optional[Tuple[str, ...]] = None
     cleanup_pending: bool = False
+    # Exporters outlive an unexpected owner exit. Never reap them as borrowers.
+    exporters: Dict[int, int] = field(default_factory=dict)
     # Native ranks can outlive a killed model pool. Snapshot their identities
     # before they are reparented. The owner is a sibling, never in this tree.
     children: Dict[str, Dict[int, int]] = field(default_factory=dict)
@@ -67,9 +74,13 @@ class WeightCacheBinding:
         self.remember(address, [process, *process.children(recursive=True)])
 
     def remember(self, address, children):
+        self.children.setdefault(address, {}).update(self._identities(children))
+
+    @staticmethod
+    def _identities(children) -> Dict[int, int]:
         import psutil
 
-        identities = self.children.setdefault(address, {})
+        identities = {}
         for child in children:
             try:
                 started = _start_ticks(child.pid)
@@ -77,6 +88,31 @@ class WeightCacheBinding:
                     identities[child.pid] = started
             except (psutil.NoSuchProcess, FileNotFoundError, ProcessLookupError):
                 continue
+
+        return identities
+
+    def track_exporters(self, pool) -> None:
+        import psutil
+
+        handle = pool.sub_processes[self.ref.address]
+        if handle.returncode is not None:
+            raise RuntimeError("Weight owner exited during startup")
+        process = psutil.Process(handle.pid)
+        self.exporters = self._identities(process.children(recursive=True))
+
+    def exporters_alive(self) -> bool:
+        import psutil
+
+        for pid, started in self.exporters.items():
+            try:
+                if (
+                    _start_ticks(pid) == started
+                    and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+                ):
+                    return True
+            except (psutil.NoSuchProcess, FileNotFoundError, ProcessLookupError):
+                continue
+        return False
 
     def reap(self, address: str) -> None:
         import psutil
@@ -274,10 +310,20 @@ async def stop_owner(worker, uid, owner: WeightCacheBinding, *, retain=False) ->
             raise result
     if owners.get(uid) is not owner:
         return False
-    if retain:
-        return True
     pool = worker._main_pool
     address = owner.ref.address if owner.ref is not None else None
+    if owner.exporters and address not in pool.sub_processes:
+        # Allow normal watcher shutdown to finish during cold recovery.
+        # A slow exporter keeps the reservation until a later cleanup attempt.
+        deadline = asyncio.get_running_loop().time() + (
+            0 if owner.cleanup_pending else 1
+        )
+        while await asyncio.to_thread(owner.exporters_alive):
+            if asyncio.get_running_loop().time() >= deadline:
+                raise RuntimeError("Weight exporters are still running")
+            await asyncio.sleep(0.05)
+    if retain:
+        return True
     if address is not None and (process := pool.sub_processes.get(address)) is not None:
         import psutil
 

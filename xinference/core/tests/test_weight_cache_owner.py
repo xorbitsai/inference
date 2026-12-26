@@ -197,6 +197,7 @@ time.sleep(180)
         "sglang",
         "unavailable",
         "owner-exit",
+        "owner-exit-delete",
         "failure",
         "cold-failure",
         "delete",
@@ -215,6 +216,12 @@ async def test_owner_survives_one_recovery_then_exits(tmp_path, monkeypatch, sce
             pytest.skip("CUDA/ROCm GPU required")
     else:
         _fake_daemon(tmp_path / "model")
+        if scenario == "owner-exit-delete":
+            daemon = tmp_path / "model/sglang/srt/weight_cache/daemon.py"
+            daemon.write_text(
+                "import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                + daemon.read_text()
+            )
         path = str(tmp_path / "model")
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     try:
@@ -284,16 +291,40 @@ async def test_owner_survives_one_recovery_then_exits(tmp_path, monkeypatch, sce
         assert owner.ref.address not in worker._model_uid_to_subpool_addresses[uid]
         assert owner.directory not in json.dumps(worker._model_uid_to_launch_args[uid])
         original_directory = Path(owner.directory)
-        if scenario == "owner-exit":
-            psutil.Process(pool.sub_processes[owner.ref.address].pid).kill()
+        if scenario in ("owner-exit", "owner-exit-delete"):
 
             async def unavailable():
                 while owner.directory is not None:
                     await asyncio.sleep(0.05)
 
-            await asyncio.wait_for(unavailable(), 15)
-            assert worker._model_uid_to_model[uid] is first
-            assert not evicted.is_set()
+            watcher = psutil.Process(before[1])
+            deleting = scenario == "owner-exit-delete"
+            if deleting:
+                rank = psutil.Process(before[2])
+                # Keep the exporter alive through DELETE even on slow CI hosts.
+                watcher.suspend()
+            try:
+                psutil.Process(pool.sub_processes[owner.ref.address].pid).kill()
+                await asyncio.wait_for(unavailable(), 15)
+                assert worker._model_uid_to_model[uid] is first
+                assert not evicted.is_set()
+                if deleting:
+                    with pytest.raises(RuntimeError, match="cleanup"):
+                        await worker.terminate_model(
+                            uid, **{CONTROL_CONTEXT_KEY: command(session).to_dict()}
+                        )
+                    assert rank.status() != psutil.STATUS_ZOMBIE
+                    assert uid in worker._gpu_to_model_uids[0]
+                    assert owner.cleanup_pending
+            finally:
+                if deleting:
+                    watcher.resume()
+            if deleting:
+                await _wait_for_cleanup(worker, uid, timeout=12)
+                assert not rank.is_running() or rank.status() == psutil.STATUS_ZOMBIE
+                assert uid not in worker._gpu_to_model_uids.get(0, ())
+                assert not original_directory.exists()
+                return
         elif scenario == "unavailable":
             rank = psutil.Process(before[2])
             rank.kill()
@@ -552,6 +583,7 @@ async def test_interrupted_generation_keeps_matching_cache_and_config(
     owner = SimpleNamespace(
         directory="old",
         track=Mock(),
+        track_exporters=Mock(),
         reap=Mock(),
         reusable=AsyncMock(return_value=True),
     )
@@ -660,6 +692,7 @@ async def test_explicit_delete_during_recovery_prevents_restart(monkeypatch, sce
     assert "u" not in worker._weight_cache_owners
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc start ticks")
 def test_native_rank_cleanup_uses_stable_start_ticks(monkeypatch):
     from ..weight_cache import WeightCacheBinding
 
@@ -797,12 +830,12 @@ async def test_unconfirmed_borrowers_keep_only_the_reservation(monkeypatch, scen
     pool.remove_sub_pool.assert_any_await("owner", force=True)
 
 
-async def _wait_for_cleanup(worker, uid):
+async def _wait_for_cleanup(worker, uid, timeout=6):
     async def completed():
         while uid in worker._weight_cache_owners:
             await asyncio.sleep(0.02)
 
-    await asyncio.wait_for(completed(), 6)
+    await asyncio.wait_for(completed(), timeout)
 
 
 @pytest.mark.asyncio
