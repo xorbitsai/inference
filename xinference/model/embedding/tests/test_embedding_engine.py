@@ -140,3 +140,39 @@ def test_embedding_engine_uses_matched_spec_default(
     cache.assert_called_once_with()
     assert isinstance(model, classes[expected_engine])
     assert model.model_family.model_engine == expected_engine
+
+
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+@pytest.mark.parametrize("quantization", ["q8_0", "Q8_0", None])
+def test_gguf_embedding_uses_matched_spec_quantization(
+    quantization, enable_virtual_env
+):
+    model_name = "Qwen3-Embedding-0.6B"
+    engines = {
+        "llama.cpp": [
+            {
+                "model_name": model_name,
+                "model_format": "ggufv2",
+                "quantization": "Q8_0",
+                "embedding_class": XllamaCppEmbeddingModel,
+            }
+        ]
+    }
+    with (
+        patch.dict(EMBEDDING_ENGINES, {model_name: engines}),
+        patch.object(EmbeddingCacheManager, "cache", return_value="/cache/model"),
+    ):
+        model = create_embedding_model_instance(
+            "uid",
+            model_name,
+            "llama.cpp",
+            model_format="ggufv2",
+            quantization=quantization,
+            enable_virtual_env=enable_virtual_env,
+        )
+    assert isinstance(model, XllamaCppEmbeddingModel)
+    # The GGUF file name is rendered from this value, so it must be the
+    # quantization of the matched spec, spelled as registered.
+    assert model._quantization == model._model_spec.quantization
+    if quantization:
+        assert model._quantization == "Q8_0"
