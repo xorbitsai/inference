@@ -4628,6 +4628,25 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "Internal autoscaling settings are reserved for replica recovery"
             )
         kwargs.pop("_xinference_minimax_legacy_cache", None)
+        if model_type in (None, "LLM"):
+            # LLM spec formats are lowercase; normalize the shared and the
+            # per-replica formats before any launch check compares them.
+            if model_format is not None and not isinstance(model_format, str):
+                raise ValueError(
+                    f"model_format must be a string, got {type(model_format).__name__}"
+                )
+            if model_format:
+                model_format = model_format.lower()
+            for cfg in replica_config or []:
+                replica_format = cfg.engine_config.get("model_format")
+                if replica_format is None:
+                    continue
+                if not isinstance(replica_format, str):
+                    raise ValueError(
+                        "replica_config engine_config.model_format must be a "
+                        f"string, got {type(replica_format).__name__}"
+                    )
+                cfg.engine_config["model_format"] = replica_format.lower()
         if model_type == "image" and model_version and download_hub in (None, "auto"):
             from ..model.image.minimax_h3 import (
                 MINIMAX_H3_IMAGE_NAME,
