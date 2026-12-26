@@ -3561,6 +3561,16 @@ class RESTfulAPI(CancelMixin):
                             "entry for scale-up."
                         ),
                     )
+                if n_gpu is not None and n_gpu != "auto":
+                    # The placement in replica_config decides the GPU count, so
+                    # a separate n_gpu would be ignored without notice.
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "n_gpu cannot be used together with replica_config; "
+                            "set n_gpu in replica_config.devices instead."
+                        ),
+                    )
 
             results = await (await self._get_supervisor_ref()).add_model_replicas(
                 model_uid=model_uid,
