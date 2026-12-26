@@ -239,6 +239,25 @@ async def test_add_model_replica_rejects_invalid_config(replica_api, payload):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("n_gpu", [0, 2])
+async def test_add_model_replica_rejects_n_gpu_with_replica_config(replica_api, n_gpu):
+    supervisor = AsyncMock()
+    replica_api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await replica_api.add_model_replica(
+            "demo",
+            {
+                "n_gpu": n_gpu,
+                "replica_config": {"devices": [{"worker_ip": "127.0.0.1:9978"}]},
+            },
+        )
+
+    assert exc_info.value.status_code == 400
+    supervisor.add_model_replicas.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_terminate_last_replica_evicts_api_cache(replica_api, monkeypatch):
     supervisor = AsyncMock()
     supervisor.terminate_model_replica.return_value = 0
