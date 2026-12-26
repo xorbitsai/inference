@@ -136,6 +136,17 @@ def test_prompt_and_dimensions_are_preserved_without_normalization(monkeypatch):
     assert result["usage"]["prompt_tokens"] == sum(len(text) + 2 for text in prompted)
 
 
+def test_singular_normalize_embedding_is_honoured(monkeypatch):
+    model = _make_model(monkeypatch)
+    texts = ["short", "long " * 100]
+    result = model._create_embedding(
+        texts, normalize_embedding=False, show_progress_bar=False
+    )
+    assert [item["embedding"] for item in result["data"]] == [
+        _vector(text) for text in texts
+    ]
+
+
 def test_multimodal_family_retains_fixed_batches_for_text(monkeypatch):
     model = _make_model(monkeypatch, ["embed_vision"])
     model._create_embedding(["x" * 512, "y"] * 16, show_progress_bar=False)
