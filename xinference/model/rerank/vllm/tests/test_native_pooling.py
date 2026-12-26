@@ -21,6 +21,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from xinference.core.exceptions import InvalidModelRequestError
 from xinference.model.rerank.vllm.core import VLLMRerankModel
 
 
@@ -252,3 +253,42 @@ def test_legacy_scoring_keeps_pair_preparation_and_cleanup(model):
     result = legacy._format_rerank_outputs(["long", "a"], actual, 1, True, True)
     assert result["results"][0]["document"]["text"] == "long"
     assert result["meta"]["tokens"]["input_tokens"] == 4
+
+
+@pytest.mark.asyncio
+async def test_native_rerank_rejects_max_chunks_per_doc(model):
+    started = []
+
+    async def encode(prompt, params, request_id):
+        started.append(request_id)
+        yield output(prompt)
+
+    model._model.encode = encode
+    # vLLM scores whole documents, so the option must not be dropped.
+    with pytest.raises(InvalidModelRequestError, match="max_chunks_per_doc"):
+        await model.rerank(["a"], "q", None, 2)
+    assert not started
+
+
+@pytest.mark.asyncio
+async def test_legacy_rerank_rejects_max_chunks_per_doc_per_request(model):
+    sys.modules["vllm"].__version__ = "0.18.0"
+    legacy = VLLMRerankModel(
+        "legacy", "/model", model.model_family, "none", batch_size=4, batch_interval=0
+    )
+    legacy.load()
+    with pytest.raises(InvalidModelRequestError, match="max_chunks_per_doc"):
+        legacy._rerank(["a"], "q", max_chunks_per_doc=2)
+    legacy._model.score.assert_not_called()
+
+    legacy._model.score.return_value = [output({"prompt_token_ids": [1, 4]})]
+    failed, valid = await asyncio.gather(
+        legacy.rerank(["bad"], "q", None, 1),
+        legacy.rerank(["good"], "q"),
+        return_exceptions=True,
+    )
+    assert isinstance(failed, InvalidModelRequestError), failed
+    assert "max_chunks_per_doc" in str(failed)
+    assert isinstance(valid, dict), valid
+    assert [r["index"] for r in valid["results"]] == [0]
+    legacy._model.score.assert_called_once_with(["q"], ["good"], use_tqdm=False)
