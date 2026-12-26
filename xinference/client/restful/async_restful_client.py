@@ -2283,7 +2283,9 @@ class AsyncClient:
         await _release_response(response)
         return response_data
 
-    async def list_model_registrations(self, model_type: str) -> List[Dict[str, Any]]:
+    async def list_model_registrations(
+        self, model_type: str, detailed: bool = False
+    ) -> List[Dict[str, Any]]:
         """
         List models registered on the server.
 
@@ -2291,6 +2293,8 @@ class AsyncClient:
         ----------
         model_type: str
             The type of the model.
+        detailed: bool
+            Whether to display detailed information.
 
         Returns
         -------
@@ -2305,7 +2309,11 @@ class AsyncClient:
         """
         await self._ensure_initialized()
         url = f"{self.base_url}/v1/model_registrations/{model_type}"
-        response = await self.session.get(url, headers=self._headers)
+        response = await self.session.get(
+            url,
+            headers=self._headers,
+            params={"detailed": "true" if detailed else "false"},
+        )
         if response.status != 200:
             raise RuntimeError(
                 f"Failed to list model registration, detail: {await _get_error_string(response)}"
