@@ -129,8 +129,17 @@ def encode_soundfile_audio(
                 f"opus output does not support a sample rate of {sample_rate} Hz"
             )
         options.update(format="OGG", subtype="OPUS")
-    elif options["format"] not in soundfile.available_formats():
-        raise InvalidModelRequestError(f"Unsupported speech format: {response_format}")
+    else:
+        # A stubbed soundfile module may not provide available_formats();
+        # skip the early check then and leave the format to SoundFile.
+        available_formats = getattr(soundfile, "available_formats", None)
+        if (
+            available_formats is not None
+            and options["format"] not in available_formats()
+        ):
+            raise InvalidModelRequestError(
+                f"Unsupported speech format: {response_format}"
+            )
     with io.BytesIO() as out:
         with soundfile.SoundFile(out, "w", sample_rate, channels, **options) as f:
             f.write(audio)
