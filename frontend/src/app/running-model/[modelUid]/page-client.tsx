@@ -16,10 +16,10 @@ export default function RunningModelDetailPageClient() {
       </Suspense>
     );
   }
-  return <RunningModelDetail modelUid={modelUid} />;
+  return <RunningModelDetail key={modelUid} modelUid={modelUid} />;
 }
 
 function NamespacedModelDetail() {
   const modelUid = useSearchParams().get('model_uid');
-  return modelUid ? <RunningModelDetail modelUid={modelUid} /> : null;
+  return modelUid ? <RunningModelDetail key={modelUid} modelUid={modelUid} /> : null;
 }

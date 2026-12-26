@@ -552,6 +552,11 @@ export function TryApiDrawer({
           </Button>
         </SheetHeader>
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          {(ability === ModelAbility.Text2image || ability === ModelAbility.Text2video) && (
+            <p className="mb-4 text-sm leading-6 text-muted-foreground">
+              {t('generations.apiHint')}
+            </p>
+          )}
           {ability === ModelAbility.Audio2textStreamingOnly ? (
             <RealtimeTranscription modelUid={modelUid} />
           ) : codeExample ? (

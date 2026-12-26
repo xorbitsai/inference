@@ -974,6 +974,10 @@ msgstr "다시 로드하는 데 성공하면 ``kv_cache_ranks`` 는 참여한 �
 msgid "For a multi-replica rollout, Xinference checks the target Python environment of every replica that needs a new engine before switching the first replica. If a check fails, no replica switches engines. The reload status omits ``restored`` because no replacement was attempted. Upgrade any Worker that lacks preflight support before retrying. Each Worker checks the environment again and verifies available GPU memory just before starting the replacement."
 msgstr "여러 복제본을 업데이트할 때 Xinference는 첫 번째 복제본을 전환하기 전에 새 엔진이 필요한 모든 복제본의 대상 Python 환경을 검사합니다. 검사에 실패하면 어떤 복제본도 엔진을 전환하지 않습니다. 엔진 교체를 시도하지 않았으므로 다시 로드 상태에 ``restored`` 필드가 표시되지 않습니다. 사전 검사를 지원하지 않는 Worker를 업그레이드한 후 다시 시도하세요. 각 Worker는 새 엔진을 시작하기 직전에 환경을 다시 검사하고 사용 가능한 GPU 메모리를 확인합니다."
 
+#: ../../source/user_guide/launch.rst:680
+msgid "When a model process crashes, the Worker can reuse the replica's retained weights on the same GPUs if the cache is healthy and the restart budget allows it. Recovery rebuilds the KV cache and interrupts in-flight requests. Terminating the replica or exhausting its restart budget releases the retained weights. If the Worker cannot confirm that the old processes have exited, it keeps the affected GPUs reserved and retries cleanup. After a Worker handoff, the new Worker continues cleanup."
+msgstr "모델 프로세스가 비정상적으로 종료되더라도 캐시가 정상이고 재시작 횟수가 남아 있으면 Worker는 동일한 GPU에서 해당 복제본이 보관한 가중치를 재사용할 수 있습니다. 복구 시 KV 캐시를 다시 만들며 처리 중인 요청은 중단됩니다. 복제본을 종료하거나 재시작 횟수를 모두 사용하면 보관한 가중치를 해제합니다. Worker가 이전 프로세스의 종료를 확인할 수 없으면 해당 GPU의 예약을 유지하고 정리 작업을 다시 시도합니다. Worker가 교체되면 새 Worker가 정리 작업을 이어갑니다."
+
 #: user_guide/launch.rst
 msgid ""
 "On Linux with NVIDIA GPUs, SGLang 0.5.23 automatically shares the GPU KV pool "

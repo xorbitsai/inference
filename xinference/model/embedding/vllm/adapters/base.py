@@ -97,7 +97,10 @@ class VLLMEmbeddingAdapter:
         )
 
     def pooling_options(self, **kwargs: Any) -> Tuple[Optional[int], bool]:
-        return kwargs.get("dimensions"), kwargs.get("normalize_embedding", True)
+        normalize_embedding = kwargs.get("normalize_embedding", True)
+        # Also accept the sentence-transformers spelling used by other engines.
+        normalize_embedding = kwargs.get("normalize_embeddings", normalize_embedding)
+        return kwargs.get("dimensions"), normalize_embedding
 
     def truncate_value(
         self, value: Any, n_tokens: int, fallback: Callable[[Any, int], Any]

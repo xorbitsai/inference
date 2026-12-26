@@ -380,7 +380,7 @@ export function ChatPanel({ model, modelUid, runtimeContextLength }: ChatPanelPr
 
   return (
     <>
-      <div className="flex h-[calc(100vh-216px)] flex-col overflow-hidden rounded-xl border bg-card shadow-sm">
+      <div className="flex min-h-80 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-sm">
         <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-6 py-6">
           {!chatList.length && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">

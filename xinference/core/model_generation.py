@@ -743,6 +743,18 @@ class ModelGenerationMixin:
                 and key not in HOT_RELOAD_FIELDS
             }
         )
+        owner = self.__dict__.get("_weight_owner")
+        if owner is not None:
+            # The anchor only routes requests. Importing a candidate lease
+            # here would overwrite the serving SGLang socket environment.
+            return await owner.prepare(
+                snapshot["engine"],
+                snapshot["model_path"],
+                config,
+                python_executable,
+                environment,
+            )
+
         cache = WeightCacheDaemon(snapshot["engine"], snapshot["model_path"], config)
         try:
             await finish_before_cancelling(
@@ -769,9 +781,24 @@ class ModelGenerationMixin:
         )
 
     async def discard_generation_cache(self, directory):
-        cache = self.__dict__.get("_generation_caches", {}).pop(directory, None)
-        if cache is not None:
-            await asyncio.to_thread(cache.stop)
+        # A lost reply may leave a published engine using this directory.
+        if directory not in self.__dict__.get("_generation_cache_leases", {}).values():
+            await self._close_generation_cache(directory)
+
+    async def _close_generation_cache(self, directory):
+        owner = self.__dict__.get("_weight_owner")
+        initial = getattr(self.__dict__.get("_model"), "_weight_cache", None)
+        is_initial = initial is not None and str(initial.directory) == directory
+        if owner is not None:
+            await owner.discard(directory)
+        else:
+            caches = self.__dict__.get("_generation_caches", {})
+            cache = initial if is_initial else caches.get(directory)
+            if cache is not None:
+                await asyncio.to_thread(cache.stop)
+                caches.pop(directory, None)
+        if is_initial:
+            self._model._weight_cache = None
 
     async def kv_overlap_operation(self, operation, payload=None):
         model = self._get_weight_cached_model()
@@ -995,7 +1022,10 @@ class ModelGenerationMixin:
                 if key in started or key in failed:
                     continue
                 try:
-                    if getattr(self._model, "_kv_handoff", False):
+                    if (
+                        getattr(self._model, "_kv_handoff", False)
+                        or self.__dict__.get("_weight_owner") is not None
+                    ):
                         # An actor with a live iterator can already have lost
                         # its native engine. Only restore a healthy predecessor.
                         capacity = await xo.wait_for(
@@ -1104,19 +1134,7 @@ class ModelGenerationMixin:
             if directory and directory not in [
                 value for owner, value in leases.items() if owner != key
             ]:
-                caches = self.__dict__.get("_generation_caches", {})
-                cache = caches.get(directory)
-                if (
-                    cache is None
-                    and self._model._weight_cache is not None
-                    and str(self._model._weight_cache.directory) == directory
-                ):
-                    cache = self._model._weight_cache
-                if cache is not None:
-                    await asyncio.to_thread(cache.stop)
-                    caches.pop(directory, None)
-                    if cache is self._model._weight_cache:
-                        self._model._weight_cache = None
+                await self._close_generation_cache(directory)
             leases.pop(key, None)
             if previous is not None:
                 while True:
@@ -1291,8 +1309,10 @@ async def _remove_unpublished_generation_pool(
 ) -> None:
     import psutil
 
+    from .weight_cache import weight_owners
     from .worker import _stop_reload_children
 
+    owner = weight_owners(worker).get(model_uid)
     parent = None
     children: list[Any] = []
     process = worker._main_pool.sub_processes.get(address)
@@ -1310,6 +1330,10 @@ async def _remove_unpublished_generation_pool(
         # concurrent termination can then capture the same owned identities.
         if children:
             await asyncio.to_thread(_stop_reload_children, children)
+        if owner is not None and parent is not None:
+            # A failed candidate can already map the weights before it has
+            # published its PID. Retain the parent as well as any late ranks.
+            owner.remember(address, [parent, *children])
         try:
             await worker._main_pool.remove_sub_pool(address, force=True)
         except KeyError:
@@ -1410,11 +1434,13 @@ async def replace_model_generation(
     drain_timeout=300,
 ):
     """Prepare privately and publish once at the stable model actor."""
+    from .lifecycle import finish_before_cancelling
     from .model import ModelGenerationActor
     from .worker_relaunch import validate_relaunch_options
 
     validate_relaunch_options(python_executable)
     anchor = worker._model_uid_to_model[model_uid]
+    owner = worker.__dict__.get("_weight_cache_owners", {}).get(model_uid)
     if operation_id is not None:
         current = await anchor.get_reload_status()
         if (
@@ -1436,6 +1462,11 @@ async def replace_model_generation(
         executable, env, reused = await _prepare_generation_environment(
             worker, model_uid, snapshot, python_executable
         )
+        if owner is not None and (
+            owner.directory != snapshot["cache"]["directory"]
+            or not await owner.reusable(model_uid)
+        ):
+            raise RuntimeError("Serving weight cache is no longer available")
         source_generation_uid = snapshot["generation_uid"]
         if python_executable is not None:
             snapshot["model_python_executable"] = python_executable
@@ -1448,10 +1479,15 @@ async def replace_model_generation(
         if not reused:
             # Upstream checks include engine/kernel versions. A different
             # environment gets its own cache; never relax the IPC fingerprint.
-            snapshot["cache"] = await anchor.create_generation_cache(
-                snapshot, executable, env
-            )
-            cache_directory = snapshot["cache"]["directory"]
+            async def prepare_cache():
+                nonlocal cache_directory
+                snapshot["cache"] = await anchor.create_generation_cache(
+                    snapshot, executable, env
+                )
+                cache_directory = snapshot["cache"]["directory"]
+
+            # Record the exact directory before cancellation can run rollback.
+            await finish_before_cancelling(prepare_cache())
         cache = snapshot["cache"]
         if snapshot["engine"] == "sglang":
             env["SGLANG_WEIGHT_CACHE_SOCKET_TEMPLATE"] = os.path.join(
@@ -1483,14 +1519,32 @@ async def replace_model_generation(
         )
         await candidate.load()
         await candidate.wait_for_load()
+        if owner is not None:
+            process = worker._main_pool.sub_processes[address]
+            await asyncio.to_thread(owner.track, process, address)
         if worker._model_uid_to_model.get(model_uid) is not anchor:
             raise RuntimeError("Model ownership changed before replacement")
+
         # Commit is idempotent at the stable actor. Cancellation of the caller
         # must not tear down an engine whose route has already been published.
-        from .lifecycle import finish_before_cancelling
+        def confirm():
+            nonlocal committed
+            committed = True
+            if (
+                owner is not None
+                and worker._model_uid_to_model.get(model_uid) is anchor
+                and worker._weight_cache_owners.get(model_uid) is owner
+            ):
+                # Persist the interpreter and configuration with the matching
+                # weights even when the caller is cancelled after publication.
+                args = worker._model_uid_to_launch_args[model_uid]
+                args.update(patch)
+                if python_executable is not None:
+                    args["model_python_executable"] = python_executable
+                owner.directory = cache["directory"]
+                worker._persist_launch_args()
 
         async def publish():
-            nonlocal committed
             if handoff:
                 await anchor.replace_kv_generation(
                     candidate,
@@ -1506,7 +1560,7 @@ async def replace_model_generation(
                     cache["directory"],
                     source_generation_uid,
                 )
-            committed = True
+            confirm()
 
         commit_started = True
         await finish_before_cancelling(publish())
@@ -1527,10 +1581,11 @@ async def replace_model_generation(
                     status.get("operation_id") == operation_id
                     and status.get("restored") is False
                 )
-                committed = (
+                if (
                     status.get("operation_id") == operation_id
                     and status.get("status") == "ready"
-                )
+                ):
+                    confirm()
             except Exception:
                 # A lost commit response must never tear down a possibly
                 # published engine. Ownership stays with the public actor.
@@ -1541,6 +1596,8 @@ async def replace_model_generation(
         if not committed:
             if address is not None:
                 await _remove_unpublished_generation_pool(worker, model_uid, address)
+                if owner is not None:
+                    await asyncio.to_thread(owner.reap, address)
                 # A fatal fence stops the source before it lends any blocks.
                 # Never send another utility RPC to the failed EngineCore.
                 if handoff and not source_failed:

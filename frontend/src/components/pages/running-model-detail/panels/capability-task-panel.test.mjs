@@ -248,6 +248,8 @@ function mountTestDom(t) {
     document: dom.window.document,
     navigator: dom.window.navigator,
     sessionStorage: dom.window.sessionStorage,
+    localStorage: dom.window.localStorage,
+    indexedDB: new (require('fake-indexeddb').IDBFactory)(),
     Element: dom.window.Element,
     HTMLElement: dom.window.HTMLElement,
     Event: dom.window.Event,
@@ -1459,4 +1461,891 @@ test('latency is shown only for a successful completion and cleared by Reset', a
   });
   assert.equal(panel.result().loading, false);
   assert.doesNotMatch(document.body.textContent, /Latency/);
+});
+
+for (const [ability, type, mime] of [
+  ['text2image', 'text_to_image', 'image/png'],
+  ['text2video', 'text_to_video', 'video/mp4'],
+]) {
+  test(
+    ability + ' submits once, restores progress and retrieves the result after remount',
+    async (t) => {
+      const { dom, root } = mountTestDom(t);
+      const previousCssLoader = require.extensions['.css'];
+      require.extensions['.css'] = () => {};
+      t.after(() => {
+        if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+        else delete require.extensions['.css'];
+      });
+      const { I18nProvider } = require('@/contexts/i18n-context');
+      const { GenerationContext } = require('@/components/layout/generation-context');
+      const { generationApi } = require('@/lib/generation-tasks');
+      const { CAPABILITY_CONFIGS } = require('../capability-config.tsx');
+      const Panel = require('./capability-task-panel.tsx').default;
+      const { formPanel: FormPanel, ...settings } = CAPABILITY_CONFIGS[ability];
+      const model = {
+        model_type: ability === 'text2video' ? 'video' : 'image',
+        model_name: 'demo',
+      };
+      let task, form;
+      const config = {
+        ...settings,
+        formPanel: (props) => {
+          form = props.form;
+          return React.createElement(FormPanel, props);
+        },
+      };
+      const create = t.mock.method(generationApi, 'create', async (body) => {
+        task = {
+          ...body,
+          task_id: 'my-task',
+          model_uid: 'uid',
+          created_at: 100,
+          status: 'running',
+          progress: 0.35,
+          elapsed_seconds: 4,
+          eta_seconds: 7,
+          artifacts: [],
+        };
+        return task;
+      });
+      const cancel = t.mock.method(generationApi, 'cancel', async () => {});
+      const detail = t.mock.method(generationApi, 'detail', async () => task);
+      const file = t.mock.method(
+        generationApi,
+        'url',
+        async () => new Blob(['media'], { type: mime })
+      );
+      const context = { watch: () => () => {}, update: () => {}, refresh: () => {}, tasks: [] };
+      const render = async (key) =>
+        act(async () => {
+          const items = task ? [{ ...task, parameters: undefined, progress: null }] : [];
+          root.render(
+            React.createElement(
+              I18nProvider,
+              null,
+              React.createElement(
+                GenerationContext.Provider,
+                { value: { ...context, tasks: items } },
+                React.createElement(Panel, { config, model, modelUid: 'uid', key })
+              )
+            )
+          );
+        });
+      if (ability === 'text2image') {
+        model.model_name = 'Ideogram-4.6-dev';
+        await render('ideogram');
+        assert.equal(document.querySelectorAll('textarea').length, 1);
+        model.model_name = 'demo';
+      }
+      await render('before');
+      await act(async () =>
+        form.setFieldsValue({ prompt: 'mountains', negative_prompt: 'blurry', seed: '31' })
+      );
+      await act(async () => {
+        document
+          .querySelector('form')
+          .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      });
+      assert.equal(create.mock.callCount(), 1);
+      assert.equal(task.type, type);
+      assert.equal(task.parameters.model, 'uid');
+      assert.ok(task.client_request_id);
+      await render('before');
+      await act(async () => root.render(null));
+      assert.equal(cancel.mock.callCount(), 0);
+      await render('after');
+      assert.ok(detail.mock.callCount() > 0);
+      assert.equal(form.getFieldValue('prompt'), 'mountains');
+      assert.equal(form.getFieldValue('negative_prompt'), 'blurry');
+      assert.equal(String(form.getFieldValue('seed')), '31');
+      assert.equal(document.querySelector('button[type=submit]').disabled, true);
+      await act(async () => form.setFieldValue('prompt', 'next prompt'));
+      task = {
+        ...task,
+        status: 'succeeded',
+        progress: 1,
+        artifacts: [{ id: '0', mime_type: mime, url: '/result' }],
+      };
+      await render('after');
+      assert.equal(form.getFieldValue('prompt'), 'next prompt');
+      assert.equal(document.querySelector('button[type=submit]').disabled, false);
+      assert.ok(document.querySelector('a[download]'));
+      assert.equal(file.mock.callCount(), 1);
+      assert.match(document.body.textContent, /Duration|耗时/);
+      const completed = task;
+      task = undefined;
+      await render('after');
+      assert.ok(document.querySelector('a[download]'));
+      task = completed;
+      task = {
+        ...task,
+        task_id: 'other-tab',
+        status: 'running',
+        artifacts: [],
+        parameters: { prompt: 'remote prompt' },
+      };
+      await render('after');
+      assert.equal(form.getFieldValue('prompt'), 'next prompt');
+      assert.equal(document.querySelector('button[type=submit]').disabled, true);
+      let resolveDetail;
+      detail.mock.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveDetail = resolve;
+          })
+      );
+      await render('seed-before-restore');
+      const seedButton = [...document.querySelectorAll('button')].find((button) =>
+        button.textContent.includes('🎲')
+      );
+      await act(async () => seedButton.click());
+      const chosenSeed = form.getFieldValue('seed');
+      assert.ok(String(chosenSeed).length > 0);
+      await act(async () => resolveDetail(task));
+      assert.equal(form.getFieldValue('seed'), chosenSeed);
+      assert.equal(form.getFieldValue('prompt') || '', '');
+      await render('swap-before-restore');
+      await act(async () => form.setFieldsValue({ width: 512, height: 768 }));
+      await act(async () =>
+        document.querySelector('button .lucide-arrow-left-right').closest('button').click()
+      );
+      await act(async () => resolveDetail(task));
+      assert.equal(Number(form.getFieldValue('width')), 768);
+      assert.equal(Number(form.getFieldValue('height')), 512);
+      await render('slow-restore');
+      const input = document.querySelector('textarea');
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(
+          input,
+          'typed during recovery'
+        );
+        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      });
+      assert.equal(form.getFieldValue('prompt'), 'typed during recovery');
+      await act(async () => resolveDetail(task));
+      assert.equal(form.getFieldValue('prompt'), 'typed during recovery');
+      task = { ...completed, status: 'running', artifacts: [] };
+      detail.mock.mockImplementation(async () => completed);
+      await render('stale');
+      assert.equal(form.getFieldValue('prompt') || '', '');
+      assert.equal(document.querySelector('a[download]'), null);
+      assert.equal(file.mock.callCount(), 1);
+      task = { ...task, task_id: 'replacement', parameters: { prompt: 'new active task' } };
+      detail.mock.mockImplementation(async () => task);
+      await render('stale');
+      assert.equal(form.getFieldValue('prompt'), 'new active task');
+      const reads = detail.mock.callCount();
+      for (const status of ['succeeded', 'failed', 'cancelled']) {
+        task = { ...task, status };
+        await render('returned-' + status);
+        assert.equal(form.getFieldValue('prompt') || '', '');
+        assert.equal(form.getFieldValue('negative_prompt') || '', '');
+        assert.equal(document.querySelector('a[download]'), null);
+        assert.equal(document.querySelector('button[type=submit]').disabled, false);
+        assert.equal(detail.mock.callCount(), reads);
+        assert.equal(file.mock.callCount(), 1);
+      }
+      assert.equal(create.mock.callCount(), 1);
+      assert.equal(cancel.mock.callCount(), 0);
+    }
+  );
+}
+
+for (const watching of [true, false]) {
+  test('generation failure stays inline without a toast, watching=' + watching, async (t) => {
+    const { root } = mountTestDom(t);
+    const { I18nProvider } = require('@/contexts/i18n-context');
+    const { GenerationProvider } = require('@/components/layout/generation-tasks');
+    const { useGenerationTasks } = require('@/components/layout/generation-context');
+    const { TaskOutput } = require('@/components/layout/generation-drawer');
+    const { generationApi } = require('@/lib/generation-tasks');
+    const { toast } = require('sonner');
+    const notify = t.mock.method(toast, 'custom', () => {});
+    let task = { task_id: 'task', model_name: 'demo', status: 'running' };
+    const list = t.mock.method(generationApi, 'list', async () => ({ items: [task] }));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    function View() {
+      const { watch, tasks } = useGenerationTasks();
+      const taskId = tasks?.[0]?.task_id ?? 'task';
+      React.useEffect(() => (watching ? watch(taskId) : undefined), [watch, taskId]);
+      return tasks?.length ? React.createElement(TaskOutput, { task: tasks[0] }) : null;
+    }
+    await act(async () =>
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(GenerationProvider, null, React.createElement(View))
+        )
+      )
+    );
+    assert.equal(list.mock.callCount(), 1);
+    // A hidden tab still polls and refreshes on visibility changes.
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(list.mock.callCount(), 2);
+    await act(async () => {
+      t.mock.timers.tick(4999);
+    });
+    assert.equal(list.mock.callCount(), 2);
+    await act(async () => {
+      t.mock.timers.tick(1);
+    });
+    assert.equal(list.mock.callCount(), 3);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    task = { ...task, status: 'failed', error: 'index 51 is out of bounds' };
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(list.mock.callCount(), 4);
+    assert.ok(document.body.textContent.includes(task.error));
+    await act(async () => {
+      t.mock.timers.tick(29999);
+    });
+    assert.equal(list.mock.callCount(), 4);
+    await act(async () => {
+      t.mock.timers.tick(1);
+    });
+    assert.equal(list.mock.callCount(), 5);
+    assert.equal(notify.mock.callCount(), 0);
+    task = {
+      task_id: 'success',
+      model_name: 'demo',
+      type: 'text_to_image',
+      status: 'running',
+      artifacts: [],
+    };
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    task = { ...task, status: 'succeeded' };
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    assert.equal(notify.mock.callCount(), watching ? 0 : 1);
+  });
+}
+
+test('reuse checks the name as well as the instance UID', () => {
+  const { matchesGenerationModel } = require('@/lib/generation-tasks');
+  const input = { type: 'text_to_image', model_uid: 'shared', model_name: 'before' };
+  assert.equal(matchesGenerationModel(input, 'shared', 'before'), true);
+  assert.equal(matchesGenerationModel(input, 'shared', 'after'), false);
+});
+
+test('permission changes preserve drafts and dismiss only session notices', async (t) => {
+  const { root } = mountTestDom(t);
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { GenerationProvider } = require('@/components/layout/generation-tasks');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const { toast } = require('sonner');
+  const notify = t.mock.method(toast, 'custom', () => {});
+  const dismiss = t.mock.method(toast, 'dismiss', () => {});
+  let task = {
+    task_id: 'new-completion',
+    model_name: 'demo',
+    status: 'running',
+    type: 'text_to_image',
+  };
+  const list = t.mock.method(generationApi, 'list', async () => ({ items: [task] }));
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  const render = (enabled) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            GenerationProvider,
+            { enabled },
+            React.createElement('input', { id: 'draft' })
+          )
+        )
+      )
+    );
+  await render(false);
+  const draft = document.querySelector('#draft');
+  draft.value = 'keep';
+  assert.equal(list.mock.callCount(), 0);
+  await render(true);
+  assert.equal(document.querySelector('#draft'), draft);
+  task = { ...task, status: 'succeeded' };
+  await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+  assert.equal(notify.mock.callCount(), 1);
+  await render(false);
+  assert.equal(document.querySelector('#draft').value, 'keep');
+  assert.deepEqual(
+    dismiss.mock.calls.map((c) => c.arguments[0]),
+    ['generation-new-completion']
+  );
+});
+
+test('a pending deletion cannot reopen the drawer or replace a newer selection', async (t) => {
+  const { root } = mountTestDom(t);
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const { useGenerationTasks } = require('@/components/layout/generation-context');
+  const provider = require.resolve('@/components/layout/generation-tasks');
+  const drawer = require.resolve('@/components/layout/generation-drawer');
+  const original = require.cache[provider];
+  const originalDrawer = require.cache[drawer];
+  let visible;
+  function Drawer(props) {
+    React.useEffect(() => {
+      visible = props;
+      return () => {
+        visible = null;
+      };
+    }, [props]);
+    return null;
+  }
+  delete require.cache[provider];
+  require.cache[drawer] = { ...originalDrawer, exports: { GenerationDrawer: Drawer } };
+  const { GenerationProvider } = require(provider);
+  require.cache[drawer] = originalDrawer;
+  require.cache[provider] = original;
+  let context;
+  function View() {
+    context = useGenerationTasks();
+    return null;
+  }
+  t.mock.method(generationApi, 'list', async () => ({ items: [] }));
+  let finish;
+  t.mock.method(
+    generationApi,
+    'remove',
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  await act(async () =>
+    root.render(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(GenerationProvider, null, React.createElement(View))
+      )
+    )
+  );
+  for (const next of [null, 'another']) {
+    await act(async () => context.open('old'));
+    const pending = visible.remove('old');
+    await act(async () => (next ? visible.select(next) : visible.close()));
+    await act(async () => {
+      finish();
+      await pending;
+    });
+    assert.equal(visible?.id ?? null, next);
+  }
+});
+
+function mountGenerationDrawer(t) {
+  const { root } = mountTestDom(t);
+  const { GenerationContext } = require('@/components/layout/generation-context');
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const push = t.mock.fn();
+  const close = t.mock.fn();
+  const update = t.mock.fn();
+  const path = require.resolve('@/components/layout/generation-drawer');
+  const wrapper = ({ children }) => children;
+  const mocks = {
+    'next/navigation': { useRouter: () => ({ push }), usePathname: () => window.location.pathname },
+    '@/hooks/use-menu-auth': { useMenuAuth: () => ({ isAdmin: false }) },
+    '@/components/ui/sheet': {
+      Sheet: wrapper,
+      SheetContent: wrapper,
+      SheetHeader: wrapper,
+      SheetTitle: wrapper,
+      SheetDescription: wrapper,
+    },
+  };
+  const { GenerationDrawer: Drawer } = withPageMocks(path, mocks);
+  const row = {
+    task_id: 'item',
+    model_uid: 'uid',
+    model_name: 'demo',
+    type: 'text_to_image',
+    created_at: 100,
+    status: 'failed',
+    artifacts: [],
+  };
+  const render = (id, task = row) =>
+    act(async () =>
+      root.render(
+        id === null
+          ? null
+          : React.createElement(
+              I18nProvider,
+              null,
+              React.createElement(
+                GenerationContext.Provider,
+                { value: { tasks: [task], update } },
+                React.createElement(Drawer, {
+                  id,
+                  close,
+
+                  select: () => {},
+                  remove: async () => true,
+                })
+              )
+            )
+      )
+    );
+  return { row, render, update, push, close };
+}
+
+test('late reuse cannot stage settings or navigate after selection change or dismissal', async (t) => {
+  const { render, push, close } = mountGenerationDrawer(t);
+  const { generationApi, takeGeneration } = require('@/lib/generation-tasks');
+  let finish;
+  const detail = t.mock.method(
+    generationApi,
+    'detail',
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  for (const next of ['another', 'item', null]) {
+    await render('item');
+    await act(async () => document.querySelector('section button:not([aria-expanded])').click());
+    assert.equal(typeof finish, 'function');
+    if (next === 'item') {
+      window.dispatchEvent(new Event('popstate'));
+      window.dispatchEvent(new Event('popstate'));
+    }
+    await render(next);
+    await act(async () => finish({ parameters: { prompt: 'old' } }));
+    assert.equal(takeGeneration('uid'), undefined);
+  }
+  assert.equal(detail.mock.callCount(), 3);
+  assert.equal(push.mock.callCount(), 0);
+  assert.equal(close.mock.callCount(), 0);
+});
+
+test('a slow progress read cannot override a newer Stop response', async (t) => {
+  const { row, render, update } = mountGenerationDrawer(t);
+  const { generationApi } = require('@/lib/generation-tasks');
+  const pending = [];
+  t.mock.method(generationApi, 'detail', () => new Promise((resolve) => pending.push(resolve)));
+  const active = { ...row, status: 'running' };
+  await render('item', active);
+  await render('item', { ...row, status: 'cancelling', error: 'abort_unsupported' });
+  await act(async () => pending[0](active));
+  assert.equal(update.mock.callCount(), 0);
+  assert.ok(document.querySelector('[role=status]'));
+});
+
+test('pending reuse waits for an intervening task without changing its form', async (t) => {
+  const { root } = mountTestDom(t);
+  const { GenerationContext } = require('@/components/layout/generation-context');
+  const { useModelGeneration } = require('./use-model-generation.ts');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const form = require('@/hooks/use-form').createForm();
+  const row = {
+    type: 'text_to_image',
+    model_name: 'demo',
+    model_uid: 'uid',
+    task_id: 'running',
+    status: 'running',
+    parameters: { prompt: 'active' },
+  };
+  const reuse = { ...row, task_id: 'original', parameters: { prompt: 'reused' } };
+  t.mock.method(generationApi, 'detail', async () => row);
+  function View() {
+    useModelGeneration(form, 'uid', 'demo', row.type, reuse);
+    return null;
+  }
+  const refresh = t.mock.fn();
+  const render = (tasks) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          GenerationContext.Provider,
+          { value: { tasks, refresh } },
+          React.createElement(View)
+        )
+      )
+    );
+  await render([row]);
+  assert.equal(form.getFieldValue('prompt'), 'active');
+  await render([{ ...row, status: 'succeeded' }]);
+  assert.equal(form.getFieldValue('prompt'), 'reused');
+});
+
+test('deferred reuse never overwrites input typed while it waits', async (t) => {
+  const { root } = mountTestDom(t);
+  const { GenerationContext } = require('@/components/layout/generation-context');
+  const { useModelGeneration } = require('./use-model-generation.ts');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const form = require('@/hooks/use-form').createForm();
+  const row = {
+    type: 'text_to_image',
+    model_name: 'demo',
+    model_uid: 'uid',
+    task_id: 'running',
+    status: 'running',
+    parameters: { prompt: 'active' },
+  };
+  const reuse = { ...row, task_id: 'original', parameters: { prompt: 'reused' } };
+  t.mock.method(generationApi, 'detail', async () => row);
+  let generation;
+  function View() {
+    generation = useModelGeneration(form, 'uid', 'demo', row.type, reuse);
+    return null;
+  }
+  const refresh = t.mock.fn();
+  const render = (tasks) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          GenerationContext.Provider,
+          { value: { tasks, refresh } },
+          React.createElement(View)
+        )
+      )
+    );
+  await render([row]);
+  await act(async () => {
+    form.setFieldsValue({ prompt: 'typed' });
+    generation.onUserChange();
+  });
+  await render([{ ...row, status: 'succeeded' }]);
+  assert.equal(form.getFieldValue('prompt'), 'typed');
+});
+
+for (const unavailable of [false, true]) {
+  test(
+    'first successful visit refresh restores an untouched form, unavailable=' + unavailable,
+    async (t) => {
+      const { root } = mountTestDom(t);
+      const { GenerationContext } = require('@/components/layout/generation-context');
+      const { useModelGeneration } = require('./use-model-generation.ts');
+      const { createForm } = require('@/hooks/use-form');
+      const { generationApi } = require('@/lib/generation-tasks');
+      const form = createForm();
+      let state;
+      const row = {
+        type: 'text_to_image',
+        task_id: 'running',
+        model_uid: 'uid',
+        model_name: 'demo',
+        status: 'running',
+        parameters: { prompt: 'restored' },
+      };
+      const detail = t.mock.method(generationApi, 'detail', async () => row);
+      const refresh = t.mock.fn();
+      function View() {
+        state = useModelGeneration(form, 'uid', 'demo', row.type);
+        return null;
+      }
+      const render = (tasks, failed = false, key = 'first') =>
+        act(async () =>
+          root.render(
+            React.createElement(
+              GenerationContext.Provider,
+              { value: { tasks, unavailable: failed, refresh, snapshot: tasks?.length ? 2 : 1 } },
+              React.createElement(View, { key })
+            )
+          )
+        );
+      await render(unavailable ? null : [], unavailable);
+      assert.equal(refresh.mock.callCount(), 1);
+      await render([]); // local deletion, still the same server snapshot
+      await render([row]);
+      assert.equal(form.getFieldValue('prompt'), 'restored');
+      detail.mock.mockImplementation(async () => {
+        throw new Error('offline');
+      });
+      await render([row], false, 'retry');
+      assert.equal(state.loadError, true);
+      if (unavailable) {
+        detail.mock.mockImplementation(async () => ({ ...row, status: 'succeeded' }));
+        await act(async () => state.refresh());
+        assert.equal(state.loadError, false);
+      }
+      await render([{ ...row, status: 'succeeded' }], false, 'retry');
+      assert.equal(state.loadError, false);
+    }
+  );
+}
+
+function withPageMocks(path, mocks) {
+  const Module = require('node:module');
+  const previous = Module.prototype.require;
+  const original = require.cache[path];
+  try {
+    Module.prototype.require = function (id) {
+      return this.filename === path && Object.hasOwn(mocks, id)
+        ? mocks[id]
+        : previous.call(this, id);
+    };
+    delete require.cache[path];
+    return require(path);
+  } finally {
+    Module.prototype.require = previous;
+    if (original) require.cache[path] = original;
+    else delete require.cache[path];
+  }
+}
+
+test('query-only navigation mounts a fresh detail for each namespaced model', async (t) => {
+  const { root } = mountTestDom(t);
+  let uid = 'team/a';
+  function Detail({ modelUid }) {
+    const [loaded] = React.useState(modelUid);
+    return loaded;
+  }
+  const Page = withPageMocks(require.resolve('@/app/running-model/[modelUid]/page-client'), {
+    'next/navigation': {
+      usePathname: () => '/running-model/__shell__',
+      useSearchParams: () => new URLSearchParams({ model_uid: uid }),
+    },
+    '@/components/pages/running-model-detail': { __esModule: true, default: Detail },
+  }).default;
+  for (const name of ['team/a', 'team/b']) {
+    uid = name;
+    await act(async () => root.render(React.createElement(Page)));
+    assert.equal(document.body.textContent, name);
+  }
+});
+
+test('an unsaved preference survives header changes through the draft value', async (t) => {
+  const { root, dom } = mountTestDom(t);
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  let theme = 'light';
+  const save = t.mock.fn();
+  const { PreferenceForm } = withPageMocks(require.resolve('@/components/pages/preferences'), {
+    'next-themes': { useTheme: () => ({ theme }) },
+  });
+  const render = () =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(PreferenceForm, { onSave: save })
+        )
+      )
+    );
+  await render();
+  await act(async () => document.querySelectorAll('[role=radio]')[1].click());
+  theme = 'dark';
+  await render();
+  theme = 'light';
+  await render();
+  await act(async () =>
+    document
+      .querySelector('form')
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.equal(save.mock.calls[0].arguments[0].theme, 'dark');
+});
+
+test('concurrent anonymous requests use a single committed owner', async (t) => {
+  mountTestDom(t);
+  const request = require('@/lib/request').default;
+  const { generationApi } = require('@/lib/generation-tasks');
+  const owner = (_url, opts) => opts.headers['X-Generation-Session'];
+  t.mock.method(request, 'get', owner);
+  t.mock.method(request, 'post', (url, _input, opts) => owner(url, opts));
+  localStorage.setItem('token', require('@/constants').NO_AUTH);
+  const ids = await Promise.all([
+    generationApi.create({}),
+    generationApi.list(),
+    generationApi.detail('item'),
+  ]);
+  assert.ok(ids[0]);
+  assert.equal(new Set(ids).size, 1);
+  assert.equal(await generationApi.list(), ids[0]);
+});
+
+test('anonymous submission survives unavailable IndexedDB and storage recovery', async (t) => {
+  mountTestDom(t);
+  const request = require('@/lib/request').default;
+  const { generationApi } = require('@/lib/generation-tasks');
+  localStorage.setItem('token', require('@/constants').NO_AUTH);
+  const storage = globalThis.indexedDB;
+  globalThis.indexedDB = undefined;
+  let tail = Promise.resolve();
+  const lock = t.mock.fn((_key, callback) => (tail = tail.then(callback)));
+  Object.defineProperty(navigator, 'locks', { value: { request: lock }, configurable: true });
+  const post = t.mock.method(
+    request,
+    'post',
+    (_url, _input, opts) => opts.headers['X-Generation-Session']
+  );
+  t.mock.method(request, 'get', (_url, opts) => opts.headers['X-Generation-Session']);
+  const [owner, sibling] = await Promise.all([
+    generationApi.create({ type: 'text_to_image' }),
+    generationApi.list(),
+  ]);
+  assert.ok(owner);
+  assert.equal(owner, sibling);
+  assert.equal(lock.mock.callCount(), 2);
+  delete navigator.locks;
+  assert.equal(post.mock.callCount(), 1);
+  assert.equal(owner, localStorage.getItem('xinference.generation-session'));
+  assert.equal(await generationApi.list(), owner);
+  globalThis.indexedDB = storage;
+  assert.equal(await generationApi.detail('item'), owner);
+});
+
+test('anonymous tabs share a best-effort owner when only IndexedDB is unavailable', async (t) => {
+  mountTestDom(t);
+  const request = require('@/lib/request').default;
+  const { generationApi } = require('@/lib/generation-tasks');
+  const post = t.mock.method(
+    request,
+    'post',
+    (_url, _input, opts) => opts.headers['X-Generation-Session']
+  );
+  localStorage.setItem('token', require('@/constants').NO_AUTH);
+  globalThis.indexedDB = undefined;
+  const owners = await Promise.all([
+    generationApi.create({ type: 'text_to_image' }),
+    generationApi.create({ type: 'text_to_image' }),
+  ]);
+  assert.equal(post.mock.callCount(), 2);
+  assert.ok(owners[0]);
+  assert.equal(new Set(owners).size, 1);
+  assert.equal(owners[0], localStorage.getItem('xinference.generation-session'));
+  localStorage.setItem('xinference.generation-session', 'existing');
+  assert.equal(await generationApi.create({}), 'existing');
+});
+
+test('background history and progress polls yield to another tab until its lease expires', (t) => {
+  mountTestDom(t);
+  const { canPoll } = require('@/lib/generation-tasks');
+  for (const key of ['list', 'detail']) {
+    localStorage.setItem('xinference.generation-poll.' + key, 'other:' + (Date.now() + 5000));
+    assert.equal(canPoll(key, 5000), false);
+    localStorage.setItem('xinference.generation-poll.' + key, 'other:1');
+    assert.equal(canPoll(key, 5000), true);
+  }
+});
+
+test('video reuse clears optional defaults and retains explicit zero overrides', () => {
+  const { restoreGenerationValues } = require('@/lib/generation-tasks');
+  const { deepMerge } = require('@/lib/form');
+  const defaults = {
+    width: 512,
+    height: 512,
+    num_frames: 16,
+    fps: 8,
+    num_inference_steps: 25,
+    guidance_scale: 7.5,
+  };
+  const restore = (kwargs) =>
+    deepMerge(defaults, restoreGenerationValues('text_to_video', { kwargs }));
+  const { CAPABILITY_CONFIGS } = require('../capability-config.tsx');
+  const next = (kwargs) => {
+    const request = CAPABILITY_CONFIGS.text2video.transformValues({
+      model: { model_name: 'Wan2.1-1.3B' },
+      modelUid: 'video-model',
+      values: { prompt: 'test', ...restore(kwargs) },
+    });
+    return JSON.parse(request.kwargs ?? '{}');
+  };
+  assert.deepEqual(next({}), {});
+  // Restore explicit values independently of the request builder's positive-only filter.
+  assert.equal(restore({ guidance_scale: 0 }).guidance_scale, 0);
+  const explicit = {
+    width: 832,
+    height: 480,
+    num_frames: 81,
+    guidance_scale: 3,
+    fps: 10,
+    num_inference_steps: 50,
+  };
+  assert.deepEqual(next(explicit), explicit);
+});
+
+for (const matching of [true, false]) {
+  test(
+    'lost submission response retires only the recovered client key, match=' + matching,
+    async (t) => {
+      const { root } = mountTestDom(t);
+      const { GenerationContext } = require('@/components/layout/generation-context');
+      const { useModelGeneration } = require('./use-model-generation.ts');
+      const { generationApi } = require('@/lib/generation-tasks');
+      const form = require('@/hooks/use-form').createForm();
+      let state, row;
+      const create = t.mock.method(generationApi, 'create', async (input) => {
+        row = { ...input, model_uid: 'uid', task_id: 'accepted', status: 'running' };
+        if (!matching) row.client_request_id = 'unrelated';
+        throw new Error('connection lost');
+      });
+      t.mock.method(generationApi, 'detail', async () => row);
+      const refresh = () => {};
+      function View() {
+        state = useModelGeneration(form, 'uid', 'demo', 'text_to_image');
+        return null;
+      }
+      const render = (tasks) =>
+        act(async () =>
+          root.render(
+            React.createElement(
+              GenerationContext.Provider,
+              { value: { tasks, refresh } },
+              React.createElement(View)
+            )
+          )
+        );
+      const submit = () => act(async () => state.submit(() => ({ prompt: 'same' })));
+      await render([]);
+      await submit();
+      await render([row]);
+      row = { ...row, status: 'succeeded' };
+      await render([row]);
+      assert.equal(state.task.status, 'succeeded');
+      await submit();
+      const keys = create.mock.calls.map((call) => call.arguments[0].client_request_id);
+      assert.equal(keys.length, 2);
+      assert.equal(keys[0] !== keys[1], matching);
+    }
+  );
+}
+
+test('a stale detail cannot downgrade a Stop even within the same React batch', async (t) => {
+  const { root } = mountTestDom(t);
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { GenerationProvider } = require('@/components/layout/generation-tasks');
+  const { useGenerationTasks } = require('@/components/layout/generation-context');
+  const { generationApi } = require('@/lib/generation-tasks');
+  const row = { task_id: 'batch', status: 'running', created_at: 1 };
+  t.mock.method(generationApi, 'list', async () => ({ items: [row] }));
+  let context;
+  function View() {
+    context = useGenerationTasks();
+    return null;
+  }
+  await act(async () =>
+    root.render(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(GenerationProvider, null, React.createElement(View))
+      )
+    )
+  );
+  const stopped = { ...row, status: 'cancelling', error: 'abort_unsupported' };
+  await act(async () => {
+    context.update(stopped);
+    context.update(row);
+  });
+  assert.deepEqual(context.tasks, [stopped]);
+});
+
+test('a Guard rate limit pauses both list and progress polls across tabs', (t) => {
+  mountTestDom(t);
+  const { canPoll, deferLimitedPoll } = require('@/lib/generation-tasks');
+  const now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now);
+  deferLimitedPoll({ response: { status: 429, headers: { 'retry-after': '90' } } });
+  assert.equal(canPoll('list', 5000), false);
+  clock.mock.mockImplementation(() => now + 61000);
+  assert.equal(canPoll('detail', 2000), false);
+  clock.mock.mockImplementation(() => now + 90001);
+  assert.equal(canPoll('list', 5000), true);
 });
