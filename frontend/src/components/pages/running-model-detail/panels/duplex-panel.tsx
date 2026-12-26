@@ -86,7 +86,10 @@ export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelNa
   const [draft, setDraft] = useState('');
   const [requestReply, setRequestReply] = useState(true);
   const prefix = requestReply ? t('runningModels.detail.duplexPrefix') : '';
-  const message = draft.trim().startsWith(prefix) ? draft.trim() : prefix + draft.trim();
+  const compose = (raw: string) => {
+    const text = raw.trim();
+    return text.startsWith(prefix) ? text : prefix + text;
+  };
   const [messages, setMessages] = useState<DuplexMessage[]>([]);
   const [chat] = useState(() => new DuplexChat(setMessages));
   const [error, setError] = useState('');
@@ -94,7 +97,7 @@ export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelNa
   const output = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const canType = caps?.input.includes('text');
-  const canSend = !!draft.trim() && message.length <= 2048;
+  const canSend = !!draft.trim() && compose(draft).length <= 2048;
   const settings = t('runningModels.detail.duplexSettings');
   const micLabel = caps && mics?.devices.find((d) => d.deviceId === mics.selected)?.label;
   const waiting = messages.at(-1)?.role === 'user';
@@ -113,11 +116,9 @@ export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelNa
     .map((n) => String(n).padStart(2, '0'))
     .join(':');
 
-  const send = (value: string) => {
-    // AmphionLive can ignore a short text insert at time zero. Give the first
-    // typed turn a two-second quiet lead-in without waiting in wall time.
-    const initialPauseMs = modelName === 'AmphionLive-1.0' ? 2000 : 0;
-    if (!current.current?.sendText(value, initialPauseMs)) {
+  const send = (raw: string) => {
+    const value = compose(raw);
+    if (!current.current?.sendText(value)) {
       setError(t('runningModels.detail.duplexSendError'));
       return;
     }
@@ -373,7 +374,7 @@ export function DuplexPanel({ modelUid, modelName }: { modelUid: string; modelNa
             className="mb-3 flex items-end gap-2 rounded-xl bg-muted/60 p-2"
             onSubmit={(event) => {
               event.preventDefault();
-              if (canSend) send(message);
+              if (canSend) send(draft);
             }}
           >
             <Textarea

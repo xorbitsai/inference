@@ -25,6 +25,7 @@ from xoscar.backends.router import Router
 
 from ..exceptions import DrainReplicaChanged, ModelNotReadyError, ScaleInNotStarted
 from ..progress_tracker import ProgressTrackerActor
+from ..realtime.protocol import RealtimeError
 from ..replica_config import DeviceConfig, ReplicaConfig
 from ..supervisor import (
     MANUAL_DRAIN_CACHE_FENCE,
@@ -1201,6 +1202,83 @@ def _make_fallback_supervisor():
     for uid in runtime._model_uid_to_model:
         supervisor._replica_model_uid_to_worker[uid] = worker
     return worker, supervisor, runtime
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["stopping", "fallback_stopping", "transport"])
+async def test_duplex_ticket_skips_unavailable_replica(failure):
+    worker, supervisor, runtime = _make_fallback_supervisor()
+    worker.get_model_status = AsyncMock(side_effect=runtime.get_model_status)
+    worker.get_model = AsyncMock(side_effect=runtime.get_model)
+    models = runtime._model_uid_to_model
+    statuses = runtime._model_uid_to_model_status
+    for uid in models:
+        models[uid] = SimpleNamespace(
+            get_realtime_endpoint=AsyncMock(return_value={"ticket": uid})
+        )
+    if failure == "stopping":
+        statuses["demo-rep1"].model_state = "stopping"
+        expected = "demo-rep2"
+    else:
+        statuses["demo-rep1"].model_state = "ready"
+        models["demo-rep1"].get_realtime_endpoint.side_effect = RealtimeError(
+            "capacity_exceeded", "Full", 1013
+        )
+
+        def fail_ticket(*args):
+            if failure == "transport":
+                raise ConnectionError()
+            statuses["demo-rep2"].model_state = "stopping"
+            raise RuntimeError("stopping")
+
+        models["demo-rep2"].get_realtime_endpoint.side_effect = fail_ticket
+        expected = "demo-rep0"
+    descriptor = await supervisor.get_realtime_endpoint("demo", "user", "full_duplex")
+    assert descriptor["ticket"] == expected
+    assert next(supervisor._model_uid_to_replica_info["demo"].scheduler) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["lookup", "missing", "ticket", "drain", "removed"])
+async def test_duplex_ticket_rechecks_after_each_rpc(change):
+    worker, supervisor, runtime = _make_fallback_supervisor()
+    old = SimpleNamespace(
+        get_realtime_endpoint=AsyncMock(return_value={"ticket": "old"}),
+        release_realtime_ticket=AsyncMock(),
+    )
+    runtime._model_uid_to_model["demo-rep2"] = old
+    runtime._model_uid_to_model["demo-rep0"] = SimpleNamespace(
+        get_realtime_endpoint=AsyncMock(return_value={"ticket": "ready"})
+    )
+
+    async def lookup(model_uid):
+        model = runtime.get_model(model_uid)
+        if model is old and change in ("lookup", "missing"):
+            supervisor._replica_instances[("demo", 2)] = 42
+            if change == "missing":
+                raise ValueError("old model not found")
+        return model
+
+    async def issue(*args):
+        if change == "drain":
+            supervisor._manual_replica_drains["demo"] = SimpleNamespace(
+                replica_id=2, status="draining"
+            )
+        elif change == "removed":
+            del supervisor._replica_model_uid_to_worker["demo-rep2"]
+            old.release_realtime_ticket.side_effect = ConnectionError()
+        else:
+            supervisor._replica_instances[("demo", 2)] = 42
+        return {"ticket": "old"}
+
+    worker.get_model = lookup
+    old.get_realtime_endpoint.side_effect = issue
+    descriptor = await supervisor.get_realtime_endpoint("demo", "user", "full_duplex")
+    assert descriptor["ticket"] == "ready"
+    if change in ("lookup", "missing"):
+        old.get_realtime_endpoint.assert_not_awaited()
+    else:
+        old.release_realtime_ticket.assert_awaited_once_with("old")
 
 
 @pytest.mark.asyncio

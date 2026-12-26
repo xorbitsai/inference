@@ -200,7 +200,8 @@ async def _receive(ws):
 
 
 @pytest.mark.asyncio
-async def test_live_vllm_overlap_and_final_receipt(monkeypatch):
+@pytest.mark.parametrize("receipt", ["before", "during", "after"])
+async def test_live_vllm_overlap_and_final_receipt(monkeypatch, receipt):
     handle = _Handle()
     model, preset = _vllm(monkeypatch, handle)
     caps = model.get_realtime_capabilities()["tasks"][TASK]
@@ -233,21 +234,30 @@ async def test_live_vllm_overlap_and_final_receipt(monkeypatch):
         async with asyncio.timeout(3):
             while handle.append_audio.await_count != 3:
                 await asyncio.sleep(0.005)
+
+        async def publish_receipt():
+            handle.publish(
+                "input_audio_buffer.unit_done", audio_end_us=3000000, decision="speak"
+            )
+            assert (await _receive(ws))["unit_done"]
+
+        if receipt == "before":
+            await publish_receipt()
         handle.publish("response.created", response={"id": "second"})
         handle.publish(
             "response.output_audio_transcript.delta",
             response_id="second",
             delta="fresh",
         )
-        handle.publish(
-            "input_audio_buffer.unit_done", audio_end_us=3000000, decision="speak"
-        )
+        assert (await _receive(ws))["text"] == "fresh"
+        if receipt == "during":
+            await publish_receipt()
         handle.publish(
             "response.done", response={"id": "second", "status": "completed"}
         )
-        assert (await _receive(ws))["text"] == "fresh"
-        assert (await _receive(ws))["unit_done"]
         assert (await _receive(ws))["end_of_turn"]
+        if receipt == "after":
+            await publish_receipt()
         assert (await ws.receive_json(timeout=3))["reason"] == "completed"
     handle.close.assert_awaited_once()
 
@@ -385,6 +395,75 @@ async def test_minicpm_rejects_invalid_native_calls(monkeypatch, name, arguments
     model._bind_tools(("custom",))
     caps = model.get_realtime_capabilities()["tasks"][TASK]
     assert not caps["tools"] and caps["tool_names"] == []
+
+
+@pytest.mark.asyncio
+async def test_vllm_interrupt_during_text_submission(monkeypatch):
+    handle = _Handle()
+    model, _ = _vllm(monkeypatch, handle)
+    blocked, resume = asyncio.Event(), asyncio.Event()
+
+    async def append_text(text):
+        blocked.set()
+        await resume.wait()
+
+    handle.append_text.side_effect = append_text
+    runtime = RealtimeRuntime(model, "live", "live-0")
+    session = model.create_realtime_session(_duplex_start({}), runtime)
+    await session.start()
+    try:
+        async with asyncio.timeout(3):
+            insert = asyncio.create_task(
+                session.receive_event({"event": "input.text", "text": "cancel"})
+            )
+            await blocked.wait()
+            interrupt = asyncio.create_task(session.interrupt())
+            while not session.epoch:
+                await asyncio.sleep(0)
+            resume.set()
+            await asyncio.gather(insert, interrupt)
+            await session.finish_input()
+        handle.append_audio.assert_not_awaited()
+    finally:
+        await session.close("completed")
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", [SGLangMiniCPMO, SGLangAmphionLive])
+async def test_sglang_aligned_tool_result_before_end(monkeypatch, cls):
+    delegate = cls is SGLangMiniCPMO
+    model, handle = _sglang(monkeypatch, cls, delegate=delegate)
+    if not delegate:
+        model.tools = True
+        model._bind_tools(("get_time",))
+    unit = bytes(model.unit_ms * 32)
+
+    async def append(block, index, *args):
+        if index == 0:
+            handle.publish("sglang.unit.done", unit_id="unit_0")
+        else:
+            handle.answer_call.assert_awaited_once_with("c1", "done")
+            handle.publish("response.output_audio_transcript.delta", delta="follow-up")
+
+    handle.append.side_effect = append
+    async with _connection(model) as (_, ws):
+        await ws.send_bytes(unit)
+        assert (await _receive(ws))["unit_done"]
+        handle.publish(
+            "response.function_call_arguments.done",
+            name=model.tool_names[0],
+            arguments='{"task":"check"}' if delegate else "{}",
+            call_id="c1",
+        )
+        assert (await _receive(ws))["tool_calls"][0]["call_id"] == "c1"
+        await ws.send_json({"event": "tool.result", "call_id": "c1", "result": "done"})
+        await ws.send_json({"event": "input.end"})
+        assert (await _receive(ws))["text"] == "follow-up"
+        assert (await ws.receive_json(timeout=3))["reason"] == "completed"
+    assert handle.append.await_count == 2
+    handle.append.assert_awaited_with(unit, 1, None, "audio-1")
+    handle.adapter.insert_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -805,6 +884,7 @@ async def test_fixed_duplex_replicas_reserve_and_route_before_handshake(monkeypa
     ]
     supervisor = SimpleNamespace(
         _replica_autoscalers={},
+        _replica_model_uid_to_worker={f"live-rep{i}": object() for i in range(2)},
         _model_uid_to_replica_info={
             "live": ReplicaInfo(2, cycle([0, 1]), active_replica_ids=[0, 1])
         },

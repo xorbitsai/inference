@@ -23,7 +23,7 @@ import json
 import sys
 from abc import abstractmethod
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 from ....core.realtime.protocol import RealtimeError
 from ..duplex import TASK, DuplexInputSession, FullDuplexModel, decode_image
@@ -110,6 +110,7 @@ class OmniModel(FullDuplexModel):
             )
             if not self.text:
                 task["input"].remove("text")
+                del task["text_trigger"], task["initial_text_silence_ms"]
         return capabilities
 
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -180,6 +181,19 @@ class OmniSession(DuplexInputSession):
     @abstractmethod
     async def _end(self) -> None:
         """Request the engine-specific input drain."""
+
+    async def _submit_control(
+        self, submit: Callable[..., Awaitable[Any]], *args: Any
+    ) -> None:
+        # Text and tool results need one more unit, unless an interrupt
+        # superseded the submission while it waited for native queue space.
+        epoch = self.epoch
+        async with self._submitting:
+            if epoch != self.epoch:
+                return
+            await submit(*args)
+            if epoch == self.epoch:
+                self._needs_clock = True
 
     async def _advance(self, block: bytes, final: bool) -> None:
         epoch = self.epoch

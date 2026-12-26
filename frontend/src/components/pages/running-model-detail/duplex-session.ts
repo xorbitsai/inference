@@ -6,6 +6,7 @@ import { refreshAccessTokenIfExpiring } from '@/lib/request';
 
 export interface DuplexCapabilities {
   input: string[];
+  initial_text_silence_ms?: number;
   interrupt: boolean;
   unit_ms: number;
   output_audio_rate: number;
@@ -317,9 +318,10 @@ export class DuplexSession {
     this.sent += frame.byteLength / 32000;
   }
 
-  sendText(text: string, initialPauseMs = 0) {
+  sendText(text: string) {
     if (!this.caps?.input.includes('text') || this.ws?.readyState !== WebSocket.OPEN) return false;
     // Only after the user submits text. Never flush unvoiced microphone data.
+    const initialPauseMs = this.caps.initial_text_silence_ms ?? 0;
     if (!this.onset.started && initialPauseMs > 0) {
       this.sendAudio(this.ws, new ArrayBuffer(32 * Math.min(initialPauseMs, 2000)));
     }

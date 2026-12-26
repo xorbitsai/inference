@@ -9376,19 +9376,62 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if state is not None:
             candidates.sort(key=state.should_avoid)
         busy = False
+        retried: Set[int] = set()
+        instances = getattr(self, "_replica_instances", {})
         for replica_id in candidates:
-            if SupervisorActor._replica_is_draining(self, model_uid, replica_id):
+            topology = self._model_uid_to_replica_info.get(model_uid)
+            instance = instances.get((model_uid, replica_id))
+
+            def current() -> bool:
+                return SupervisorActor._replica_is_routable(
+                    self, model_uid, replica_id, topology, instance
+                )
+
+            if not current():
                 continue
             try:
                 model = await self._get_replica_model(model_uid, replica_id)
-                return await model.get_realtime_endpoint(subject, task)
+                if current():
+                    descriptor = await model.get_realtime_endpoint(subject, task)
+                    if current():
+                        return descriptor
+                    # Return a stale reservation to the actor that issued it.
+                    # A fresh lookup could release against its replacement.
+                    try:
+                        await xo.wait_for(
+                            model.release_realtime_ticket(descriptor["ticket"]),
+                            XINFERENCE_GET_MODEL_RPC_TIMEOUT,
+                        )
+                    except Exception:
+                        logger.debug(
+                            "Could not release stale realtime ticket", exc_info=True
+                        )
             except RealtimeError as exc:
-                if exc.code == "capacity_exceeded":
-                    busy = True
-                elif exc.code != "endpoint_unavailable":
-                    raise
-            except ModelNotReadyError:
-                continue
+                if current():
+                    if exc.code == "capacity_exceeded":
+                        busy = True
+                    elif exc.code != "endpoint_unavailable":
+                        raise
+            except (
+                ModelNotReadyError,
+                xo.ActorNotExist,
+                xo.ServerClosed,
+                ConnectionError,
+                asyncio.TimeoutError,
+            ):
+                pass
+            except Exception:
+                # A worker may still publish a stopping route, or lose the
+                # model while a lookup is pending. Keep unrelated errors.
+                if current():
+                    uid = build_replica_model_uid(model_uid, replica_id)
+                    stopping = await self._is_replica_stopping(uid)
+                    if current() and not stopping:
+                        raise
+            if not current() and replica_id not in retried:
+                # Try a replacement once, after the remaining siblings.
+                retried.add(replica_id)
+                candidates.append(replica_id)
         if busy:
             raise RealtimeError(
                 "capacity_exceeded", "Realtime capacity unavailable", 1013
@@ -9543,16 +9586,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         def routable(
             replica_id: int, topology: Optional[ReplicaInfo], instance: Optional[int]
         ) -> bool:
-            uid = build_replica_model_uid(model_uid, replica_id)
-            return (
-                topology is not None
-                and self._model_uid_to_replica_info.get(model_uid) is topology
-                and replica_id in topology.active_replica_ids
-                and uid in self._replica_model_uid_to_worker
-                and instances.get((model_uid, replica_id)) == instance
-                and not SupervisorActor._replica_is_draining(
-                    self, model_uid, replica_id
-                )
+            return SupervisorActor._replica_is_routable(
+                self, model_uid, replica_id, topology, instance
             )
 
         retried: Set[int] = set()
@@ -9608,6 +9643,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if saved_stopping is not None and routable(*saved_stopping[1:]):
             raise saved_stopping[0]
         raise last_error
+
+    def _replica_is_routable(
+        self,
+        model_uid: str,
+        replica_id: int,
+        topology: Optional[ReplicaInfo],
+        instance: Optional[int],
+    ) -> bool:
+        return (
+            topology is not None
+            and self._model_uid_to_replica_info.get(model_uid) is topology
+            and replica_id in topology.active_replica_ids
+            and build_replica_model_uid(model_uid, replica_id)
+            in self._replica_model_uid_to_worker
+            and getattr(self, "_replica_instances", {}).get((model_uid, replica_id))
+            == instance
+            and not SupervisorActor._replica_is_draining(self, model_uid, replica_id)
+        )
 
     def _replica_is_draining(self, model_uid: str, replica_id: int) -> bool:
         state = getattr(self, "_replica_autoscalers", {}).get(model_uid)

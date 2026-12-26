@@ -91,7 +91,16 @@ async def _connection(model, **params):
                 await ws.send_json(_duplex_start(params))
                 started = await ws.receive_json(timeout=5)
                 assert started["event"] == "session.started"
-                assert started["capabilities"]["unit_ms"] == model.unit_ms
+                caps = started["capabilities"]
+                assert caps["unit_ms"] == model.unit_ms
+                assert caps["input_clock"] == "audio"
+                if "text" in caps["input"]:
+                    assert caps["text_trigger"] == "audio_or_input_end"
+                    assert caps["initial_text_silence_ms"] == (
+                        2000 if model.architecture == "AmphionLive" else 0
+                    )
+                else:
+                    assert "text_trigger" not in caps
                 yield runtime, ws
     finally:
         await runtime.stop()
@@ -348,6 +357,18 @@ async def test_minicpm_interrupt_does_not_affect_next_unit_or_session():
     assert native.force_listen_count == 0
     native._reset_token2wav_for_new_turn.assert_called_once()
     native.prepare.assert_called_once()
+    native.decoder.reset.assert_called_once()
+    native._reset_streaming_state.assert_called_once()
+    native.as_simplex.assert_called_once_with(reset_token2wav_cache=True)
+
+    async with _connection(model) as (_, ws):
+        await ws.send_bytes(bytes(32000))
+        assert (await ws.receive_json())["data"]["listening"]
+        await ws.send_json({"event": "input.end"})
+        assert (await ws.receive_json())["reason"] == "completed"
+    assert observed == [0, 9, 0, 0]
+    assert native.prepare.call_count == native.as_simplex.call_count == 2
+    native._reset_token2wav_for_new_turn.assert_called_once()
 
 
 @pytest.mark.asyncio

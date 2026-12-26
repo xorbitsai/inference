@@ -65,8 +65,8 @@ msgstr ""
 msgid "Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. The Web UI uses the same origin by default. Set ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` to restrict browsers to an explicit list of origins."
 msgstr "仅建连初始化经过 Actor 路由，媒体与结果通过持久鉴权连接传输到模型进程。Worker 地址不适用时，配置 ``XINFERENCE_REALTIME_BIND_HOST`` 和 ``XINFERENCE_REALTIME_ADVERTISE_HOST``。内部端口须位于可信私网或加密隧道中，此端点自身不提供 TLS。Web 界面默认使用同源连接。设置 ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` 可将浏览器限制在指定的来源列表中。"
 
-msgid "To test voice interaction, open **Running Models**, select a full-duplex model and click **Connect microphone**. Use HTTPS or localhost. Speak while the model replies. The panel shows sent and received audio durations and enables text input and explicit interruption only when supported. End the call to release the microphone."
-msgstr "在 **运行模型** 中打开全双工模型，点击 **连接并开启麦克风**。请通过 HTTPS 或本机地址访问。在模型回答时继续说话。面板显示收发音频时长，并按模型能力启用文字追加和手动打断。结束通话即可释放麦克风。"
+msgid "To test voice interaction, open **Running Models**, select a full-duplex model and click **Start voice chat**. Use HTTPS or localhost. Speak while the model replies. The panel shows sent and received audio durations and enables text input and explicit interruption only when supported. End the call to release the microphone."
+msgstr "在 **运行模型** 中打开全双工模型，点击 **开始语音对话**。请通过 HTTPS 或本机地址访问。在模型回答时继续说话。面板显示收发音频时长，并按模型能力启用文字追加和手动打断。结束通话即可释放麦克风。"
 
 #: user_guide/realtime.rst:38
 msgid ""
@@ -337,6 +337,9 @@ msgstr "**SGLang-Omni** + **AmphionLive-1.0** — 音频、文本和语音打断
 
 msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
 msgstr "两个引擎都只在会话开始时接受指令。发送控制事件前请读取 ``session.started.capabilities``。在发送输入的同时读取输出。文本、音频、工具调用和 ``unit_done`` 回执可能分开发送。收到 ``response.interrupted``、``yielded=true`` 或 ``playback=\"stop\"`` 时停止播放。"
+
+msgid "With ``input_clock=\"audio\"`` and ``text_trigger=\"audio_or_input_end\"``, queued text takes effect on the next audio unit or at ``input.end``. If text is the first input, send ``initial_text_silence_ms`` of silent PCM before it (2000 ms for AmphionLive)."
+msgstr "当 ``input_clock=\"audio\"`` 且 ``text_trigger=\"audio_or_input_end\"`` 时，模型在收到下一个音频单元或 ``input.end`` 时处理排队的文本。如果首条输入是文本，请先发送 ``initial_text_silence_ms`` 毫秒的静音 PCM（AmphionLive 为 2000 毫秒）。"
 
 msgid "For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={\"perception\": 1, \"talker\": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={\"dtype\": \"float16\"}`` and ``mps=\"off\"`` settings control speech precision and CUDA MPS."
 msgstr "在 SGLang-Omni 上运行 MiniCPM-o 时，可传入 ``n_gpu=2`` 和 ``stage_gpus={\"perception\": 1, \"talker\": 1}``，将感知和语音生成阶段放到副本可见的第二张 GPU 上。其余阶段仍在第一张 GPU 上。可用 ``speech={\"dtype\": \"float16\"}`` 和 ``mps=\"off\"`` 分别设置语音解码精度和 CUDA MPS。"

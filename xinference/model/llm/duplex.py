@@ -36,6 +36,7 @@ class FullDuplexModel(LLM):
 
     supports_full_duplex = True
     realtime_session_limit = 1
+    initial_text_silence_ms = 0
     unit_ms: int
     output_rate: int
     vision = False
@@ -71,6 +72,9 @@ class FullDuplexModel(LLM):
             "tasks": {
                 TASK: {
                     "input": modalities,
+                    "input_clock": "audio",
+                    "text_trigger": "audio_or_input_end",
+                    "initial_text_silence_ms": self.initial_text_silence_ms,
                     "unit_ms": self.unit_ms,
                     "output_audio_rate": self.output_rate,
                     "tools": self.tools,

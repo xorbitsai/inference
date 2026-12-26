@@ -116,6 +116,8 @@ class VLLMSession(OmniSession):
         super().__init__(model, config, runtime)
         self.engine = model.engine
         self._audio_end_us = 0
+        self._awaiting_response = False
+        self._completed_before_receipt = False
 
     async def _open(self) -> None:
         from vllm_omni.clients.minicpmo_4_5 import create_duplex_session_config
@@ -133,9 +135,7 @@ class VLLMSession(OmniSession):
         )
 
     async def _insert(self, role: str, text: str) -> None:
-        async with self._submitting:
-            await self.native.append_text(text)
-            self._needs_clock = True
+        await self._submit_control(self.native.append_text, text)
 
     async def _append(self, block: bytes, frames: list[str]) -> None:
         await self.native.append_audio(
@@ -152,15 +152,37 @@ class VLLMSession(OmniSession):
             yield event.to_realtime()
 
     async def _project(self, event: dict) -> None:
-        if event["type"] == "input_audio_buffer.unit_done":
+        kind = event["type"]
+        if kind == "input_audio_buffer.unit_done":
             self._audio_end_us = event["audio_end_us"]
             event["unit"] = self._audio_end_us // 1_000_000
+            # A speak receipt can precede response.created or follow
+            # response.done. In the latter case there is no new turn to await.
+            self._awaiting_response = (
+                event.get("decision") == "speak"
+                and not self._response
+                and not self._completed_before_receipt
+                and self._cleared.is_set()
+            )
+            self._completed_before_receipt = False
+        elif kind in ("response.created", self.clear_event):
+            self._awaiting_response = self._completed_before_receipt = False
+        elif kind == "response.done":
+            rid = event.get("response_id") or event.get("response", {}).get("id")
+            if rid and rid == self._response and rid != self._cancelled:
+                self._completed_before_receipt = (
+                    self._audio_end_us < self.units * 1_000_000
+                )
         await super()._project(event)
         if self._ending:
             self._check_drained()
 
     def _check_drained(self) -> None:
-        if self._audio_end_us >= self.units * 1_000_000 and not self._response:
+        if (
+            self._audio_end_us >= self.units * 1_000_000
+            and not self._awaiting_response
+            and not self._response
+        ):
             self._drained.set()
 
     async def _end(self) -> None:

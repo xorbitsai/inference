@@ -183,6 +183,7 @@ class SGLangMiniCPMO(SGLangOmniModel):
 
 class SGLangAmphionLive(SGLangOmniModel):
     architecture = "AmphionLive"
+    initial_text_silence_ms = 2000
     native_module = "models/amphionlive/realtime.py"
     requires_serving_bundle = True
     interrupt = False
@@ -262,6 +263,9 @@ class SGLangSession(OmniSession):
         await self.native.append(block, self.units, None, f"audio-{self.units}")
 
     async def _insert(self, role: str, text: str) -> None:
+        await self._submit_control(self._insert_message, role, text)
+
+    async def _insert_message(self, role: str, text: str) -> None:
         # AmphionLive uses a timed text chunk on its input sequence. Wait for
         # prior PCM to reach the adapter; output generation continues meanwhile.
         while self._consumed < self.units:
@@ -272,11 +276,10 @@ class SGLangSession(OmniSession):
         adapter = self.native.adapter
         async with adapter.input_lock:
             await adapter.insert_message({"role": role, "text": text, "spoken": None})
-        self._needs_clock = True
         self.native.mark_activity()
 
     async def _answer(self, key: str, name: str, text: str) -> None:
-        await self.native.answer_call(key, text)
+        await self._submit_control(self.native.answer_call, key, text)
 
     async def _cancel_reply(self) -> None:
         await self.native.cancel()

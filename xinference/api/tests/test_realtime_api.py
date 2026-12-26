@@ -152,6 +152,9 @@ async def test_autoscaled_realtime_skips_full_or_draining_replica():
         supervisor._replica_autoscalers["fake"] = SimpleNamespace(
             draining={1}, should_avoid=lambda replica: False
         )
+        supervisor._replica_model_uid_to_worker = {
+            f"fake-rep{i}": object() for i in range(3)
+        }
         supervisor._model_uid_to_replica_info = {
             "fake": ReplicaInfo(3, cycle([0, 1, 2]), active_replica_ids=[0, 1, 2])
         }

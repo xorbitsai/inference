@@ -37,7 +37,7 @@ Send the configuration below, wait for ``session.started``, then send binary mon
 
 Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. The Web UI uses the same origin by default. Set ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` to restrict browsers to an explicit list of origins.
 
-To test voice interaction, open **Running Models**, select a full-duplex model and click **Connect microphone**. Use HTTPS or localhost. Speak while the model replies. The panel shows sent and received audio durations and enables text input and explicit interruption only when supported. End the call to release the microphone.
+To test voice interaction, open **Running Models**, select a full-duplex model and click **Start voice chat**. Use HTTPS or localhost. Speak while the model replies. The panel shows sent and received audio durations and enables text input and explicit interruption only when supported. End the call to release the microphone.
 
 The limits and locking below apply to Nano and VibeVoice. The Qwen3 engines use the separate defaults described later.
 
@@ -238,6 +238,8 @@ SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_
 * **SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode="delegation"`` and ``language="zh"`` at launch for Chinese tool calls.
 
 Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback="stop"``.
+
+With ``input_clock="audio"`` and ``text_trigger="audio_or_input_end"``, queued text takes effect on the next audio unit or at ``input.end``. If text is the first input, send ``initial_text_silence_ms`` of silent PCM before it (2000 ms for AmphionLive).
 
 For MiniCPM-o on vLLM-Omni, set ``replica=1, n_gpu=2`` to run the Thinker on GPU 0 and share GPU 1 between the Talker and Code2Wav. With ``n_gpu=3`` each stage has its own GPU. The preset admits up to 16 sessions. Measure how many maintain real-time audio on your hardware.
 

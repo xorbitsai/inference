@@ -27,6 +27,7 @@ from ..duplex import ClockedSession, FullDuplexModel
 
 class AmphionLiveModel(FullDuplexModel):
     architecture = "AmphionLive"
+    initial_text_silence_ms = 2000
     format_name = "mlx"
     unit_ms = 80
     output_rate = 48000

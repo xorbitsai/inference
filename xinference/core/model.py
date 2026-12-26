@@ -691,6 +691,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 is_vllm
                 or ModelActor.is_sglang_backend(self)
                 or _is_backend(self._model, "llm.transformers.core", "PytorchModel")
+                or _is_backend(
+                    self._model,
+                    "llm.transformers.multimodal.minicpmo",
+                    "MiniCPMODuplexModel",
+                )
             )
             and self._model.model_spec.model_format == "pytorch"
         ) or (

@@ -6,6 +6,12 @@ import { it } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import type { DuplexActivity, Microphones } from './duplex-session';
 
+const amphionCapabilities = {
+  input: ['audio', 'text'],
+  unit_ms: 80,
+  output_audio_rate: 48000,
+  initial_text_silence_ms: 2000,
+};
 const sockets: FakeSocket[] = [];
 class FakeSocket {
   static OPEN = 1;
@@ -89,7 +95,7 @@ const mediaDevices = Object.assign(new EventTarget(), {
 });
 Object.defineProperty(globalThis, 'navigator', {
   configurable: true,
-  value: { mediaDevices },
+  value: { mediaDevices, userAgent: 'jsdom' },
 });
 for (const [name, exports] of Object.entries({
   '@/lib/auth-storage': { getAccessToken: () => 'browser-test' },
@@ -177,7 +183,7 @@ it('reports real audio progress and switches microphones without reopening or un
   socket.onopen();
   await socket.message({
     event: 'session.started',
-    capabilities: { input: ['audio', 'text'], unit_ms: 80, output_audio_rate: 48000 },
+    capabilities: amphionCapabilities,
   });
   const worklet = worklets.at(-1)!;
   const feed = (value: number, count = 5) => {
@@ -205,7 +211,7 @@ it('reports real audio progress and switches microphones without reopening or un
     assert.equal(stats.at(-1)?.quiet, false);
     assert.equal(stats.at(-1)?.peak, 0);
     assert.equal(socket.sent.length, 2);
-    assert.equal(session.sendText('你好', 2000), true);
+    assert.equal(session.sendText('你好'), true);
     assert.deepEqual(socket.sent[2], new ArrayBuffer(64000));
     assert.deepEqual(JSON.parse(socket.sent.at(-1) as string), {
       event: 'input.text',
@@ -440,7 +446,7 @@ it('publishes a quiet first word across meter updates and never prepends a pause
   socket.onopen();
   await socket.message({
     event: 'session.started',
-    capabilities: { input: ['audio', 'text'], unit_ms: 80, output_audio_rate: 48000 },
+    capabilities: amphionCapabilities,
   });
   try {
     for (const sample of [0, 0, 0, 170, 170, 170]) {
@@ -448,7 +454,7 @@ it('publishes a quiet first word across meter updates and never prepends a pause
     }
     assert.equal(stats[0].input, 0);
     assert.ok(stats[1].input > 0 && stats[1].rms >= 0.005);
-    assert.equal(session.sendText('more', 2000), true);
+    assert.equal(session.sendText('more'), true);
     assert.equal(socket.sent.length, 2 + 6 + 1);
   } finally {
     session.close();
@@ -468,4 +474,71 @@ it('discards the microphone prefix and voice evidence on mute or device change',
   const sent = onset.push(current, 0.1);
   assert.equal(sent.length, 3);
   assert.ok(sent.every((frame) => frame === current));
+});
+
+it('uses the custom model clock and the same prefix for example and typed messages', async () => {
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<body></body>', { url: 'https://localhost' });
+  Object.assign(dom.window, { isSecureContext: true, AudioContext: FakeAudio });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const { act, createElement } = require('react') as typeof import('react');
+  const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
+  const labels = {
+    'runningModels.detail.duplexPrefix': 'Please reply: ',
+    'runningModels.detail.duplexExample': 'What time is it?',
+  };
+  const t = (key: keyof typeof labels) => labels[key] ?? key;
+  require.cache[require.resolve('@/contexts/i18n-context')] = {
+    exports: { useI18n: () => ({ t }) },
+  } as NodeJS.Module;
+  const { DuplexPanel } =
+    require('./panels/duplex-panel') as typeof import('./panels/duplex-panel');
+  const root = createRoot(document.body);
+  const click = (text: string) =>
+    act(async () =>
+      Array.from(document.querySelectorAll('button'))
+        .find((b) => b.textContent === text)!
+        .click()
+    );
+  try {
+    await act(async () =>
+      root.render(createElement(DuplexPanel, { modelName: 'custom-voice', modelUid: 'live' }))
+    );
+    await click('runningModels.detail.duplexStart');
+    const socket = sockets.at(-1)!;
+    socket.onopen();
+    await act(async () =>
+      socket.message({
+        event: 'session.started',
+        capabilities: amphionCapabilities,
+      })
+    );
+    await click('What time is it?');
+    const field = document.querySelector('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        field,
+        ' Next question '
+      );
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await act(async () => field.form!.requestSubmit());
+    assert.deepEqual(socket.sent[2], new ArrayBuffer(64000));
+    assert.deepEqual(
+      socket.sent.slice(3).map((frame) => JSON.parse(frame as string)),
+      [
+        { event: 'input.text', text: 'Please reply: What time is it?' },
+        { event: 'input.text', text: 'Please reply: Next question' },
+      ]
+    );
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    Object.assign(globalThis, { window: globalThis });
+  }
 });
