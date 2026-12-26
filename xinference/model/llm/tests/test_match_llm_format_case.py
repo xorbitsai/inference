@@ -13,8 +13,11 @@
 # limitations under the License.
 # CI: linux
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
+from ....types import LoRA, PeftModelConfig
 from ..llm_family import match_llm
 
 
@@ -30,3 +33,37 @@ def test_match_llm_model_format_is_case_insensitive(model_name, model_format):
     family = match_llm(model_name, model_format=model_format)
     assert family is not None
     assert family.model_specs[0].model_format == model_format.lower()
+
+
+class _WorkerStub:
+    pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_format", ["ggufv2", "GGUFv2"])
+async def test_worker_launch_rejects_peft_for_gguf_any_case(model_format):
+    from ....core.worker import WorkerActor
+
+    worker = _WorkerStub()
+    worker.address = "test:1"
+    worker._event_collector_ref = None
+    worker._model_uid_to_model = {}
+    worker.get_supervisor_ref = AsyncMock()
+    # Called right after the PEFT guard, before anything is loaded.
+    worker._check_model_is_valid = MagicMock(
+        side_effect=AssertionError("launch got past the PEFT guard")
+    )
+
+    with pytest.raises(ValueError, match="PEFT adaptors can only be applied"):
+        await WorkerActor.launch_builtin_model(
+            worker,
+            model_uid="qwen-0",
+            model_name="qwen1.5-chat",
+            model_size_in_billions=None,
+            model_format=model_format,
+            quantization="q4_k_m",
+            model_engine="llama.cpp",
+            peft_model_config=PeftModelConfig(
+                peft_model=[LoRA(lora_name="lora", local_path="/tmp/lora")]
+            ),
+        )
