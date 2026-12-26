@@ -2216,7 +2216,7 @@ class Client:
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
-                f"Failed to list model registration, detail: {_get_error_string(response)}"
+                f"Failed to get model registration, detail: {_get_error_string(response)}"
             )
 
         response_data = response.json()
