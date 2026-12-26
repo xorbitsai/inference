@@ -2056,7 +2056,7 @@ class Client:
         response = self.session.delete(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
-                f"Failed to register model, detail: {_get_error_string(response)}"
+                f"Failed to unregister model, detail: {_get_error_string(response)}"
             )
 
         response_data = response.json()
