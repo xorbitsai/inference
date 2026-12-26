@@ -292,6 +292,39 @@ def test_encode_soundfile_audio_pcm_returns_raw_s16le_and_clips(response_format)
     ]
 
 
+def test_encode_soundfile_audio_opus_uses_ogg_container():
+    import numpy as np
+
+    samples = np.zeros(2400, dtype=np.float32)
+
+    output = audio_utils.encode_soundfile_audio(samples, 24000, "opus")
+
+    assert output[:4] == b"OggS"
+    assert b"OpusHead" in output
+
+
+def test_encode_soundfile_audio_rejects_unsupported_opus_sample_rate():
+    import numpy as np
+
+    samples = np.zeros(4410, dtype=np.float32)
+
+    with pytest.raises(audio_utils.InvalidModelRequestError, match="44100 Hz"):
+        audio_utils.encode_soundfile_audio(samples, 44100, "opus")
+
+
+@pytest.mark.parametrize("response_format", ["aac", "m4a"])
+def test_encode_soundfile_audio_rejects_unknown_format(response_format):
+    import numpy as np
+
+    samples = np.zeros(2400, dtype=np.float32)
+
+    with pytest.raises(
+        audio_utils.InvalidModelRequestError,
+        match=f"Unsupported speech format: {response_format}",
+    ):
+        audio_utils.encode_soundfile_audio(samples, 24000, response_format)
+
+
 def test_encode_soundfile_audio_wav_round_trip():
     import io
 

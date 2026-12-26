@@ -104,6 +104,10 @@ def _extract_pcm_from_wav_bytes(wav_bytes):
             return wav_file.readframes(num_frames)
 
 
+# Opus encodes only these rates; libsndfile rejects any other.
+_OPUS_SAMPLE_RATES = (8000, 12000, 16000, 24000, 48000)
+
+
 def encode_soundfile_audio(
     audio: typing.Any,
     sample_rate: int,
@@ -118,6 +122,15 @@ def encode_soundfile_audio(
     if fmt == "pcm":
         # SoundFile has no "PCM" format; OpenAI's pcm is raw 16-bit little-endian.
         options.update(format="RAW", subtype="PCM_16", endian="LITTLE")
+    elif fmt == "opus":
+        # SoundFile has no "OPUS" format either; Opus is written in an Ogg container.
+        if sample_rate not in _OPUS_SAMPLE_RATES:
+            raise InvalidModelRequestError(
+                f"opus output does not support a sample rate of {sample_rate} Hz"
+            )
+        options.update(format="OGG", subtype="OPUS")
+    elif options["format"] not in soundfile.available_formats():
+        raise InvalidModelRequestError(f"Unsupported speech format: {response_format}")
     with io.BytesIO() as out:
         with soundfile.SoundFile(out, "w", sample_rate, channels, **options) as f:
             f.write(audio)
