@@ -20,6 +20,7 @@ import time
 import uuid
 import weakref
 from abc import ABC, abstractmethod
+from collections import Counter
 from dataclasses import dataclass
 from functools import wraps
 from typing import (
@@ -61,6 +62,13 @@ class _PDRequest:
 
 
 _RELEASING = _PDRequest()
+
+
+def _release_load(load: Counter[xo.ActorRef], replica: xo.ActorRef) -> None:
+    # A removed replica can still have requests draining on the old actor.
+    load[replica] -= 1
+    if not load[replica]:
+        del load[replica]
 
 
 def _pd_generator(func: Callable) -> Callable:
@@ -149,6 +157,8 @@ class PDModelActor(xo.StatelessActor):
         self._request_set: Set[str] = set()
         self._request_owners: Dict[str, _PDRequest] = {}
         self._pd_load: dict[str, tuple[Any, Any, int]] = {}
+        self._prefill_load: Counter[xo.ActorRef] = Counter()
+        self._decode_load: Counter[xo.ActorRef] = Counter()
         self._direct_transfers: dict[str, dict] = {}
         self._trt_prefill_requests: dict[str, xo.ActorRef] = {}
 
@@ -366,7 +376,12 @@ class PDModelActor(xo.StatelessActor):
             await self._release_request(request_id)
 
     async def _release_request(self, request_id: str) -> None:
-        self._pd_load.pop(request_id, None)
+        pair = self._pd_load.pop(request_id, None)
+        if pair is not None:
+            prefill, decode, prefilling = pair
+            if prefilling:
+                _release_load(self._prefill_load, prefill)
+            _release_load(self._decode_load, decode)
         trt_prefill = self._trt_prefill_requests.pop(request_id, None)
         handoff = self._direct_transfers.pop(request_id, None)
         try:
@@ -685,17 +700,19 @@ class PDModelActor(xo.StatelessActor):
         if (
             not XINFERENCE_PD_LOAD_ROUTING
             or self._scheduling_policy is not RoundRobinSchedulingPolicy
+            or not self._pd_load
         ):
             return prefill, decode
-        work = list(self._pd_load.values())
+        # Keep the round-robin choice first so it wins ties. Only inspect the
+        # replicas, regardless of how many streams are still decoding.
         return (
             min(
                 (prefill, *self._prefill_replicas.values()),
-                key=lambda actor: sum(size for p, _, size in work if p == actor),
+                key=self._prefill_load.__getitem__,
             ),
             min(
                 (decode, *self._decode_replicas.values()),
-                key=lambda actor: sum(d == actor for _, d, _ in work),
+                key=self._decode_load.__getitem__,
             ),
         )
 
@@ -705,10 +722,13 @@ class PDModelActor(xo.StatelessActor):
         # This router has no per-replica cache probe. Raw prompt characters
         # do not measure prefill work. Count unfinished phases independently.
         self._pd_load[request_id] = (prefill, decode, 1)
+        self._prefill_load[prefill] += 1
+        self._decode_load[decode] += 1
 
     def _prefill_done(self, request_id, prefill, decode):
-        if request_id in self._pd_load:
+        if self._pd_load.get(request_id) == (prefill, decode, 1):
             self._pd_load[request_id] = (prefill, decode, 0)
+            _release_load(self._prefill_load, prefill)
 
     async def _infer(self, method, inputs, *args, **kwargs):
         if not self._prefill_policy or not self._decode_policy:
