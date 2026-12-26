@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import numpy as np
 
+from ...core.exceptions import InvalidAudioInputError
 from ...device_utils import get_available_device, is_device_available
 from ...utils import dependency_import_guard
 
@@ -89,7 +90,7 @@ class ModelScopeSpeakerEmbeddingModel:
         self, audio: bytes, model_uid: Optional[str] = None
     ) -> Dict[str, Any]:
         if not audio:
-            raise ValueError("Audio input must not be empty.")
+            raise InvalidAudioInputError("Audio input must not be empty.")
         if self._pipeline is None:
             raise RuntimeError("Speaker embedding model is not loaded.")
 

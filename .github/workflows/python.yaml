@@ -710,6 +710,7 @@ jobs:
             xinference/model/llm/strata/tests/test_strata.py
             xinference/model/llm/tests/test_cache_download_lock.py
             xinference/model/llm/tests/test_media.py
+            xinference/model/llm/tests/test_match_llm_format_case.py
             xinference/model/llm/transformers/tests/test_chunked_prefill.py
             xinference/model/llm/transformers/tests/test_prefill_sdpa.py
             xinference/model/rerank/tests/test_instinct.py
@@ -745,6 +746,7 @@ jobs:
             xinference/model/audio/tests/test_f5tts.py::test_f5tts_pcm_response_format_returns_raw_s16le
             xinference/model/audio/tests/test_f5tts_mlx.py::test_f5tts_mlx_pcm_response_format_returns_raw_s16le
             xinference/model/audio/tests/test_indextts2.py::test_indextts2_pcm_response_format_returns_raw_s16le
+            xinference/model/audio/tests/test_indextts2.py::test_indextts2_stream_rejects_unsupported_output_before_streaming
             xinference/model/audio/tests/test_kokoro.py::test_kokoro_dependencies_exclude_broken_preshed
             xinference/model/audio/tests/test_kokoro.py::test_kokoro_pcm_returns_raw_s16le
             xinference/model/audio/tests/test_kokoro.py::test_kokoro_mlx_pcm_returns_raw_s16le
@@ -768,6 +770,7 @@ jobs:
             xinference/model/audio/tests/test_chattts_seed.py
             xinference/model/embedding/flag/tests/test_flag.py::test_flag_rejects_unsupported_request_dimensions
             xinference/model/embedding/llama_cpp/tests/test_llama_cpp.py::test_embedding_model_rejects_unsupported_request_dimensions
+            xinference/model/audio/tests/test_kokoro_zh.py
             xinference/model/embedding/vllm/tests/test_native_pooling.py::test_native_accepts_normalize_embeddings_false
             xinference/model/three_d/tests
             xinference/model/image/tests/test_image_continuous_batching.py

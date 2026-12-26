@@ -17,12 +17,13 @@
 import asyncio
 import itertools
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import xoscar as xo
 from xoscar.backends.router import Router
 
+from ..control_session import ControlContext, ControllerSession, ControlSessionRejected
 from ..exceptions import DrainReplicaChanged, ModelNotReadyError, ScaleInNotStarted
 from ..progress_tracker import ProgressTrackerActor
 from ..replica_config import DeviceConfig, ReplicaConfig
@@ -32,10 +33,41 @@ from ..supervisor import (
     ReplicaInfo,
     SupervisorActor,
 )
+from ..supervisor_control import SupervisorControl
 from ..supervisor_upgrade import SupervisorMaintenance
 from ..utils import build_replica_model_uid
 from ..worker import ModelStatus, WorkerActor
 from ..worker_handoff import PROTOCOL_VERSION, WorkerSnapshot
+
+
+@pytest.mark.asyncio
+async def test_autoscaling_ticks_get_distinct_controller_operation_ids():
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._initial_model_launches = {}
+    supervisor._standby = False
+    supervisor._model_replica_locks = {}
+    supervisor._upgrade_state = SimpleNamespace(maintenance=SupervisorMaintenance())
+    session = ControllerSession("cluster", "candidate", "boot", 1)
+    control = SupervisorControl(
+        supervisor, SimpleNamespace(session=session, validate=AsyncMock())
+    )
+    control.fence.ready = True
+    supervisor._controller_control = control
+    commands = []
+
+    async def reconcile(owner, model_uid):
+        commands.append(control.capture())
+
+    supervisor._replica_autoscalers = {"demo": SimpleNamespace(reconcile=reconcile)}
+    launch = ControlContext(session, "original-launch")
+    with control.fence.local_scope(launch):
+        await SupervisorActor.reconcile_autoscaled_replicas(supervisor, "demo")
+        await SupervisorActor.reconcile_autoscaled_replicas(supervisor, "demo")
+        assert control.capture() == launch
+    assert all(command.session == session for command in commands)
+    assert (
+        len({launch.operation_id, *(command.operation_id for command in commands)}) == 3
+    )
 
 
 @pytest.mark.asyncio
@@ -1739,6 +1771,902 @@ async def test_scale_in_rechecks_fenced_token_after_worker_replay(replace):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["live", "replaced", "rank_exit"])
+async def test_controlled_scale_in_uses_worker_ticket(monkeypatch, case):
+    from ..model import ModelActor
+    from .test_control_session import setup_fence
+
+    uid = "demo-rep0"
+    launch = {"xavier_config": {"autoscaling_lmcache": True}}
+    primary, rank = SimpleNamespace(returncode=None), SimpleNamespace(returncode=None)
+    pools = {"primary": primary, "rank": rank}
+
+    async def remove(address, *, force):
+        pools.pop(address).returncode = -9
+
+    runtime = WorkerActor(
+        "supervisor:1234",
+        None,
+        SimpleNamespace(sub_processes=pools, remove_sub_pool=remove),
+        [],
+    )
+    runtime.address, runtime.uid = "worker:1234", b"worker"
+    runtime._control_fence, authority = setup_fence()
+    runtime._lifecycle = runtime._control_fence.lifecycle
+    await runtime.install_controller_session(authority.owner.to_dict())
+    monkeypatch.setattr("xinference.core.worker._scale_in_children", lambda _: [])
+    monkeypatch.setattr(runtime, "_remove_persisted_launch_args", Mock())
+    runtime.get_launch_args = AsyncMock(return_value=launch)
+    runtime._model_uid_to_launch_args[uid] = launch
+    runtime._model_uid_to_addr[uid] = "primary"
+    runtime._model_uid_to_subpool_addresses[uid] = set(pools)
+    runtime._model_uid_to_model_status[uid] = ModelStatus(model_state="ready")
+    actor = runtime._model_uid_to_model[uid] = ModelActor.__new__(ModelActor)
+    actor._model = SimpleNamespace(
+        model_uid="demo", preserve_replica_prefix_cache=AsyncMock()
+    )
+    actor._model_state, actor._replica_idle_since = "ready", 0
+    actor._replica_concurrency, actor._serve_count = 1, 0
+    actor._request_limits = float("inf")
+    owner = _make_supervisor([runtime], launch)
+    control = owner._controller_control = SupervisorControl(
+        owner, SimpleNamespace(session=authority.owner, validate=AsyncMock())
+    )
+    control.fence.ready = True
+    owner._replica_model_uid_to_worker[uid] = control.worker(runtime)
+    cache = owner._xavier_cache_mapping["demo"] = AsyncMock()
+    cache.begin_scale_in.return_value = "lease"
+    if case == "replaced":
+        actor.scale_in_registration = AsyncMock(side_effect=["original", "replacement"])
+        with pytest.raises(DrainReplicaChanged):
+            await owner._reserve_replica_scale_in_drain("demo", uid, actor)
+        assert not runtime._scale_in_drains
+        cache.begin_scale_in.assert_not_awaited()
+        return
+    ticket = await owner._reserve_replica_scale_in_drain("demo", uid, actor)
+    assert await actor.begin_replica_drain(0, ticket)
+    handoff = await owner._prepare_replica_cache_for_scale_in(
+        "demo", uid, actor, ticket
+    )
+    handoff.termination_dispatched = True
+    assert not actor._can_accept_chat_request()
+    owner._restore_scale_in_route = AsyncMock()
+    owner._finalize_replica_termination = AsyncMock()
+    runtime._drained_model_terminations[uid] = {uid: handoff.token}
+    assert not await owner._reconcile_replica_cache_scale_in("demo", 0, actor, handoff)
+    cache.release_scale_in.assert_not_awaited()
+    owner._restore_scale_in_route.assert_not_awaited()
+    runtime._drained_model_terminations.clear()
+    if case == "rank_exit":
+        settle = actor.settle_scale_in_drain
+
+        async def lose_rank(ticket):
+            pools.pop("rank").returncode = 1
+            return await settle(ticket)
+
+        actor.settle_scale_in_drain = lose_rank
+    assert await owner._reconcile_replica_cache_scale_in("demo", 0, actor, handoff)
+    assert not runtime._scale_in_drains
+    cache.release_scale_in.assert_awaited_once_with("lease")
+    if case == "rank_exit":
+        assert primary.returncode is not None and not actor._can_accept_chat_request()
+        owner._finalize_replica_termination.assert_awaited_once_with("demo", 0)
+        owner._restore_scale_in_route.assert_not_awaited()
+    else:
+        assert actor._can_accept_chat_request()
+        owner._restore_scale_in_route.assert_awaited_once()
+        owner._finalize_replica_termination.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_lost_export_reply_leaves_the_lease_with_the_ticket_owner():
+    uid, ticket = "demo-rep0", ("reg", 1)
+    worker = _FakeScaleWorker("worker:1234", {})
+    owner = _make_supervisor([worker], {"xavier_config": {"autoscaling_lmcache": True}})
+    cache = owner._xavier_cache_mapping["demo"] = SimpleNamespace(
+        begin_scale_in=AsyncMock(return_value="lease"), release_scale_in=AsyncMock()
+    )
+    worker.prepare_scale_in_handoff = AsyncMock(return_value="token")
+    model = SimpleNamespace(
+        preserve_replica_prefix_cache=AsyncMock(
+            side_effect=ConnectionError("lost reply")
+        )
+    )
+    with pytest.raises(ConnectionError, match="lost reply"):
+        await owner._prepare_replica_cache_for_scale_in("demo", uid, model, ticket)
+    worker.prepare_scale_in_handoff.assert_awaited_once_with(
+        uid, model, ticket, cache, "lease"
+    )
+    model.preserve_replica_prefix_cache.assert_awaited_once_with("lease", ticket, cache)
+    cache.release_scale_in.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_scale_in_reconciles_missing_route_only_for_original_registration():
+    uid = "demo-rep1"
+    worker = _FakeScaleWorker("worker-0:9978", {})
+    supervisor = _make_supervisor([worker], {})
+    registry = supervisor._ownership_registry()
+    registry.incarnations[worker.address] = "boot"
+    cache = SimpleNamespace(release_scale_in=AsyncMock())
+    supervisor._xavier_cache_mapping["demo"] = cache
+    ticket = ("original", 1)
+    model = SimpleNamespace(
+        settle_scale_in_drain=AsyncMock(),
+        scale_in_registration=AsyncMock(return_value=ticket[0]),
+    )
+    handoff = ReplicaCacheHandoff(
+        cache, "lease", worker, "token", True, drain_ticket=ticket
+    )
+    runtime = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    runtime._model_uid_to_model[uid] = model
+    status = runtime._model_uid_to_model_status[uid] = ModelStatus(
+        model_state="ready", drain_instance="token"
+    )
+    worker.reconcile_scaled_in_model = runtime.reconcile_scaled_in_model
+    # Exercise the Supervisor side of the Worker handoff contract.
+    worker.release_scale_in_drain = AsyncMock(side_effect=asyncio.TimeoutError)
+    worker.get_drain_replica_tokens = AsyncMock(
+        side_effect=[asyncio.TimeoutError(), {}, {}]
+    )
+    row = {"replica_model_uid": uid}
+    inventory = {"incarnation": "other", "replicas": [row], "unsupported": []}
+    worker.controller_inventory = AsyncMock(return_value=inventory)
+    supervisor._rebuild_worker_status_guard_state = AsyncMock()
+
+    async def reconcile():
+        return await supervisor._reconcile_replica_cache_scale_in(
+            "demo", 1, model, handoff
+        )
+
+    assert not await reconcile()
+    assert handoff.termination_dispatched and status.drain_instance == "token"
+    assert uid not in supervisor._replica_model_uid_to_worker
+    cache.release_scale_in.assert_not_awaited()
+    worker.release_scale_in_drain.side_effect = None
+    async with registry.lock(worker.address):
+        with pytest.raises(ModelNotReadyError):
+            await reconcile()
+    with pytest.raises(DrainReplicaChanged):
+        await reconcile()
+    inventory["incarnation"] = "boot"
+    model.scale_in_registration.return_value = "replacement"
+    await supervisor._restore_scale_in_route("demo", 1, worker, model, ticket)
+    assert uid not in supervisor._replica_model_uid_to_worker
+    worker.get_drain_replica_tokens.assert_not_awaited()
+    cache.release_scale_in.assert_not_awaited()
+    model.scale_in_registration.return_value = ticket[0]
+    with pytest.raises(asyncio.TimeoutError):
+        await reconcile()
+    assert (
+        not status.drain_instance and uid not in supervisor._replica_model_uid_to_worker
+    )
+    supervisor._rebuild_worker_status_guard_state.side_effect = [TimeoutError(), None]
+    with pytest.raises(TimeoutError):
+        await reconcile()
+    assert uid not in supervisor._replica_model_uid_to_worker
+    worker.release_scale_in_drain.assert_awaited_with(uid, model, ticket)
+    assert await reconcile()
+    model.settle_scale_in_drain.assert_not_awaited()
+    worker.get_drain_replica_tokens.assert_awaited_with(
+        {uid: model}, drain_ticket=ticket, validate_only=True
+    )
+    assert supervisor._replica_model_uid_to_worker[uid] is worker
+    assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0, 1]
+    assert supervisor._rebuild_worker_status_guard_state.await_count == 3
+    supervisor._rebuild_worker_status_guard_state.assert_awaited_with(
+        worker.address, [row], replica_count=2
+    )
+    # The Worker owns the lease. There is no Supervisor release.
+    cache.release_scale_in.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "ready",
+        "retired",
+        "gone",
+        "omission",
+        "late_ready",
+        "replay",
+        "gone_replay",
+        "repair",
+        "lost_again",
+        "late_omission",
+        "late_eviction",
+        "partition",
+        "no_drain",
+        "term",
+        "late",
+        "failed",
+        "fenced",
+    ],
+)
+async def test_scale_in_last_sibling_dies_while_donor_is_withheld(outcome, monkeypatch):
+    sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
+    owner = _make_supervisor([sibling, donor], {})
+    info = owner._model_uid_to_replica_info["demo"] = owner._build_replica_info(2)
+    uid, ticket = "demo-rep1", ("reg", 1)
+    info.replica_to_worker_refs.update({0: [sibling], 1: [donor]})
+    owner._replica_model_uid_to_worker[uid] = donor
+    owner._ownership_registry().incarnations[donor.address] = "boot"
+    if outcome in {
+        "lost_again",
+        "late_omission",
+        "late_eviction",
+        "partition",
+        "no_drain",
+    }:
+        owner._ownership_registry().incarnations[sibling.address] = "original"
+        runtime = WorkerActor("supervisor", None, SimpleNamespace(), gpu_devices=[])
+        runtime._incarnation = "original"
+        sibling.controller_resource_state = AsyncMock(
+            wraps=runtime.controller_resource_state
+        )
+    cache = owner._xavier_cache_mapping["demo"] = SimpleNamespace(
+        address="cache", uid=b"kv"
+    )
+    model = SimpleNamespace(
+        settle_scale_in_drain=AsyncMock(),
+        scale_in_registration=AsyncMock(return_value=ticket[0]),
+    )
+    donor.controller_inventory = AsyncMock(
+        return_value={
+            "incarnation": "boot",
+            "replicas": [{"replica_model_uid": uid}],
+            "unsupported": [],
+        }
+    )
+    donor.get_drain_replica_tokens = AsyncMock()
+    donor.release_scale_in_drain = AsyncMock()
+    donor.reconcile_scaled_in_model = AsyncMock(return_value=outcome)
+    owner._schedule_autostart = Mock()
+    owner._cleanup_distributed_actors = AsyncMock()
+    session = ControllerSession("cluster", "candidate", "boot", 1)
+    control = owner._controller_control = SupervisorControl(
+        owner, SimpleNamespace(session=session, validate=AsyncMock())
+    )
+    control.fence.ready = True
+    handoff = ReplicaCacheHandoff(cache, "lease", donor, "token", True, ticket)
+    relaunch = outcome in {"gone", "omission", "late_ready"}
+    if relaunch:
+        # Hold the old inventory at metadata refresh, missing-replica
+        # lookup or READY publication until a fresh deployment takes the UID.
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def metadata(*args):
+            entered.set()
+            await asyncio.wait_for(resume.wait(), 5)
+            return True
+
+        owner._refresh_worker_metadata = AsyncMock(return_value=True)
+        if outcome == "gone":
+            owner._refresh_worker_metadata = metadata
+        else:
+            lookup = owner._status_guard_ref.get_instance_info
+
+            async def delayed_lookup(model_uid):
+                if model_uid == "demo" and not entered.is_set():
+                    await metadata()
+                return await lookup(model_uid)
+
+            owner._status_guard_ref.get_instance_info = delayed_lookup
+        sibling.uid = b"worker"
+        sibling.get_extension_resources = AsyncMock(return_value={"extensions": {}})
+        sibling.update_system_settings = AsyncMock()
+        monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=sibling))
+        rows = ["other-rep0"]
+        if outcome != "omission":
+            rows.insert(0, "demo-rep3" if outcome == "gone" else "demo-rep0")
+        registration = asyncio.create_task(
+            owner.add_worker(sibling.address, replica_model_uids=rows)
+        )
+        await asyncio.wait_for(entered.wait(), 2)
+
+    async def settle(owner, model_uid):
+        if not relaunch and outcome not in {
+            "gone_replay",
+            "repair",
+            "lost_again",
+            "late_omission",
+            "late_eviction",
+            "no_drain",
+            "term",
+            "late",
+            "failed",
+        }:
+            if not await owner._reconcile_replica_cache_scale_in(
+                model_uid, 1, model, handoff
+            ):
+                return
+        state.draining.clear()
+
+    state = owner._replica_autoscalers["demo"] = SimpleNamespace(
+        draining={1},
+        reconcile=settle,
+        closed=False,
+        close=lambda: setattr(state, "closed", True),
+    )
+    if outcome == "no_drain":
+        state.draining.clear()
+    owner._rebuild_worker_replica_state(donor, [])
+    if outcome in {"no_drain", "partition"}:
+        if outcome == "no_drain":
+            await owner._restore_worker_inventory(sibling, replica_states=[])
+        else:
+            donor.reconcile_scaled_in_model.return_value = "retired"
+            runtime._model_uid_to_model["demo-rep0"] = object()
+            await owner._handle_dead_worker(sibling.address)
+            owner._worker_address_to_worker.pop(sibling.address)
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert not state.closed and not state.draining
+        if outcome == "partition":
+            donor.reconcile_scaled_in_model.assert_awaited_once()
+            assert owner._model_uid_to_replica_info["demo"] is info
+            owner._worker_address_to_worker[sibling.address] = sibling
+            await owner.reconcile_autoscaled_replicas("demo")
+            sibling.controller_resource_state.assert_awaited()
+        assert "demo" not in owner._retired_xavier_models
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        await owner._restore_worker_inventory(sibling, replica_model_uids=["demo-rep0"])
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert owner._replica_model_uid_to_worker["demo-rep0"] is sibling
+        assert owner._xavier_cache_mapping["demo"] is cache
+        assert not owner._replica_drain_pending("demo")
+        return
+    await owner.mark_replica_dead("demo-rep0")
+    assert owner._model_uid_to_replica_info["demo"] is info
+    assert not info.active_replica_ids
+    owner._cleanup_distributed_actors.assert_not_awaited()
+    owner._schedule_autostart.assert_not_called()
+    if outcome == "term":
+
+        async def lose_term(*args):
+            control.authority.validate.side_effect = ControlSessionRejected(
+                "stale_session"
+            )
+
+        owner._status_guard_ref.update_instance_info = lose_term
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert not state.closed and "demo" not in owner._retired_xavier_models
+        assert owner._xavier_cache_mapping["demo"] is cache
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        return
+    if outcome == "fenced":
+        # A cold replacement is ready, but its full report has not run.
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert state.draining == {1} and not state.closed
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        await owner._restore_worker_inventory(
+            donor, replica_states=[{"replica_model_uid": uid}]
+        )
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert not state.draining and info.active_replica_ids == [1]
+        assert owner._xavier_cache_mapping["demo"] is cache
+        model.settle_scale_in_drain.assert_not_awaited()
+        owner._schedule_autostart.assert_not_called()
+        return
+    if outcome == "failed":
+        guard = owner._status_guard_ref
+        with patch.object(guard, "update_instance_info", side_effect=ConnectionError()):
+            await owner.reconcile_autoscaled_replicas("demo")
+            assert not state.closed
+            owner._cleanup_distributed_actors.assert_not_awaited()
+    if outcome == "late":
+
+        async def late_replay(*args, **kwargs):
+            assert state.closed
+            assert await owner._status_publication_pending("demo")
+            await owner._restore_worker_inventory(
+                sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
+            )
+            assert "demo-rep0" not in owner._replica_model_uid_to_worker
+
+        owner._cleanup_distributed_actors.side_effect = late_replay
+    if outcome in {
+        "replay",
+        "gone_replay",
+        "repair",
+        "lost_again",
+        "late_omission",
+        "late_eviction",
+    }:
+        donor.reconcile_scaled_in_model.return_value = "retired"
+        guard = owner._status_guard_ref
+        update = guard.update_instance_info
+        held, release = asyncio.Event(), asyncio.Event()
+        omission = None
+
+        async def replay_before_commit(model_uid, changes):
+            nonlocal omission
+            if changes.get("status") == "TERMINATED":
+                async with owner._ownership_registry().lock(sibling.address):
+                    await owner._restore_worker_inventory(
+                        sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
+                    )
+            elif (
+                outcome in {"repair", "lost_again", "late_omission", "late_eviction"}
+                and guard.instance_updates[-1][1].get("status") == "TERMINATED"
+            ):
+                guard.update_instance_info = update
+                if outcome == "repair":
+                    raise ConnectionError("lost corrective write")
+
+                async def omit():
+                    async with owner._ownership_registry().lock(sibling.address):
+                        if outcome == "late_eviction":
+                            return await owner._handle_dead_worker(sibling.address)
+                        await owner._restore_worker_inventory(
+                            sibling, replica_states=[]
+                        )
+
+                if outcome in {"late_omission", "late_eviction"}:
+                    lookup = guard.get_instance_info
+
+                    async def pause_lookup(**kwargs):
+                        held.set()
+                        await asyncio.wait_for(release.wait(), 5)
+                        return await lookup(**kwargs)
+
+                    guard.get_instance_info = pause_lookup
+                    omission = asyncio.create_task(omit())
+                    await asyncio.wait_for(held.wait(), 2)
+                else:
+                    await omit()
+            await update(model_uid, changes)
+
+        guard.update_instance_info = replay_before_commit
+        await owner.reconcile_autoscaled_replicas("demo")
+        if outcome in {"late_omission", "late_eviction"}:
+            assert info.active_replica_ids == [0]
+            release.set()
+            await omission
+        if outcome in {"lost_again", "late_omission", "late_eviction"}:
+            assert not info.active_replica_ids and not state.draining
+            with pytest.raises(ValueError, match="scale-in is still settling"):
+                await owner.terminate_model("demo")
+            runtime._recovering_models_by_pool["pool"] = {"demo-rep0"}
+            await owner.reconcile_autoscaled_replicas("demo")
+            runtime._recovering_models_by_pool.clear()
+            runtime._drained_model_terminations["demo-rep0"] = {"token": "pending"}
+            await owner.reconcile_autoscaled_replicas("demo")
+            runtime._drained_model_terminations.clear()
+            runtime._incarnation = "reused-address"
+            await owner.reconcile_autoscaled_replicas("demo")
+            runtime._incarnation = "original"
+            owner._cleanup_distributed_actors.assert_not_awaited()
+            await owner.reconcile_autoscaled_replicas("demo")
+            assert state.closed and "demo" not in owner._replica_autoscalers
+            assert "demo" not in owner._model_uid_to_replica_info
+            assert guard.instance_updates[-1] == (
+                "demo",
+                {"replica": 0, "status": "TERMINATED"},
+            )
+            owner._cleanup_distributed_actors.assert_awaited_once()
+            owner._schedule_autostart.assert_called_once_with()
+            return
+        if outcome == "repair":
+            assert guard.instance_updates[-1][1]["status"] == "TERMINATED"
+            await owner.reconcile_autoscaled_replicas("demo")
+        assert owner._model_uid_to_replica_info["demo"].active_replica_ids == [0]
+        assert owner._replica_model_uid_to_worker["demo-rep0"] is sibling
+        assert guard.instance_updates[-1] == ("demo", {"replica": 1, "status": "READY"})
+        assert owner._xavier_cache_mapping["demo"] is cache
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        owner._schedule_autostart.assert_not_called()
+        return
+    await owner.reconcile_autoscaled_replicas("demo")
+    if outcome == "ready":
+        assert info.active_replica_ids == [1] and next(info.scheduler) == 1
+        assert owner._replica_model_uid_to_worker[uid] is donor
+        assert owner._xavier_cache_mapping["demo"] is cache
+        donor.get_drain_replica_tokens.assert_awaited_once_with(
+            {uid: model}, drain_ticket=ticket, validate_only=True
+        )
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        owner._schedule_autostart.assert_not_called()
+    else:
+        assert "demo" not in owner._model_uid_to_replica_info
+        owner._cleanup_distributed_actors.assert_awaited_once()
+        owner._schedule_autostart.assert_called_once_with()
+        if outcome == "late":
+            await owner.terminate_model("demo")
+            await owner._restore_worker_inventory(
+                sibling, replica_states=[{"replica_model_uid": "demo-rep0"}]
+            )
+            assert "demo" not in owner._model_uid_to_replica_info
+            assert "demo-rep0" not in owner._replica_model_uid_to_worker
+        if relaunch:
+            assert owner.get_replica_autoscaling_status("demo") is None
+            owner._xavier_cache_mapping.clear()
+            target = sibling if outcome == "gone" else donor
+            target.resolve_download_hub = AsyncMock(return_value="huggingface")
+            owner._status_guard_ref.set_instance_info = AsyncMock()
+            owner._launch_history_store = Mock()
+            owner._worker_address_to_worker = {target.address: target}
+            await _launch_demo(owner, 1)
+            assert "demo" not in owner._retired_xavier_models
+            if target is sibling:
+                _make_drain_pair(owner, sibling)
+                await owner.begin_manual_replica_drain("demo", 1, "fresh")
+            resume.set()
+            await registration
+            assert not owner._ownership_registry().registrations
+            assert not owner._unexpected_down_replicas
+            assert owner._model_uid_to_replica_info["demo"].active_replica_ids == [0, 1]
+            assert set(owner._replica_model_uid_to_worker) == {
+                "demo-rep0",
+                "demo-rep1",
+                "other-rep0",
+            }
+            statuses = await owner.get_replica_statuses("demo")
+            assert [
+                (s["replica_id"], s["status"], s["worker_address"]) for s in statuses
+            ] == [(i, "READY", target.address) for i in range(2)]
+            if target is donor:
+                return
+            active = await owner.get_manual_replica_drain("demo", 1, "fresh")
+            assert active["status"] == "draining"
+            assert not owner._upgrade_state.maintenance.idle()
+            await owner.cancel_manual_replica_drain("demo", 1, "fresh")
+            sibling.launch_args = dict(sibling.launches[0])
+            await owner.add_model_replica("demo")
+            await owner.terminate_model_replica("demo", 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event", ["restart", "evict_then_restart", "shutdown", "replace_then_shutdown"]
+)
+async def test_xavier_retirement_after_sibling_worker_change(event, monkeypatch):
+    sibling, donor = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (0, 1)]
+    owner = _make_supervisor([sibling, donor], {})
+    info = owner._model_uid_to_replica_info["demo"] = owner._build_replica_info(2)
+    info.replica_to_worker_refs.update({0: [sibling], 1: [donor]})
+    owner._replica_model_uid_to_worker["demo-rep1"] = donor
+    address = sibling.address
+    registry = owner._ownership_registry()
+    registry.incarnations[address] = "old"
+    owner._controller_control = SupervisorControl(
+        owner,
+        SimpleNamespace(
+            session=ControllerSession("cluster", "candidate", "boot", 1),
+            validate=AsyncMock(),
+        ),
+    )
+    owner._controller_control.fence.ready = True
+    owner._xavier_cache_mapping["demo"] = object()
+    owner._cleanup_distributed_actors = AsyncMock()
+    owner._schedule_autostart = Mock()
+    state = owner._replica_autoscalers["demo"] = SimpleNamespace(
+        draining={1}, reconcile=AsyncMock(), close=Mock()
+    )
+    if event == "shutdown":
+        await owner.remove_worker(address, incarnation="old")
+    elif event == "evict_then_restart":
+        assert await owner._remove_dead_worker(address, sibling)
+
+    async def register_replacement():
+        sibling.uid = b"worker"
+        sibling.worker_incarnation = AsyncMock(return_value="new")
+        sibling.get_extension_resources = AsyncMock(return_value={"extensions": {}})
+        sibling.update_system_settings = AsyncMock()
+        sibling.controller_resource_state = AsyncMock(
+            wraps=replacement.controller_resource_state
+        )
+        owner._refresh_worker_metadata = AsyncMock(return_value=True)
+        monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=sibling))
+        await owner.add_worker(address, replica_states=[], incarnation="new")
+
+    replacement = WorkerActor("supervisor", None, SimpleNamespace(), gpu_devices=[])
+    replacement._incarnation = "new"
+    if event == "restart":
+        replacement._pending_recovery_launch_args["demo-rep0"] = {}
+        await register_replacement()
+    elif event == "replace_then_shutdown":
+        await register_replacement()
+        assert info.unconfirmed_xavier == {0: (address, "old")}
+        assert "old" in registry.retired[address]
+        await owner.remove_worker(address, incarnation="new")
+        assert not info.unconfirmed_xavier and info.pending_xavier_ready
+    assert await owner._finalize_replica_termination("demo", 1) == 0
+    state.draining.clear()
+    if event in {"restart", "evict_then_restart"}:
+        await owner.reconcile_autoscaled_replicas("demo")
+        assert info.unconfirmed_xavier and owner._replica_drain_pending("demo")
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        with pytest.raises(ValueError, match="scale-in is still settling"):
+            await owner.terminate_model("demo")
+        if event == "evict_then_restart":
+            await register_replacement()
+        replacement._pending_recovery_launch_args.clear()
+        # A delayed empty reply from the prior boot cannot prove absence.
+        replacement._incarnation = "old"
+        await owner.reconcile_autoscaled_replicas("demo")
+        owner._cleanup_distributed_actors.assert_not_awaited()
+        replacement._incarnation = "new"
+    await owner.reconcile_autoscaled_replicas("demo")
+    assert not owner._replica_drain_pending("demo")
+    owner._upgrade_state._require_idle()
+    await owner.terminate_model("demo")
+    owner._cleanup_distributed_actors.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loss", ["inventory", "health", "notification"])
+async def test_xavier_retirement_loses_second_sibling_during_ready(loss):
+    workers = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in range(3)]
+    owner = _make_supervisor(workers, {})
+    info = owner._model_uid_to_replica_info["demo"] = owner._build_replica_info(3)
+    for i, worker in enumerate(workers):
+        owner._ownership_registry().incarnations[worker.address] = "boot"
+        info.replica_to_worker_refs[i] = [worker]
+        owner._replica_model_uid_to_worker[f"demo-rep{i}"] = worker
+        worker.controller_resource_state = AsyncMock(
+            return_value=dict(resource=f"demo-rep{i}", incarnation="boot", empty=True)
+        )
+    notify = AsyncMock()
+    authority = SimpleNamespace(
+        session=ControllerSession("cluster", "candidate", "boot", 1),
+        validate=AsyncMock(),
+        model_services_changed=notify,
+    )
+    control = owner._controller_control = SupervisorControl(owner, authority)
+    control.fence.ready = True
+    owner._xavier_cache_mapping["demo"] = object()
+    owner._cleanup_distributed_actors = AsyncMock()
+    owner._schedule_autostart = Mock()
+    state = owner._replica_autoscalers["demo"] = SimpleNamespace(
+        draining={2}, reconcile=AsyncMock(), close=Mock()
+    )
+    await owner._handle_dead_worker(workers[0].address)
+    assert await owner._finalize_replica_termination("demo", 2) == 1
+    state.draining.clear()
+    assert info.active_replica_ids == [1] and set(info.unconfirmed_xavier) == {0}
+    if loss == "notification":
+        owner._worker_address_to_worker.pop(workers[0].address)
+        info.pending_service_notification = True
+        await owner.reconcile_autoscaled_replicas("demo")
+        await owner.reconcile_autoscaled_replicas("demo")
+        notify.assert_awaited_once_with("demo")
+        assert info.unconfirmed_xavier and not info.pending_service_notification
+        return
+
+    guard = owner._status_guard_ref
+    update = guard.update_instance_info
+
+    async def lose_second(uid, changes):
+        guard.update_instance_info = update
+        assert changes == {"replica": 1, "status": "READY"}
+        if loss == "health":
+            await owner._handle_dead_worker(workers[1].address)
+        else:
+            await owner._restore_worker_inventory(workers[1], replica_states=[])
+        await update(uid, changes)
+
+    guard.update_instance_info = lose_second
+    await owner.reconcile_autoscaled_replicas("demo")
+    assert owner._model_uid_to_replica_info["demo"] is info
+    assert not info.active_replica_ids and set(info.unconfirmed_xavier) == {1}
+    owner._cleanup_distributed_actors.assert_not_awaited()
+    await owner.reconcile_autoscaled_replicas("demo")
+    assert "demo" in owner._retired_xavier_models
+    owner._cleanup_distributed_actors.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event",
+    [
+        "sibling_replay",
+        "donor_death",
+        "last_donor_death",
+        "donor_restarted",
+        "donor_term",
+        "last_sibling",
+        "remove_timeout",
+        "aggregate_error",
+    ],
+)
+async def test_scale_in_rechecks_route_after_status_write(event):
+    from ..status_guard import StatusGuardActor
+
+    donor, sibling = [_FakeScaleWorker(f"worker-{i}:9978", {}) for i in (1, 0)]
+    owner = _make_supervisor([sibling, donor], {})
+    registry = owner._ownership_registry()
+    registry.incarnations.update({ref.address: "boot" for ref in (donor, sibling)})
+    uid, ticket = "demo-rep1", ("registration", 1)
+    donor.controller_inventory = AsyncMock(
+        return_value={
+            "incarnation": "boot",
+            "unsupported": [],
+            "replicas": [{"replica_model_uid": uid}],
+        }
+    )
+    donor.get_drain_replica_tokens = AsyncMock()
+    model = SimpleNamespace(scale_in_registration=AsyncMock(return_value=ticket[0]))
+    guard = owner._status_guard_ref
+    sibling_loss = event in {"last_sibling", "remove_timeout", "aggregate_error"}
+    if event == "last_donor_death" or sibling_loss:
+        actual = StatusGuardActor()
+        for method in (
+            "set_instance_info",
+            "get_instance_info",
+            "update_instance_info",
+            "remove_replica_status",
+            "update_replica_status",
+            "get_replica_statuses",
+        ):
+            setattr(guard, method, AsyncMock(wraps=getattr(actual, method)))
+        if sibling_loss:
+            await owner._rebuild_worker_status_guard_state(
+                sibling.address, [{"replica_model_uid": "demo-rep0"}]
+            )
+
+            async def lose_sibling(*args, **kwargs):
+                guard.get_instance_info.side_effect = None
+                owner._evict_replica_route("demo", 0)
+                await guard.remove_replica_status("demo", 0)
+                await owner._reconcile_affected_model_statuses({"demo"}, strict=True)
+                return actual.get_instance_info(*args, **kwargs)
+
+            guard.get_instance_info.side_effect = lose_sibling
+        else:
+            owner._evict_replica_route("demo", 0)
+    entered, resume = asyncio.Event(), asyncio.Event()
+    update = guard.update_replica_status
+
+    async def write(*args):
+        entered.set()
+        await resume.wait()
+        await update(*args)
+
+    guard.update_replica_status = write
+    original = owner._model_uid_to_replica_info["demo"]
+    if event == "donor_term":
+        session = ControllerSession("cluster", "candidate", "boot", 1)
+        control = owner._controller_control = SupervisorControl(
+            owner, SimpleNamespace(session=session, validate=AsyncMock())
+        )
+        control.fence.ready = True
+    if event != "last_donor_death":
+        original.replica_to_worker_refs[0] = [sibling]
+    task = asyncio.create_task(
+        owner._restore_scale_in_route("demo", 1, donor, model, ticket)
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        if event == "last_donor_death" or sibling_loss:
+            assert not await owner.get_instance_info(None, "demo")
+            assert await owner._get_autostart_model_status("demo") == "UPDATING"
+        if event == "sibling_replay":
+            async with registry.lock(sibling.address):
+                owner._rebuild_worker_replica_state(
+                    sibling, [{"replica_model_uid": "demo-rep0"}]
+                )
+            assert owner._model_uid_to_replica_info["demo"] is not original
+        elif event == "donor_restarted":
+            donor.get_drain_replica_tokens.side_effect = DrainReplicaChanged()
+        elif event == "donor_term":
+            control.authority.validate.side_effect = ControlSessionRejected(
+                "stale_session"
+            )
+        elif event == "remove_timeout":
+            guard.remove_replica_status.side_effect = asyncio.TimeoutError()
+        elif event == "aggregate_error":
+            guard.update_instance_info.side_effect = ConnectionError()
+        elif not sibling_loss:
+            await owner.mark_replica_dead(uid)
+    finally:
+        resume.set()
+    if event in {"remove_timeout", "aggregate_error"}:
+        with pytest.raises((asyncio.TimeoutError, ConnectionError)):
+            await task
+        assert not await owner.get_instance_info(None, "demo")
+        assert await owner._get_autostart_model_status("demo") == "UPDATING"
+        assert "demo" in owner._unpublished_model_status
+        reconcile = AsyncMock()
+        owner._replica_autoscalers["demo"] = SimpleNamespace(reconcile=reconcile)
+        await owner.reconcile_autoscaled_replicas("demo")
+        reconcile.assert_awaited_once()
+        assert "demo" in owner._unpublished_model_status
+        guard.remove_replica_status.side_effect = None
+        guard.update_instance_info.side_effect = None
+        await owner.reconcile_autoscaled_replicas("demo")
+    elif event == "donor_term":
+        with pytest.raises(ControlSessionRejected, match="stale_session"):
+            await task
+        donor.get_drain_replica_tokens.assert_awaited_once()
+        assert not owner._unpublished_model_status
+    else:
+        with pytest.raises(DrainReplicaChanged):
+            await task
+    assert uid not in owner._replica_model_uid_to_worker
+    if event == "last_donor_death" or sibling_loss:
+        assert not owner._unpublished_model_status
+        assert not await guard.get_replica_statuses("demo")
+        (instance,) = await guard.get_instance_info(model_uid="demo")
+        assert (instance.replica, instance.status) == (0, "UPDATING")
+        assert await owner._get_autostart_model_status("demo") == "UPDATING"
+        return
+    assert [row.replica_id for row in await guard.get_replica_statuses("demo")] == [0]
+    active = owner._model_uid_to_replica_info["demo"]
+    assert active.active_replica_ids == [0]
+    if event == "sibling_replay":
+        await owner._restore_scale_in_route("demo", 1, donor, model, ticket)
+        assert active.active_replica_ids == [0, 1]
+        assert {next(active.scheduler), next(active.scheduler)} == {0, 1}
+
+
+@pytest.mark.asyncio
+async def test_mark_replica_dead_preserves_replacement_during_status_read():
+    worker = _FakeScaleWorker("worker-0:9978", {})
+    owner = _make_supervisor([worker], {})
+    key = ("demo", 0)
+    owner._replica_instances[key] = 1
+
+    async def replace(model_uid):
+        # Replay can reuse both the Worker and the ReplicaInfo.
+        owner._replica_instances[key] += 1
+        return []
+
+    owner._status_guard_ref.get_instance_info = replace
+    await owner.mark_replica_dead("demo-rep0")
+    assert owner._replica_instances[key] == 2
+    assert owner._replica_model_uid_to_worker["demo-rep0"] is worker
+    assert owner._model_uid_to_replica_info["demo"].active_replica_ids == [0]
+    assert key not in owner._unexpected_down_replicas
+
+
+@pytest.mark.asyncio
+async def test_scale_in_timeout_keeps_controlled_settlement_alive(monkeypatch):
+    raw = _FakeScaleWorker("worker-0:9978", {})
+    raw.uid = b"worker"
+    raw.terminate_scaled_in_model = AsyncMock()
+    supervisor = _make_supervisor([raw], {})
+    started, release = asyncio.Event(), asyncio.Event()
+    committed = []
+
+    async def journal(invocation, call):
+        await call()
+        started.set()
+        await release.wait()
+        committed.append(invocation.command)
+
+    session = ControllerSession("cluster", "candidate", "boot", 1)
+    control = SupervisorControl(
+        supervisor,
+        SimpleNamespace(
+            session=session, validate=AsyncMock(), around_worker_call=journal
+        ),
+    )
+    control.fence.ready = True
+    worker = control.worker(raw)
+    supervisor._replica_model_uid_to_worker["demo-rep0"] = worker
+    cache = SimpleNamespace(
+        address="store:1234", uid=b"cache", release_scale_in=AsyncMock()
+    )
+    supervisor._xavier_cache_mapping["demo"] = cache
+    handoff = ReplicaCacheHandoff(cache, "lease", worker, "token")
+    command = ControlContext(session, "scale-in")
+    monkeypatch.setattr("xinference.core.supervisor._SCALE_IN_TERMINATION_TIMEOUT", 0)
+    with control.fence.local_scope(command), pytest.raises(asyncio.TimeoutError):
+        await supervisor._terminate_model_replica("demo", 0, cache_handoff=handoff)
+    await asyncio.wait_for(started.wait(), 5)
+    await supervisor._release_replica_cache_scale_in(handoff)
+    cache.release_scale_in.assert_not_awaited()
+    assert handoff.termination_dispatched and not committed
+    (task,) = supervisor._scale_in_terminations
+    release.set()
+    await asyncio.wait_for(task, 5)
+    assert committed == [command]
+    assert not supervisor._scale_in_terminations
+    assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0]
+
+
+@pytest.mark.asyncio
 async def test_whole_model_delete_rejects_claimed_scale_in_before_sibling_rpc(
     monkeypatch,
 ):
@@ -1797,6 +2725,80 @@ async def test_scale_up_reserves_retiring_id_missing_from_worker_replay():
     result = await supervisor._add_model_replica("demo")
     assert result["replica_id"] == 2
     assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["load", "both", "notification", None])
+async def test_scale_up_recommits_xavier_service_after_launch_or_rollback(failure):
+    args = {
+        "n_gpu": None,
+        "model_engine": "vLLM",
+        "xavier_config": {"autoscaling_lmcache": True, "cpu_prefix_cache": {}},
+    }
+    retiring = _FakeScaleWorker("worker-0:9978", {})
+    worker = _FakeScaleWorker("worker-1:9978", args)
+    supervisor = _make_supervisor([retiring, worker], {})
+    supervisor._model_uid_to_replica_info["demo"] = supervisor._build_replica_info(2)
+    supervisor._replica_model_uid_to_worker["demo-rep1"] = worker
+    supervisor._replica_autoscalers["demo"] = SimpleNamespace(draining={0})
+    supervisor._xavier_cache_mapping["demo"] = SimpleNamespace(
+        address="storage:9876", uid=b"cache"
+    )
+    retiring.get_launch_args = AsyncMock(side_effect=AssertionError("retiring"))
+    notify = AsyncMock()
+    session = ControllerSession("cluster", "candidate", "boot", 1)
+    supervisor._controller_control = control = SupervisorControl(
+        supervisor,
+        SimpleNamespace(
+            session=session, validate=AsyncMock(), model_services_changed=notify
+        ),
+    )
+    control.fence.ready = True
+    config = ReplicaConfig(devices=[DeviceConfig(worker_ip=worker.address, n_gpu=0)])
+    if failure in {"load", "both"}:
+        if failure == "both":
+            notify.side_effect = asyncio.TimeoutError()
+        worker.wait_for_load = AsyncMock(side_effect=RuntimeError("load failed"))
+        with pytest.raises(RuntimeError, match="load failed"):
+            await supervisor._add_model_replica("demo", config)
+        assert worker.terminations == ["demo-rep2"]
+    elif failure == "notification":
+        notify.side_effect = asyncio.TimeoutError()
+        with pytest.raises(ControlSessionRejected):
+            await supervisor._add_model_replica("demo", config)
+        assert not worker.terminations
+        assert supervisor._replica_model_uid_to_worker["demo-rep2"] is worker
+        assert supervisor._status_guard_ref.instance_updates[-1] == (
+            "demo",
+            {"replica": 3},
+        )
+        assert (await supervisor._status_guard_ref.get_replica_statuses("demo"))[
+            -1
+        ].status == "READY"
+    else:
+        result = await supervisor._add_model_replica("demo", config)
+        assert result["replica_id"] == 2
+    notify.assert_awaited_once_with("demo")
+    assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == (
+        [0, 1] if failure in {"load", "both"} else [0, 1, 2]
+    )
+    if failure == "notification":
+        state = supervisor._replica_autoscalers["demo"]
+        state.reconcile = AsyncMock()
+        with pytest.raises(ControlSessionRejected, match="authority_unavailable"):
+            await supervisor.reconcile_autoscaled_replicas("demo")
+        state.reconcile.assert_awaited_once()
+        # Re-registering the last host rebuilds all live routes in one pass.
+        state.draining.clear()
+        supervisor._rebuild_worker_replica_state(retiring, [])
+        await supervisor._restore_worker_inventory(
+            worker, replica_model_uids=["demo-rep1", "demo-rep2"]
+        )
+        notify.side_effect = None
+        await supervisor.reconcile_autoscaled_replicas("demo")
+        await supervisor.reconcile_autoscaled_replicas("demo")
+        assert notify.await_count == 3
+        assert len(worker.launches) == 1 and not worker.terminations
 
 
 @pytest.mark.asyncio
@@ -3683,10 +4685,10 @@ async def test_worker_reregistration_keeps_xavier_rank_cleanup(
             assert supervisor._upgrade_state.maintenance.idle()
             publish = supervisor._rebuild_worker_status_guard_state
 
-            async def publish_status(*args):
+            async def publish_status(*args, **kwargs):
                 publishing_inventory.set()
                 await resume_publication.wait()
-                await publish(*args)
+                await publish(*args, **kwargs)
 
             monkeypatch.setattr(
                 supervisor, "_rebuild_worker_status_guard_state", publish_status

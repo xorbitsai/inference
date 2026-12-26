@@ -689,6 +689,10 @@ def match_llm(
     from .utils import get_tool_parser_group
 
     user_defined_llm_families = get_user_defined_llm_families()
+    # Spec formats are lowercase literals; match them like quantization,
+    # regardless of how the caller spells them (e.g. "GGUFv2", "AWQ").
+    if model_format:
+        model_format = model_format.lower()
 
     def _match_quantization(q: Union[str, None], quant: str):
         # Currently, the quantization name could include both uppercase and lowercase letters,

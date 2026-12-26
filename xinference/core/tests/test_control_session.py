@@ -2633,6 +2633,9 @@ async def test_startup_recovery_waits_for_explicit_active_session(
         )
         await worker._activate_worker(recover=True)
         assert worker._pending_recovery_launch_args == saved
+        assert not worker.controller_resource_state(
+            "counter-rep0", include_recovery=True
+        )["empty"]
         assert json.loads(path.read_text()) == saved
         assert not pool.sub_processes
         # A different persistence trigger must retain the pending snapshot.
@@ -2739,11 +2742,15 @@ async def test_ready_registration_recovers_persisted_models_after_releasing_lock
                 async with worker._supervisor_init_lock:
                     await worker.install_controller_session(authority.owner.to_dict())
                     assert not worker._pending_recovery_launch_args
+                    assert not worker.controller_resource_state(
+                        "counter-rep0", include_recovery=True
+                    )["empty"]
                     worker._registered = True
             return supervisor, 1
 
         monkeypatch.setattr(worker, "_get_supervisor_ref_with_generation", connect)
         await asyncio.wait_for(worker._activate_worker(recover=True), 15)
+        assert worker._registered
         assert not worker._pending_recovery_launch_args
         assert worker._model_uid_to_model_status["counter-rep0"].model_state == "ready"
         assert "counter-rep0" in json.loads(path.read_text())
@@ -2816,6 +2823,53 @@ async def _worker_with_recovery_fault(monkeypatch, *, configured=True):
         ),
     )
     return worker, evict
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", [True, False])
+async def test_xavier_sibling_recovers_after_empty_registration(monkeypatch, handoff):
+    worker, evict = await _worker_with_recovery_fault(monkeypatch)
+    fence = worker._control_fence
+    fence.authority.include_model_services = True
+    context = {CONTROL_CONTEXT_KEY: command(fence.session).to_dict()}
+    uid = "m-rep0"
+    worker._model_uid_to_launch_args[uid]["xavier_config"] = {
+        "autoscaling_lmcache": handoff
+    }
+    worker._supervisor_ref_address = worker._supervisor_address
+    supervisor = worker._supervisor_ref = SimpleNamespace(
+        add_worker=AsyncMock(), report_worker_status=AsyncMock()
+    )
+    monkeypatch.delattr(worker, "_call_supervisor")
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock())
+    worker._record_model_versions_best_effort = AsyncMock()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def recover(launch_args):
+        entered.set()
+        await release.wait()
+        worker._model_uid_to_model[uid] = object()
+        worker._model_uid_to_addr[uid] = "live:1"
+        worker._model_uid_to_model_spec[uid] = {}
+
+    worker.recover_model = recover
+    task = asyncio.create_task(worker._recover_sub_pool_event("dead:1"))
+    worker._main_pool._monitor_task = task
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await worker.report_status(**context)
+        assert worker._registered
+        assert supervisor.add_worker.await_args.kwargs["replica_states"] == []
+    finally:
+        release.set()
+        await asyncio.wait_for(task, 2)
+    evict.assert_not_awaited()
+    await worker.report_status(**context)
+    await worker.report_status(**context)
+    assert supervisor.add_worker.await_count == (2 if handoff else 1)
+    if handoff:
+        (row,) = supervisor.add_worker.await_args.kwargs["replica_states"]
+        assert row["replica_model_uid"] == uid
 
 
 @pytest.mark.parametrize("retry", ["status", "install"])

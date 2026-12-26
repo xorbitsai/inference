@@ -255,13 +255,12 @@ class Indextts2:
                     use_emo_text=use_emo_text,
                 )
 
+            # Encode before returning a stream so an unsupported format or
+            # sample rate is reported before the response starts.
+            complete_audio = encode_soundfile_audio(audio, sample_rate, response_format)
             if stream:
                 # Streaming mode - return generator that yields chunks
                 def audio_stream_generator():
-                    complete_audio = encode_soundfile_audio(
-                        audio, sample_rate, response_format
-                    )
-
                     # Yield the complete audio in chunks
                     chunk_size = 8192  # 8KB chunks
                     for i in range(0, len(complete_audio), chunk_size):
@@ -270,7 +269,7 @@ class Indextts2:
                 return audio_stream_generator()
             else:
                 # Non-streaming mode - return bytes directly
-                return encode_soundfile_audio(audio, sample_rate, response_format)
+                return complete_audio
         finally:
             # Clean up temp files
             try:

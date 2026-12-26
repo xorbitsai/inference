@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 from io import BytesIO
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 
 from xinference.api.routers import audio
 
@@ -68,3 +70,38 @@ async def test_create_audio_embedding_forwards_audio_and_model_uid():
     api._set_trace_model.assert_called_once_with("speaker-model")
     api._set_trace_model_type.assert_called_once_with("audio")
     api._check_model_access.assert_called_once_with(ANY, "speaker-model", "audio")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_cls, message",
+    [
+        ("InvalidAudioInputError", "Audio input must not be empty."),
+        ("InvalidModelRequestError", "Unsupported audio embedding parameter."),
+    ],
+)
+async def test_create_audio_embedding_returns_400_for_invalid_input(error_cls, message):
+    from xinference.api import restful_api
+    from xinference.core import exceptions
+
+    api = MagicMock()
+    api._get_supervisor_ref = MagicMock()
+    api._report_error_event = AsyncMock()
+    model_ref = MagicMock(uid="replica-uid")
+    model_ref.create_audio_embedding = AsyncMock(
+        side_effect=getattr(exceptions, error_cls)(message)
+    )
+    upload = UploadFile(filename="empty.wav", file=BytesIO(b""))
+
+    with patch.object(restful_api, "require_model", AsyncMock(return_value=model_ref)):
+        with pytest.raises(HTTPException) as exc_info:
+            await restful_api.RESTfulAPI.create_audio_embedding(
+                api,
+                request=MagicMock(),
+                model="speaker-model",
+                file=upload,
+            )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == message
+    api._report_error_event.assert_not_awaited()

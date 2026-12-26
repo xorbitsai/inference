@@ -132,3 +132,24 @@ def test_indextts2_pcm_response_format_returns_raw_s16le(stream):
         32767,
         -32768,
     ]
+
+
+@pytest.mark.parametrize("response_format", ["aac", "opus"])
+def test_indextts2_stream_rejects_unsupported_output_before_streaming(
+    response_format,
+):
+    import numpy as np
+
+    model = _model(False)
+    model._model = SimpleNamespace(
+        infer=lambda **kwargs: (22050, np.zeros(2205, dtype=np.float32))
+    )
+
+    with pytest.raises(InvalidModelRequestError):
+        model.speech(
+            "hello",
+            voice="default",
+            response_format=response_format,
+            stream=True,
+            prompt_speech=b"RIFF",
+        )
