@@ -154,9 +154,10 @@ model_generation._check_generation_capacity = _replica_capacity_check
             if engine == "sglang":
                 field = "max_running_requests"
                 options = dict(
-                    context_length=32768,
+                    # Fit the 16k stream plus one full context per writer.
+                    context_length=16384,
                     max_running_requests=2,
-                    max_total_tokens=32768,
+                    max_total_tokens=51200,
                     mem_fraction_static=0.3,
                     disable_cuda_graph=True,
                     attention_backend="triton",

@@ -10069,7 +10069,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if owner is not None and not owner.directory:
             config["enabled"] = False
         return normalize_reload_config(
-            config, worker_protocol=ModelGenerationMixin.kv_handoff_protocol
+            config,
+            worker_protocol=ModelGenerationMixin.kv_protocol_for(
+                config.get("engine", "")
+            ),
         )
 
     async def _restore_model_generation_config(self, model_uid, ref):

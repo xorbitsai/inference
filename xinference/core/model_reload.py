@@ -30,8 +30,9 @@ def normalize_reload_config(
     """Retained actors and Workers can predate the current KV protocol."""
     from .model_generation import ModelGenerationMixin
 
-    if config.get("engine") != "vllm":
+    if config.get("engine") != "vllm" and not config.get("kv_cache_handoff"):
         return config
+    protocol = ModelGenerationMixin.kv_protocol_for(config["engine"])
     # A downgraded Worker can forward a newer actor's protocol unchanged.
     # Stamp the executor's own version at the Worker and consume it only
     # at the Supervisor, before exposing capabilities or starting a rollout.
@@ -42,12 +43,12 @@ def normalize_reload_config(
         config["worker_kv_handoff_protocol"] = worker_protocol
     if (
         not config.get("kv_cache_handoff")
-        or worker_protocol != ModelGenerationMixin.kv_handoff_protocol
+        or worker_protocol != protocol
         or config.get("kv_handoff_protocol") != worker_protocol
     ):
         config["enabled"] = False
         config.pop("kv_cache_handoff", None)
-        if worker_protocol != ModelGenerationMixin.kv_handoff_protocol:
+        if worker_protocol != protocol:
             config["kv_handoff_disabled_reason"] = "worker_protocol"
     return config
 
@@ -437,7 +438,11 @@ class ModelReloadMixin:
                     metadata = normalize_reload_config(
                         await worker.get_model_reload_config(uid)
                     )
-                    if metadata.get("engine") == "vllm" and not metadata["enabled"]:
+                    if (
+                        metadata.get("engine") == "vllm"
+                        or metadata.get("kv_handoff_protocol") is not None
+                        or metadata.get("kv_handoff_disabled_reason")
+                    ) and not metadata["enabled"]:
                         raise ValueError(
                             f"Replica {uid} has no retained GPU weights or compatible shared GPU KV pool. "
                             "Check the Worker version and relaunch the model if needed."
