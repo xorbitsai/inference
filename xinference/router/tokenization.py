@@ -179,7 +179,8 @@ class TokenizationService:
             if cancelled is not None:
                 if not future.cancelled():
                     # Retrieve any worker error without masking cancellation.
-                    future.exception()
+                    if isinstance(future.exception(), BrokenProcessPool):
+                        await self._replace_broken_executor(executor)
                 raise cancelled
             return future.result()
         except asyncio.CancelledError:

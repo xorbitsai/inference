@@ -35,6 +35,9 @@ def make_assets(tmp_path: Path) -> Path:
         "        while not release.exists():\n"
         "            if time.perf_counter() >= deadline:\n"
         "                raise TimeoutError('tokenization worker was not released')\n"
+        "        if release.name == 'crash-worker':\n"
+        "            import os\n"
+        "            os._exit(1)\n"
         "        return 'hello'\n"
         "    if content.startswith('__cpu__:'):\n"
         "        duration = float(content.split(':', 1)[1])\n"
@@ -207,6 +210,30 @@ async def test_cancelled_caller_keeps_slot_until_worker_finishes(
         assert (await service.snapshot()).active == 0
         rendered = await metrics.render()
         assert 'outcome="cancelled"} 1' in rendered
+    finally:
+        release.touch()
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_request_recovers_broken_worker_pool(tmp_path: Path) -> None:
+    service, _ = make_service(tmp_path)
+    release = tmp_path / "crash-worker"
+    try:
+        await service.start()
+        task = asyncio.create_task(
+            service.estimate(payload(f"__wait__:{release}"), input_bytes=10)
+        )
+        await wait_for_active(service)
+        task.cancel()
+        await asyncio.sleep(0)
+        release.touch()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert (await service.snapshot()).active == 0
+        result = await service.estimate(payload(), input_bytes=10)
+        assert result.prompt_tokens == 1
     finally:
         release.touch()
         await service.aclose()
