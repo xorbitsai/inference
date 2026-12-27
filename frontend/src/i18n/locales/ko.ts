@@ -114,14 +114,16 @@ const ko = {
   },
 
   menu: {
-    modelManagement: '모델 관리',
+    modelManagement: '모델 배포',
+    modelGateway: '모델 게이트웨이',
+    modelServices: '모델 서비스',
     monitoringManagement: '모니터링 관리',
     systemManagement: '시스템 관리',
     resourcesAndSupport: '리소스 및 지원',
     launchModel: '모델 실행',
     cacheManagement: '캐시 관리',
     tokenRouter: 'Token 라우터',
-    runningModels: '실행 중인 모델',
+    runningModels: '실행 중인 인스턴스',
     registerModel: '모델 등록',
     clusterInfo: '클러스터 정보',
     monitorCenter: '모니터링 센터',
@@ -197,6 +199,16 @@ const ko = {
     deleteCacheConfirm:
       '모델 {{model}} 캐시 파일을 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.',
     deleteEnvironmentConfirm: 'Worker {{worker}}의 모델 {{model}} 가상 환경을 삭제하시겠습니까?',
+  },
+  modelServices: {
+    description: '아래 모델 ID로 API를 호출하거나 여기에서 모델을 사용해 보세요.',
+    all: '전체',
+    local: '로컬 배포',
+    source: '모델 출처',
+    copy: '모델 ID 복사',
+    try: '모델 체험',
+    empty: '사용 가능한 모델이 없습니다',
+    back: '모델 서비스로 돌아가기',
   },
   providers: {
     external: '외부 API',
@@ -1035,7 +1047,7 @@ const ko = {
     searchPlaceholder: '모델 이름 또는 모델 UID 검색...',
     loadingModels: '모델을 불러오는 중...',
     fetchingModelList: '최신 실행 중인 모델 목록을 가져오는 중입니다.',
-    noRunningModels: '실행 중 모델 없음',
+    noRunningModels: '실행 중인 인스턴스가 없습니다',
     launchModelFirst: '모델을 실행하면 여기에 표시됩니다.',
     noModelsFound: '모델을 찾을 수 없습니다',
     tryChangingSearchKeywords: '검색 키워드를 변경해 보세요.',
@@ -1064,7 +1076,7 @@ const ko = {
       noInteractiveCapability: '지원되는 대화형 기능이 없습니다',
       noInteractiveCapabilityDescription:
         '모델이 실행 중이지만 현재 UI에는 해당 기능을 위한 패널이 없습니다.',
-      backToRunningModels: '실행 중인 모델 목록으로 돌아가기',
+      backToRunningModels: '실행 중인 인스턴스로 돌아가기',
       generate: '생성',
       reset: '초기화',
       results: '결과',

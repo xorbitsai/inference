@@ -8,6 +8,7 @@ import {
   Activity,
   Box,
   Layers,
+  Network,
   ChevronLeft,
   ChevronRight,
   Cpu,
@@ -152,7 +153,8 @@ const NavGroupSection: FC<NavGroup & { collapsed: boolean; showDivider: boolean 
 export function Sidebar() {
   const { t, locale } = useI18n();
   const path = usePathname();
-  const compactPage = path.startsWith('/running-model/') || path === '/providers';
+  const compactPage =
+    path.startsWith('/running-model/') || path === '/providers' || path === '/model-services';
   const [compact, setCompact] = useState(false);
   const desktopState = useState(false);
   const compactState = useState(true);
@@ -173,6 +175,7 @@ export function Sidebar() {
   const {
     isAdmin,
     canWriteModels,
+    hasModelsList,
     hasModelsRead,
     usersManagePage,
     canAccessKeysPage,
@@ -203,22 +206,6 @@ export function Sidebar() {
             Extra: ChevronRight,
           },
           {
-            path: '/providers',
-            name: t('providers.title'),
-            Icon: Plug,
-            Extra: ChevronRight,
-            show: Boolean(clusterUIConfig?.auth_advanced) && isAdmin,
-          },
-          {
-            path: '/token-router',
-            name: t('menu.tokenRouter'),
-            Icon: Route,
-            Extra: ChevronRight,
-            show:
-              clusterUIConfig?.token_router_enabled !== false &&
-              (!clusterUIConfig?.auth_advanced || canAccessRouterPage),
-          },
-          {
             path: '/register-model',
             name: t('menu.registerModel'),
             Icon: Box,
@@ -241,6 +228,35 @@ export function Sidebar() {
             Icon: Activity,
             Extra: ChevronRight,
             show: canWriteModels && hasModelsRead,
+          },
+        ],
+      },
+      {
+        id: 'gateway',
+        name: t('menu.modelGateway'),
+        items: [
+          {
+            path: '/model-services',
+            name: t('menu.modelServices'),
+            Icon: Network,
+            Extra: ChevronRight,
+            show: !clusterUIConfig?.auth_advanced || hasModelsList,
+          },
+          {
+            path: '/providers',
+            name: t('providers.title'),
+            Icon: Plug,
+            Extra: ChevronRight,
+            show: Boolean(clusterUIConfig?.auth_advanced) && isAdmin,
+          },
+          {
+            path: '/token-router',
+            name: t('tokenRouter.routingPolicies'),
+            Icon: Route,
+            Extra: ChevronRight,
+            show:
+              clusterUIConfig?.token_router_enabled !== false &&
+              (!clusterUIConfig?.auth_advanced || canAccessRouterPage),
           },
         ],
       },
@@ -390,6 +406,7 @@ export function Sidebar() {
     clusterAuth,
     locale,
     t,
+    hasModelsList,
     usersManagePage,
     canAccessKeysPage,
     isAdmin,

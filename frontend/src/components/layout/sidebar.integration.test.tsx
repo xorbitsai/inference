@@ -97,6 +97,8 @@ require('@/hooks/use-menu-auth');
 require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
   useMenuAuth: () => ({
     isAdmin,
+    canAccessRouterPage: isAdmin,
+    canRegisterModel: isAdmin,
     hasModelsList,
     permissionsReady: true,
     canChangePassword: true,
@@ -145,6 +147,31 @@ async function render() {
 function section(path: string) {
   return host.querySelector(`a[href="${path}"]`)?.closest('section');
 }
+
+it('groups local deployment separately from gateway services and admin tools', async () => {
+  pathname = '/model-services';
+  await render();
+  const deployment = section('/launch-model')!;
+  const gateway = section('/model-services')!;
+  assert.notEqual(deployment, gateway);
+  assert.equal(section('/running-model'), deployment);
+  assert.equal(section('/register-model'), deployment);
+  assert.equal(section('/providers'), gateway);
+  assert.equal(section('/token-router'), gateway);
+  assert.match(
+    gateway.textContent!,
+    /menu.modelGateway.*menu.modelServices.*providers.title.*tokenRouter.routingPolicies/
+  );
+  isAdmin = false;
+  await render();
+  assert.ok(section('/model-services'));
+  assert.equal(section('/providers'), undefined);
+  assert.equal(section('/token-router'), undefined);
+  hasModelsList = false;
+  await render();
+  assert.equal(section('/model-services'), undefined);
+  assert.doesNotMatch(host.textContent!, /menu.modelGateway/);
+});
 
 it('keeps legacy items in system and adds localized items to existing or custom sections', async () => {
   groups.push({ id: 'jobs', label: 'Jobs', labels: { zh: '任务' }, before: 'monitoring' });

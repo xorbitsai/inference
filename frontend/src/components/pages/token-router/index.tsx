@@ -168,7 +168,7 @@ export default function TokenRouterPage() {
 
   return (
     <PageContainer
-      title={t('tokenRouter.title')}
+      title={t('tokenRouter.routingPolicies')}
       subTitle={t('tokenRouter.description')}
       extraContent={
         <div className="flex flex-wrap justify-end gap-2">
@@ -209,7 +209,7 @@ export default function TokenRouterPage() {
         <div>
           <h2 className="flex items-center gap-2 text-base font-semibold">
             <Route className="size-4" />
-            {t('tokenRouter.routingPolicies')}
+            {t('tokenRouter.title')}
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
             {t('tokenRouter.routingPoliciesDescription')}

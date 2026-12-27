@@ -113,14 +113,16 @@ const en = {
   },
 
   menu: {
-    modelManagement: 'Model Management',
+    modelManagement: 'Model Deployment',
+    modelGateway: 'Model Gateway',
+    modelServices: 'Model Services',
     monitoringManagement: 'Monitoring Management',
     systemManagement: 'System Management',
     resourcesAndSupport: 'Resources & Support',
     launchModel: 'Launch Model',
     cacheManagement: 'Cache Management',
     tokenRouter: 'Token Router',
-    runningModels: 'Running Models',
+    runningModels: 'Running Instances',
     registerModel: 'Register Model',
     clusterInfo: 'Cluster Information',
     monitorCenter: 'Monitoring Center',
@@ -196,6 +198,16 @@ const en = {
     deleteCacheConfirm: 'Delete cached files for model {{model}}? This cannot be undone.',
     deleteEnvironmentConfirm:
       'Delete the virtual environment for model {{model}} on worker {{worker}}?',
+  },
+  modelServices: {
+    description: 'Use a model ID below in your API requests or try a model here.',
+    all: 'All',
+    local: 'Local',
+    source: 'Model source',
+    copy: 'Copy model ID',
+    try: 'Try model',
+    empty: 'No models available',
+    back: 'Back to model services',
   },
   providers: {
     external: 'External API',
@@ -1055,7 +1067,7 @@ const en = {
     searchPlaceholder: 'Search model name or model UID...',
     loadingModels: 'Loading models...',
     fetchingModelList: 'Fetching the latest running model list.',
-    noRunningModels: 'No models running',
+    noRunningModels: 'No running instances',
     launchModelFirst: 'Launch a model to show it here.',
     noModelsFound: 'No models found',
     tryChangingSearchKeywords: 'Try changing your search keywords.',
@@ -1084,7 +1096,7 @@ const en = {
       noInteractiveCapability: 'No supported interactive capability',
       noInteractiveCapabilityDescription:
         'This model is running, but the current UI does not have a panel for its abilities yet.',
-      backToRunningModels: 'Back to running models',
+      backToRunningModels: 'Back to running instances',
       generate: 'Generate',
       reset: 'Reset',
       results: 'Results',

@@ -45,6 +45,8 @@ const globalContext = { clusterAuth: { auth: false } };
 const menuAuth = {
   isAdmin: false,
   hasRouterRead: false,
+  hasModelsRead: true,
+  hasPageAccess: () => true,
   canAccessRouterPage: false,
   canWriteModels: false,
 };
@@ -57,7 +59,15 @@ require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
   useMenuAuth: () => menuAuth,
 };
 require('next/navigation');
-require.cache[require.resolve('next/navigation')]!.exports = { useRouter: () => ({ push() {} }) };
+const navigations: string[] = [];
+const router = {
+  push: (path: string) => navigations.push(path),
+  replace: (path: string) => navigations.push(path),
+};
+require.cache[require.resolve('next/navigation')]!.exports = { useRouter: () => router };
+const ModelServices = require('../model-services')
+  .default as typeof import('../model-services').default;
+
 const request = require('@/lib/request').default as typeof import('@/lib/request').default;
 const RunningModel = require('./index').default as typeof import('./index').default;
 const { translations } = require('@/i18n/translations') as typeof import('@/i18n/translations');
@@ -138,15 +148,19 @@ function button(label: string) {
     (item) => item.textContent === label || item.getAttribute('aria-label') === label
   );
 }
-async function mount(modelUid?: string) {
+async function mount(modelUid?: string, services = false) {
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root.render(<RunningModel modelUid={modelUid} />));
+  await act(async () =>
+    root.render(services ? <ModelServices /> : <RunningModel modelUid={modelUid} />)
+  );
 }
 
 beforeEach(async () => {
   localStorage.clear();
+  menuAuth.hasModelsRead = true;
+  navigations.length = 0;
   globalContext.clusterAuth.auth = false;
   menuAuth.canWriteModels = false;
   models = [];
@@ -363,7 +377,7 @@ it('clears old progress when a model UID is reused for a new launch', async (con
   assert.match(host.textContent!, /runningModels.statuses.CREATING/);
 });
 
-it('keeps existing running models when the instance API is unavailable and preserves Token Routers', async () => {
+it('keeps local models when the instance API is unavailable and excludes virtual models', async () => {
   models = [
     running(),
     {
@@ -383,7 +397,7 @@ it('keeps existing running models when the instance API is unavailable and prese
   failReads.add('/v1/models/instances');
   await mount();
   assert.match(host.textContent!, /demo/);
-  assert.match(host.textContent!, /Token Router/);
+  assert.doesNotMatch(host.textContent!, /router|Token Router/);
   assert.doesNotMatch(host.textContent!, /hidden-router/);
   assert.ok(button('runningModels.tryApi'));
 });
@@ -790,7 +804,7 @@ it('keeps enabled external aliases distinct from Token Routers and local replica
     },
   ];
   instances = [];
-  await mount('external:fast');
+  await mount(undefined, true);
   assert.match(host.textContent!, /providers.external/);
   assert.match(host.textContent!, /providers.privacy/);
   assert.doesNotMatch(
@@ -799,4 +813,102 @@ it('keeps enabled external aliases distinct from Token Routers and local replica
   );
   assert.ok(button('runningModels.tryApi'));
   assert.equal(button('benchmarks.title'), undefined);
+});
+
+function virtualModels() {
+  return [
+    {
+      id: 'external:fast',
+      model_name: 'external:fast',
+      model_kind: 'virtual',
+      virtual_model_type: 'external',
+      model_engine: 'openai_compatible',
+    },
+    {
+      id: 'routed',
+      model_name: 'router',
+      router_uid: 'route-a',
+      model_engine: 'token_router',
+      router_status: 'degraded',
+    },
+    {
+      id: 'disabled',
+      model_name: 'disabled',
+      model_engine: 'token_router',
+      router_status: 'disabled',
+    },
+    { id: 'offline', model_name: 'offline', model_kind: 'virtual', router_status: 'unavailable' },
+  ];
+}
+
+it('shows only local deployments, including failed and loading launches', async () => {
+  models = [...virtualModels(), running()];
+  instances = [instance(), { ...instance('ERROR'), model_uid: 'failed-launch' }];
+  await mount();
+  assert.match(host.textContent!, /model\/one/);
+  assert.match(host.textContent!, /failed-launch/);
+  assert.doesNotMatch(host.textContent!, /external:fast|routed|route-a|disabled|offline/);
+  assert.ok(!reads.some((url) => url.includes('token_routers')));
+});
+
+it('lists callable services by source, keeping launch and replica management out of the gateway', async () => {
+  models = [running(), ...virtualModels(), { ...running(), id: 'loading-model' }];
+  instances = [
+    instance('READY'),
+    { ...instance(), model_uid: 'loading-model' },
+    { ...instance('ERROR'), model_uid: 'failed-launch' },
+  ];
+  await mount(undefined, true);
+  const ids = () =>
+    [...host.querySelectorAll('article')].map((item) => item.getAttribute('aria-label'));
+  assert.deepEqual(ids(), [uid, 'external:fast', 'routed']);
+  assert.equal(button('runningModels.terminateConfirmOk'), undefined);
+  assert.equal(button('runningModels.addReplica'), undefined);
+  assert.equal(button('runningModels.reload.title'), undefined);
+  assert.ok(
+    !reads.some(
+      (url) =>
+        url.includes('replicas') ||
+        url.includes('autostart') ||
+        url.includes('cluster/info') ||
+        url.includes('token_routers')
+    )
+  );
+  const filter = (key: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find(
+      (item) => item.textContent === key
+    )!;
+  await act(async () => filter('modelServices.local').click());
+  assert.deepEqual(ids(), [uid]);
+  await act(async () => button('launchModel.chat')!.click());
+  assert.deepEqual(navigations, ['/model-services?model_uid=model%2Fone']);
+  await act(async () => filter('providers.external').click());
+  assert.deepEqual(ids(), ['external:fast']);
+  await act(async () => filter('tokenRouter.title').click());
+  assert.deepEqual(ids(), ['routed']);
+  await act(async () => button('route-a')!.click());
+  assert.ok(reads.includes('/v1/token_routers/route-a/instances'));
+  assert.match(host.textContent!, /runningModels.routerRuntimeSummary/);
+  await act(async () => button('runningModels.refresh')!.click());
+  assert.equal(reads.filter((url) => url === '/v1/token_routers/route-a/instances').length, 2);
+});
+
+it('preserves links to external services from the original model list', async () => {
+  models = virtualModels();
+  instances = [];
+  await mount('external:fast');
+  assert.deepEqual(navigations, ['/model-services?model_uid=external%3Afast']);
+});
+
+it('shows available service IDs without offering chat or router details without read permissions', async () => {
+  globalContext.clusterAuth.auth = true;
+  menuAuth.hasModelsRead = false;
+  models = virtualModels();
+  instances = [];
+  await mount(undefined, true);
+  assert.match(host.textContent!, /external:fast/);
+  assert.equal(button('launchModel.chat'), undefined);
+  await act(async () => button('route-a')!.click());
+  assert.match(host.textContent!, /runningModels.routerRuntimePermissionRequired/);
+  assert.ok(!reads.some((url) => url.includes('token_routers')));
 });

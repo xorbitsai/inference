@@ -79,12 +79,13 @@ export function useModelInstances() {
     };
   }, [revision]);
 
-  const models = useMemo(() => {
+  const { models, services } = useMemo(() => {
     const byUid = new Map<string, ModelListItem>();
     for (const model of runningModels) {
       if (
         isTokenRouterModel(model) &&
-        ['unavailable', 'disabled'].includes(String(model.router_status || '').toLowerCase())
+        model.router_status &&
+        !['ready', 'degraded'].includes(model.router_status.toLowerCase())
       ) {
         continue;
       }
@@ -109,10 +110,16 @@ export function useModelInstances() {
         instance,
       });
     }
-    return [...byUid.values()];
+    // Instance records include launches and failures. Only models advertised
+    // by /v1/models and ready to serve belong in the gateway catalog.
+    const items = [...byUid.values()];
+    return {
+      models: items.filter((model) => !isVirtualModel(model)),
+      services: items.filter(isModelReady),
+    };
   }, [instances, runningModels]);
 
-  return { models, loading, refreshFailed, refresh };
+  return { models, services, loading, refreshFailed, refresh, revision };
 }
 
 export function useInstanceLaunchProgress(model?: ModelListItem) {

@@ -114,14 +114,16 @@ const ja = {
   },
 
   menu: {
-    modelManagement: 'モデル管理',
+    modelManagement: 'モデルデプロイ',
+    modelGateway: 'モデルゲートウェイ',
+    modelServices: 'モデルサービス',
     monitoringManagement: '監視管理',
     systemManagement: 'システム管理',
     resourcesAndSupport: 'リソースとサポート',
     launchModel: 'モデル起動',
     cacheManagement: 'キャッシュ管理',
     tokenRouter: 'Token ルーター',
-    runningModels: '実行中のモデル',
+    runningModels: '実行中のインスタンス',
     registerModel: 'モデル登録',
     clusterInfo: 'クラスター情報',
     monitorCenter: '監視センター',
@@ -197,6 +199,16 @@ const ja = {
     deleteCacheConfirm:
       'モデル {{model}} のキャッシュファイルを削除しますか？この操作は元に戻せません。',
     deleteEnvironmentConfirm: 'Worker {{worker}} のモデル {{model}} の仮想環境を削除しますか？',
+  },
+  modelServices: {
+    description: '以下のモデル ID で API を呼び出すか、ここでモデルをお試しください。',
+    all: 'すべて',
+    local: 'ローカル',
+    source: 'モデルの提供元',
+    copy: 'モデル ID をコピー',
+    try: 'モデルを試す',
+    empty: '利用可能なモデルはありません',
+    back: 'モデルサービスに戻る',
   },
   providers: {
     external: '外部 API',
@@ -1041,7 +1053,7 @@ const ja = {
     searchPlaceholder: 'モデル名またはモデルUIDを検索...',
     loadingModels: 'モデルを読み込み中...',
     fetchingModelList: '最新の実行中モデル一覧を取得しています。',
-    noRunningModels: '実行中モデルなし',
+    noRunningModels: '実行中のインスタンスはありません',
     launchModelFirst: 'モデルを起動するとここに表示されます。',
     noModelsFound: 'モデルが見つかりません',
     tryChangingSearchKeywords: '検索キーワードを変更してみてください。',
@@ -1070,7 +1082,7 @@ const ja = {
       noInteractiveCapability: '対応する対話機能がありません',
       noInteractiveCapabilityDescription:
         'モデルは実行中ですが、現在の UI にはこの機能の操作パネルがありません。',
-      backToRunningModels: '実行中のモデル一覧に戻る',
+      backToRunningModels: '実行中のインスタンスに戻る',
       generate: '生成',
       reset: 'リセット',
       results: '結果',

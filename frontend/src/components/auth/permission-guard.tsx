@@ -11,6 +11,7 @@ type PermissionScope =
   | 'logs:list'
   | 'model_requests:read_body'
   | 'settings:read'
+  | 'models:list'
   | 'models:read'
   | 'models:register'
   | 'cache:list'
@@ -77,6 +78,7 @@ export function PermissionGuard({ scope, children }: PermissionGuardProps) {
     'logs:list': auth.hasLogsList,
     'model_requests:read_body': auth.canReadModelRequestBody,
     'settings:read': auth.hasSettingsRead,
+    'models:list': auth.hasModelsList,
     'models:read': auth.hasModelsRead,
     'models:register': auth.canRegisterModel,
     'cache:list': auth.hasCacheList,
