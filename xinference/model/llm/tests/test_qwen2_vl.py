@@ -19,6 +19,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from ..transformers.multimodal.qwen2_audio import Qwen2AudioChatModel
 from ..transformers.multimodal.qwen2_vl import Qwen2VLChatModel
 
 
@@ -158,3 +159,118 @@ def test_iterator_waits_for_native_exit_after_end_or_close(adapter, close):
             release.set()
         completion.result(timeout=5)
         assert finished.is_set()
+
+
+@pytest.fixture
+def tiny_adapter(adapter):
+    """The adapter on a tiny random model that really generates."""
+    import torch
+    from transformers import BatchFeature, Qwen2Config, Qwen2ForCausalLM
+
+    torch.manual_seed(0)
+    config = Qwen2Config(
+        vocab_size=64,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        bos_token_id=None,
+        eos_token_id=None,
+        pad_token_id=0,
+    )
+    adapter._model = Qwen2ForCausalLM(config).eval()
+    adapter._tokenizer = SimpleNamespace(
+        decode=lambda ids, **kwargs: "".join(f"<{int(i)}>" for i in ids),
+        encode=lambda text, **kwargs: text.split("><"),
+    )
+    adapter.build_inputs_from_messages = lambda *args: BatchFeature(
+        {
+            "input_ids": torch.tensor([[1, 2, 3]]),
+            "attention_mask": torch.ones(1, 3, dtype=torch.long),
+        }
+    )
+    return adapter
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("limit", "length"),
+        ("eos_before_limit", "stop"),
+        ("eos_at_limit", "stop"),
+        ("stop_string_at_limit", "stop"),
+    ],
+)
+def test_finish_reason(tiny_adapter, stream, case, expected):
+    def finish_reason(**config):
+        config = {"temperature": 0, "max_tokens": 4, **config}
+        result = complete(tiny_adapter, stream, config)
+        return (result[-1] if stream else result)["choices"][0]["finish_reason"]
+
+    import torch
+
+    output = tiny_adapter._model.generate(
+        torch.tensor([[1, 2, 3]]), max_new_tokens=4, do_sample=False
+    )[0, 3:].tolist()
+    config = {}
+    if case == "eos_before_limit":
+        config["max_tokens"] = 8
+    if case.startswith("eos"):
+        assert output[-1] not in output[:-1]
+        tiny_adapter._model.generation_config.eos_token_id = [63, output[-1]]
+    elif case == "stop_string_at_limit":
+        config["stop"] = f"<{output[-1]}>"
+    assert finish_reason(**config) == expected
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "model_limit,max_tokens,eos,expected",
+    [
+        (4, 32, False, "length"),
+        (4, 32, True, "stop"),
+        (None, 7, False, "length"),
+        (None, 7, True, "stop"),
+    ],
+)
+def test_qwen2_audio_finish_reason(
+    tiny_adapter, stream, model_limit, max_tokens, eos, expected
+):
+    """Qwen2-Audio passes max_length, which the model's max_new_tokens overrides."""
+    import torch
+
+    audio = object.__new__(Qwen2AudioChatModel)
+    vars(audio).update(vars(tiny_adapter))
+    audio._processor = SimpleNamespace(tokenizer=tiny_adapter._tokenizer)
+    output = audio._model.generate(
+        torch.tensor([[1, 2, 3]]), max_new_tokens=4, do_sample=False
+    )[0, 3:].tolist()
+    generation_config = audio._model.generation_config
+    generation_config.max_new_tokens = model_limit
+    if eos:
+        assert output[-1] not in output[:-1]
+        generation_config.eos_token_id = output[-1]
+    result = complete(audio, stream, {"max_tokens": max_tokens})
+    result = result[-1] if stream else result
+    assert result["usage"]["completion_tokens"] == 4
+    assert result["choices"][0]["finish_reason"] == expected
+
+
+@pytest.mark.timeout(10)
+def test_dropped_stream_cancels_generation(adapter):
+    cancelled = Event()
+
+    def generate(**kwargs):
+        kwargs["streamer"].on_finalized_text("partial")
+        while not kwargs["stopping_criteria"][-1](None, None):
+            pass
+        cancelled.set()
+        kwargs["streamer"].end()
+
+    adapter._model.generate.side_effect = generate
+    iterator, _ = adapter.build_streaming_iter([], {})
+    assert next(iterator) == "partial"
+    del iterator
+    assert cancelled.wait(5)
