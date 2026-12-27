@@ -92,9 +92,13 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
     tp = config.get("tp_size", devices // pp)
     if not devices or torch.version.hip or type(tp) is not int or tp * pp != devices:
         return False
-    # SRT chooses the default page size from the resolved attention backend.
-    # Only check geometry here when both sizes are known before launch.
+    # The Worker probes before configure_xavier sets the full-attention
+    # page size. Other backends leave the default to SRT.
     page = config.get("page_size")
+    if "page_size" not in config and config.get("_xavier_cache_config") is not None:
+        from .xavier.config import DEFAULT_PAGE_SIZE
+
+        page = DEFAULT_PAGE_SIZE
     limit = config.get("max_total_tokens")
     if any(v is not None and (type(v) is not int or v <= 0) for v in (page, limit)):
         return False

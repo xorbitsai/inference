@@ -890,12 +890,14 @@ class ModelGenerationMixin:
             raise RuntimeError("Serving generation changed before KV handoff")
         # The unpublished peer has already warmed up against the null block.
         # Requests keep going to the original engine until the atomic commit.
-        await target.generation_ready()
-        successor = await target.kv_overlap_operation("identity")
-        lending = True
+        sglang = getattr(self._model, "_weight_cache_engine", None) == "sglang"
+        stage = "prepare"
         try:
+            await target.generation_ready()
+            successor = await target.kv_overlap_operation("identity")
+            stage = "lend"
             offer = await current.kv_overlap_operation("lend", successor)
-            lending = False
+            stage = "accept"
             count = await target.kv_overlap_operation("accept", offer)
             if count != offer["blocks"]:
                 raise RuntimeError("Incomplete KV overlap import")
@@ -906,13 +908,16 @@ class ModelGenerationMixin:
                 kv_cache_reused_blocks=count, kv_cache_ranks=self._model._device_count
             )
         except BaseException as exc:
+            if stage == "prepare" and not sglang:
+                raise
             if self.__dict__.get("_serving_generation") != target:
                 restored = getattr(exc, "restored", None)
-                sglang = getattr(self._model, "_weight_cache_engine", None) == "sglang"
                 source_error = None
-                if lending and restored is None and (previous is not None or sglang):
-                    # A private actor can exit mid-lend. SGLang can also lose
-                    # its HTTP engine while the initial actor is still alive.
+                if restored is None and (
+                    sglang or (stage == "lend" and previous is not None)
+                ):
+                    # SGLang's HTTP engine can die independently of the actor
+                    # at any point before publication, even after a valid offer.
                     try:
                         await xo.wait_for(
                             current.generation_ready(),

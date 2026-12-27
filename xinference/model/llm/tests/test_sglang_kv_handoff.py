@@ -483,6 +483,20 @@ def rank_scheduler(monkeypatch):
     return scheduler, Key
 
 
+def test_snapshot_skips_host_only_hicache_subtree(tmp_path, rank_scheduler):
+    scheduler, Key = rank_scheduler
+    rank = kv_rank.Rank(generation(tmp_path, 0), 8192, 2)
+    src = scheduler(rank)
+    core = src.tree_cache.tree_core
+    pages = src.token_to_kv_pool_allocator.alloc(2)
+    prefix = core._add_new_node(core.root_node, Key([1, 2]), pages)
+    host = core._add_new_node(prefix, Key([3, 4]), None)
+    core._add_new_node(host, Key([5, 6]), None)
+    assert rank.snapshot(core) == [[-1, [1, 2], "adapter", "A", [0]]]
+    assert rank.pins == [prefix.id]
+    core.inc_full_pin.assert_called_once_with(prefix.id)
+
+
 def test_branching_tree_round_trip(tmp_path, rank_scheduler):
     import torch
 
@@ -848,6 +862,55 @@ def test_daemon_stops_on_pool_close_timeout(monkeypatch):
         SGLANGModel.stop(model)
     cache.stop.assert_called_once()
     assert model._kv_pool is pool
+
+
+@pytest.mark.parametrize(
+    "limit,page,eligible", [(512, None, False), (640, None, True), (576, 4, True)]
+)
+def test_xavier_retention_probe_matches_load(
+    tmp_path, monkeypatch, limit, page, eligible
+):
+    from .. import weight_cache
+    from ..sglang.core import SGLANGModel
+    from ..sglang.xavier.config import configure_xavier
+
+    torch = pytest.importorskip("torch")
+    for module in (kv_handoff, weight_cache):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(weight_cache, "package_version", lambda _: "0.5.23")
+    monkeypatch.setattr(
+        kv_handoff,
+        "entry_points",
+        lambda **kw: [SimpleNamespace(name=kv_handoff.PLUGIN)],
+    )
+    spec = dict(
+        model_type="qwen2", num_hidden_layers=2, num_attention_heads=4, hidden_size=16
+    )
+    (tmp_path / "config.json").write_text(json.dumps(spec))
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    (tmp_path / "tokenizer.json").write_text("{}")
+    model = object.__new__(SGLANGModel)
+    model.model_path = str(tmp_path)
+    model._n_worker = 1
+    config = model._model_config = dict(max_total_tokens=limit, _xavier_cache_config={})
+    if page is not None:
+        config["page_size"] = page
+    model._init_weight_cache(config)
+    model._resolve_weight_cache()
+    probed = model._enable_weight_cache
+    assert config.get("page_size") == page
+    configure_xavier(model.model_path, config, config.pop("_xavier_cache_config"))
+    model._resolve_weight_cache()
+    assert config["page_size"] == (page or 64)
+    assert model._enable_weight_cache is probed is eligible
+    assert getattr(model, "_kv_handoff", False) is eligible
+    if not eligible:
+        model._weight_cache_option = True
+        with pytest.raises(ValueError, match="SGLang Xavier.*shared GPU KV pool"):
+            model._resolve_weight_cache()
 
 
 def test_pp_retention_probe_before_load_and_tp_default(monkeypatch):

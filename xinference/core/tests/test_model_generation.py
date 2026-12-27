@@ -2808,7 +2808,8 @@ async def test_failed_source_fence_is_not_reported_as_restored(forwarded):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dead", [True, False])
-async def test_initial_sglang_lend_failure_checks_source_health(monkeypatch, dead):
+@pytest.mark.parametrize("stage", ["ready", "identity", "lend", "accept", "commit"])
+async def test_sglang_handoff_failure_checks_source_health(monkeypatch, dead, stage):
     from ...model.llm.sglang import kv_handoff
     from ...model.llm.weight_cache import ModelReloadError
     from .. import model_generation
@@ -2850,11 +2851,18 @@ async def test_initial_sglang_lend_failure_checks_source_health(monkeypatch, dea
     target = KVGeneration("target")
     target.load = target.wait_for_load = AsyncMock()
     monkeypatch.setattr(xo, "create_actor", AsyncMock(return_value=target))
-    error = (
-        ConnectionError("lost reply") if dead else RuntimeError("insufficient pages")
-    )
-    operate = AsyncMock(side_effect=[None, error, None])
+    error = ConnectionError("lost reply") if dead else RuntimeError("handoff rejected")
+    offer = {"target": target.name, "blocks": 2}
+    operate = AsyncMock(side_effect=[None, error if stage == "lend" else offer, None])
     monkeypatch.setattr(kv_handoff, "operate", operate)
+    if stage == "ready":
+        target.generation_ready = AsyncMock(side_effect=error)
+    elif stage == "identity":
+        target.kv_overlap_operation = AsyncMock(side_effect=error)
+    elif stage == "accept":
+        target.kv_overlap_operation = AsyncMock(side_effect=[target.name, error])
+    elif stage == "commit":
+        source.commit_model_generation = AsyncMock(side_effect=error)
     with pytest.raises(
         ModelReloadError if dead else RuntimeError, match=str(error)
     ) as exc:
@@ -2868,9 +2876,12 @@ async def test_initial_sglang_lend_failure_checks_source_health(monkeypatch, dea
         "error" if dead else "ready"
     )
     operations = [call.args[1] for call in operate.await_args_list]
-    assert operations == (
-        ["reclaim", "lend"] if dead else ["reclaim", "lend", "reclaim"]
-    )
+    expected = ["reclaim"]  # Preflight clears any stale generation.
+    if stage not in ("ready", "identity"):
+        expected.append("lend")
+    if not dead:
+        expected.append("reclaim")
+    assert operations == expected
     if dead:
         assert exc.value.restored is False
     else:

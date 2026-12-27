@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 # Full-attention text models keep the single-pool page contract at TP=1.
 _PAGE_MODEL_TYPES = ("qwen2", "qwen3", "llama")
+DEFAULT_PAGE_SIZE = 64
 # SGLang offloads these as several host pools with replicated MLA pages.
 _POOL_MODEL_TYPES = _PAGE_MODEL_TYPES + ("deepseek_v4", "deepseek_v41")
 _SELF_PAGED_MODEL_TYPES = ("deepseek_v4", "deepseek_v41")
@@ -109,7 +110,7 @@ def configure_xavier(model_path: str, model_config: dict, cache_config: dict) ->
         raise ValueError(
             "SGLang Xavier requires local model weights and tokenizer assets"
         )
-    model_config.setdefault("page_size", 64)
+    model_config.setdefault("page_size", DEFAULT_PAGE_SIZE)
     if cache_config.get("heterogeneous") or cache_config.get("shared_prefix"):
         from ...xavier.pd_contract import build_pd_contract
 
@@ -369,7 +370,7 @@ def _configure_pools(
         "quantization": model_config.get("quantization"),
     }
     if model_type not in _SELF_PAGED_MODEL_TYPES:
-        model_config.setdefault("page_size", 64)
+        model_config.setdefault("page_size", DEFAULT_PAGE_SIZE)
     page_size = model_config.get("page_size") or 256
     cache_config["pools"] = True
     cache_config["identity"] = identity

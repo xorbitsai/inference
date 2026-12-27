@@ -675,6 +675,14 @@ class WeightCachedModel:
         if sys.platform != "linux" or not torch.cuda.is_available():
             return "Weight caching requires Linux with CUDA or ROCm"
         if (
+            engine == "sglang"
+            and config.get("_xavier_cache_config") is not None
+            and not getattr(self, "_kv_handoff", False)
+        ):
+            return (
+                "SGLang Xavier weight caching requires a compatible shared GPU KV pool"
+            )
+        if (
             self._n_worker != 1
             or (
                 config.get("pipeline_parallel_size", config.get("pp_size", 1)) != 1
@@ -687,10 +695,7 @@ class WeightCachedModel:
                 and not (engine == "vllm" and getattr(self, "_kv_handoff", False))
             )
             or getattr(self, "_nixl_config", None) is not None
-            or (
-                config.get("_xavier_cache_config") is not None
-                and not (engine == "sglang" and getattr(self, "_kv_handoff", False))
-            )
+            or (engine != "sglang" and config.get("_xavier_cache_config") is not None)
             or config.get("_nixl_config") is not None
             or config.get("kv_transfer_config")
             or config.get("disaggregation_mode", "null") not in ("null", None)
