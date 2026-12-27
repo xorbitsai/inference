@@ -50,12 +50,20 @@ class CapacityGate:
                 )
             self._waiting += 1
             try:
-                await asyncio.wait_for(
-                    self._condition.wait_for(lambda: self._active < self.max_active),
-                    timeout=self.queue_timeout_seconds,
-                )
+                # On Python 3.11 asyncio.wait_for can swallow cancellation
+                # when the child task completes in the same event loop turn.
+                async with asyncio.timeout(self.queue_timeout_seconds):
+                    await self._condition.wait_for(
+                        lambda: self._active < self.max_active
+                    )
                 self._active += 1
-            except asyncio.TimeoutError as exc:
+            except (asyncio.CancelledError, asyncio.TimeoutError) as exc:
+                # The waiter may have consumed the only notification from
+                # release() before it could claim the slot.
+                if self._active < self.max_active:
+                    self._condition.notify(1)
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 raise AdmissionRejected(
                     self.pool, "queue_timeout", self.retry_after_seconds
                 ) from exc
