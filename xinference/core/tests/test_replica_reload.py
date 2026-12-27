@@ -722,8 +722,10 @@ async def test_environment_upgrade_preflights_retention_on_every_replica():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("explicit", [True, False])
-@pytest.mark.parametrize("failure", ["missing", "vllm", "torch", "kv_handoff_protocol"])
-async def test_bad_replica_environment_stops_before_first_cutover(
+@pytest.mark.parametrize(
+    "failure", ["missing", "vllm", "torch", "kv_handoff_protocol", "capacity"]
+)
+async def test_bad_replica_preflight_stops_before_first_cutover(
     monkeypatch, explicit, failure
 ):
     from .. import model_generation
@@ -737,9 +739,15 @@ async def test_bad_replica_environment_stops_before_first_cutover(
         worker.reload_model = AsyncMock()
         ref = worker._model_uid_to_model[uid]
         ref.model_generation_protocol = AsyncMock(return_value=1)
+        ref.check_generation_capacity = AsyncMock()
+        if index == 1 and failure == "capacity":
+            ref.check_generation_capacity.side_effect = ValueError(
+                "Insufficient GPU memory on GPU 1"
+            )
         ref.export_model_generation = AsyncMock(
             return_value={
                 "engine": "vllm",
+                "config": {"max_num_seqs": 16, "gpu_memory_utilization": 0.8},
                 "engine_version": versions["vllm"],
                 "torch_version": versions["torch"],
                 "kv_source": "source",
@@ -757,7 +765,7 @@ async def test_bad_replica_environment_stops_before_first_cutover(
         assert engine == "vllm"
         assert env["CUDA_VISIBLE_DEVICES"] == str(uids.index(uid))
         assert env["PYTHONPATH"] == ("" if explicit else "serving")
-        if uid == uids[0]:
+        if uid == uids[0] or failure == "capacity":
             return versions
         if failure == "missing":
             raise FileNotFoundError("missing interpreter")
@@ -772,15 +780,24 @@ async def test_bad_replica_environment_stops_before_first_cutover(
     await owner._model_reload_tasks["test"]
     status = await owner.get_model_reload_status("test")
     assert status["status"] == "error" and uids[1] in status["error"]
-    reason = "missing interpreter" if failure == "missing" else "KV handoff requires"
+    reason = {
+        "missing": "missing interpreter",
+        "capacity": "Insufficient GPU memory on GPU 1",
+    }.get(failure, "KV handoff requires")
     assert reason in status["error"]
     assert status["completed_replicas"] == 0 and not status["partial"]
     assert [row["status"] for row in status["replicas"]] == ["skipped", "error"]
     assert "restored" not in status and "restored" not in status["replicas"][1]
     for worker, actor, uid in zip(workers, actors, uids):
-        worker._model_uid_to_model[
-            uid
-        ].export_model_generation.assert_awaited_once_with({})
+        ref = worker._model_uid_to_model[uid]
+        ref.export_model_generation.assert_awaited_once_with({})
+        if uid == uids[0] or failure == "capacity":
+            ref.check_generation_capacity.assert_awaited_once_with(
+                {"max_num_seqs": 16 if explicit else 32, "gpu_memory_utilization": 0.8},
+                True,
+            )
+        else:
+            ref.check_generation_capacity.assert_not_awaited()
         worker.reload_model.assert_not_awaited()
         worker._persist_launch_args.assert_not_called()
         assert actor._reload_status == {"status": "ready"}
@@ -789,20 +806,25 @@ async def test_bad_replica_environment_stops_before_first_cutover(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "attribute_error, expected",
+    "error, expected",
     [
         (
-            "Worker has no attribute 'preflight_model_reload'",
-            "Upgrade the Worker to support replica environment checks",
+            AttributeError("Worker has no attribute 'preflight_model_reload'"),
+            "Upgrade the Worker to support replica environment and GPU memory checks",
         ),
-        ("unrelated", "unrelated"),
+        (
+            TypeError(
+                "WorkerActor.preflight_model_reload() got an unexpected keyword argument 'patch'"
+            ),
+            "Upgrade the Worker to support replica environment and GPU memory checks",
+        ),
+        (AttributeError("unrelated"), "unrelated"),
+        (TypeError("invalid capacity input"), "invalid capacity input"),
     ],
 )
-async def test_preflight_reports_each_incompatible_worker(attribute_error, expected):
+async def test_preflight_reports_each_incompatible_worker(error, expected):
     owner, workers, actors, uids = make_replicas(3)
-    workers[1].preflight_model_reload = AsyncMock(
-        side_effect=AttributeError(attribute_error)
-    )
+    workers[1].preflight_model_reload = AsyncMock(side_effect=error)
     workers[2].preflight_model_reload = AsyncMock(side_effect=asyncio.TimeoutError)
     await owner.reload_model("test", {}, python_executable="/new/python")
     await owner._model_reload_tasks["test"]
@@ -824,7 +846,7 @@ async def test_placement_change_during_preflight_prevents_dispatch():
     owner, workers, _, uids = make_replicas()
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def probe(uid, python_executable):
+    async def probe(uid, python_executable, *, patch):
         entered.set()
         await release.wait()
 
@@ -854,7 +876,7 @@ async def test_reload_probes_one_interpreter_per_worker_before_first_replacement
     entered = [asyncio.Event() for _ in workers]
     first, release = asyncio.Event(), asyncio.Event()
 
-    async def probe(uid, python_executable):
+    async def probe(uid, python_executable, *, patch):
         entered[uids.index(uid)].set()
         await (first if uid == uids[0] else release).wait()
 
@@ -875,7 +897,9 @@ async def test_reload_probes_one_interpreter_per_worker_before_first_replacement
         release.set()
         await task
     for worker, uid in zip(workers, uids):
-        worker.preflight_model_reload.assert_awaited_once_with(uid, None)
+        worker.preflight_model_reload.assert_awaited_once_with(
+            uid, None, patch={"max_num_seqs": 32}
+        )
     assert (await owner.get_model_reload_status("test"))["completed_replicas"] == 3
 
 
@@ -924,6 +948,9 @@ async def test_normalized_replica_limits_and_model_autostart_preserve_other_moda
     await owner._model_reload_tasks["test"]
     assert (await owner.get_model_reload_status("test"))["status"] == "ready"
     for index, (worker, uid) in enumerate(zip(workers, uids)):
+        worker.preflight_model_reload.assert_awaited_once_with(
+            uid, None, patch={field: {"image": 8, "video": index}}
+        )
         assert worker._model_uid_to_launch_args[uid][field] == {
             "image": 8,
             "video": index,

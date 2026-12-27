@@ -714,6 +714,10 @@ async def test_private_preparation_never_stops_public_engine(
     )
     monkeypatch.setattr(xo, "create_actor", AsyncMock(return_value=candidate))
     if failure:
+        if failure == "capacity":
+            # Legacy Supervisors omit the target patch and only probe the environment.
+            await module.preflight_model_generation(worker, "model", None)
+            anchor.check_generation_capacity.assert_not_awaited()
         expected = (
             asyncio.CancelledError
             if failure == "cancel"
@@ -737,9 +741,10 @@ async def test_private_preparation_never_stops_public_engine(
         else:
             worker._append_sub_pool_protected.assert_not_called()
     else:
-        await module.preflight_model_generation(worker, "model", None)
+        await module.preflight_model_generation(worker, "model", None, patch={})
         anchor.begin_generation_reload.assert_not_awaited()
-        anchor.check_generation_capacity.assert_not_awaited()
+        anchor.check_generation_capacity.assert_awaited_once_with({}, reused)
+        anchor.check_generation_capacity.reset_mock()
         anchor.create_generation_cache.assert_not_awaited()
         anchor.kv_overlap_operation.assert_not_awaited()
         worker._append_sub_pool_protected.assert_not_awaited()
@@ -749,6 +754,7 @@ async def test_private_preparation_never_stops_public_engine(
         )
         assert module.probe_environment.await_count == 2
         assert anchor.export_model_generation.await_count == 2
+        anchor.check_generation_capacity.assert_awaited_once_with({}, reused)
         worker._main_pool.remove_sub_pool.assert_not_called()
         anchor.fail_generation_reload.assert_not_called()
         # After a prior upgrade, the active model's interpreter can differ

@@ -1446,7 +1446,11 @@ async def _prepare_generation_environment(
 
 
 async def preflight_model_generation(
-    worker: Any, model_uid: str, python_executable: Optional[str]
+    worker: Any,
+    model_uid: str,
+    python_executable: Optional[str],
+    *,
+    patch: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Check the serving generation without reserving any replacement resources."""
     from .worker_relaunch import validate_relaunch_options
@@ -1455,9 +1459,13 @@ async def preflight_model_generation(
     anchor = worker._model_uid_to_model[model_uid]
     await _require_generation_protocol(anchor)
     snapshot = await anchor.export_model_generation({})
-    await _prepare_generation_environment(
+    _, _, reused = await _prepare_generation_environment(
         worker, model_uid, snapshot, python_executable
     )
+    # Older Supervisors request only an environment probe and omit the patch.
+    # Use the per-replica values already normalized by validate_model_reload.
+    if patch is not None:
+        await anchor.check_generation_capacity({**snapshot["config"], **patch}, reused)
 
 
 async def replace_model_generation(
