@@ -86,7 +86,7 @@ class XavierHiCacheStorage(HiCacheStorage):
         self._rpc_ref = None
         self._rpc_lock = threading.Lock()
 
-    def _rpc(self, method, *args, **kwargs):
+    def _rpc(self, method, *args, deadline=None, **kwargs):
         if self._closed:
             raise RuntimeError("Xavier storage is closed")
         with self._rpc_lock:
@@ -113,6 +113,8 @@ class XavierHiCacheStorage(HiCacheStorage):
                 self._rpc_ref = await xo.actor_ref(
                     address=self._config["address"], uid=self._config["uid"]
                 )
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("SGLang KV handoff timed out")
             return await getattr(self._rpc_ref, method)(*args, **kwargs)
 
         with self._rpc_lock:
@@ -121,11 +123,18 @@ class XavierHiCacheStorage(HiCacheStorage):
             timeout = max(10, self._config.get("read_timeout", 0) + 1)
             if method == "configure_pipeline_pools":
                 timeout = max(timeout, 35)
+            wait = timeout + 1
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("SGLang KV handoff timed out")
+                timeout = min(timeout, remaining)
+                wait = min(wait, remaining)
             future = asyncio.run_coroutine_threadsafe(
                 asyncio.wait_for(invoke(), timeout=timeout), loop
             )
         try:
-            return future.result(timeout=timeout + 1)
+            return future.result(timeout=wait)
         except BaseException:
             future.cancel()
             raise

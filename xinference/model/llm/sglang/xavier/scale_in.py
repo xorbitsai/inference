@@ -5,13 +5,14 @@
 import hashlib
 import logging
 import time
+from pathlib import Path
 
 import torch
 
 logger = logging.getLogger(__name__)
 
 
-def _inventory(root, page_size, full):
+def _inventory(root, page_size, full, check):
     pages = {}
     stack = list(root.children.values())
     while stack:
@@ -28,6 +29,8 @@ def _inventory(root, page_size, full):
         ):
             raise ValueError("Incomplete SGLang radix page during scale-in")
         for i, key in enumerate(hashes):
+            if len(pages) % 4096 == 0:
+                check()
             pages[key] = (host, indices[i * page_size : (i + 1) * page_size])
         stack.extend(node.children.values())
     return pages
@@ -53,34 +56,42 @@ def _read_page(pool, device, entry) -> bytes:
     return page.contiguous().view(torch.uint8).numpy().tobytes()
 
 
-def preserve(scheduler, lease: str) -> dict:
+def preserve(scheduler, lease: str, deadline: float, command: Path) -> dict:
     from sglang.srt.mem_cache.unified_cache.component_type import ComponentType
 
+    def check():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("SGLang KV handoff timed out")
+        if not command.exists():
+            raise RuntimeError("SGLang KV handoff was cancelled")
+
+    def rpc(method, *args):
+        check()
+        result = storage._rpc(method, storage._namespace, *args, deadline=deadline)
+        check()
+        return result
+
+    check()
     tree = scheduler.tree_cache
     if not scheduler.is_fully_idle():
         raise RuntimeError("SGLang has pending requests or HiCache transfers")
     storage = tree.cache_controller.storage_backend
     device = scheduler.token_to_kv_pool_allocator.get_kvcache()
-    pages = _inventory(tree.tree_core.root_node, tree.page_size, ComponentType.FULL)
+    pages = _inventory(
+        tree.tree_core.root_node, tree.page_size, ComponentType.FULL, check
+    )
     logical = sorted(pages)
     keys = storage._page_keys([storage._entry("kv", key) for key in logical])
     native = storage._config["scale_in"] == "native"
-    namespace = storage._namespace
-    rpc = storage._rpc
-    deadline = time.monotonic() + 90
     if native:
         for start in range(0, len(keys), 4096):
-            if not rpc(
-                "prepare_scale_in", namespace, keys[start : start + 4096], lease
-            ):
+            if not rpc("prepare_scale_in", keys[start : start + 4096], lease):
                 raise RuntimeError("Native Xavier cannot reserve all SGLang KV pages")
     copied = 0
     step = storage._batch_size
     for start in range(0, len(keys), step):
-        if time.monotonic() >= deadline:
-            raise TimeoutError("Timed out preserving SGLang replica KV pages")
         batch = keys[start : start + step]
-        found = rpc("verified_pages", namespace, batch)
+        found = rpc("verified_pages", batch)
         missing = {
             key: _read_page(storage.mem_pool_host, device, pages[logical[start + i]])
             for i, (key, hit) in enumerate(zip(batch, found, strict=True))
@@ -88,21 +99,20 @@ def preserve(scheduler, lease: str) -> dict:
         }
         copied += len(missing)
         while missing:
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Timed out copying SGLang replica KV pages")
-            saved = rpc("put", namespace, list(missing), list(missing.values()))
+            saved = rpc("put", list(missing), list(missing.values()))
             missing = {
                 k: missing[k] for k, ok in zip(missing, saved, strict=True) if not ok
             }
             if missing:
                 if native:
                     raise RuntimeError("Native Xavier lost its KV reservation")
-                time.sleep(0.1)
+                time.sleep(max(0, min(0.1, deadline - time.monotonic())))
     # Confirm after filling all batches. Pinning an early LMCache L1 batch
     # before its disk write completes can starve later uploads of staging slots.
     for start in range(0, len(keys), 4096):
-        if not rpc("reserve_scale_in", namespace, keys[start : start + 4096], lease):
+        if not rpc("reserve_scale_in", keys[start : start + 4096], lease):
             raise RuntimeError("Xavier could not reserve every SGLang KV page")
+    check()
     logger.info(
         "Confirmed %d reusable KV blocks before scale-in (%d backfilled)",
         len(keys),

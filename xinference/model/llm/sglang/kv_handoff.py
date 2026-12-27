@@ -326,7 +326,7 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
     path = model._scale_in_directory if scale_in else model._kv_generation
     ranks = model._model_config["tp_size"] if scale_in else model._device_count
     key = uuid.uuid4().hex
-    write_record(path / key, [operation, peer])
+    command = path / key
     api_key = model._model_config.get("admin_api_key") or model._model_config.get(
         "api_key"
     )
@@ -339,7 +339,14 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
         # Leave time for cleanup within the supervisor's 125-second drain RPC.
         stage_timeout = min(stage_timeout, 115)
     stages = int(model._model_config.get("pp_size", 1))
-    deadline = time.monotonic() + stages * stage_timeout
+    start = time.monotonic()
+    deadline = start + stages * stage_timeout
+    if scale_in:
+        # All ranks run on this Worker. Queueing in SRT consumes the same
+        # monotonic budget as the snapshot and storage calls.
+        write_record(command, [operation, peer, min(start + 90, deadline)])
+    else:
+        write_record(command, [operation, peer])
     try:
         response = requests.post(
             model._engine.url + "/set_internal_state",
@@ -392,7 +399,16 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
                 )
         return dict(blocks=results[0]["blocks"], digest=[r["digest"] for r in results])
     finally:
-        (path / key).unlink(missing_ok=True)
+        if scale_in:
+            import fcntl
+
+            # Losing the HTTP response does not stop a scheduler. Revoke
+            # queued work and wait for active ranks to leave preserve().
+            with command.open() as marker:
+                command.unlink()
+                fcntl.flock(marker, fcntl.LOCK_EX)
+        else:
+            command.unlink(missing_ok=True)
         for reply in replies:
             reply.unlink(missing_ok=True)
 

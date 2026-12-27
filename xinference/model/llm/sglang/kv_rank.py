@@ -484,12 +484,17 @@ def _dispatch(original, scheduler, recv_req):
         if not command.is_file():
             return SetInternalStateReqOutput(updated=False)
     try:
-        op, peer = json.loads(command.read_text())
         if scale_in:
+            import fcntl
+
             from .xavier.scale_in import preserve
 
-            result = preserve(scheduler, peer)
+            with command.open() as marker:
+                fcntl.flock(marker, fcntl.LOCK_SH)
+                _, lease, deadline = json.load(marker)
+                result = preserve(scheduler, lease, deadline, command)
         else:
+            op, peer = json.loads(command.read_text())
             action = {
                 "lend": state.lend,
                 "accept": state.accept,

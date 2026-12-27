@@ -42,6 +42,7 @@ from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
+from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_load import BacklogTimer, EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
@@ -405,7 +406,11 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     async def preserve_replica_prefix_cache(self, lease: str) -> None:
         from .kv_handoff import _send
 
-        await asyncio.to_thread(_send, self, "scale_in", lease)
+        # Cancelling to_thread alone would settle the drain while ranks still
+        # hold the lease. Let _send revoke the command and join them first.
+        await finish_before_cancelling(
+            asyncio.to_thread(_send, self, "scale_in", lease)
+        )
 
     def enable_engine_load_reporting(self) -> None:
         config = cast(Dict[str, Any], self._model_config or {})

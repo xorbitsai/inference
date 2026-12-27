@@ -8,6 +8,7 @@ import importlib.util
 import json
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -765,14 +766,28 @@ def test_scale_in_requires_dense_srt_layout(tmp_path):
         configure_xavier(str(tmp_path), {}, cache)
 
 
-def test_scale_in_preserves_device_and_host_pages_per_rank(storage_class, monkeypatch):
-    from ...xavier.backends.bytes.storage import XavierReplicaCacheActor
-    from ..xavier.scale_in import preserve
-
+@pytest.fixture
+def scale_in_command(tmp_path, monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "sglang.srt.mem_cache.unified_cache.component_type",
         SimpleNamespace(ComponentType=SimpleNamespace(FULL=0)),
+    )
+    command = tmp_path / "command"
+    command.touch()
+    return command
+
+
+def test_scale_in_preserves_device_and_host_pages_per_rank(
+    storage_class, scale_in_command
+):
+    from functools import partial
+
+    from ...xavier.backends.bytes.storage import XavierReplicaCacheActor
+    from ..xavier import scale_in
+
+    preserve = partial(
+        scale_in.preserve, deadline=time.monotonic() + 90, command=scale_in_command
     )
     actor = XavierReplicaCacheActor(4 * 16)
     lease = actor.begin_scale_in()
@@ -788,7 +803,9 @@ def test_scale_in_preserves_device_and_host_pages_per_rank(storage_class, monkey
                 ),
             )
         )
-        storage._rpc = lambda method, *args: getattr(actor, method)(*args)
+        storage._rpc = lambda method, *args, deadline=None: getattr(actor, method)(
+            *args
+        )
         storage.register_mem_pool_host(BytePool(item_bytes=8))
         storage.on_host_pools_registered()
         assert storage.get_stats() is None
@@ -850,12 +867,73 @@ def test_scale_in_preserves_device_and_host_pages_per_rank(storage_class, monkey
         preserve(scheduler, lease)
 
 
-def test_scale_in_requires_all_tp_replies_without_weight_cache(tmp_path, monkeypatch):
-    import requests
+@pytest.mark.parametrize(
+    "expire", ["prepare_scale_in", "reserve_scale_in", "revoke", None]
+)
+def test_scale_in_storage_budget(scale_in_command, monkeypatch, expire):
+    from unittest.mock import Mock
 
-    from .. import kv_handoff, kv_rank
     from ..xavier import scale_in
 
+    command = scale_in_command
+    now = 0
+    calls = []
+
+    def rpc(method, namespace, keys, *args, deadline):
+        nonlocal now
+        assert deadline == 90
+        calls.append(method)
+        if method == expire:
+            now = deadline
+        if method == "verified_pages":
+            if expire == "revoke":
+                command.unlink()
+            return [False] + [True] * (len(keys) - 1)
+        if method == "put":
+            return [calls.count("put") > 1]  # LMCache L1 pressure
+        return True
+
+    # Two reservation chunks, one missing page, one rejected LMCache write.
+    scheduler = Mock()
+    storage = scheduler.tree_cache.cache_controller.storage_backend
+    backend = "native" if expire == "prepare_scale_in" else "lmcache"
+    storage._config = {"scale_in": backend}
+    storage._rpc = rpc
+    storage._batch_size = 4097
+    keys = list(map(str, range(4097)))
+    storage._page_keys.return_value = keys
+    storage._entry = lambda pool, key: key
+    storage.mem_pool_host = BytePool()
+    pages = dict.fromkeys(keys, (True, torch.tensor([0])))
+    monkeypatch.setattr(scale_in, "_inventory", lambda *args: pages)
+    monkeypatch.setattr(
+        scale_in, "time", SimpleNamespace(monotonic=lambda: now, sleep=lambda _: None)
+    )
+    if expire is None:
+        assert scale_in.preserve(scheduler, "lease", 90, command)["blocks"] == 4097
+        assert calls == [
+            "verified_pages",
+            "put",
+            "put",
+            "reserve_scale_in",
+            "reserve_scale_in",
+        ]
+    elif expire == "revoke":
+        with pytest.raises(RuntimeError, match="cancelled"):
+            scale_in.preserve(scheduler, "lease", 90, command)
+        assert calls == ["verified_pages"]
+    else:
+        with pytest.raises(TimeoutError, match="timed out"):
+            scale_in.preserve(scheduler, "lease", 90, command)
+        assert calls[-1] == expire and calls.count(expire) == 1
+
+
+@pytest.fixture
+def scale_in_model(tmp_path, monkeypatch):
+    from .. import kv_handoff, kv_rank
+    from ..core import SGLANGModel
+
+    pytest.importorskip("fcntl")
     monkeypatch.setitem(
         sys.modules,
         "sglang.srt.managers.io_struct",
@@ -866,37 +944,122 @@ def test_scale_in_requires_all_tp_replies_without_weight_cache(tmp_path, monkeyp
         "entry_points",
         lambda group: [SimpleNamespace(name=kv_handoff.PLUGIN)],
     )
-    model = SimpleNamespace(
-        _model_config={"tp_size": 2},
-        _scale_in_directory=tmp_path,
-        _engine=SimpleNamespace(url="http://localhost"),
+    monkeypatch.setattr(kv_rank, "_rank", lambda: (0, 0, 0))
+    model = object.__new__(SGLANGModel)
+    model._model_config = {"tp_size": 2}
+    model._engine = SimpleNamespace(url="http://localhost")
+    model.set_xavier_config(
+        dict(
+            autoscaling_lmcache=True,
+            cpu_prefix_cache={"uid": b"cache"},
+            scale_in_path=str(tmp_path / "command"),
+        )
     )
+    assert model._model_config["_xavier_cache_config"] == {
+        "uid": "cache",
+        "scale_in": "lmcache",
+    }
+    with kv_handoff._rank_environment(model):
+        yield model
+    assert not list(tmp_path.iterdir())
+
+
+def test_scale_in_requires_all_tp_replies_without_weight_cache(
+    scale_in_model, monkeypatch
+):
+    import requests
+
+    from .. import kv_handoff, kv_rank
+    from ..xavier import scale_in
+
+    model = scale_in_model
     outcomes = ["ok", "other"]
 
     def post(url, **kwargs):
+        assert kwargs["timeout"] == 115
         req = SimpleNamespace(**kwargs["json"])
         for rank in (0, 1):
             monkeypatch.setattr(kv_rank, "_rank", lambda: (0, rank, rank))
             kv_rank._dispatch(None, rank, req)
         return SimpleNamespace(raise_for_status=lambda: None)
 
-    def preserve(rank, lease):
+    def preserve(rank, lease, deadline, command):
         assert lease == "lease"
+        assert command.exists() and 0 < deadline - time.monotonic() <= 90
         if outcomes[rank] == "fail":
             raise RuntimeError("lost reservation")
         return {"blocks": 1, "digest": outcomes[rank]}
 
     monkeypatch.setattr(requests, "post", post)
     monkeypatch.setattr(scale_in, "preserve", preserve)
-    with kv_handoff._rank_environment(model):
-        with pytest.raises(RuntimeError, match="ranks disagree"):
-            kv_handoff._send(model, "scale_in", "lease")
-        outcomes[1] = "fail"
-        with pytest.raises(RuntimeError, match="rank 1: lost reservation"):
-            kv_handoff._send(model, "scale_in", "lease")
-        outcomes[1] = "ok"
-        assert kv_handoff._send(model, "scale_in", "lease")["blocks"] == 1
-    assert not list(tmp_path.iterdir())
+    with pytest.raises(RuntimeError, match="ranks disagree"):
+        kv_handoff._send(model, "scale_in", "lease")
+    outcomes[1] = "fail"
+    with pytest.raises(RuntimeError, match="rank 1: lost reservation"):
+        kv_handoff._send(model, "scale_in", "lease")
+    outcomes[1] = "ok"
+    assert kv_handoff._send(model, "scale_in", "lease")["blocks"] == 1
+    ticks = iter([0, 116])
+    monkeypatch.setattr(
+        kv_handoff, "time", SimpleNamespace(monotonic=lambda: next(ticks))
+    )
+    monkeypatch.setattr(
+        requests,
+        "post",
+        lambda *a, **kw: SimpleNamespace(raise_for_status=lambda: None),
+    )
+    with pytest.raises(TimeoutError, match="Missing SGLang KV rank response"):
+        kv_handoff._send(model, "scale_in", "lease")
+
+
+@pytest.mark.asyncio
+async def test_scale_in_lost_response_waits_for_active_rank(
+    scale_in_model, monkeypatch
+):
+    import requests
+
+    from .. import kv_rank
+    from ..xavier import scale_in
+
+    entered, release = threading.Event(), threading.Event()
+    marker = None
+    worker = None
+
+    def preserve(rank, lease, deadline, command):
+        nonlocal marker
+        marker = command
+        entered.set()
+        assert release.wait(5)
+        return {}
+
+    def post(url, **kwargs):
+        nonlocal worker
+        worker = threading.Thread(
+            target=kv_rank._dispatch, args=(None, 0, SimpleNamespace(**kwargs["json"]))
+        )
+        worker.start()
+        assert entered.wait(5)
+        raise requests.Timeout
+
+    monkeypatch.setattr(scale_in, "preserve", preserve)
+    monkeypatch.setattr(requests, "post", post)
+    task = asyncio.create_task(scale_in_model.preserve_replica_prefix_cache("lease"))
+    try:
+        for _ in range(500):
+            if entered.is_set() and not marker.exists():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set() and not marker.exists()
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+        if worker is not None:
+            worker.join(5)
+            assert not worker.is_alive()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 def test_scale_in_lmcache_retries_only_resident_suffix(storage_class, monkeypatch):
@@ -905,7 +1068,9 @@ def test_scale_in_lmcache_retries_only_resident_suffix(storage_class, monkeypatc
     storage = object.__new__(storage_class)
     storage._namespace = "ns"
     storage._config = {"scale_in": "lmcache", "read_timeout": 30}
-    monkeypatch.setattr("time.sleep", lambda _: None)
+    ticks = iter([0, 0, 0])
+    clock = SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda _: None)
+    monkeypatch.setattr(sys.modules[storage_class.__module__], "time", clock)
     storage._rpc = Mock(side_effect=[[b"first"], [True], [b"second"], [False]])
     assert storage._get_replica_pages(["a", "b", "c"]) == [b"first", b"second", None]
     assert storage._rpc.call_args_list == [
@@ -914,3 +1079,7 @@ def test_scale_in_lmcache_retries_only_resident_suffix(storage_class, monkeypatc
         call("get", "ns", ["b", "c"]),
         call("contains", "ns", ["c"]),
     ]
+    ticks = iter([0, 1.5])
+    storage._rpc = Mock(return_value=[])
+    assert storage._get_replica_pages(["a"]) == [None]
+    storage._rpc.assert_called_once_with("get", "ns", ["a"])
