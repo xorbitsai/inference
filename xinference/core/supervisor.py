@@ -374,9 +374,10 @@ class ReplicaInfo:
     )
     pending_service_notification: bool = False
 
-    def invalidate_capabilities(self) -> None:
-        self.cache_lifecycle = None
-        self.thinking_budget = None
+
+def _invalidate_replica_capabilities(info: ReplicaInfo) -> None:
+    info.cache_lifecycle = None
+    info.thinking_budget = None
 
 
 @dataclass(eq=False)
@@ -815,7 +816,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_info.replica = len(replica_info.active_replica_ids)
         replica_info.scheduler = itertools.cycle(replica_info.active_replica_ids)
         replica_info.prefix_probes = None
-        replica_info.invalidate_capabilities()
+        _invalidate_replica_capabilities(replica_info)
         replica_info.flights = PrefillFlights()
 
     def _get_model_replica_lock(self, model_uid: str) -> asyncio.Lock:
@@ -1102,7 +1103,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 replica_info = self._model_uid_to_replica_info.get(model_uid)
                 if replica_info is not None:
                     # Removing one shard can change the route without pruning a replica.
-                    replica_info.invalidate_capabilities()
+                    _invalidate_replica_capabilities(replica_info)
                     replica_info.replica_to_worker_refs[replica_idx] = [
                         worker_ref
                         for worker_ref in replica_info.replica_to_worker_refs[
@@ -7641,7 +7642,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # A sibling may fail termination, leaving the model partially routed.
             info = self._model_uid_to_replica_info.get(model_uid)
             if info is not None:
-                info.invalidate_capabilities()
+                _invalidate_replica_capabilities(info)
 
         replica_info = self._model_uid_to_replica_info.get(model_uid, None)
         if replica_info is None:
@@ -12591,22 +12592,28 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return any(results)
 
     async def _supports_thinking_budget(self, model_uid: str) -> bool:
+        replies = 0
+
         async def probe(model: Any) -> bool:
+            nonlocal replies
             result = await actor_call(model, "get_reasoning_capabilities")
             if isinstance(result, (str, bytes)):
                 result = json.loads(result)
+            replies += 1
             return (
                 isinstance(result, dict)
                 and result.get("supports_thinking_budget") is True
             )
 
-        # Router membership and rolling replacements can change behind the
-        # same UID. Probe those directly, with no cached or detached work.
+        # Launch publishes routes incrementally. Like P/D and rolling reload,
+        # probe it directly without caching or detaching work.
         info = getattr(self, "_model_uid_to_replica_info", {}).get(model_uid)
         reload_tasks = getattr(self, "_model_reload_tasks", None)
+        launches = getattr(self, "_initial_model_launches", {})
         if (
             info is None
             or reload_tasks is None
+            or model_uid in launches
             or model_uid in self._pd_model_mapping
             or model_uid in reload_tasks
         ):
@@ -12628,6 +12635,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return (
                 self._model_uid_to_replica_info.get(model_uid) is info
                 and info.thinking_budget is state
+                and model_uid not in launches
                 and model_uid not in self._pd_model_mapping
                 and model_uid not in reload_tasks
                 and state.reload_id == reload_id()
@@ -12642,6 +12650,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if result is None:
                     # Never prolong a previous answer after a transient failure.
                     state.refresh_at = now + _THINKING_RETRY_INTERVAL
+                    return
+                # The shared probe also returns False for a missing route.
+                # Drop any previous support but only cache a negative when
+                # every active replica actually answered this probe.
+                if not result and (
+                    not replies or replies != len(info.active_replica_ids)
+                ):
+                    state.valid_until = 0.0
                     return
                 state.supported = result
                 state.refresh_at = now + _THINKING_REFRESH_INTERVAL
@@ -14066,7 +14082,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if func_name in ("unregister_rank", "register_rank") and args and args[0] > 0:
             info = self._model_uid_to_replica_info.get(model_uid)
             if info is not None:
-                info.invalidate_capabilities()
+                _invalidate_replica_capabilities(info)
             if func_name == "unregister_rank":
                 await self.unregister_pd_replica(
                     model_uid, build_replica_model_uid(model_uid, args[0] - 1)

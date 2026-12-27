@@ -120,6 +120,7 @@ def discovery(monkeypatch):
     monkeypatch.setattr(supervisor_module, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
     owner = SupervisorActor.__new__(SupervisorActor)
     owner._pd_model_mapping = {}
+    owner._initial_model_launches = {}
     owner._model_reload_tasks = {}
     owner._model_reload_status = {}
     owner._model_uid_to_replica_info = {"model": owner._build_replica_info(2)}
@@ -130,6 +131,55 @@ def discovery(monkeypatch):
     owner._supports_chat_priority = AsyncMock(return_value=True)
     owner._all_replicas_support = AsyncMock(return_value=True)
     return owner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("launching", [True, False])
+async def test_missing_replica_route_does_not_cache_rejection(
+    discovery, monkeypatch, launching
+):
+    # Exercise the actual route lookup and per-replica probe.
+    del discovery._all_replicas_support
+    del discovery.describe_model
+    worker = SimpleNamespace(
+        describe_model=AsyncMock(return_value={"model_type": "LLM"})
+    )
+    model = SimpleNamespace(
+        get_reasoning_capabilities=AsyncMock(
+            return_value={"supports_thinking_budget": True}
+        )
+    )
+    monkeypatch.setattr(
+        supervisor_module, "call_worker_route", AsyncMock(return_value=model)
+    )
+    if launching:
+        discovery._initial_model_launches["model"] = object()
+    discovery._replica_model_uid_to_worker = {"model-rep0": worker}
+    partial = await discovery.describe_running_model("model")
+    assert not partial["supports_thinking_budget"]
+    discovery._replica_model_uid_to_worker["model-rep1"] = [worker]
+    discovery._initial_model_launches.clear()
+    ready = await discovery.describe_running_model("model")
+    assert ready["supports_thinking_budget"]
+    assert model.get_reasoning_capabilities.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mapping", ["_model_reload_tasks", "_pd_model_mapping", "_initial_model_launches"]
+)
+async def test_changing_routes_bypass_and_clear_cached_reasoning(discovery, mapping):
+    info = discovery._model_uid_to_replica_info["model"]
+    probe = discovery._supports_thinking_budget
+    assert await probe("model")
+    assert info.thinking_budget is not None
+    getattr(discovery, mapping)["model"] = object()
+    discovery._all_replicas_support.side_effect = [False, True]
+    assert not await probe("model")
+    assert info.thinking_budget is None
+    assert await probe("model")
+    assert info.thinking_budget is None
+    assert discovery._all_replicas_support.await_count == 3
 
 
 @pytest.mark.asyncio
@@ -164,31 +214,55 @@ async def test_slow_reasoning_does_not_block_agent_discovery(discovery, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_refresh_is_bounded_and_honors_explicit_rejection(discovery):
+async def test_refresh_is_bounded_and_honors_explicit_rejection(discovery, monkeypatch):
+    del discovery._all_replicas_support
+    discovery._replica_model_uid_to_worker = {
+        "model-rep0": object(),
+        "model-rep1": object(),
+    }
+    hook = AsyncMock(return_value={"supports_thinking_budget": True})
+    monkeypatch.setattr(
+        supervisor_module,
+        "call_worker_route",
+        AsyncMock(return_value=SimpleNamespace(get_reasoning_capabilities=hook)),
+    )
     probe = discovery._supports_thinking_budget
-    discovery._all_replicas_support.side_effect = [True, None, None, True, False, True]
     assert await probe("model")
     state = discovery._model_uid_to_replica_info["model"].thinking_budget
+    hook.side_effect = RuntimeError("busy")
     state.refresh_at = 0
     assert await probe("model")
     await state.pending
     assert await probe("model")
-    assert discovery._all_replicas_support.await_count == 2
+    assert hook.await_count == 4
     # A transient error cannot extend the last success beyond its hard expiry.
     state.valid_until = 0
     assert not await probe("model")
+    hook.side_effect = None
     assert await probe("model")
+    hook.return_value = {"supports_thinking_budget": False}
     state.refresh_at = 0
     assert await probe("model")
     await state.pending
+    hook.return_value = {"supports_thinking_budget": True}
     assert not await probe("model")
     discovery._model_reload_status["model"] = {"operation_id": "new"}
     assert await probe("model")
-    assert discovery._all_replicas_support.await_count == 6
+    assert hook.await_count == 12
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["reload", "scale", "replace"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "reload",
+        "scale",
+        "replace",
+        "_model_reload_tasks",
+        "_pd_model_mapping",
+        "_initial_model_launches",
+    ],
+)
 async def test_obsolete_probe_cannot_publish_reasoning_support(discovery, change):
     info = discovery._model_uid_to_replica_info["model"]
 
@@ -197,14 +271,19 @@ async def test_obsolete_probe_cannot_publish_reasoning_support(discovery, change
             discovery._model_reload_status["model"] = {"operation_id": "reload"}
         elif change == "scale":
             discovery._refresh_replica_scheduler(info)
-        else:
+        elif change == "replace":
             discovery._model_uid_to_replica_info["model"] = (
                 discovery._build_replica_info(2)
             )
+        else:
+            getattr(discovery, change)["model"] = object()
         return True
 
     discovery._all_replicas_support.side_effect = obsolete
     assert not await discovery._supports_thinking_budget("model")
+    discovery._model_reload_tasks.clear()
+    discovery._pd_model_mapping.clear()
+    discovery._initial_model_launches.clear()
     discovery._all_replicas_support.side_effect = None
     discovery._all_replicas_support.return_value = False
     assert not await discovery._supports_thinking_budget("model")
