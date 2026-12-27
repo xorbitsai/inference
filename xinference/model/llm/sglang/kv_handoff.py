@@ -159,7 +159,7 @@ def start_runtime(model: Any, launch: Any) -> Any:
         runtime = _launch(
             model, launch, path, slot, previous if source else None, tp, pp
         )
-    except BaseException:
+    except BaseException as launch_error:
         try:
             if model._kv_pool is not None:
                 close_pool(model._kv_pool)
@@ -176,8 +176,13 @@ def start_runtime(model: Any, launch: Any) -> Any:
                         shutil.rmtree(path)
 
                 _wait_for_release(remove_target)
-        except Exception:
+        except Exception as cleanup_error:
             # The Worker can reclaim a revoked target after killing the pool.
+            # Keep any unclosed allocation owned by stop(). ModelActor must
+            # not retry on this object while the previous pool is still live.
+            model._kv_target = None
+            if "busy or unavailable" in str(launch_error):
+                raise RuntimeError("SGLang KV launch cleanup failed") from cleanup_error
             logger.exception("Failed to clean up SGLang KV launch at %s", path)
         finally:
             model._kv_generation = None

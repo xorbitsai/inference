@@ -769,30 +769,21 @@ class WeightCachedModel:
 
     def _reload_parameters(self) -> Dict[str, str]:
         parameters = dict(RELOAD_FIELDS[self._weight_cache_engine])
-        if getattr(self, "_kv_handoff", None) is False:
+        handoff = getattr(self, "_kv_handoff", None)
+        if handoff is False:
             parameters = dict(HOT_RELOAD_FIELDS)
-        elif (
-            getattr(self, "_kv_handoff", False)
-            and self._weight_cache_engine == "sglang"
-        ):
-            parameters = {
-                k: v
-                for k, v in parameters.items()
-                if k
-                in (
+        elif handoff:
+            allowed = {
+                "vllm": ("max_num_seqs", "max_num_batched_tokens", "reasoning_content"),
+                "sglang": (
                     "max_running_requests",
                     "max_prefill_tokens",
                     "chunked_prefill_size",
                     "schedule_conservativeness",
                     "reasoning_content",
-                )
-            }
-        elif getattr(self, "_kv_handoff", False):
-            parameters = {
-                k: v
-                for k, v in parameters.items()
-                if k in ("max_num_seqs", "max_num_batched_tokens", "reasoning_content")
-            }
+                ),
+            }[self._weight_cache_engine]
+            parameters = {k: v for k, v in parameters.items() if k in allowed}
         abilities = getattr(getattr(self, "model_family", None), "model_ability", [])
         image_field = IMAGE_LIMIT_FIELDS[self._weight_cache_engine]
         limits = self._reload_config.get(image_field)

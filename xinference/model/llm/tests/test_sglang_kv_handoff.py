@@ -220,6 +220,9 @@ def test_sglang_eligibility(tmp_path, monkeypatch):
             str(tmp_path), {**config, **unsupported}, "0.5.23"
         )
     assert kv_handoff.supported(str(tmp_path), {"pp_size": 2}, "0.5.23")
+    monkeypatch.setenv("SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND", "rust")
+    assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
+    monkeypatch.delenv("SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND")
     for key in ("SGLANG_USE_HND_KVCACHE", "SGLANG_ENABLE_POST_CAPTURE_KV_SIZING"):
         monkeypatch.setenv(key, "1")
         assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
@@ -247,8 +250,12 @@ async def test_sglang_preflight_requires_shared_runtime(monkeypatch):
     model._reload_config = {}
     model._kv_handoff = True
     metadata = model.get_reload_config()
-    assert "context_length" not in metadata["parameters"]
-    assert "max_running_requests" in metadata["parameters"]
+    assert set(metadata["parameters"]) == {
+        "max_running_requests",
+        "max_prefill_tokens",
+        "chunked_prefill_size",
+        "schedule_conservativeness",
+    }
     protocol = model_generation.ModelGenerationMixin.sglang_kv_handoff_protocol
     metadata["kv_handoff_protocol"] = protocol
     assert normalize_reload_config(dict(metadata), worker_protocol=protocol)["enabled"]
@@ -281,6 +288,62 @@ async def test_sglang_preflight_requires_shared_runtime(monkeypatch):
         probe.return_value = {**versions, **change}
         with pytest.raises(ValueError, match="matching SGLang"):
             await prepare()
+
+
+def test_lend_reserves_strict_prefill_budget_on_both_sides(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.mem_cache.base_prefix_cache",
+        SimpleNamespace(EvictParams=dict),
+    )
+    monkeypatch.setattr(torch.cuda, "synchronize", Mock())
+    monkeypatch.setattr(kv_rank, "_rank", lambda: (0, 0, 0))
+    source, target = generation(tmp_path, 0), generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+    page = 64
+    allocator = SimpleNamespace(device="cpu", free_group=None)
+    allocator.available_size = lambda: len(allocator.free_pages) * page
+
+    def alloc(tokens):
+        pages = allocator.free_pages[: tokens // page]
+        allocator.free_pages = allocator.free_pages[tokens // page :]
+        return (pages[:, None] * page + torch.arange(page)).flatten()
+
+    allocator.alloc = Mock(side_effect=alloc)
+    monkeypatch.setattr(kv_rank.Rank, "snapshot", Mock(return_value=[]))
+    tree = Mock()
+    tree.evictable_size.return_value = tree.protected_size.return_value = 0
+    scheduler = SimpleNamespace(
+        max_req_len=4095,
+        token_to_kv_pool_allocator=allocator,
+        invariant_checker=SimpleNamespace(),
+        tree_cache=tree,
+    )
+    # 128 usable pages fit both contexts but not SRT's admission overhead.
+    rank = kv_rank.Rank(source, 8768, page)
+    rank.reset(allocator)
+    assert allocator.available_size() == 2 * 4096
+    with pytest.raises(ValueError, match="Insufficient free"):
+        rank.lend(scheduler, target.name)
+    assert rank.peer is rank.held is None
+    allocator.alloc.assert_not_called()
+    tree.evict.assert_not_called()
+
+    # If two idle pages can be evicted, neither scheduler should get stuck
+    # on a 4000-token prompt with its maximum 94-token completion.
+    rank = kv_rank.Rank(source, 8768 + 2 * page, page)
+    rank.reset(allocator)
+    idle, allocator.free_pages = allocator.free_pages[:2], allocator.free_pages[2:]
+    tree.evictable_size.return_value = 2 * page
+
+    def evict(params):
+        assert params["num_tokens"] == 2 * page
+        allocator.free_pages = torch.cat((allocator.free_pages, idle))
+
+    tree.evict.side_effect = evict
+    rank.lend(scheduler, target.name)
+    assert 4000 + 94 + page < allocator.available_size() == rank.held.numel() * page
 
 
 def test_branching_tree_round_trip(tmp_path, monkeypatch):
@@ -518,6 +581,46 @@ def test_first_load_retry_reuses_daemon(tmp_path, monkeypatch, failure):
     assert model._engine is runtime and model._kv_generation.parent == root
 
 
+@pytest.mark.parametrize("failure", ["close", "reset", "target"])
+def test_failed_cleanup_stops_busy_launch_retry(tmp_path, monkeypatch, failure):
+    from ..sglang.core import SGLANGModel
+
+    model = object.__new__(SGLANGModel)
+    model._model_config = dict(tp_size=1)
+    model._weight_cache = SimpleNamespace(directory=tmp_path)
+    root = tmp_path / "sglang-kv"
+    root.mkdir()
+    pool = Mock()
+    monkeypatch.setattr(kv_handoff, "KVPool", Mock(return_value=pool))
+    if failure == "target":
+        model._kv_source = generation(root, 0).name
+        model._kv_target = uuid.uuid4().hex
+        target = root / model._kv_target
+        monkeypatch.setattr(kv_handoff, "writer_lease", Mock(side_effect=TimeoutError))
+    elif failure == "reset":
+        monkeypatch.setattr(
+            kv_handoff, "reset_retired_pool", Mock(side_effect=BlockingIOError)
+        )
+    else:
+        pool.close.side_effect = TimeoutError
+
+    launch = Mock(side_effect=RuntimeError("CUDA busy or unavailable"))
+    monkeypatch.setattr(
+        model, "_load_runtime", lambda: kv_handoff.start_runtime(model, launch)
+    )
+    with pytest.raises(RuntimeError, match="cleanup failed") as error:
+        model.load()
+    # ModelActor retries only when this string occurs in the top-level error.
+    assert "busy or unavailable" not in str(error.value)
+    assert model._kv_generation is model._kv_target is None
+    if failure == "target":
+        assert (target / "revoked").exists()
+    elif failure == "close":
+        assert model._kv_pool is pool  # stop() still owns the allocation
+    else:
+        assert model._kv_pool is None
+
+
 def test_native_buffers_only_on_first_launch(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     source = generation(tmp_path, 0)
@@ -585,6 +688,63 @@ def test_pp_retention_probe_before_load_and_tp_default(monkeypatch):
     monkeypatch.setattr(kv_handoff, "supported", lambda *args: False)
     model._resolve_weight_cache()
     assert not hasattr(model, "_kv_handoff")
+
+
+@pytest.mark.parametrize(
+    "case", ["disabled", "unavailable", "weights_only", "shared", "incompatible_target"]
+)
+def test_load_selects_sglang_runtime(monkeypatch, case):
+    from .. import weight_cache
+    from ..sglang import core, runtime
+
+    family = SimpleNamespace(
+        model_name="qwen3",
+        model_ability=["chat", "hybrid"],
+        has_architecture=lambda *args: False,
+        model_specs=[SimpleNamespace(model_format="pytorch", quantization="none")],
+        reasoning_start_tag=None,
+        reasoning_end_tag=None,
+        tool_parser=None,
+        stop=None,
+    )
+    config = {"enable_weight_cache": False} if case == "disabled" else {}
+    model = core.SGLANGModel("qwen3", family, "/model", config)
+    monkeypatch.setitem(
+        sys.modules, "sglang", SimpleNamespace(__version__="0.5.23", Runtime=Mock())
+    )
+    monkeypatch.setattr(core, "get_next_port", lambda: 30000)
+    monkeypatch.setattr(core.multiprocessing, "set_start_method", Mock())
+    monkeypatch.setattr(runtime, "prepare_jit_cache", Mock())
+    monkeypatch.setattr(model, "_get_cuda_count", lambda: 1)
+    monkeypatch.setattr(weight_cache, "package_version", lambda _: "0.5.23")
+    reason = "no CUDA" if case == "unavailable" else None
+    monkeypatch.setattr(model, "_weight_cache_unavailable_reason", lambda: reason)
+    supported = Mock(return_value=case not in ("weights_only", "incompatible_target"))
+    monkeypatch.setattr(kv_handoff, "supported", supported)
+    shared, native = Mock(), Mock()
+    monkeypatch.setattr(kv_handoff, "start_runtime", shared)
+    monkeypatch.setattr(runtime, "create_runtime", native)
+    model._borrow_weights = Mock(return_value=SimpleNamespace(client_config=dict))
+    if case == "incompatible_target":
+        model._kv_source = uuid.uuid4().hex
+        model._kv_handoff = True
+        with pytest.raises(ValueError, match="serving SGLang KV pool"):
+            model.load()
+        model._borrow_weights.assert_not_called()
+        native.assert_not_called()
+        shared.assert_not_called()
+        return
+    model.load()
+    assert model._borrow_weights.called == (case in ("weights_only", "shared"))
+    if case == "disabled":
+        supported.assert_not_called()
+    if case == "shared":
+        assert model._engine is shared.return_value
+        native.assert_not_called()
+    else:
+        assert model._engine is native.return_value
+        assert not hasattr(model, "_kv_handoff")
+        shared.assert_not_called()
 
 
 def test_initial_native_layout_preserves_runtime(tmp_path, monkeypatch):

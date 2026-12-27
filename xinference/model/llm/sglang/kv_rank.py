@@ -150,9 +150,11 @@ class Rank:
         tree = scheduler.tree_cache
         if allocator.free_group is not None:
             raise RuntimeError("SGLang KV release is still in progress")
-        # Leave room for a full-length request on each side. Do not hand
-        # active pages or partially filled suffixes to another writer.
-        minimum = (scheduler.max_req_len + self.page - 1) // self.page
+        # SRT requires input + output + one page < available + evictable.
+        # Input + output is capped at max_req_len - 1. Reserve that budget
+        # on both sides before pinning the tree. Concurrent long streams
+        # can still be retracted and recomputed by SRT during overlap.
+        minimum = (scheduler.max_req_len + self.page - 1) // self.page + 1
         deficit = 2 * minimum * self.page - allocator.available_size()
         if deficit > 0:
             if tree.evictable_size() < deficit:
