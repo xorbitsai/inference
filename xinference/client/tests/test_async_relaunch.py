@@ -61,11 +61,18 @@ def _client(status, payload):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("component", ["api", "supervisor"])
-async def test_async_client_relaunches_api_and_supervisor(component):
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({"python_executable": "/new/python"}, {"python_executable": "/new/python"}),
+        ({"version": "9.0.0"}, {"python_executable": None, "version": "9.0.0"}),
+    ],
+)
+async def test_async_client_relaunches_api_and_supervisor(component, options, expected):
     client = _client(202, {"operation_id": "one"})
 
     result = await getattr(client, f"relaunch_{component}")(
-        "/new/python", "request", version="1.2.3"
+        request_id="request", **options
     )
 
     assert result == {"operation_id": "one"}
@@ -73,11 +80,7 @@ async def test_async_client_relaunches_api_and_supervisor(component):
         (
             "POST",
             f"http://localhost:9997/v1/{component}/relaunch",
-            {
-                "python_executable": "/new/python",
-                "request_id": "request",
-                "version": "1.2.3",
-            },
+            {"request_id": "request", **expected},
             client._headers,
         )
     ]
