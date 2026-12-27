@@ -761,3 +761,7 @@ msgstr "Con la autenticación avanzada, los administradores pueden abrir **Provi
 #: ../../source/getting_started/environments.rst:486
 msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
 msgstr "La lista y el recuento excluyen los modelos que se sabe que no admiten chat. Si el proveedor solo devuelve identificadores de modelo, Xinference usa el catálogo integrado y los patrones de nombres habituales. Compruebe los identificadores desconocidos antes de añadirlos."
+
+#: ../../source/getting_started/environments.rst:490
+msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
+msgstr "Los usuarios que pueden ver el alias también ven el nombre del proveedor. La página de servicios de modelos y las API de lista y detalles de modelos usan el nombre configurado en **Providers**. Para los alias definidos en un archivo, indique el nombre que se mostrará en el campo opcional ``provider_name``."

@@ -33,6 +33,9 @@ def config(tmp_path, monkeypatch):
 
 def test_config(config, monkeypatch):
     assert "test-provider-key" not in repr(load_gateway_models())
+    assert "provider_name" not in load_gateway_models()[UID].info(UID)
+    config.write_text(json.dumps({"fast": {**CONFIG, "provider_name": "Example"}}))
+    assert load_gateway_models()[UID].info(UID)["provider_name"] == "Example"
     monkeypatch.delenv("TEST_GATEWAY_KEY")
     with pytest.raises(ValueError, match="API key"):
         load_gateway_models()
@@ -43,6 +46,8 @@ def test_config(config, monkeypatch):
         {"base_url": "https://provider.example/v1?token=secret"},
         {"api_key": "secret"},
         {"model": ""},
+        {"provider_name": "a" * 81},
+        {"provider_name": "bad\nname"},
     ):
         config.write_text(json.dumps({"fast": {**CONFIG, **change}}))
         with pytest.raises(ValueError) as error:
@@ -294,6 +299,34 @@ async def test_live_management_and_persistence(management):
         ).status_code == 200
         assert not store.providers()
         assert UID in (await client.get("/v1/models")).text
+
+
+@pytest.mark.asyncio
+async def test_gateway_provider_display_name(management):
+    _, app = management
+    uid = "external:managed"
+    async with client_for(app) as client:
+        saved = (await client.post("/v1/providers", json=MANAGED)).json()
+        for name in (MANAGED["name"], "Renamed"):
+            if name != saved["name"]:
+                body = {**MANAGED, "revision": saved["revision"], "name": name}
+                updated = await client.put("/v1/providers/" + saved["id"], json=body)
+                assert updated.status_code == 200
+            models = (await client.get("/v1/models")).json()["data"]
+            listed = {item["id"]: item for item in models}
+            assert "provider_name" not in listed["local"]
+            assert "provider_name" not in listed[UID]
+            detail = (await client.get(f"/v1/models/{uid}")).json()
+            for item in (listed[uid], detail):
+                assert item["provider_name"] == name
+                assert item["model_name"] == uid
+                for private in (
+                    MANAGED["api_key"],
+                    "catalog.example",
+                    "vendor/model",
+                    saved["id"],
+                ):
+                    assert private not in str(item)
 
 
 @pytest.mark.asyncio

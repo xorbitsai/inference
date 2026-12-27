@@ -107,14 +107,17 @@ export function ServiceCard({
               {destination ? (
                 <button
                   type="button"
-                  className="inline-flex items-center gap-0.5 hover:text-primary hover:underline"
+                  className="inline-flex min-w-0 max-w-full items-center gap-0.5 hover:text-primary hover:underline"
+                  title={sourceLabel}
                   onClick={() => router.push(destination)}
                 >
-                  {sourceLabel}
-                  <ArrowUpRight className="size-3" />
+                  <span className="truncate">{sourceLabel}</span>
+                  <ArrowUpRight className="size-3 shrink-0" />
                 </button>
               ) : (
-                <span>{sourceLabel}</span>
+                <span className="truncate" title={sourceLabel}>
+                  {sourceLabel}
+                </span>
               )}
               {kind === 'local' && localName && (
                 <span className="truncate" title={localName}>

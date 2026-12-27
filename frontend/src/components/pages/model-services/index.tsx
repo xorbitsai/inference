@@ -48,7 +48,7 @@ export default function ModelServices() {
     (model) =>
       (source === 'all' || sourceOf(model) === source) &&
       (!keyword ||
-        [model.id, model.model_name, model.router_uid].some((name) =>
+        [model.id, model.model_name, model.router_uid, model.provider_name].some((name) =>
           name?.toLowerCase().includes(keyword)
         ))
   );
@@ -163,7 +163,7 @@ export default function ModelServices() {
               <ServiceCard
                 key={model.id}
                 model={model}
-                sourceLabel={labels[kind]}
+                sourceLabel={(kind === 'external' && model.provider_name) || labels[kind]}
                 destination={destination}
                 expanded={kind === 'router' && expanded === model.id}
                 onExpand={() => setExpanded(expanded === model.id ? undefined : model.id)}

@@ -98,7 +98,12 @@ function ModelDetails({
           value={model.model_engine || model.model_hub}
         />
         {isExternalModel(model) ? (
-          <DetailItem label={t('runningModels.modelKind')} value={t('providers.external')} />
+          <>
+            <DetailItem label={t('runningModels.modelKind')} value={t('providers.external')} />
+            {model.provider_name && (
+              <DetailItem label={t('providers.name')} value={model.provider_name} />
+            )}
+          </>
         ) : tokenRouterModel ? (
           <>
             <DetailItem

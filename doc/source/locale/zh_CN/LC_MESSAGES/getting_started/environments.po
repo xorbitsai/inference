@@ -742,3 +742,7 @@ msgstr "开启高级认证后，管理员也可以在 **模型供应商** 页面
 #: ../../source/getting_started/environments.rst:486
 msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
 msgstr "模型列表和计数会排除已知的非对话模型。如果供应商只返回模型 ID，Xinference 会根据内置模型目录和常见命名规则进行筛选。添加陌生的模型 ID 前，请先确认它支持对话。"
+
+#: ../../source/getting_started/environments.rst:490
+msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
+msgstr "能看到别名的用户也能看到供应商名称。模型服务页面、模型列表和详情 API 使用在 **模型供应商** 中设置的名称。对于由文件配置的别名，可通过可选字段 ``provider_name`` 指定显示名称。"

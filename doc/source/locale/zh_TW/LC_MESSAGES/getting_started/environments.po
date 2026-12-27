@@ -666,3 +666,7 @@ msgstr "啟用進階驗證後，管理員也可以在 **模型供應商** 頁面
 #: ../../source/getting_started/environments.rst:486
 msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
 msgstr "模型清單和數量會排除已知的非對話模型。如果供應商只傳回模型 ID，Xinference 會根據內建模型目錄和常見命名規則進行篩選。新增陌生的模型 ID 前，請先確認它支援對話。"
+
+#: ../../source/getting_started/environments.rst:490
+msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
+msgstr "能檢視別名的使用者也能看到供應商名稱。模型服務頁面、模型清單和詳細資料 API 使用在 **模型供應商** 中設定的名稱。若透過檔案設定別名，可使用選用欄位 ``provider_name`` 指定顯示名稱。"

@@ -486,3 +486,7 @@ External models reject requests that require ``cache_salt``.
 Discovery excludes known non-chat models from the list and count. If the
 provider returns only model IDs, Xinference uses the built-in catalog and
 common naming patterns. Check unfamiliar IDs before adding them.
+
+The provider name is visible to users who can see the alias. Model Services and
+the model list and detail APIs use the name set in **Providers**. For a file
+alias, set the optional ``provider_name`` field to supply this display name.

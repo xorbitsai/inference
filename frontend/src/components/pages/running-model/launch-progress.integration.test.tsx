@@ -805,7 +805,7 @@ it('keeps enabled external aliases distinct from Token Routers and local replica
   ];
   instances = [];
   await mount(undefined, true);
-  assert.match(host.textContent!, /providers.external/);
+  assert.match(host.querySelector('article')!.textContent!, /providers.external/);
   assert.match(host.textContent!, /providers.privacy/);
   assert.doesNotMatch(
     host.textContent!,
@@ -813,6 +813,39 @@ it('keeps enabled external aliases distinct from Token Routers and local replica
   );
   assert.ok(button('runningModels.tryApi'));
   assert.equal(button('benchmarks.title'), undefined);
+});
+
+it('shows and searches the provider separately from the model brand without admin access', async () => {
+  globalContext.clusterAuth.auth = true;
+  const external = virtualModels()[0];
+  models = [
+    {
+      ...external,
+      id: 'external:deepseek-v4.1-flash',
+      model_name: 'external:deepseek-v4.1-flash',
+      provider_name: 'Xinference Model API',
+    },
+    { ...external, provider_name: 'Research cluster' },
+  ];
+  instances = [];
+  await mount(undefined, true);
+  const first = host.querySelector('article')!;
+  assert.ok(first.querySelector('img[src="/model-logos/deepseek.svg"]'));
+  assert.match(first.textContent!, /Xinference Model API/);
+  assert.doesNotMatch(first.textContent!, /providers.external/);
+  assert.equal(button('Xinference Model API'), undefined);
+  assert.ok(!reads.some((url) => url.includes('/v1/providers')));
+
+  const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      search,
+      'RESEARCH'
+    );
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  assert.equal(host.querySelectorAll('article').length, 1);
+  assert.match(host.querySelector('article')!.textContent!, /Research cluster/);
 });
 
 function virtualModels() {

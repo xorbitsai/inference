@@ -136,6 +136,7 @@ class ProviderStore:
                         provider.base_url + "/chat/completions",
                         binding.model,
                         provider.api_key,
+                        provider_name=provider.name,
                     )
         return models
 

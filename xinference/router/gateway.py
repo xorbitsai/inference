@@ -17,6 +17,20 @@ class GatewayModel:
     url: str
     model: str
     api_key: str = field(repr=False)
+    provider_name: str | None = None
+
+    def info(self, uid: str) -> dict[str, Any]:
+        # Only the display name is public. Keep the endpoint, upstream model
+        # and credential out of model listings and descriptions.
+        return {
+            "model_name": uid,
+            "model_type": "LLM",
+            "model_engine": "openai_compatible",
+            "model_ability": ["chat"],
+            "model_kind": "virtual",
+            "virtual_model_type": "external",
+            **({"provider_name": self.provider_name} if self.provider_name else {}),
+        }
 
     def request(self, payload: dict[str, Any]) -> httpx.Request:
         # Build from scratch, including headers. Client.build_request would
@@ -95,28 +109,22 @@ def load_gateway_models() -> dict[str, GatewayModel]:
             raise ValueError("Invalid gateway model alias")
         if (
             not isinstance(entry, dict)
-            or set(entry) != {"base_url", "model", "api_key_env"}
+            or set(entry) - {"provider_name"} != {"base_url", "model", "api_key_env"}
             or not all(
                 isinstance(v, str) and v.strip() == v and v for v in entry.values()
             )
         ):
             raise ValueError(f"Expected base_url, model and api_key_env for {alias}")
+        provider_name = entry.get("provider_name")
+        if provider_name and (
+            len(provider_name) > 80 or not provider_name.isprintable()
+        ):
+            raise ValueError(f"Invalid provider_name for {alias}")
         url = normalize_base_url(entry["base_url"])
         key = os.environ.get(entry["api_key_env"], "")
         if not valid_api_key(key):
             raise ValueError(f"Missing or invalid gateway API key for {alias}")
         models[f"external:{alias}"] = GatewayModel(
-            f"{url}/chat/completions", entry["model"], key
+            f"{url}/chat/completions", entry["model"], key, provider_name=provider_name
         )
     return models
-
-
-def gateway_model_info(uid: str) -> dict[str, Any]:
-    return {
-        "model_name": uid,
-        "model_type": "LLM",
-        "model_engine": "openai_compatible",
-        "model_ability": ["chat"],
-        "model_kind": "virtual",
-        "virtual_model_type": "external",
-    }

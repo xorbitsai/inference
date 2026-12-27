@@ -126,7 +126,7 @@ from ..core.utils import CancelMixin, list_model_registrations_compat
 from ..request_priority import CHAT_PRIORITY_HINT, is_interactive_priority_hint
 from ..router.constants import TOKEN_ROUTER_BACKEND_AUTHORIZATION_HEADER
 from ..router.credentials import token_router_data_plane_token
-from ..router.gateway import GatewayModel, gateway_model_info, load_gateway_models
+from ..router.gateway import GatewayModel, load_gateway_models
 from ..types import CreateChatCompletion, PeftModelConfig, max_tokens_field
 from .frontend_static import mount_frontend
 from .model_request_logging import (
@@ -3004,7 +3004,7 @@ class RESTfulAPI(CancelMixin):
             targets = self._gateway_targets()
             if targets:
                 models = {
-                    **{uid: gateway_model_info(uid) for uid in targets},
+                    **{uid: target.info(uid) for uid, target in targets.items()},
                     **models,
                 }
 
@@ -3110,11 +3110,11 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=404, detail=str(exc))
 
     async def describe_model(self, model_uid: str) -> JSONResponse:
-        if model_uid.startswith("external:") and model_uid in self._gateway_targets(
-            model_uid
-        ):
-            await self._check_gateway_alias(model_uid)
-            return JSONResponse(content=gateway_model_info(model_uid))
+        if model_uid.startswith("external:"):
+            target = self._gateway_targets(model_uid).get(model_uid)
+            if target is not None:
+                await self._check_gateway_alias(model_uid)
+                return JSONResponse(content=target.info(model_uid))
         try:
             data = await (await self._get_supervisor_ref()).describe_running_model(
                 model_uid
