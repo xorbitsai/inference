@@ -1405,12 +1405,12 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     async def check_kv_health(self) -> None:
         import aiohttp
 
-        from .kv_handoff import HEALTH_TIMEOUT
+        from .kv_handoff import health_timeout
 
         if self._engine is None:
             raise RuntimeError("SGLang engine is not running")
         async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=HEALTH_TIMEOUT)
+            timeout=aiohttp.ClientTimeout(total=health_timeout())
         ) as session:
             async with session.get(
                 self._engine.url + "/health", headers=self._engine_headers()

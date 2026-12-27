@@ -211,10 +211,10 @@ def _generation_probe_timeout(model) -> float:
         getattr(model, "_kv_handoff", False)
         and getattr(model, "_weight_cache_engine", None) == "sglang"
     ):
-        from ..model.llm.sglang.kv_handoff import HEALTH_TIMEOUT
+        from ..model.llm.sglang.kv_handoff import health_timeout
 
         # Allow for aiohttp's whole-second rounding and actor RPC overhead.
-        return HEALTH_TIMEOUT + 2
+        return health_timeout() + 2
     return 1
 
 

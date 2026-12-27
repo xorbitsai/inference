@@ -103,7 +103,7 @@ def test_shutdown_waits_for_last_mapping(monkeypatch):
     assert pool.close.call_count == 2
 
 
-@pytest.mark.parametrize("page", [1, 16, 64])
+@pytest.mark.parametrize("page", [1, 16, 64, 128, 256, 512])
 @pytest.mark.parametrize("slot", [0, 1])
 def test_partition_protects_peer_during_warmup_and_drain(tmp_path, page, slot):
     pytest.importorskip("torch")
@@ -119,6 +119,12 @@ def test_partition_protects_peer_during_warmup_and_drain(tmp_path, page, slot):
         return set(i + rank.slot * rank.guard for i in allocator.free_pages.tolist())
 
     assert not physical(a, left) & physical(b, right)
+    # SRT charges an extra page and requires strictly more tokens than
+    # the prompt and completion need, even for the private warmup request.
+    for allocator in (left, right):
+        available = allocator.free_pages.numel() * page
+        assert 8 + 8 + page < available  # Startup generation.
+        assert 1 + 1 + page < available  # /health.
     b.staging = False
     b.reset(right)
     assert physical(a, left) == physical(b, right)
@@ -239,6 +245,8 @@ def test_sglang_eligibility(tmp_path, monkeypatch):
         dict(page_size=0),
         dict(max_total_tokens="8192"),
         dict(max_total_tokens=512, page_size=64),
+        dict(max_total_tokens=1024, page_size=256),
+        dict(max_total_tokens=1536, page_size=256),
         dict(kv_cache_dtype="fp8_e4m3"),
         dict(kv_cache_dtype="float16"),
         dict(enable_lmcache=True),
@@ -271,6 +279,41 @@ def test_sglang_eligibility(tmp_path, monkeypatch):
             json.dumps(dict(model_type="qwen3", **spec))
         )
         assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", [None, 30])
+async def test_sglang_health_waits_for_scheduler(monkeypatch, window):
+    import asyncio
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from ..sglang.core import SGLANGModel
+
+    if window is None:
+        monkeypatch.delenv("SGLANG_HEALTH_CHECK_TIMEOUT", raising=False)
+    else:
+        monkeypatch.setenv("SGLANG_HEALTH_CHECK_TIMEOUT", str(window))
+    # Move only this test loop's clock forward while the HTTP client waits.
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    elapsed = 0
+    monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
+
+    async def health(request):
+        nonlocal elapsed
+        elapsed += window or 20
+        await asyncio.sleep(0)
+        return web.Response()
+
+    app = web.Application()
+    app.router.add_get("/health", health)
+    async with TestServer(app) as server:
+        model = object.__new__(SGLANGModel)
+        model._engine = SimpleNamespace(url=str(server.make_url("")).rstrip("/"))
+        model._model_config = {}
+        await model.check_kv_health()
 
 
 def test_sglang_shared_handoff_validates_reload_settings(monkeypatch):
@@ -865,7 +908,8 @@ def test_daemon_stops_on_pool_close_timeout(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "limit,page,eligible", [(512, None, False), (640, None, True), (576, 4, True)]
+    "limit,page,eligible",
+    [(512, None, False), (640, None, False), (832, None, True), (800, 4, True)],
 )
 def test_xavier_retention_probe_matches_load(
     tmp_path, monkeypatch, limit, page, eligible

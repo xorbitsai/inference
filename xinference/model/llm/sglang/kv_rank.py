@@ -17,7 +17,7 @@ from array import array
 from pathlib import Path
 
 from ..vllm.kv_handoff import read_slot, write_record, writer_lease
-from .kv_handoff import GENERATION, PLUGIN, guard_pages
+from .kv_handoff import GENERATION, PLUGIN, guard_pages, usable_pages
 
 
 class UnsupportedLayout(ValueError):
@@ -52,8 +52,8 @@ class Rank:
         self.page = page
         self.guard = guard_pages(page)
         self.first = (2 - self.slot) * self.guard
-        self.count = (size // page + 1) - 2 * self.guard
-        if size % page or self.count * page <= 6:
+        self.count = usable_pages(size, page)
+        if size % page or not self.count:
             raise UnsupportedLayout("Insufficient SGLang KV pages for private warmup")
         self.peer = None
         self.pins: list[int] = []

@@ -28,13 +28,27 @@ from ..vllm.kv_handoff import (
 
 PLUGIN = "xinference_kv_handoff"
 GENERATION = "XINFERENCE_SGLANG_KV_GENERATION"
-HEALTH_TIMEOUT = 5
 logger = logging.getLogger(__name__)
 
 
+def health_timeout() -> int:
+    # SRT polls once per second for a scheduler reply. Allow the final poll
+    # and HTTP response to finish before the client declares the engine lost.
+    return int(os.getenv("SGLANG_HEALTH_CHECK_TIMEOUT", "20")) + 2
+
+
 def guard_pages(page: int) -> int:
-    # Each generation needs private graph padding and up to 256 warmup tokens.
-    return (256 + page - 1) // page + 1
+    # Keep page zero for graph padding. The private warmup arena needs at
+    # least two pages because SRT charges a full page on top of each request.
+    return 1 + max(2, (256 + page - 1) // page)
+
+
+def usable_pages(size: int, page: int) -> int:
+    guard = guard_pages(page)
+    count = size // page + 1 - 2 * guard
+    # The initial engine warms up in the shared region. Give it at least
+    # the same budget as a staging engine before opting into the layout.
+    return count if count >= guard - 1 else 0
 
 
 def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
@@ -102,7 +116,7 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
     limit = config.get("max_total_tokens")
     if any(v is not None and (type(v) is not int or v <= 0) for v in (page, limit)):
         return False
-    if page and limit and (limit // page + 1 - 2 * guard_pages(page)) * page <= 6:
+    if page and limit and not usable_pages(limit, page):
         return False
     try:
         spec = json.loads((Path(model_path) / "config.json").read_text())

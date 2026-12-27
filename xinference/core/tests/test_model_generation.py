@@ -2676,9 +2676,9 @@ async def test_restore_rechecks_native_health_and_route_after_probe(
     action = await actor.handle_generation_pool_exit("new")
     health.assert_awaited_once()
     if engine == "sglang":
-        from ...model.llm.sglang.kv_handoff import HEALTH_TIMEOUT
+        from ...model.llm.sglang.kv_handoff import health_timeout
 
-        assert wait_for.await_args_list[0].kwargs["timeout"] > HEALTH_TIMEOUT
+        assert wait_for.await_args_list[0].kwargs["timeout"] > health_timeout()
     if failure:
         assert action == ("retiring" if failure == "superseded" else "recover")
         assert actor._serving_generation is not None and actor._model._kv_retired
