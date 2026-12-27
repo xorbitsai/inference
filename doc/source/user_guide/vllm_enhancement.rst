@@ -223,11 +223,18 @@ Storage backends
 Native storage
 ~~~~~~~~~~~~~~
 
-The default ``xavier_cache_backend="native"`` uses each engine's Xavier cache
-implementation. ``xavier_cache_bytes`` sets the shared CPU budget for SGLang,
-TRT-LLM and MLX; it is not a vLLM setting. vLLM's GPU history uses
-``xavier_gpu_cache_bytes``. These budgets exclude weights, engine KV pools and
-transfer buffers. Choose the engine above before sizing storage.
+The default ``xavier_cache_backend="native"`` uses each engine's Xavier cache.
+``xavier_cache_bytes`` sets the shared CPU budget for vLLM CPU offload, SGLang,
+TRT-LLM and MLX. For fixed vLLM replicas, ``xavier_gpu_cache_bytes`` controls GPU
+history. Budget separately for weights, engine KV pools and transfers.
+
+With a replica policy that supports Xavier handoff, set ``enable_xavier=True`` on
+vLLM 0.34.x. Each replica must use one Worker, full attention and the same
+checkpoint and KV layout. TP and PP are supported. ``xavier_cache_bytes`` defaults
+to 512 MiB for the shared CPU cache plus the same staging space per replica.
+Before scale-in, Xavier reserves space for all reusable GPU blocks. If they cannot
+fit, the replica keeps serving. Surviving and new replicas load the blocks on
+demand without LMCache.
 
 LMCache
 ~~~~~~~

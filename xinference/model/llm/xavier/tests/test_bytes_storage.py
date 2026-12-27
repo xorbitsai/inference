@@ -160,3 +160,59 @@ def test_engine_specific_pages_check_layout_and_find_sparse_keys():
         actor.configure_pages("layout-b", 8)
     with pytest.raises(ValueError, match="namespace"):
         actor.configure_pages(namespace, 4)
+
+
+def test_native_replica_handoff_pins_hits_and_missing_pages_together():
+    from ..backends.bytes.storage import XavierReplicaCacheActor
+
+    cache = XavierReplicaCacheActor(6)
+    ns = "a" * 64
+    cache.configure_pages(ns, 2)
+    a, b, c, other = [str(i) * 64 for i in range(4)]
+    cache.put(ns, [a], [b"aa"])
+    cache.put(ns, [other], [b"--"])
+    lease = cache.begin_scale_in()
+    # One inventory may span multiple RPCs. Acknowledging it requires
+    # actual residency, including the pages added by subsequent copies.
+    assert cache.prepare_scale_in(ns, [a, b], lease)
+    assert cache.prepare_scale_in(ns, [c], lease)
+    assert cache.verified_pages(ns, [a, b, c]) == [True, False, False]
+    assert not cache.reserve_scale_in(ns, [a, b], lease)
+    assert cache.put(ns, [b, c], [b"bb", b"cc"]) == [True, True]
+    assert cache.reserve_scale_in(ns, [a, b, c], lease)
+    assert cache.renew_scale_in(lease)
+    assert cache.put(ns, [other], [b"--"]) == [False]
+    assert cache.get(ns, [a, b, c]) == [b"aa", b"bb", b"cc"]
+    cache.release_scale_in(lease)
+    cache.release_scale_in(lease)
+    assert not cache.prepare_scale_in(ns, [a], lease)
+    assert not cache.reserve_scale_in(ns, [a], lease)
+    assert cache.put(ns, [other], [b"--"]) == [True]
+
+
+def test_native_replica_capacity_and_expiry(monkeypatch):
+    from ..backends.bytes import storage
+
+    clock = 0
+    monkeypatch.setattr(storage.time, "monotonic", lambda: clock)
+    cache = storage.XavierReplicaCacheActor(4)
+    ns = "a" * 64
+    cache.configure_pages(ns, 2)
+    a, b, c = [str(i) * 64 for i in range(3)]
+    cache.put(ns, [a, b], [b"aa", b"bb"])
+    first, second = cache.begin_scale_in(), cache.begin_scale_in()
+    with pytest.raises(ValueError, match="namespace"):
+        cache.prepare_scale_in("wrong", [a], first)
+    assert not cache.prepare_scale_in(ns, [a, b, c], first)
+    assert cache.get(ns, [a, b]) == [b"aa", b"bb"]
+    assert cache.prepare_scale_in(ns, [a, b], first)
+    assert cache.prepare_scale_in(ns, [b], second)
+    assert not cache.prepare_scale_in(ns, [c], second)
+    clock = 150
+    assert cache.renew_scale_in(second)
+    clock = 181
+    assert not cache.renew_scale_in(first)
+    assert not cache.reserve_scale_in(ns, [a], first)
+    assert cache.prepare_scale_in(ns, [c], second)
+    assert cache.put(ns, [c], [b"cc"]) == [True]
+    assert cache.reserve_scale_in(ns, [b, c], second)

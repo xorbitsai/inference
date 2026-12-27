@@ -1817,6 +1817,24 @@ async def test_weight_cached_model_supports_scale_up(enabled):
 
 
 @pytest.mark.asyncio
+async def test_native_scale_in_refusal_releases_reservation_before_retirement():
+    worker = _FakeScaleWorker("worker:1234", {})
+    owner = _make_supervisor([worker], {"xavier_config": {"native_scale_in": True}})
+    cache = owner._xavier_cache_mapping["demo"] = SimpleNamespace(
+        begin_scale_in=AsyncMock(return_value="lease"), release_scale_in=AsyncMock()
+    )
+    model = SimpleNamespace(
+        preserve_replica_prefix_cache=AsyncMock(side_effect=RuntimeError("cache full"))
+    )
+    with pytest.raises(RuntimeError, match="cache full"):
+        await owner._prepare_replica_cache_for_scale_in("demo", "demo-rep0", model)
+    model.preserve_replica_prefix_cache.assert_awaited_once_with("lease")
+    cache.release_scale_in.assert_awaited_once_with("lease")
+    assert owner._model_uid_to_replica_info["demo"].active_replica_ids == [0]
+    assert not worker.terminations
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("rejected", [True, False])
 async def test_scale_in_releases_only_unclaimed_lease(rejected):
     worker = _FakeScaleWorker("worker-0:9978", {})
@@ -2919,10 +2937,11 @@ async def test_scale_up_recommits_xavier_service_after_launch_or_rollback(failur
 
 
 @pytest.mark.asyncio
-async def test_scale_up_reuses_the_deployments_lmcache_actor():
+@pytest.mark.parametrize("flag", ["autoscaling_lmcache", "native_scale_in"])
+async def test_scale_up_reuses_the_deployments_cache_actor(flag):
     cache_config = {"address": "old:9876", "uid": b"cache", "capacity_bytes": 1024}
     original = {
-        "autoscaling_lmcache": True,
+        flag: True,
         "rank_address": "source-pool:1234",
         "cpu_prefix_cache": cache_config,
     }
@@ -2945,7 +2964,7 @@ async def test_scale_up_reuses_the_deployments_lmcache_actor():
     await supervisor._add_model_replica("demo")
 
     assert worker.launches[0]["xavier_config"] == {
-        "autoscaling_lmcache": True,
+        flag: True,
         "cpu_prefix_cache": {**cache_config, "address": "storage:9876"},
     }
     assert original["rank_address"] == "source-pool:1234"

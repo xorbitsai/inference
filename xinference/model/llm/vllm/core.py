@@ -127,6 +127,7 @@ from ..utils import (
     with_prompt_reasoning,
 )
 from ..weight_cache import WeightCachedModel
+from ..xavier.backends.config import uses_replica_handoff
 from .utils import VLLM_ENGINE_DEAD_ERRORS, vllm_check
 from .xavier.transport import XAVIER_V0_VERSION_CUTOFF
 
@@ -1501,7 +1502,7 @@ class VLLMModel(WeightCachedModel, LLM):
     def enable_engine_load_reporting(self) -> None:
         if self._nixl_config is not None or (
             self._xavier_config is not None
-            and not self._xavier_config.get("autoscaling_lmcache")
+            and not uses_replica_handoff(self._xavier_config)
         ):
             raise ValueError("vLLM replica autoscaling requires ordinary replicas")
         self._autoscaling_abort_at = 0.0
@@ -1536,7 +1537,7 @@ class VLLMModel(WeightCachedModel, LLM):
         engine = self._engine
         marker_path = (self._xavier_config or {}).get("scale_in_path")
         if engine is None or marker_path is None:
-            raise RuntimeError("Replica has no running Xavier LMCache engine")
+            raise RuntimeError("Replica has no running Xavier handoff engine")
         marker = Path(marker_path)
         deadline = time.monotonic() + self._CACHE_HANDOFF_TIMEOUT
         pause_deadline = deadline - self._CACHE_HANDOFF_RESUME_GRACE
@@ -1746,10 +1747,10 @@ class VLLMModel(WeightCachedModel, LLM):
 
     def _native_mp_route(self) -> Tuple[bool, str]:
         backend = self._get_xinference_executor_backend()
-        autoscaling_lmcache = (self._xavier_config or {}).get("autoscaling_lmcache")
+        replica_handoff = uses_replica_handoff(self._xavier_config)
         if backend == "xoscar":
-            if autoscaling_lmcache:
-                raise ValueError("Autoscaled LMCache requires the native vLLM executor")
+            if replica_handoff:
+                raise ValueError("Xavier handoff requires the native vLLM executor")
             if self._enable_weight_cache:
                 raise ValueError("Weight caching requires the native vLLM executor")
             return False, "explicit xoscar backend"
@@ -1764,7 +1765,7 @@ class VLLMModel(WeightCachedModel, LLM):
 
         if (
             self._xavier_config is not None
-            and not autoscaling_lmcache
+            and not replica_handoff
             and not getattr(self, "_kv_handoff", False)
         ):
             if backend == "native_mp":
@@ -1799,9 +1800,9 @@ class VLLMModel(WeightCachedModel, LLM):
         if backend == "native_mp":
             self._get_native_mp_parallelism()
             return True, "explicit native_mp backend"
-        if autoscaling_lmcache:
+        if replica_handoff:
             self._get_native_mp_parallelism()
-            return True, "deployment-scoped LMCache"
+            return True, "deployment-scoped Xavier cache"
         if self._enable_weight_cache:
             self._get_native_mp_parallelism()
             return True, "persistent GPU weight cache"
@@ -1946,7 +1947,7 @@ class VLLMModel(WeightCachedModel, LLM):
             and not xavier.get("cpu_prefix_cache")
             and not xavier.get("heterogeneous")
             and not xavier.get("shared_prefix")
-            and not xavier.get("autoscaling_lmcache")
+            and not uses_replica_handoff(xavier)
         )
 
     def _resolve_weight_cache(self) -> None:
@@ -2115,8 +2116,8 @@ class VLLMModel(WeightCachedModel, LLM):
                 self._model_config, parser, XINFERENCE_CACHE_DIR
             )
         self.prepare_parse_tool_calls()
-        if self._xavier_config is not None and not self._xavier_config.get(
-            "autoscaling_lmcache"
+        if self._xavier_config is not None and not uses_replica_handoff(
+            self._xavier_config
         ):
             # Preload and reload validation both parse strict vLLM arguments.
             # The replacement inherits this setting with its Xavier rank.

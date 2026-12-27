@@ -71,11 +71,13 @@ class XavierOffloadTier(SecondaryTierManager):
         checkpoint_identity: Optional[str] = None,
         prefix_hash_algorithm: Optional[str] = None,
         backpressure_detector: Optional["BackpressureDetector"] = None,
+        native_scale_in: bool = False,
     ) -> None:
         super().__init__(
             offloading_spec, primary_kv_view, tier_type, backpressure_detector
         )
         self.locality = Locality.REMOTE
+        self._native_scale_in = native_scale_in
         self._address = address
         self._uid = uid
         # One chunk occupies a row in the primary tier. Keep group IDs in
@@ -217,6 +219,19 @@ class XavierOffloadTier(SecondaryTierManager):
             future.cancel()
             raise TimeoutError("Replica KV storage handoff timed out") from exc
 
+    def scale_in_prepare(
+        self, keys: list[OffloadKey], lease: str, deadline: float
+    ) -> None:
+        if not self._native_scale_in:
+            return
+        for offset in range(0, len(keys), 4096):
+            hashes = [self._key(key) for key in keys[offset : offset + 4096]]
+            if not self._scale_in_rpc("prepare_scale_in", deadline, hashes, lease):
+                raise RuntimeError(
+                    "Native Xavier cannot reserve the complete replica KV inventory. "
+                    "Check xavier_cache_bytes and the scale-in lease"
+                )
+
     def scale_in_missing(
         self, keys: list[OffloadKey], deadline: float
     ) -> list[OffloadKey]:
@@ -244,6 +259,8 @@ class XavierOffloadTier(SecondaryTierManager):
                 if not saved
             ]
             if pending:
+                if self._native_scale_in:
+                    raise RuntimeError("Native Xavier lost its KV reservation")
                 # L1 eviction and cascades to disk run asynchronously. Keep the
                 # vLLM staging rows pinned while retrying only rejected writes.
                 time.sleep(max(0.0, min(0.1, deadline - time.monotonic())))
@@ -257,7 +274,7 @@ class XavierOffloadTier(SecondaryTierManager):
             hashes = [self._key(key) for key in keys[offset : offset + 4096]]
             if not self._scale_in_rpc("reserve_scale_in", deadline, hashes, lease):
                 raise RuntimeError(
-                    "Shared LMCache could not reserve every replica KV block"
+                    "Shared Xavier storage could not reserve every replica KV block"
                 )
 
     def _transfer(self, job: TransferJob) -> JobResult:

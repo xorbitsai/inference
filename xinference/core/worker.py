@@ -103,6 +103,7 @@ from ..core.model import ModelActor
 from ..core.status_guard import LaunchStatus
 from ..device_utils import get_available_device_env_name, gpu_count, nvml_device_handle
 from ..model.core import VirtualEnvSettings, create_model_instance
+from ..model.llm.xavier.backends.config import uses_replica_handoff
 from ..model.utils import (
     CACHE_SOURCE_MANIFEST,
     CancellableDownloader,
@@ -2610,12 +2611,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 if (
                     getattr(self, "_control_fence", None) is not None
                     and model_uid in self._model_uid_to_model
-                    and (
+                    and uses_replica_handoff(
                         self._model_uid_to_launch_args.get(model_uid, {}).get(
                             "xavier_config"
                         )
-                        or {}
-                    ).get("autoscaling_lmcache")
+                    )
                 ):
                     self._registered = False
                 if pending is not None:
@@ -8189,7 +8189,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             all_subpool_addresses.append(subpool_address)
                         if xavier_config is not None:
                             xavier_config["rank_address"] = subpool_address
-                            if xavier_config.get("autoscaling_lmcache"):
+                            if uses_replica_handoff(xavier_config):
                                 # The Worker survives forced model exits. Never
                                 # persist or reuse a previous launch's path.
                                 handoff_dir = tempfile.TemporaryDirectory(
