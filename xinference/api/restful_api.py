@@ -1666,6 +1666,41 @@ def _parse_replica_config(payload: dict) -> Optional[List[ReplicaConfig]]:
         )
 
 
+def _validate_gpu_idx(value: Any, replica: int) -> Optional[List[int]]:
+    """Validate the top-level ``gpu_idx`` field from a JSON launch payload.
+
+    GPU indices must be distinct within each replica's slice. Different
+    workers can use the same local indices.
+    """
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = [value]
+    if not isinstance(value, list) or any(
+        isinstance(index, bool) or not isinstance(index, int) or index < 0
+        for index in value
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid input. The `gpu_idx` field must be a non-negative "
+            "integer or a list of non-negative integers.",
+        )
+    if value:
+        size, remainder = divmod(len(value), replica)
+        if remainder:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid input. Allocated gpu must be a multiple of replica.",
+            )
+        for start in range(0, len(value), size):
+            if len(set(value[start : start + size])) != size:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid input. `gpu_idx` must be distinct within each replica.",
+                )
+    return value
+
+
 def _log_setup_required_notice(setup_token: str) -> None:
     """Show the operator's bootstrap secret only while initial setup is pending."""
     logger.warning(
@@ -3076,14 +3111,7 @@ class RESTfulAPI(CancelMixin):
                 detail="Invalid input. Please specify the `model_engine` field.",
             )
 
-        if isinstance(gpu_idx, int):
-            gpu_idx = [gpu_idx]
-        if gpu_idx:
-            if len(gpu_idx) % replica:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Invalid input. Allocated gpu must be a multiple of replica.",
-                )
+        gpu_idx = _validate_gpu_idx(gpu_idx, replica)
 
         if peft_model_config is not None:
             try:
