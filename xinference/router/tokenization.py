@@ -160,7 +160,6 @@ class TokenizationService:
         await self._publish_gate_snapshot()
         started = time.monotonic()
         outcome = "completed"
-        future: asyncio.Future[TokenBudget] | None = None
         executor = self._executor
         try:
             loop = asyncio.get_running_loop()
@@ -169,19 +168,22 @@ class TokenizationService:
                 estimate_in_worker,
                 payload,
             )
-            # Shield the process future so request cancellation does not make
-            # the slot available while CPU tokenization is still running.
-            return await asyncio.shield(future)
+            # Cancelling wait() leaves the executor future running. Hold its
+            # slot until completion, even if the caller is cancelled again.
+            cancelled = None
+            while not future.done():
+                try:
+                    await asyncio.wait({future})
+                except asyncio.CancelledError as exc:
+                    cancelled = cancelled or exc
+            if cancelled is not None:
+                if not future.cancelled():
+                    # Retrieve any worker error without masking cancellation.
+                    future.exception()
+                raise cancelled
+            return future.result()
         except asyncio.CancelledError:
             outcome = "cancelled"
-            if future is not None:
-                try:
-                    await asyncio.shield(future)
-                except (Exception, asyncio.CancelledError):
-                    # The worker future can itself be cancelled or propagate
-                    # CancelledError. Either way, keep the outer cancellation
-                    # and let the finally block release the admission slot.
-                    pass
             raise
         except BrokenProcessPool as exc:
             outcome = "worker_unavailable"
