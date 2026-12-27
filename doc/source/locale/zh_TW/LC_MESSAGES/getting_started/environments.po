@@ -650,3 +650,15 @@ msgstr ""
 "使用者必須登入並具備 ``models:list`` 權限才能開啟或續期 Widget 工作階段。工具授權最長有效 15 "
 "分鐘，若登入權杖提早到期，授權也會隨之失效。工具授權到期後，同一使用者可在一小時內使用有效的登入權杖續期。工作階段保存在記憶體中，Xinference "
 "重新啟動後必須重新開啟。"
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "指定 JSON 檔案的路徑，將別名對應至相容於 OpenAI 的對話端點。在 API 伺服器設定供應商金鑰，變更後重新啟動服務。除了本機回送測試外，請使用 HTTPS。在此範例中，向 ``/v1/chat/completions`` 傳送 ``model=\"external:deepseek\"`` 的請求會將對話傳給 DeepSeek，並可能產生費用。請使用 Xinference 驗證機制限制此別名的存取權。"
+
+#: ../../source/getting_started/environments.rst:478
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "啟用進階驗證後，管理員也可以在 **模型供應商** 頁面測試連線、選擇或輸入對話模型 ID 並設定別名。測試僅讀取模型清單，不會傳送對話請求。儲存後立即在目前的 API 主機生效。伺服器使用從驗證加密金鑰衍生的金鑰，將設定加密儲存在 ``$XINFERENCE_HOME/gateway/providers.enc`` 中。設定檔中的別名在介面上是唯讀的。外部模型會拒絕需要 ``cache_salt`` 的請求。"

@@ -6,6 +6,7 @@ import request from '@/lib/request';
 import type { LaunchProgressResponse, ModelInstanceInfo, RunningModelItem } from '@/types/services';
 import {
   isTokenRouterModel,
+  isVirtualModel,
   transformRunningModelDetail,
 } from '@/components/pages/running-model-detail/utils';
 
@@ -96,7 +97,7 @@ export function useModelInstances() {
     for (const instance of instances) {
       if (instance.status === 'TERMINATED') continue;
       const running = byUid.get(instance.model_uid);
-      if (running && isTokenRouterModel(running)) continue;
+      if (running && isVirtualModel(running)) continue;
       byUid.set(instance.model_uid, {
         id: instance.model_uid,
         model_name: instance.model_name,

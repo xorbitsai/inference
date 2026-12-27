@@ -726,3 +726,15 @@ msgstr ""
 "用户必须登录并拥有 ``models:list`` 权限才能打开或续期 Widget 会话。工具授权最长有效 15 "
 "分钟，登录令牌提前过期时也会随之失效。工具授权过期后，同一用户可在一小时内使用有效的登录令牌续期。会话保存在内存中，Xinference "
 "重启后需要重新打开。"
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "指定一个 JSON 文件，将别名映射到兼容 OpenAI 的对话接口。在 API 服务器上设置提供商密钥，更改配置后重启服务。除本机回环测试外，请使用 HTTPS。以下示例中，向 ``/v1/chat/completions`` 发送 ``model=\"external:deepseek\"`` 的请求会将对话发给 DeepSeek，并可能产生费用。请通过 Xinference 身份验证限制对该别名的访问。"
+
+#: ../../source/getting_started/environments.rst:478
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "开启高级认证后，管理员也可以在 **模型供应商** 页面测试连接，选择或输入对话模型 ID 并设置别名。测试只读取模型列表，不发送对话请求。保存后在当前 API 主机立即生效。服务器使用从认证加密密钥派生的密钥，将配置加密保存在 ``$XINFERENCE_HOME/gateway/providers.enc`` 中。配置文件中的别名在页面上只读。外部模型会拒绝要求使用 ``cache_salt`` 的请求。"

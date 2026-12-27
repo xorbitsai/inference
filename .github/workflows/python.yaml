@@ -115,6 +115,9 @@ jobs:
       - name: ESLint Check
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npx eslint .
+      - name: Test provider management
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:providers
       - name: Test live account permissions
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:permissions

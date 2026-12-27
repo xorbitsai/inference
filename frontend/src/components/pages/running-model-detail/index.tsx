@@ -36,7 +36,9 @@ import { RouterStatusBadge } from '@/components/pages/token-router/router-status
 import {
   getDefaultModelAbility,
   getPrimaryModelAbilities,
+  isExternalModel,
   isTokenRouterModel,
+  isVirtualModel,
   transformRunningModelDetail,
 } from './utils';
 
@@ -94,7 +96,9 @@ function ModelDetails({
           label={t('runningModels.modelEngine')}
           value={model.model_engine || model.model_hub}
         />
-        {tokenRouterModel ? (
+        {isExternalModel(model) ? (
+          <DetailItem label={t('runningModels.modelKind')} value={t('providers.external')} />
+        ) : tokenRouterModel ? (
           <>
             <DetailItem
               label={t('runningModels.modelKind')}
@@ -186,7 +190,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
   const tokenRouterModel = isTokenRouterModel(model);
   const runtime = useModelRuntime(
     modelUid,
-    model?.model_type === 'LLM' && !tokenRouterModel ? model : null
+    model?.model_type === 'LLM' && !isVirtualModel(model) ? model : null
   );
   const routerCanServe =
     !tokenRouterModel || ['ready', 'degraded'].includes(model?.router_status || '');
@@ -363,6 +367,9 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       {model && (
         <div className="flex h-full flex-col gap-5">
           <ModelDetails model={model} modelUid={modelUid} runtime={runtime} />
+          {isExternalModel(model) && (
+            <p className="text-sm text-muted-foreground">{t('providers.privacy')}</p>
+          )}
           {!routerCanServe && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
               {t('runningModels.routerRequestUnavailable', {

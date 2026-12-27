@@ -749,3 +749,15 @@ msgstr ""
 "même utilisateur peut renouveler la session avec un jeton valide jusqu’à une "
 "heure après l’expiration de l’accès aux outils. La session est conservée en "
 "mémoire et doit être rouverte après le redémarrage de Xinference."
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "Chemin du fichier JSON associant des alias aux points de terminaison de chat compatibles avec OpenAI. Définissez la clé du fournisseur sur le serveur API et redémarrez-le après chaque modification. Utilisez HTTPS sauf pour les tests sur l’interface de bouclage. Dans cet exemple, les requêtes à ``/v1/chat/completions`` avec ``model=\"external:deepseek\"`` envoient la conversation à DeepSeek et peuvent entraîner des frais. Limitez l’accès à cet alias via l’authentification Xinference."
+
+#: ../../source/getting_started/environments.rst:478
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "Avec l’authentification avancée, les administrateurs peuvent ouvrir **Providers** pour tester un point de terminaison, choisir ou saisir des identifiants de modèles de chat et leur attribuer des alias. Le test lit la liste des modèles sans envoyer de requête de chat. L’enregistrement prend effet immédiatement sur cet hôte API. Le serveur chiffre les paramètres dans ``$XINFERENCE_HOME/gateway/providers.enc`` avec une clé dérivée de la clé de chiffrement de l’authentification. Les alias du fichier sont en lecture seule dans l’interface. Les modèles externes refusent les requêtes nécessitant ``cache_salt``."

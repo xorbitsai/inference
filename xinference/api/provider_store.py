@@ -1,0 +1,210 @@
+"""Encrypted, API-host-local OpenAI provider configuration."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from filelock import FileLock
+
+from ..router.gateway import (
+    GatewayModel,
+    normalize_base_url,
+    valid_alias,
+    valid_api_key,
+)
+from .oauth2.advanced.crypto import aes_decrypt, aes_encrypt, derive_encryption_key
+
+
+class ProviderConflict(ValueError):
+    """An edit is stale or would reuse an existing model UID."""
+
+
+class ProviderUnavailable(RuntimeError):
+    """The configured store cannot be read safely."""
+
+
+def _text(value: Any, size: int) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= size
+        and value.isprintable()
+        and value.strip() == value
+    )
+
+
+def connection(data: dict, current: Provider | None) -> tuple[str, str]:
+    url = normalize_base_url(data.get("base_url"))
+    if "api_key" in data:
+        key = data["api_key"]
+        if not valid_api_key(key):
+            raise ValueError("Invalid provider API key")
+        return url, key
+    # An edit or discovery must never redirect a stored credential.
+    if current is None or current.base_url != url:
+        raise ValueError("Enter a new API key for this endpoint")
+    return url, current.api_key
+
+
+@dataclass(frozen=True)
+class Binding:
+    model: str
+    alias: str
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class Provider:
+    id: str
+    revision: str
+    name: str
+    base_url: str
+    api_key: str = field(repr=False)
+    models: tuple[Binding, ...]
+
+    @classmethod
+    def parse(cls, data: dict, current: Provider | None = None) -> Provider:
+        if data.keys() - {"name", "base_url", "api_key", "models", "revision"}:
+            raise ValueError("Unexpected provider field")
+        if not _text(data.get("name"), 80):
+            raise ValueError("Invalid provider name")
+        url, key = connection(data, current)
+        rows = data.get("models")
+        if not isinstance(rows, list) or len(rows) > 1000:
+            raise ValueError("Expected a list of up to 1000 models")
+        bindings = []
+        for row in rows:
+            if (
+                not isinstance(row, dict)
+                or row.keys() != {"model", "alias", "enabled"}
+                or not _text(row["model"], 512)
+                or not valid_alias(row["alias"])
+                or not isinstance(row["enabled"], bool)
+            ):
+                raise ValueError("Invalid model, alias or enabled flag")
+            bindings.append(Binding(**row))
+        return cls(
+            current.id if current else uuid.uuid4().hex,
+            uuid.uuid4().hex,
+            data["name"],
+            url,
+            key,
+            tuple(bindings),
+        )
+
+    def public(self) -> dict:
+        return {
+            "id": self.id,
+            "revision": self.revision,
+            "name": self.name,
+            "base_url": self.base_url,
+            "models": [asdict(row) for row in self.models],
+        }
+
+
+class ProviderStore:
+    def __init__(self, path: Path, secret: str, reserved: set[str]):
+        self.path = path
+        self._key = derive_encryption_key("xinference-gateway-v1:" + secret)
+        self._reserved = reserved
+        self._lock = threading.RLock()
+        self._version: tuple[int, int, int] | None = None
+        self._providers: dict[str, Provider] = {}
+        self._models: dict[str, GatewayModel] = {}
+
+    def _index(
+        self, providers: dict[str, Provider], *, writing: bool = False
+    ) -> dict[str, GatewayModel]:
+        # A later startup file may claim a stored alias. Keep the stored
+        # settings editable so an administrator can resolve the conflict.
+        seen = self._reserved.copy() if writing else set()
+        models = {}
+        for provider in providers.values():
+            for binding in provider.models:
+                uid = "external:" + binding.alias
+                if uid in seen:
+                    raise ProviderConflict(f"Model alias already in use: {uid}")
+                seen.add(uid)
+                if binding.enabled:
+                    models[uid] = GatewayModel(
+                        provider.base_url + "/chat/completions",
+                        binding.model,
+                        provider.api_key,
+                    )
+        return models
+
+    def _refresh(self) -> None:
+        # Another API process (including an old generation during a rolling
+        # restart) may have atomically replaced the file.
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            self._version = None
+            self._providers = {}
+            self._models = {}
+            return
+        version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        if version == self._version:
+            return
+        raw = aes_decrypt(self.path.read_bytes(), self._key)
+        if raw is None:
+            raise ProviderUnavailable("Cannot decrypt the provider configuration")
+        providers = {}
+        for item in json.loads(raw):
+            rows = tuple(Binding(**row) for row in item.pop("models"))
+            provider = Provider(**item, models=rows)
+            providers[provider.id] = provider
+        self._models = self._index(providers)
+        self._providers = providers
+        self._version = version
+
+    def models(self) -> dict[str, GatewayModel]:
+        with self._lock:
+            self._refresh()
+            return self._models
+
+    def providers(self) -> list[dict]:
+        with self._lock:
+            self._refresh()
+            return [provider.public() for provider in self._providers.values()]
+
+    def get(self, provider_id: str, revision: str) -> Provider:
+        with self._lock:
+            self._refresh()
+            current = self._providers.get(provider_id)
+            if current is None or current.revision != revision:
+                raise ProviderConflict(
+                    "Provider changed or was removed. Refresh and try again."
+                )
+            return current
+
+    def write(self, provider: Provider | None, previous: Provider | None) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(self.path) + ".lock", timeout=5), self._lock:
+            self._refresh()
+            if previous is not None:
+                self.get(previous.id, previous.revision)
+            updated = self._providers.copy()
+            if provider is not None:
+                updated[provider.id] = provider
+            elif previous is not None:
+                del updated[previous.id]
+            self._index(updated, writing=True)
+            raw = json.dumps([asdict(item) for item in updated.values()])
+            encrypted = aes_encrypt(raw, self._key)
+            temp = tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False)
+            try:
+                with temp:
+                    temp.write(encrypted)
+                    temp.flush()
+                    os.fsync(temp.fileno())
+                os.replace(temp.name, self.path)
+            finally:
+                Path(temp.name).unlink(missing_ok=True)
+            self._version = None

@@ -740,3 +740,15 @@ msgstr ""
 "Sitzung mit einem gültigen Anmeldetoken bis zu eine Stunde nach Ablauf des "
 "Werkzeugzugriffs verlängern. Die Sitzung liegt im Arbeitsspeicher und muss "
 "nach einem Neustart von Xinference erneut geöffnet werden."
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "Pfad zu einer JSON-Datei, die Aliase OpenAI-kompatiblen Chat-Endpunkten zuordnet. Legen Sie den Anbieterschlüssel auf dem API-Server fest und starten Sie ihn nach Änderungen neu. Verwenden Sie außer bei Loopback-Tests HTTPS. In diesem Beispiel senden Anfragen an ``/v1/chat/completions`` mit ``model=\"external:deepseek\"`` die Unterhaltung an DeepSeek. Dabei können Kosten entstehen. Beschränken Sie den Zugriff auf diesen Alias über die Xinference-Authentifizierung."
+
+#: ../../source/getting_started/environments.rst:478
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "Bei aktivierter erweiterter Authentifizierung können Administratoren unter **Providers** einen Endpunkt testen, Chatmodell-IDs auswählen oder eingeben und Aliase zuweisen. Der Test liest nur die Modellliste und sendet keine Chatanfrage. Änderungen gelten sofort auf diesem API-Host. Der Server speichert diese Einstellungen in ``$XINFERENCE_HOME/gateway/providers.enc`` und verschlüsselt sie mit einem vom Authentifizierungsschlüssel abgeleiteten Schlüssel. Aliase aus der Konfigurationsdatei sind in der Oberfläche schreibgeschützt. Externe Modelle lehnen Anfragen ab, die ``cache_salt`` erfordern."

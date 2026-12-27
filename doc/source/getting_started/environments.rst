@@ -452,3 +452,33 @@ session. Tool access lasts up to 15 minutes and ends sooner if the login token
 expires. The same user can renew the session with a valid login token for up
 to one hour after tool access expires. The session is kept in memory, so
 users must reopen it after Xinference restarts.
+
+XINFERENCE_GATEWAY_CONFIG
+~~~~~~~~~~~~~~~~~~~~~~~~~
+Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set
+the provider key on the API server and restart it after changes. Use HTTPS
+except for loopback tests. In this example, requests to ``/v1/chat/completions``
+with ``model="external:deepseek"`` send the conversation to DeepSeek and may
+incur charges. Restrict access to this alias with Xinference authentication.
+
+.. code-block:: bash
+
+   cat > gateway.json <<'JSON'
+   {
+     "deepseek": {
+       "base_url": "https://api.deepseek.com/v1",
+       "model": "deepseek-flash",
+       "api_key_env": "DEEPSEEK_API_KEY"
+     }
+   }
+   JSON
+   export XINFERENCE_GATEWAY_CONFIG="$PWD/gateway.json"
+   xinference-local -H 127.0.0.1 -p 9997
+
+With advanced authentication, administrators can also open **Providers** to
+test an endpoint, select or enter chat model IDs and assign aliases. Testing
+reads the model list without sending a chat request. Saving applies immediately
+on this API host. The server encrypts these settings in
+``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the
+authentication encryption secret. File aliases are read-only in the UI.
+External models reject requests that require ``cache_salt``.

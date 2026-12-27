@@ -80,3 +80,15 @@ msgstr ""
 "ウィジェットセッションの開始や更新には、``models:list`` 権限を持つログイン済みセッションが必要です。ツールへのアクセスは最長 15 "
 "分間で、ログイントークンが先に期限切れになった場合はその時点で終了します。同じユーザーであれば、ツールアクセス終了後 1 "
 "時間以内に有効なログイントークンでセッションを更新できます。セッションはメモリに保持されるため、Xinference の再起動後は開き直してください。"
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "エイリアスを OpenAI 互換のチャットエンドポイントに対応付ける JSON ファイルのパスです。API サーバーにプロバイダーのキーを設定し、変更後に再起動してください。ループバックテスト以外では HTTPS を使用してください。この例では ``/v1/chat/completions`` に ``model=\"external:deepseek\"`` を指定してリクエストすると、会話が DeepSeek に送信され、料金が発生する場合があります。Xinference の認証でこのエイリアスへのアクセスを制限してください。"
+
+#: ../../source/getting_started/environments.rst:478
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "高度な認証が有効な場合、管理者は **プロバイダー** で接続をテストし、チャットモデル ID を選択または入力してエイリアスを割り当てられます。テストはモデル一覧を取得するだけで、チャットリクエストは送信しません。保存するとこの API ホストにすぐに反映されます。サーバーは認証用の暗号鍵から派生した鍵で設定を暗号化し、``$XINFERENCE_HOME/gateway/providers.enc`` に保存します。設定ファイルのエイリアスは画面上では読み取り専用です。外部モデルは ``cache_salt`` が必須のリクエストを拒否します。"

@@ -668,3 +668,15 @@ msgstr ""
 "위젯 세션을 열거나 갱신하려면 로그인한 사용자에게 ``models:list`` 권한이 필요합니다. 도구 액세스는 최대 15분 동안 지속되며"
 " 로그인 토큰이 먼저 만료되면 즉시 종료됩니다. 동일한 사용자는 도구 액세스 만료 후 최대 1시간 이내에 유효한 로그인 토큰으로 세션을 "
 "갱신할 수 있습니다. 세션은 메모리에 유지되므로 Xinference를 재시작한 후에는 다시 열어야 합니다."
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "별칭을 OpenAI 호환 채팅 엔드포인트에 연결하는 JSON 파일의 경로입니다. API 서버에 공급자 키를 설정하고 변경 후 서버를 다시 시작하세요. 루프백 테스트를 제외하고 HTTPS를 사용하세요. 이 예시에서 ``model=\"external:deepseek\"`` 로 ``/v1/chat/completions`` 에 요청하면 대화가 DeepSeek으로 전송되며 요금이 부과될 수 있습니다. Xinference 인증으로 이 별칭에 대한 접근을 제한하세요."
+
+#: ../../source/getting_started/environments.rst:478
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "고급 인증을 활성화하면 관리자는 **모델 공급자** 에서 연결을 테스트하고 채팅 모델 ID를 선택하거나 입력하여 별칭을 지정할 수 있습니다. 테스트는 채팅 요청을 보내지 않고 모델 목록만 읽습니다. 저장 즉시 현재 API 호스트에 적용됩니다. 서버는 인증용 암호화 키에서 파생된 키로 설정을 암호화하여 ``$XINFERENCE_HOME/gateway/providers.enc`` 에 저장합니다. 파일에 지정된 별칭은 UI에서 읽기 전용입니다. 외부 모델은 ``cache_salt`` 가 필요한 요청을 거부합니다."

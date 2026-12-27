@@ -44,7 +44,7 @@ import {
   TryApiDrawer,
 } from '@/components/pages/running-model-detail/components/try-api-drawer';
 import { ReloadDialog } from '@/components/pages/running-model-detail/components/reload-dialog';
-import { isTokenRouterModel } from '@/components/pages/running-model-detail/utils';
+import { isVirtualModel, isExternalModel } from '@/components/pages/running-model-detail/utils';
 import { RouterStatusBadge } from '@/components/pages/token-router/router-status-badge';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { useGlobal } from '@/contexts/global-context';
@@ -293,9 +293,9 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
     [activeModel?.model_ability]
   );
   const [clusterWorkerInfo, setClusterWorkerInfo] = useState<Map<string, number>>(new Map());
-  const activeModelIsTokenRouter = isTokenRouterModel(activeModel);
+  const activeModelIsVirtual = isVirtualModel(activeModel);
   const activeModelReplicaAddresses = useMemo(() => {
-    if (!activeModel || isTokenRouterModel(activeModel)) return [];
+    if (!activeModel || isVirtualModel(activeModel)) return [];
     const replicas = replicaLogs[activeModel.id];
     if (replicas && replicas.length > 0) {
       const replicaAddresses = Array.from(
@@ -311,7 +311,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
   }, [activeModel, replicaLogs]);
 
   const activeModelDeviceIndexes = useMemo<DeviceIndexAllocation>(() => {
-    if (!activeModel || isTokenRouterModel(activeModel)) {
+    if (!activeModel || isVirtualModel(activeModel)) {
       return { showWorkerAddresses: false, groups: [] };
     }
 
@@ -418,7 +418,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
     // Fallback: collect from all running models.
     const addresses = new Set<string>();
     for (const model of models) {
-      if (isTokenRouterModel(model)) continue;
+      if (isVirtualModel(model)) continue;
       if (model.address) addresses.add(model.address);
       const reps = replicaLogs[model.id];
       if (reps) {
@@ -500,14 +500,15 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
     fetchModels();
     fetchAutostartModels();
     fetchClusterWorkers();
-    if (activeModelIsTokenRouter && activeModel) {
+    if (isExternalModel(activeModel)) return;
+    if (activeModelIsVirtual && activeModel) {
       fetchRouterInstances(activeModel);
     } else if (activeModel?.id) {
       fetchReplicas(activeModel.id);
     }
   }, [
     activeModel,
-    activeModelIsTokenRouter,
+    activeModelIsVirtual,
     fetchAutostartModels,
     fetchClusterWorkers,
     fetchModels,
@@ -516,7 +517,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
   ]);
 
   const handleDeleteModel = () => {
-    if (!deleteTarget || isTokenRouterModel(deleteTarget)) return;
+    if (!deleteTarget || isVirtualModel(deleteTarget)) return;
     setDeleteConfirmLoading(true);
     const launchId = deleteTarget.instance?.launch_id;
     const query = launchId ? `launch_id=${encodeURIComponent(launchId)}` : '';
@@ -544,7 +545,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
       });
   };
   const handleDeleteReplica = () => {
-    if (!activeModel || isTokenRouterModel(activeModel) || !deleteReplicaId) return;
+    if (!activeModel || isVirtualModel(activeModel) || !deleteReplicaId) return;
     setDeleteReplicaLoading(true);
     request
       .delete(modelInstanceUrl(activeModel.id, `/replicas/${deleteReplicaId}`))
@@ -561,7 +562,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
   };
 
   const handleAddReplica = (body: AddReplicaRequest) => {
-    if (!addReplicaModel || isTokenRouterModel(addReplicaModel)) return;
+    if (!addReplicaModel || isVirtualModel(addReplicaModel)) return;
     void addReplica.submit(addReplicaModel.id, body);
   };
 
@@ -632,14 +633,14 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
           <div className="text-muted-foreground text-xs truncate">
             {model.model_name || model.router_uid || '-'}
           </div>
-          {!isTokenRouterModel(model) && (
+          {!isVirtualModel(model) && (
             <ModelStatusBadge status={model.instance?.status || 'READY'} />
           )}
         </div>
-        {isTokenRouterModel(model) ? (
+        {isVirtualModel(model) ? (
           <div className="flex shrink-0 flex-col items-end gap-1.5">
             <span className="flex items-center gap-1 rounded-full border border-primary/20 bg-primary/5 px-3 py-1 text-xs font-medium text-primary">
-              Token Router
+              {isExternalModel(model) ? t('providers.external') : 'Token Router'}
             </span>
           </div>
         ) : model.model_type ? (
@@ -660,13 +661,14 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
         />
       );
     }
-    const tokenRouterModel = isTokenRouterModel(activeModel);
-    const isAutostart = !tokenRouterModel && autostartModelIds.includes(activeModel.id);
+    const virtualModel = isVirtualModel(activeModel);
+    const external = isExternalModel(activeModel);
+    const isAutostart = !virtualModel && autostartModelIds.includes(activeModel.id);
     const isAutostartBusy = autostartBusyIds.includes(activeModel.id);
     const routerInstances = routerRuntimeLogs[activeModel.id] || [];
     const routerInstancesLoading = routerRuntimeLoadingIds.includes(activeModel.id);
     const canReconfigure =
-      !tokenRouterModel &&
+      !virtualModel &&
       activeModelReady &&
       ['vllm', 'sglang'].includes((activeModel.model_engine || '').toLowerCase()) &&
       activeModel.model_type === 'LLM' &&
@@ -678,9 +680,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
           <div className="flex-1 min-w-0">
             <h4 className="mb-1 font-semibold truncate">{activeModel?.id}</h4>
             <div className="text-muted-foreground text-xs truncate">{activeModel?.model_name}</div>
-            {!tokenRouterModel && (
-              <ModelStatusBadge status={activeModel.instance?.status || 'READY'} />
-            )}
+            {!virtualModel && <ModelStatusBadge status={activeModel.instance?.status || 'READY'} />}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {canReconfigure && (
@@ -698,6 +698,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
               </InfoTooltip>
             )}
             {activeModelReady &&
+              !external &&
               activeModel.model_type === 'LLM' &&
               activeModel.model_ability?.includes(ModelAbility.Chat) &&
               canWriteModels &&
@@ -768,7 +769,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
                   <Ban />
                 </Button>
               )}
-            {tokenRouterModel && canManageRouter ? (
+            {virtualModel && !external && canManageRouter ? (
               <InfoTooltip content={t('runningModels.manageTokenRouter')}>
                 <Button
                   type="button"
@@ -780,7 +781,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
                   <ExternalLink />
                 </Button>
               </InfoTooltip>
-            ) : !tokenRouterModel &&
+            ) : !virtualModel &&
               (clusterAuth?.auth === false || canWriteModels) &&
               (activeModel.instance?.can_cancel_launch
                 ? Boolean(activeModel.instance.launch_id)
@@ -807,7 +808,18 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
             ) : null}
           </div>
         </div>
-        {tokenRouterModel ? (
+        {external ? (
+          <div className="space-y-4 overflow-y-auto p-6">
+            <h3 className="font-medium">{t('providers.external')}</h3>
+            <ContentItemInfo title={t('providers.alias')} value={activeModel.id} />
+            <p className="text-sm text-muted-foreground">{t('providers.privacy')}</p>
+            {isAdmin && clusterAuth?.auth && (
+              <Button variant="outline" size="sm" onClick={() => router.push('/providers')}>
+                <ExternalLink /> {t('providers.title')}
+              </Button>
+            )}
+          </div>
+        ) : virtualModel ? (
           <div className="p-6 space-y-4 overflow-y-auto">
             <h3 className="font-medium">{t('runningModels.virtualModelInfo')}</h3>
             <div className="grid grid-cols-2 gap-4">
@@ -1158,7 +1170,8 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
   useEffect(() => {
     if (!activeModel) return;
 
-    if (isTokenRouterModel(activeModel)) {
+    if (isExternalModel(activeModel)) return;
+    if (isVirtualModel(activeModel)) {
       if (
         canReadRouterRuntime &&
         !routerRuntimeLogs[activeModel.id] &&

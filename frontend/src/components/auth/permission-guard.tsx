@@ -6,6 +6,7 @@ import { useGlobal } from '@/contexts/global-context';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
 
 type PermissionScope =
+  | 'admin'
   | 'monitor:view'
   | 'logs:list'
   | 'model_requests:read_body'
@@ -53,7 +54,15 @@ export function PermissionGuard({ scope, children }: PermissionGuardProps) {
     );
   }
 
-  // When auth_advanced is disabled, all pages are accessible
+  // Provider management needs authenticated administrators even in local mode.
+  if (
+    requestedScopes.includes('admin') &&
+    (!clusterUIConfig?.auth_advanced || clusterAuth?.auth === false)
+  ) {
+    return <p className="p-6 text-muted-foreground">{t('providers.authRequired')}</p>;
+  }
+
+  // When auth_advanced is disabled, all other pages are accessible
   if (clusterAuth?.auth === false || !clusterUIConfig?.auth_advanced) {
     return <>{children}</>;
   }

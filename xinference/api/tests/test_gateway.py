@@ -1,0 +1,430 @@
+# CI: linux
+"""Exercise the gateway through the public Xinference routes."""
+
+import json
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException, Request, Response
+
+from xinference.api.restful_api import RESTfulAPI
+from xinference.router.gateway import load_gateway_models
+
+UID = "external:fast"
+BODY = {"model": UID, "messages": [{"role": "user", "content": "hello"}]}
+CONFIG = {
+    "model": "vendor/model-1",
+    "base_url": "https://provider.example/openai/v1/",
+    "api_key_env": "TEST_GATEWAY_KEY",
+}
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    path = tmp_path / "gateway.json"
+    path.write_text(json.dumps({"fast": CONFIG}))
+    monkeypatch.setenv("XINFERENCE_GATEWAY_CONFIG", str(path))
+    monkeypatch.setenv("TEST_GATEWAY_KEY", "test-provider-key")
+    monkeypatch.setenv("XINFERENCE_TOKEN_ROUTER_DATA_PLANE_TOKEN", "test-internal")
+    monkeypatch.setenv("XINFERENCE_AUTH_ADVANCED", "0")
+    return path
+
+
+def test_config(config, monkeypatch):
+    assert "test-provider-key" not in repr(load_gateway_models())
+    monkeypatch.delenv("TEST_GATEWAY_KEY")
+    with pytest.raises(ValueError, match="API key"):
+        load_gateway_models()
+    monkeypatch.setenv("TEST_GATEWAY_KEY", "test-provider-key")
+    for change in (
+        {"base_url": "http://provider.example/v1"},
+        {"base_url": "https://user:password@provider.example/v1"},
+        {"base_url": "https://provider.example/v1?token=secret"},
+        {"api_key": "secret"},
+        {"model": ""},
+    ):
+        config.write_text(json.dumps({"fast": {**CONFIG, **change}}))
+        with pytest.raises(ValueError) as error:
+            load_gateway_models()
+        assert "secret" not in str(error.value)
+    config.write_text('{"fast": {}, "fast": {}}')
+    with pytest.raises(ValueError, match="Duplicate"):
+        load_gateway_models()
+    monkeypatch.delenv("XINFERENCE_GATEWAY_CONFIG")
+    assert not load_gateway_models()
+
+
+@pytest.fixture
+def gateway(config):
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    api._uid_to_model_name = {}
+    api._advanced_auth_service = Mock()
+    api._gateway_models = load_gateway_models()
+    supervisor = api._supervisor_ref = AsyncMock()
+    supervisor.list_models.return_value = {"local": {"model_type": "LLM"}}
+    supervisor.list_virtual_models.return_value = {}
+    supervisor.resolve_token_router_runtime.return_value = None
+    supervisor.can_launch_model_uid.return_value = True
+    app = FastAPI(lifespan=api._lifespan)
+    app.get("/v1/models")(api.list_models)
+    app.get("/v1/models/{model_uid}")(api.describe_model)
+    app.post("/v1/chat/completions")(api.create_chat_completion)
+    return api, app
+
+
+def client_for(app):
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://xinference",
+        headers={"authorization": "Bearer client-key", "cookie": "private=1"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_gateway(gateway):
+    api, app = gateway
+    calls = []
+    events = b'data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n'
+    result = b'{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}'
+
+    async def provider(request):
+        assert request.url == "https://provider.example/openai/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer test-provider-key"
+        assert "cookie" not in request.headers
+        assert "test-internal" not in str(request.headers)
+        body = json.loads(request.content)
+        calls.append(body)
+        return httpx.Response(
+            200,
+            stream=httpx.ByteStream(events if body["stream"] else result),
+            headers={"set-cookie": "upstream=2", "x-secret": "hidden"},
+        )
+
+    pool = api._gateway_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(provider)
+    )
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        models = (await client.get("/v1/models")).json()["data"]
+        assert {model["id"] for model in models} == {"local", UID}
+        details = (await client.get(f"/v1/models/{UID}")).json()
+        assert details["model_ability"] == ["chat"]
+        for secret in ("provider.example", "test-provider-key", "TEST_GATEWAY_KEY"):
+            assert secret not in str([models, details])
+        for stream in (False, True):
+            payload = {
+                **BODY,
+                "stream": stream,
+                "max_completion_tokens": 20,
+                "logit_bias": {"10": 1},
+                "thinking": {"type": "disabled"},
+                "tools": [{"type": "function", "function": {"name": "lookup"}}],
+            }
+            response = await client.post(
+                "/v1/chat/completions",
+                json={
+                    **payload,
+                    "cache_session": {"id": "private"},
+                    "routing_key": "a",
+                    "priority_hint": "interactive",
+                    "request_id": "private",
+                },
+            )
+            assert response.status_code == 200, response.text
+            assert response.content == (events if stream else result)
+            assert response.headers["content-type"].startswith(
+                "text/event-stream" if stream else "application/json"
+            )
+            assert "set-cookie" not in response.headers
+            assert "x-secret" not in response.headers
+            assert calls[-1] == {**payload, "model": CONFIG["model"]}
+            api._advanced_auth_service.validate_model_access.assert_called_with(
+                "client-key", UID, "LLM"
+            )
+    assert len(calls) == 2
+    assert pool.is_closed
+
+
+@pytest.mark.asyncio
+async def test_gateway_rejection_precedes_egress(gateway):
+    api, app = gateway
+    api._gateway_client = AsyncMock()
+    auth = api._advanced_auth_service.validate_model_access
+    supervisor = api._supervisor_ref
+
+    @app.middleware("http")
+    async def admission(request: Request, call_next):
+        if request.headers.get("x-deny"):
+
+            async def deny(request, model_uid):
+                assert model_uid == UID
+                return Response(status_code=429)
+
+            request.state.inference_admission = deny
+        return await call_next(request)
+
+    async with client_for(app) as client:
+        path = "/v1/chat/completions"
+        auth.return_value = False
+        assert (await client.post(path, json=BODY)).status_code == 403
+        auth.return_value = True
+        denied = await client.post(path, json=BODY, headers={"x-deny": "1"})
+        assert denied.status_code == 429
+        isolated = await client.post(path, json={**BODY, "cache_salt": "org"})
+        assert isolated.status_code == 400
+        supervisor.can_launch_model_uid.return_value = False
+        assert (await client.post(path, json=BODY)).status_code == 409
+        supervisor.can_launch_model_uid.return_value = True
+        supervisor.resolve_token_router_runtime.return_value = {"available": False}
+        assert (await client.post(path, json=BODY)).status_code == 409
+    api._gateway_client.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, expected", [(429, 429), (401, 502), (403, 502), (307, 502), (None, 504)]
+)
+async def test_upstream_failure(gateway, status, expected):
+    api, app = gateway
+    api._gateway_client = AsyncMock()
+    if status is None:
+        api._gateway_client.send.side_effect = httpx.ReadTimeout("secret")
+    else:
+        upstream = httpx.Response(
+            status,
+            headers={"location": "https://secret", "retry-after": "2"},
+            stream=httpx.ByteStream(b"secret"),
+        )
+        api._gateway_client.send.return_value = upstream
+    async with client_for(app) as client:
+        res = await client.post("/v1/chat/completions", json={**BODY, "stream": True})
+    assert res.status_code == expected
+    assert "secret" not in res.text and "location" not in res.headers
+    if status is not None:
+        assert upstream.is_closed
+        assert res.headers["retry-after"] == "2"
+    api._gateway_client.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uid", ["local", "external:unconfigured"])
+async def test_no_implicit_external_fallback(gateway, monkeypatch, uid):
+    api, app = gateway
+    api._gateway_client = AsyncMock()
+    lookup = AsyncMock(side_effect=HTTPException(404, "Local model not found"))
+    monkeypatch.setattr("xinference.api.restful_api.require_model", lookup)
+    async with client_for(app) as client:
+        res = await client.post("/v1/chat/completions", json={**BODY, "model": uid})
+    assert res.status_code == 404
+    assert lookup.await_args.args[1] == uid
+    api._gateway_client.send.assert_not_awaited()
+
+
+MANAGED = {
+    "name": "Example",
+    "base_url": "https://catalog.example/v1",
+    "api_key": "sensitive-example-only",
+    "models": [{"model": "vendor/model", "alias": "managed", "enabled": True}],
+}
+
+
+@pytest.fixture
+def management(gateway, tmp_path):
+    from fastapi import APIRouter
+    from fastapi.security import SecurityScopes
+
+    from xinference.api.provider_store import ProviderStore
+    from xinference.api.routers import providers
+
+    async def admin(request: Request, security_scopes: SecurityScopes):
+        assert security_scopes.scopes == ["admin"]
+        if request.headers.get("authorization") != "Bearer client-key":
+            raise HTTPException(403)
+
+    api, app = gateway
+    app.state.api = api
+    api._auth_service = admin
+    api._router = APIRouter()
+    api._provider_store = ProviderStore(
+        tmp_path / "nested" / "providers.enc", "unit-test", set(api._gateway_models)
+    )
+    providers.register_routes(api)
+    app.include_router(api._router)
+    return api, app
+
+
+@pytest.mark.asyncio
+async def test_live_management_and_persistence(management):
+    from xinference.api.provider_store import ProviderStore
+
+    api, app = management
+    store = api._provider_store
+    reader = ProviderStore(store.path, "unit-test", set(api._gateway_models))
+    path = "/v1/providers"
+    uid = "external:managed"
+    async with client_for(app) as client:
+        initial = await client.get(path)
+        assert initial.json() == {"data": [], "file_models": [UID]}
+        assert not reader.models()
+        res = await client.post(path, json=MANAGED)
+        assert res.status_code == 201
+        assert "api_key" not in res.text
+        assert MANAGED["api_key"].encode() not in store.path.read_bytes()
+        assert MANAGED["api_key"] not in (await client.get(path)).text
+        assert MANAGED["api_key"] not in repr(reader.models())
+        assert reader.models()[uid].api_key == MANAGED["api_key"]
+        assert uid in (await client.get("/v1/models")).text
+        saved = res.json()
+        key_path = path + "/" + saved["id"]
+        body = {k: v for k, v in saved.items() if k != "id"}
+        api._provider_store = reader
+        body["models"][0]["enabled"] = False
+        updated = await client.put(key_path, json=body)
+        assert updated.status_code == 200
+        assert uid not in store.models()
+        assert uid not in (await client.get("/v1/models")).text
+        assert (await client.put(key_path, json=body)).status_code == 409
+        assert (
+            await client.delete(key_path, params={"revision": saved["revision"]})
+        ).status_code == 409
+        assert (
+            await client.delete(
+                key_path, params={"revision": updated.json()["revision"]}
+            )
+        ).status_code == 200
+        assert not store.providers()
+        assert UID in (await client.get("/v1/models")).text
+
+
+@pytest.mark.asyncio
+async def test_providers_admin_only(management):
+    from fastapi import APIRouter
+
+    from xinference.api.routers import providers
+
+    api, app = management
+    async with client_for(app) as client:
+        for method, path in (
+            ("GET", ""),
+            ("POST", ""),
+            ("POST", "/discover"),
+            ("DELETE", "/a"),
+            ("PUT", "/a"),
+        ):
+            res = await client.request(
+                method, "/v1/providers" + path, headers={"Authorization": "Bearer user"}
+            )
+            assert res.status_code == 403
+    api._advanced_auth_service = None
+    api._router = APIRouter()
+    providers.register_routes(api)
+    assert not api._router.routes
+
+
+@pytest.mark.asyncio
+async def test_provider_rejects_unsafe_edits_and_collisions(management):
+    api, app = management
+    path = "/v1/providers"
+    async with client_for(app) as client:
+        for alias, status in (("fast", 409), ("has/slash", 422), ("taken", 409)):
+            api._supervisor_ref.list_models.return_value = {"external:taken": {}}
+            invalid = {**MANAGED, "models": [{**MANAGED["models"][0], "alias": alias}]}
+            res = await client.post(path, json=invalid)
+            assert res.status_code == status
+            assert MANAGED["api_key"] not in res.text
+        created = (await client.post(path, json=MANAGED)).json()
+        assert (await client.post(path, json=MANAGED)).status_code == 409
+        key_path = path + "/" + created["id"]
+        other = "https://different.example/v1"
+        body = {**created, "base_url": other}
+        assert (await client.post(path + "/discover", json=body)).status_code == 422
+        body.pop("id")
+        assert (await client.put(key_path, json=body)).status_code == 422
+        assert (
+            await client.put(key_path, json={**body, "api_key": "rotated"})
+        ).status_code == 200
+        target = api._provider_store.models()["external:managed"]
+        assert target.api_key == "rotated"
+        assert target.url == other + "/chat/completions"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 301, 401])
+async def test_provider_discovery_isolated(management, monkeypatch, status):
+    api, app = management
+    requests = []
+
+    async def upstream(_self, request):
+        requests.append(request)
+        assert "cookie" not in request.headers
+        assert request.headers["authorization"] == "Bearer " + MANAGED["api_key"]
+        assert request.method == "GET"
+        assert str(request.url) == MANAGED["base_url"] + "/models"
+        return httpx.Response(
+            status,
+            headers={"location": "https://elsewhere.example/"},
+            json={
+                "data": [{"id": "b"}, {"id": "a"}, {"id": "b"}],
+                "debug": MANAGED["api_key"],
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", upstream)
+    async with client_for(app) as client:
+        created = (await client.post("/v1/providers", json=MANAGED)).json()
+        res = await client.post(
+            "/v1/providers/discover",
+            json={k: created[k] for k in ("id", "base_url", "revision")},
+        )
+        assert len(requests) == 1
+        assert MANAGED["api_key"] not in res.text
+        if status == 200:
+            assert res.json() == {"models": ["a", "b"]}
+        else:
+            assert res.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_provider_store_fails_closed_on_wrong_key(management):
+    from xinference.api.provider_store import ProviderStore
+
+    api, app = management
+    async with client_for(app) as client:
+        assert (await client.post("/v1/providers", json=MANAGED)).status_code == 201
+        path = api._provider_store.path
+        encrypted = path.read_bytes()
+        api._provider_store = ProviderStore(path, "wrong", set())
+        assert (await client.get("/v1/providers")).status_code == 503
+        assert (await client.post("/v1/providers", json=MANAGED)).status_code == 503
+        assert (
+            await client.post(
+                "/v1/chat/completions", json={**BODY, "model": "external:managed"}
+            )
+        ).status_code == 503
+        assert "local" in (await client.get("/v1/models")).text
+        assert path.read_bytes() == encrypted
+
+
+@pytest.mark.asyncio
+async def test_file_alias_added_after_management_save(management):
+    from xinference.api.provider_store import ProviderStore
+
+    api, app = management
+    async with client_for(app) as client:
+        item = (await client.post("/v1/providers", json=MANAGED)).json()
+        api._gateway_models["external:managed"] = api._gateway_models[UID]
+        api._provider_store = ProviderStore(
+            api._provider_store.path, "unit-test", set(api._gateway_models)
+        )
+        response = await client.post(
+            "/v1/chat/completions", json={**BODY, "model": "external:managed"}
+        )
+        assert response.status_code == 409
+        assert "external:managed" not in (await client.get("/v1/models")).text
+        assert (await client.get("/v1/providers")).json()["data"] == [item]
+        assert (
+            await client.delete(
+                "/v1/providers/" + item["id"], params={"revision": item["revision"]}
+            )
+        ).status_code == 200
+        assert "external:managed" in (await client.get("/v1/models")).text

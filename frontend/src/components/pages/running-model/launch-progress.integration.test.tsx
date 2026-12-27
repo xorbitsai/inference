@@ -776,3 +776,27 @@ it('keeps success and the dialog closed when the model list refresh fails', asyn
   assert.ok(host.textContent?.includes('runningModels.statusUnavailable'));
   assert.deepEqual(successes, ['runningModels.addReplicaSuccess']);
 });
+
+it('keeps enabled external aliases distinct from Token Routers and local replicas', async () => {
+  models = [
+    {
+      id: 'external:fast',
+      model_name: 'external:fast',
+      model_engine: 'openai_compatible',
+      model_type: 'LLM',
+      model_ability: ['chat'],
+      model_kind: 'virtual',
+      virtual_model_type: 'external',
+    },
+  ];
+  instances = [];
+  await mount('external:fast');
+  assert.match(host.textContent!, /providers.external/);
+  assert.match(host.textContent!, /providers.privacy/);
+  assert.doesNotMatch(
+    host.textContent!,
+    /Token Router|runningModels.routerStatus|runningModels.addReplica/
+  );
+  assert.ok(button('runningModels.tryApi'));
+  assert.equal(button('benchmarks.title'), undefined);
+});

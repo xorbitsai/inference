@@ -197,6 +197,42 @@ const en = {
     deleteEnvironmentConfirm:
       'Delete the virtual environment for model {{model}} on worker {{worker}}?',
   },
+  providers: {
+    external: 'External API',
+    title: 'Providers',
+    subtitle:
+      'Connect external chat models and choose which aliases to publish on /v1/chat/completions.',
+    authRequired: 'Enable advanced authentication to manage providers.',
+    add: 'Add provider',
+    edit: 'Edit provider',
+    start: 'Choose a provider to get started',
+    privacy:
+      'Requests to enabled aliases send conversations to the provider and may incur charges.',
+    custom: 'Custom',
+    compatible: 'OpenAI-compatible API',
+    name: 'Provider name',
+    keep: 'Leave blank to keep the saved key',
+    newKey: 'Enter a new key for the changed URL.',
+    test: 'Test connection',
+    connected: 'Connected',
+    found: 'Connected · {{count}} models found',
+    failed: 'Request failed',
+    models: 'Add chat models',
+    search: 'Search the catalog or enter a model ID',
+    upstream: 'Upstream model ID',
+    alias: 'Xinference alias',
+    format:
+      'Start with a letter or digit. Use only letters, digits, dots, hyphens and underscores.',
+    duplicate: 'This alias is already in use.',
+    saved: 'Provider saved',
+    count: '{{count}} of {{total}} enabled',
+    copy: 'Copy model alias',
+    enabled: 'Enable model',
+    file: 'Configured by XINFERENCE_GATEWAY_CONFIG · Read only',
+    delete: 'Delete {{name}}?',
+    deleteHint:
+      'This removes the stored key and all aliases for this provider. New requests to those aliases will fail.',
+  },
   tokenRouter: {
     title: 'Token Router',
     featureDisabled: 'Token Router is disabled',

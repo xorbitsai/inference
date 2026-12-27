@@ -739,3 +739,15 @@ msgstr ""
 " um token válido até uma hora depois que o acesso às ferramentas expirar. A "
 "sessão é mantida em memória e precisa ser reaberta após reiniciar o "
 "Xinference."
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "Caminho do arquivo JSON que associa aliases a endpoints de chat compatíveis com a OpenAI. Defina a chave do provedor no servidor da API e reinicie o servidor após as alterações. Use HTTPS, exceto em testes de loopback. Neste exemplo, as solicitações a ``/v1/chat/completions`` com ``model=\"external:deepseek\"`` enviam a conversa para a DeepSeek e podem gerar cobranças. Restrinja o acesso a esse alias com a autenticação do Xinference."
+
+#: ../../source/getting_started/environments.rst:478
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "Com a autenticação avançada, os administradores podem abrir **Providers** para testar um endpoint, selecionar ou inserir IDs de modelos de chat e atribuir aliases. O teste lê a lista de modelos sem enviar solicitações de chat. As alterações entram em vigor neste host da API assim que são salvas. O servidor criptografa as configurações em ``$XINFERENCE_HOME/gateway/providers.enc`` usando uma chave derivada da chave de criptografia da autenticação. Os aliases do arquivo são somente leitura na interface. Modelos externos rejeitam solicitações que exigem ``cache_salt``."

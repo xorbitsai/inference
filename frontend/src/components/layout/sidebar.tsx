@@ -19,6 +19,7 @@ import {
   BotIcon,
   Rocket,
   Route,
+  Plug,
   Monitor,
   ScrollText,
   ShieldCheck,
@@ -150,20 +151,21 @@ const NavGroupSection: FC<NavGroup & { collapsed: boolean; showDivider: boolean 
 
 export function Sidebar() {
   const { t, locale } = useI18n();
-  const modelDetail = usePathname().startsWith('/running-model/');
+  const path = usePathname();
+  const compactPage = path.startsWith('/running-model/') || path === '/providers';
   const [compact, setCompact] = useState(false);
   const desktopState = useState(false);
   const compactState = useState(true);
-  const [collapsed, setCollapsed] = modelDetail && compact ? compactState : desktopState;
+  const [collapsed, setCollapsed] = compactPage && compact ? compactState : desktopState;
 
   useEffect(() => {
-    if (!modelDetail) return;
+    if (!compactPage) return;
     const media = window.matchMedia('(max-width: 767px)');
     const update = () => setCompact(media.matches);
     update();
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
-  }, [modelDetail]);
+  }, [compactPage]);
 
   const [updateOpen, setUpdateOpen] = useState(false);
   const branding = getBrandingFromEnv();
@@ -199,6 +201,13 @@ export function Sidebar() {
             name: t('menu.runningModels'),
             Icon: Layers,
             Extra: ChevronRight,
+          },
+          {
+            path: '/providers',
+            name: t('providers.title'),
+            Icon: Plug,
+            Extra: ChevronRight,
+            show: Boolean(clusterUIConfig?.auth_advanced) && isAdmin,
           },
           {
             path: '/token-router',
