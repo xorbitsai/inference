@@ -28,7 +28,7 @@ from ...utils import check_dependency_available
 from ..context_length import ContextLengthExceeded, validate_context_length
 from ..core import LLM, chat_context_var, parse_num_speculative_tokens
 from ..prefill import EnginePressure, PrefillMixin
-from ..utils import ChatModelMixin
+from ..utils import ChatModelMixin, with_prompt_reasoning
 from .support import match_model
 
 logger = logging.getLogger(__name__)
@@ -710,6 +710,7 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             tokenizer=self._tokenizer,
             **context,
         )
+        context = with_prompt_reasoning(context, prompt, self.reasoning_parser)
         result = await self.async_generate(prompt, config, request_id)
         if config.get("stream"):
             chunks = self._async_to_chat_completion_chunks(

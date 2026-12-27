@@ -1714,7 +1714,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         parser = None if plain_json or raw_muse_output else self.reasoning_parser
         if parser is not None:
             parser = parser.for_request(tools)
-        context = {**context, "_anthropic_request": anthropic}
+        context = with_prompt_reasoning(
+            {**context, "_anthropic_request": anthropic}, prompt, parser
+        )
         completion = await self.async_generate(
             prompt,
             image_data=images,
@@ -1727,7 +1729,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             stream_ctx = with_continuous_usage(context, continuous_usage)
             if should_parse_tools:
                 chunks = self._async_to_tool_completion_chunks(
-                    completion, with_prompt_reasoning(stream_ctx, prompt, parser), tools
+                    completion, stream_ctx, tools
                 )
             else:
                 chunks = self._async_to_chat_completion_chunks(
@@ -1742,14 +1744,11 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 else chunks
             )
         assert not isinstance(completion, AsyncGenerator)
+        chat_context_var.set(context)
         if should_parse_tools:
-            token = chat_context_var.set(with_prompt_reasoning(context, prompt, parser))
-            try:
-                result = self._post_process_completion(
-                    self.model_family, self.model_uid, completion, tools
-                )
-            finally:
-                chat_context_var.reset(token)
+            result = self._post_process_completion(
+                self.model_family, self.model_uid, completion, tools
+            )
         else:
             result = self._to_chat_completion(completion, parser)
         transfer = cast(Dict[str, Any], completion).get("_pd_kv_transfer_params")

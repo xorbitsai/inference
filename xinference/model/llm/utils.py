@@ -62,7 +62,11 @@ from ...types import (
 from ...utils import dependency_import_guard
 from .core import chat_context_var
 from .media import load_media_bytes
-from .reasoning_parser import MuseReasoningParser, ReasoningParser
+from .reasoning_parser import (
+    PROMPT_OPENS_REASONING_CONTEXT_KEY,
+    MuseReasoningParser,
+    ReasoningParser,
+)
 from .tool_controls import is_deepseek_v41_family
 from .tool_parsers.abstract_tool_parser import (
     ToolArgumentsDelta,
@@ -398,19 +402,17 @@ def with_continuous_usage(
     return {**(ctx or {}), CONTINUOUS_USAGE_CONTEXT_KEY: requested}
 
 
-PROMPT_OPENS_REASONING_CONTEXT_KEY = "_prompt_opens_reasoning"
-
-
 def prompt_opens_reasoning(
     prompt: Any, reasoning_parser: Optional[ReasoningParser]
-) -> bool:
-    """Return True when the rendered prompt ends inside an open reasoning tag."""
+) -> Optional[bool]:
+    """Return True when the rendered prompt ends inside an open reasoning tag, and
+    None when there is no prompt text to look at."""
     if not reasoning_parser or not reasoning_parser.reasoning_start_tag:
         return False
     if isinstance(prompt, dict):
         prompt = prompt.get("prompt")
     if not isinstance(prompt, str):
-        return False
+        return None
     start = reasoning_parser.reasoning_start_tag.rstrip()
     return bool(start) and prompt.rstrip().endswith(start)
 

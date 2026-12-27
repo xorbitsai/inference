@@ -5009,6 +5009,9 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
         hide_reasoning = self._force_structured_reasoning_extraction(
             generate_config, chat_template_kwargs
         )
+        chat_template_kwargs = with_prompt_reasoning(
+            chat_template_kwargs, full_prompt, parser
+        )
         parse_harmony = (
             _is_gpt_oss_model(getattr(self, "model_family", None)) and not tools
         )
@@ -5042,7 +5045,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 )
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, with_prompt_reasoning(stream_ctx, full_prompt, parser), tools
+                    agen, stream_ctx, tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(
@@ -5063,16 +5066,11 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 full_prompt, generate_config, tools, request_id=request_id
             )
             assert not isinstance(c, AsyncGenerator)
+            chat_context_var.set({**chat_context_var.get({}), **chat_template_kwargs})
             if tools:
-                token = chat_context_var.set(
-                    with_prompt_reasoning(chat_template_kwargs, full_prompt, parser)
+                result = self._post_process_completion(
+                    self.model_family, self.model_uid, c, tools
                 )
-                try:
-                    result = self._post_process_completion(
-                        self.model_family, self.model_uid, c, tools
-                    )
-                finally:
-                    chat_context_var.reset(token)
             elif parse_harmony:
                 from ..harmony import parse_harmony_chat_completion
 
@@ -5816,6 +5814,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         hide_reasoning = self._force_structured_reasoning_extraction(
             generate_config, chat_template_kwargs
         )
+        chat_template_kwargs = with_prompt_reasoning(
+            chat_template_kwargs, inputs, parser
+        )
 
         if stream:
             agen = await self.async_generate(
@@ -5828,7 +5829,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if should_parse_tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, with_prompt_reasoning(stream_ctx, inputs, parser), tools
+                    agen, stream_ctx, tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(
@@ -5852,16 +5853,11 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 request_id=request_id,
             )
             assert not isinstance(c, AsyncGenerator)
+            chat_context_var.set({**chat_context_var.get({}), **chat_template_kwargs})
             if should_parse_tools:
-                token = chat_context_var.set(
-                    with_prompt_reasoning(chat_template_kwargs, inputs, parser)
+                result = self._post_process_completion(
+                    self.model_family, self.model_uid, c, tools
                 )
-                try:
-                    result = self._post_process_completion(
-                        self.model_family, self.model_uid, c, tools
-                    )
-                finally:
-                    chat_context_var.reset(token)
             else:
                 result = self._to_chat_completion(c, parser)
             if hide_reasoning:
