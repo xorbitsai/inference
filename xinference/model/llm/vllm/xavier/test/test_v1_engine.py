@@ -32,6 +32,7 @@ class LegacyKVTransferConfig(KVTransferConfig032):
 
 @pytest.fixture
 def engine(monkeypatch):
+    monkeypatch.delenv("XINFERENCE_XAVIER_ASYNC_SNAPSHOT_THRESHOLD_MIB", raising=False)
     # Record the original state even when absent, before engine.py sets it.
     monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "test")
     monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD")
@@ -907,3 +908,73 @@ def test_xavier_prebuilds_tokenizers_only_for_supported_tp_lmcache(engine, monke
     config["renderer_num_workers"] = 1
     module.configure_tokenizer_pool(config, xavier)
     assert config["renderer_num_workers"] == 1
+
+
+@pytest.mark.parametrize(
+    "version,limit,expected",
+    [
+        ("0.34.0", None, sys.maxsize),
+        ("0.35.0", None, 1),
+        ("0.35.0", 0, None),
+        ("0.35.0", 1, 1),
+        ("0.35.0", 4, 4),
+    ],
+)
+def test_snapshot_receive_budget(engine, monkeypatch, version, limit, expected):
+    module, factory = engine
+    module.VLLM_VERSION = version
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    args = SimpleNamespace(
+        tensor_parallel_size=1,
+        max_num_inflight_kv_loads=limit,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+    )
+    config = {"role": "hybrid", "rank": 1, "world_size": 3}
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    factory.assert_called_once()
+    assert args.max_num_inflight_kv_loads == expected
+
+
+@pytest.mark.parametrize(
+    "value,limit,expected",
+    [
+        (None, None, None),
+        ("0", None, 0),
+        ("32", None, 32 << 20),
+        ("64", 1, 64 << 20),
+        ("bad", 4, None),
+    ],
+)
+def test_snapshot_threshold_env(engine, monkeypatch, value, limit, expected):
+    module, _ = engine
+    module.VLLM_VERSION = "0.35.0"
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    key = "XINFERENCE_XAVIER_ASYNC_SNAPSHOT_THRESHOLD_MIB"
+    if value is not None:
+        monkeypatch.setenv(key, value)
+    args = SimpleNamespace(
+        max_num_inflight_kv_loads=limit,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+    )
+    config = {"role": "hybrid", "rank": 1, "world_size": 3}
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    monkeypatch.setenv(key, "123")
+    extra = args.kv_transfer_config.kv_connector_extra_config["xavier_config"]
+    assert extra.get("async_snapshot_threshold_bytes") == expected
+    assert "async_snapshot_threshold_bytes" not in config
+
+
+@pytest.mark.parametrize("value", ["", "-1", "1.5", "32MiB"])
+def test_invalid_snapshot_threshold_env(engine, monkeypatch, value):
+    module, factory = engine
+    module.VLLM_VERSION = "0.35.0"
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    key = "XINFERENCE_XAVIER_ASYNC_SNAPSHOT_THRESHOLD_MIB"
+    monkeypatch.setenv(key, value)
+    args = SimpleNamespace(
+        max_num_inflight_kv_loads=None,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+    )
+    with pytest.raises(ValueError, match=key):
+        module.XavierEngine.from_engine_args(args, xavier_config={"world_size": 3})
+    factory.assert_not_called()

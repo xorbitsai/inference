@@ -935,3 +935,47 @@ async def test_abandon_does_not_release_active_or_newer_packed_read(packed_trans
     await transfer.release_local_read_v1(lease)
     assert not case.consumer._packed_receipts_v1
     assert owner._lease is None
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_mixed_restore_keeps_background_slots_exclusive(
+    connector, packed_transfer, monkeypatch, full
+):
+    from concurrent.futures import Future
+
+    from ....xavier.backends.torch import local_read
+    from ..transfer import _local_read_owners
+
+    case = packed_transfer
+    for prefetch in (False, True):
+        connector._call(case.transfer.get_packed_read_metadata_v1(prefetch=prefetch))
+    slots = _local_read_owners(case.consumer)
+    leases = [slot.acquire(1)[0] for slot in slots]
+    assert len(slots) == 2
+    if full:
+
+        def no_space(*args, **kwargs):
+            raise OSError("no space")
+
+        monkeypatch.setattr(local_read, "SharedReadBuffer", no_space)
+    job = Future()
+    connector._snapshot_jobs[job] = "background"
+    try:
+        connector._load_request_blocks(case.request)
+        assert [s._lease for s in slots] == leases
+        if full:
+            assert not case.reads
+            case.transfer.read_request_blocks_v1.assert_awaited()
+        else:
+            lane = connector._foreground_read
+            assert {token for _, _, token in case.reads} == {lane.token}
+            assert lane.token not in {s.token for s in slots}
+            case.transfer.read_request_blocks_v1.assert_not_awaited()
+    finally:
+        for slot, lease in zip(slots, leases):
+            slot.release(lease)
+        job.set_result(True)
+    case.verify()
+    connector.shutdown()
+    if not full:
+        assert not lane.valid()

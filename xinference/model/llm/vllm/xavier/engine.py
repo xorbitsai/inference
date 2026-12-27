@@ -463,7 +463,6 @@ class XavierEngine:
             )
         if (
             hasattr(engine_args, "max_num_inflight_kv_loads")
-            and engine_args.max_num_inflight_kv_loads is None
             and not tensor_parallel
             and not pipeline_parallel
             and role not in {"prefill", "decode"}
@@ -471,9 +470,27 @@ class XavierEngine:
             and not xavier_config.get("shared_prefix")
             and not xavier_config.get("heterogeneous")
         ):
-            # Ordinary CPU-snapshot replicas discover remote prefixes from the
-            # async KV queue instead of blocking the scheduler on the tracker.
-            engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
+            native_snapshots = (
+                sys.platform == "linux" and world_size > 2 and not use_lmcache
+            )
+            # Discovery can queue many probes, but bound actual receives
+            # before vLLM allocates destination blocks.
+            if engine_args.max_num_inflight_kv_loads is None:
+                engine_args.max_num_inflight_kv_loads = (
+                    1
+                    if native_snapshots
+                    and version.parse(VLLM_VERSION) >= version.parse("0.35.0")
+                    else _ASYNC_KV_QUEUE_ENABLED
+                )
+            if native_snapshots and engine_args.max_num_inflight_kv_loads == 1:
+                # Resolve once before spawning workers so all ranks of the
+                # engine inherit the same threshold via the connector config.
+                key = "XINFERENCE_XAVIER_ASYNC_SNAPSHOT_THRESHOLD_MIB"
+                value = os.environ.get(key)
+                if value is not None:
+                    if not value.strip().isdecimal():
+                        raise ValueError(f"{key} must be a non-negative integer in MiB")
+                    xavier_config["async_snapshot_threshold_bytes"] = int(value) << 20
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):
