@@ -36,6 +36,7 @@ from ..schemas.router import (
     TokenRouterUpdate,
     normalize_token_router_backend_url,
 )
+from .providers import check_gateway_uid_available
 
 if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
@@ -351,6 +352,7 @@ async def create_router(
 ) -> JSONResponse:
     data = payload.dict()
     router_uid = data.pop("router_uid")
+    await check_gateway_uid_available(api, payload.virtual_model_uid)
     try:
         result = await (await _supervisor(api)).create_token_router(
             router_uid, data, _username(user)
@@ -379,6 +381,7 @@ async def update_router(
     api: "RESTfulAPI",
     user: Optional[dict],
 ) -> JSONResponse:
+    await check_gateway_uid_available(api, payload.virtual_model_uid)
     try:
         result = await (await _supervisor(api)).update_token_router(
             router_uid, payload.dict(), _username(user)
@@ -411,7 +414,12 @@ async def set_router_enabled(
     router_uid: str, enabled: bool, api: "RESTfulAPI", user: Optional[dict]
 ) -> JSONResponse:
     try:
-        result = await (await _supervisor(api)).set_token_router_enabled(
+        supervisor = await _supervisor(api)
+        if enabled and (api._gateway_models or api._provider_store):
+            current = await supervisor.get_token_router(router_uid)
+            if current:
+                await check_gateway_uid_available(api, current["virtual_model_uid"])
+        result = await supervisor.set_token_router_enabled(
             router_uid, enabled, _username(user)
         )
     except KeyError as exc:

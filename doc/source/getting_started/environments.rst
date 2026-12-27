@@ -472,6 +472,8 @@ incur charges. Restrict access to this alias with Xinference authentication.
      }
    }
    JSON
+   read -rsp 'DeepSeek API key: ' DEEPSEEK_API_KEY
+   export DEEPSEEK_API_KEY
    export XINFERENCE_GATEWAY_CONFIG="$PWD/gateway.json"
    xinference-local -H 127.0.0.1 -p 9997
 
@@ -490,3 +492,23 @@ common naming patterns. Check unfamiliar IDs before adding them.
 The provider name is visible to users who can see the alias. Model Services and
 the model list and detail APIs use the name set in **Providers**. For a file
 alias, set the optional ``provider_name`` field to supply this display name.
+
+An invalid configuration or missing API key prevents startup. If a file alias
+conflicts with an enabled alias in **Providers**, Xinference omits it from the
+model list and returns HTTP 409 for that ID. Disable or rename the stored alias
+to resolve the conflict.
+
+Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable
+(HTTP 503). Restore the original key or move the file aside and reconfigure the
+providers.
+
+Administrators can list, create, test, update and delete providers using these
+endpoints. Use the current ``revision`` in the update body or delete query.
+
+.. code-block:: text
+
+   GET    /v1/providers
+   POST   /v1/providers
+   POST   /v1/providers/discover
+   PUT    /v1/providers/{provider_id}
+   DELETE /v1/providers/{provider_id}?revision={revision}

@@ -759,3 +759,15 @@ msgstr "A lista e a contagem excluem os modelos que sabidamente não oferecem su
 #: ../../source/getting_started/environments.rst:490
 msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
 msgstr "Os usuários que podem ver o alias também veem o nome do provedor. A página de serviços de modelos e as APIs de lista e detalhes dos modelos usam o nome definido em **Providers**. Para um alias definido em arquivo, especifique o nome de exibição no campo opcional ``provider_name``."
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "Uma configuração inválida ou a falta de uma chave de API impede a inicialização. Se um alias do arquivo entrar em conflito com um alias ativo em **Providers**, o ID ficará oculto na lista de modelos e as solicitações retornarão HTTP 409. Desative ou renomeie o alias salvo."
+
+#: ../../source/getting_started/environments.rst:501
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "Alterar ``XINFERENCE_AUTH_ENCRYPTION_KEY`` impede a leitura de ``providers.enc`` (HTTP 503). Restaure a chave original ou mova o arquivo e configure os provedores novamente."
+
+#: ../../source/getting_started/environments.rst:505
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "Os administradores podem usar estes endpoints para listar, criar, testar, atualizar e excluir provedores. Informe a ``revision`` atual no corpo da atualização ou na consulta de exclusão."

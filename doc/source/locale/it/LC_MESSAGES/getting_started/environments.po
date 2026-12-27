@@ -766,3 +766,15 @@ msgstr "L’elenco e il conteggio escludono i modelli che non supportano la chat
 #: ../../source/getting_started/environments.rst:490
 msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
 msgstr "Gli utenti che vedono l’alias vedono anche il nome del fornitore. La pagina dei servizi dei modelli e le API per l’elenco e i dettagli dei modelli usano il nome impostato in **Providers**. Per gli alias definiti in un file, puoi indicare il nome da visualizzare nel campo facoltativo ``provider_name``."
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "Una configurazione non valida o la mancanza di una chiave API impedisce l’avvio. Se un alias del file è in conflitto con un alias attivo in **Providers**, l’ID viene nascosto nell’elenco dei modelli e le richieste restituiscono HTTP 409. Disattiva o rinomina l’alias salvato."
+
+#: ../../source/getting_started/environments.rst:501
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "Se modifichi ``XINFERENCE_AUTH_ENCRYPTION_KEY``, ``providers.enc`` diventa illeggibile (HTTP 503). Ripristina la chiave originale oppure sposta il file e riconfigura i fornitori."
+
+#: ../../source/getting_started/environments.rst:505
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "Gli amministratori possono usare questi endpoint per elencare, creare, testare, aggiornare ed eliminare i fornitori. Specifica la ``revision`` corrente nel corpo della richiesta di aggiornamento o nella query di eliminazione."

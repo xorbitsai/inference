@@ -79,13 +79,19 @@ export function useRoutedModels(revision: number) {
 // from /v1/models. A configuration alone never grants access to inference.
 export function serviceCatalog(services: ModelListItem[], routers: TokenRouterItem[]) {
   const catalog = new Map(services.map((model) => [model.id, model]));
+  const conflicts: ModelListItem[] = [];
   for (const item of routers) {
     const id = item.virtual_model_uid;
     if (!id || !item.router_uid) continue;
     const active = catalog.get(id);
-    if (active && (!isTokenRouterModel(active) || active.router_uid !== item.router_uid)) continue;
-    const available = item.enabled && ['ready', 'degraded'].includes(item.status);
-    catalog.set(id, {
+    if (active && isTokenRouterModel(active) && active.router_uid === item.router_uid) {
+      // Keep the server's live descriptor unless management reports a newer outage.
+      if (!item.enabled || !['ready', 'degraded'].includes(item.status)) {
+        catalog.set(id, { ...active, router_status: item.status, runtimeAvailable: false });
+      }
+      continue;
+    }
+    const route: ModelListItem = {
       id,
       model_name: id,
       model_type: 'LLM',
@@ -98,11 +104,13 @@ export function serviceCatalog(services: ModelListItem[], routers: TokenRouterIt
       backend_count: routerBackendList(item).length,
       runtime_instances: item.runtime_instances,
       online_instances: item.online_instances,
+      ready_instances: item.deployment.effective_ready_runtimes,
       deployment: item.deployment,
-      ...active,
-      router_status: available && active?.router_status ? active.router_status : item.status,
-      runtimeAvailable: Boolean(active && available),
-    });
+      router_status: item.status,
+      runtimeAvailable: false,
+    };
+    if (active) conflicts.push(route);
+    else catalog.set(id, route);
   }
-  return [...catalog.values()];
+  return [...catalog.values(), ...conflicts.map((route) => ({ ...route, uidConflict: true }))];
 }

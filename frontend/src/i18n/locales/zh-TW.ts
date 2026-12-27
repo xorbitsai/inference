@@ -213,6 +213,7 @@ const zhTW = {
     createRouted: '建立路由模型',
     editRouted: '編輯路由模型',
     resources: '路由節點與分詞器',
+    uidConflict: '模型 ID 已被使用',
     noRoutes: '尚無路由模型',
     routeHint: '透過一個模型 ID，將請求依規則分配給不同的後端模型。',
     tools: '工具呼叫',

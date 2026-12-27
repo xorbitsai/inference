@@ -201,6 +201,7 @@ const zh = {
     createRouted: '创建路由模型',
     editRouted: '编辑路由模型',
     resources: '路由节点与分词器',
+    uidConflict: '模型 ID 已被占用',
     noRoutes: '暂无路由模型',
     routeHint: '通过一个模型 ID，将请求按规则分配给不同的后端模型。',
     tools: '工具调用',

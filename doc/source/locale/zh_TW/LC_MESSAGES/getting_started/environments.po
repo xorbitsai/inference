@@ -670,3 +670,15 @@ msgstr "模型清單和數量會排除已知的非對話模型。如果供應商
 #: ../../source/getting_started/environments.rst:490
 msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
 msgstr "能檢視別名的使用者也能看到供應商名稱。模型服務頁面、模型清單和詳細資料 API 使用在 **模型供應商** 中設定的名稱。若透過檔案設定別名，可使用選用欄位 ``provider_name`` 指定顯示名稱。"
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "設定無效或缺少 API 金鑰會導致啟動失敗。若檔案中的別名與 **模型供應商** 中已啟用的別名衝突，模型清單會隱藏該 ID，存取時傳回 HTTP 409。請停用或重新命名已儲存的別名。"
+
+#: ../../source/getting_started/environments.rst:501
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "變更 ``XINFERENCE_AUTH_ENCRYPTION_KEY`` 後將無法讀取 ``providers.enc`` （HTTP 503）。請還原原始金鑰，或移走該檔案後重新設定供應商。"
+
+#: ../../source/getting_started/environments.rst:505
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "管理員可透過下列端點列出、建立、測試、更新及刪除供應商。更新時請在請求本文中提供目前的 ``revision`` ，刪除時則作為查詢參數。"

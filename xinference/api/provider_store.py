@@ -7,7 +7,7 @@ import os
 import tempfile
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -118,12 +118,9 @@ class ProviderStore:
         self._providers: dict[str, Provider] = {}
         self._models: dict[str, GatewayModel] = {}
 
-    def _index(
-        self, providers: dict[str, Provider], *, writing: bool = False
-    ) -> dict[str, GatewayModel]:
-        # A later startup file may claim a stored alias. Keep the stored
-        # settings editable so an administrator can resolve the conflict.
-        seen = self._reserved.copy() if writing else set()
+    @staticmethod
+    def _index(providers: dict[str, Provider]) -> dict[str, GatewayModel]:
+        seen: set[str] = set()
         models = {}
         for provider in providers.values():
             for binding in provider.models:
@@ -156,12 +153,23 @@ class ProviderStore:
         raw = aes_decrypt(self.path.read_bytes(), self._key)
         if raw is None:
             raise ProviderUnavailable("Cannot decrypt the provider configuration")
-        providers = {}
-        for item in json.loads(raw):
-            rows = tuple(Binding(**row) for row in item.pop("models"))
-            provider = Provider(**item, models=rows)
-            providers[provider.id] = provider
-        self._models = self._index(providers)
+        try:
+            items = json.loads(raw)
+            if not isinstance(items, list):
+                raise ValueError
+            providers = {}
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ValueError
+                uid, revision = item.pop("id"), item.pop("revision")
+                if not _text(uid, 32) or not _text(revision, 32) or uid in providers:
+                    raise ValueError
+                providers[uid] = replace(
+                    Provider.parse(item), id=uid, revision=revision
+                )
+            self._models = self._index(providers)
+        except (KeyError, TypeError, ValueError, RecursionError):
+            raise ProviderUnavailable("Invalid provider configuration") from None
         self._providers = providers
         self._version = version
 
@@ -193,10 +201,24 @@ class ProviderStore:
                 self.get(previous.id, previous.revision)
             updated = self._providers.copy()
             if provider is not None:
+                # A startup file may have claimed an alias since the last save.
+                # Allow keeping or disabling that binding, never re-enabling it.
+                old = {row.alias: row for row in previous.models} if previous else {}
+                for row in provider.models:
+                    uid = "external:" + row.alias
+                    if uid not in self._reserved:
+                        continue
+                    prior = old.get(row.alias)
+                    if (
+                        not prior
+                        or prior.model != row.model
+                        or (row.enabled and not prior.enabled)
+                    ):
+                        raise ProviderConflict(f"Model alias already in use: {uid}")
                 updated[provider.id] = provider
             elif previous is not None:
                 del updated[previous.id]
-            self._index(updated, writing=True)
+            self._index(updated)
             raw = json.dumps([asdict(item) for item in updated.values()])
             encrypted = aes_encrypt(raw, self._key)
             temp = tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False)

@@ -54,3 +54,19 @@ it('handles multiple upstream events in one read, including structured errors', 
   );
   assert.deepEqual(seen, ['one', 'unavailable']);
 });
+
+it('reports a gateway error returned before streaming starts', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ error: { message: 'Provider failed' } }, { status: 502 })
+  );
+  const seen: string[] = [];
+  await postEventStreamFetcher(
+    {
+      url: '/v1/chat/completions',
+      data: { stream: true },
+      options: { onData: () => assert.fail(), onError: (msg) => seen.push(msg) },
+    },
+    new EventStreamController()
+  );
+  assert.deepEqual(seen, ['Provider failed']);
+});

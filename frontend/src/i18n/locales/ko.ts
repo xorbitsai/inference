@@ -206,6 +206,7 @@ const ko = {
     createRouted: '라우팅 모델 만들기',
     editRouted: '라우팅 모델 편집',
     resources: '라우터 노드 및 토크나이저',
+    uidConflict: '이미 사용 중인 모델 ID',
     noRoutes: '라우팅 모델이 없습니다',
     routeHint: '모델 ID 하나로 요청을 여러 백엔드에 분배합니다.',
     tools: '도구',

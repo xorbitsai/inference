@@ -26,6 +26,14 @@ if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
 
 
+async def check_gateway_uid_available(api: RESTfulAPI, model_uid: str | None) -> None:
+    """Keep local launches and Token Router edits off active gateway aliases."""
+    if not isinstance(model_uid, str) or not model_uid.startswith("external:"):
+        return
+    if model_uid in await api._gateway_targets(model_uid):
+        raise HTTPException(409, "Model UID already in use by the gateway")
+
+
 async def _payload(request: Request) -> dict:
     # Parse after authorization. FastAPI validation errors can include the
     # complete input, which in this case can contain a credential.
@@ -56,9 +64,9 @@ async def _write(
         raise HTTPException(503, "Cannot update the provider configuration") from None
 
 
-def _current(store: ProviderStore, provider_id: str, revision: str) -> Provider:
+async def _current(store: ProviderStore, provider_id: str, revision: str) -> Provider:
     try:
-        return store.get(provider_id, revision)
+        return await asyncio.to_thread(store.get, provider_id, revision)
     except ProviderConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except (OSError, ProviderUnavailable):
@@ -67,7 +75,7 @@ def _current(store: ProviderStore, provider_id: str, revision: str) -> Provider:
 
 async def list_providers(request: Request) -> JSONResponse:
     try:
-        providers = _store(request).providers()
+        providers = await asyncio.to_thread(_store(request).providers)
     except (OSError, ProviderUnavailable):
         raise HTTPException(503, "Cannot load the provider configuration") from None
     return JSONResponse(
@@ -82,22 +90,19 @@ async def _save(request: Request, provider_id: str | None = None) -> JSONRespons
     data = await _payload(request)
     store = _store(request)
     previous = (
-        _current(store, provider_id, data.get("revision", "")) if provider_id else None
+        await _current(store, provider_id, data.get("revision", ""))
+        if provider_id
+        else None
     )
     try:
         provider = Provider.parse(data, previous)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     active = {"external:" + row.alias for row in provider.models if row.enabled}
-    if active:
-        supervisor = await request.app.state.api._get_supervisor_ref()
-        physical, virtual = await asyncio.gather(
-            supervisor.list_models(), supervisor.list_virtual_models()
+    if active and await request.app.state.api._gateway_conflicts(active):
+        raise HTTPException(
+            409, "Gateway alias conflicts with a local or virtual model"
         )
-        if active.intersection(physical) or active.intersection(virtual):
-            raise HTTPException(
-                409, "Gateway alias conflicts with a local or virtual model"
-            )
     await _write(store, provider, previous)
     return JSONResponse(content=provider.public(), status_code=200 if previous else 201)
 
@@ -114,7 +119,7 @@ async def delete_provider(
     request: Request, provider_id: str, revision: str
 ) -> JSONResponse:
     store = _store(request)
-    await _write(store, None, _current(store, provider_id, revision))
+    await _write(store, None, await _current(store, provider_id, revision))
     return JSONResponse(content={"deleted": True})
 
 
@@ -164,7 +169,7 @@ async def discover_models(request: Request) -> JSONResponse:
     if "id" in data:
         if not isinstance(data["id"], str):
             raise HTTPException(422, "Invalid provider ID")
-        current = _current(_store(request), data["id"], data.get("revision", ""))
+        current = await _current(_store(request), data["id"], data.get("revision", ""))
     try:
         url, key = connection(data, current)
     except ValueError as exc:

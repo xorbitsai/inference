@@ -2541,12 +2541,14 @@ class RESTfulAPI(CancelMixin):
             request, upstream_response, response_headers, is_stream, runtime
         )
 
-    def _gateway_targets(self, uid: Optional[str] = None) -> dict[str, GatewayModel]:
+    async def _gateway_targets(
+        self, uid: Optional[str] = None
+    ) -> dict[str, GatewayModel]:
         configured = self._gateway_models or {}
         if self._provider_store is None:
             return configured
         try:
-            managed = self._provider_store.models()
+            managed = await asyncio.to_thread(self._provider_store.models)
         except (ProviderUnavailable, ValueError, OSError):
             if uid is None:
                 # Local model discovery must survive an unreadable provider store.
@@ -2567,12 +2569,43 @@ class RESTfulAPI(CancelMixin):
             k: v for k, v in {**configured, **managed}.items() if k not in conflicts
         }
 
+    async def _gateway_conflicts(
+        self, aliases: set[str], physical: Optional[dict] = None
+    ) -> set[str]:
+        # list_virtual_models skips disabled routers, but they still own the UID.
+        try:
+            async with asyncio.timeout(5):
+                supervisor = await self._get_supervisor_ref()
+                if physical is None:
+                    physical = await supervisor.list_models()
+                # Loading models can already own a UID before list_models
+                # advertises it. Query in bulk, not once per provider binding.
+                routers, instances = await asyncio.gather(
+                    supervisor.list_token_routers(),
+                    supervisor.get_instance_info(None, None),
+                )
+                claimed = set(physical)
+                claimed.update(row["virtual_model_uid"] for row in routers)
+                claimed.update(
+                    row["model_uid"] for row in instances if row["status"] != "ERROR"
+                )
+                return aliases & claimed
+        except Exception:
+            raise HTTPException(503, "Cannot verify gateway model ownership") from None
+
     async def _check_gateway_alias(self, model_uid: str) -> None:
-        # Never send data off-cluster when a local or Token Router UID
-        # (including a disabled router) also claims the configured alias.
-        supervisor = await self._get_supervisor_ref()
-        runtime = await supervisor.resolve_token_router_runtime(model_uid)
-        if runtime is not None or not await supervisor.can_launch_model_uid(model_uid):
+        # Recheck before egress, including pending local launches and router
+        # configurations added on another API host since the provider was saved.
+        try:
+            async with asyncio.timeout(5):
+                supervisor = await self._get_supervisor_ref()
+                runtime, available = await asyncio.gather(
+                    supervisor.resolve_token_router_runtime(model_uid),
+                    supervisor.can_launch_model_uid(model_uid),
+                )
+        except Exception:
+            raise HTTPException(503, "Cannot verify gateway model ownership") from None
+        if runtime is not None or not available:
             raise HTTPException(
                 409, "Gateway alias conflicts with a local or virtual model"
             )
@@ -3001,12 +3034,23 @@ class RESTfulAPI(CancelMixin):
                 models = {**physical_models, **virtual_models}
             else:
                 models = physical_models
-            targets = self._gateway_targets()
+            targets = await self._gateway_targets()
             if targets:
-                models = {
-                    **{uid: target.info(uid) for uid, target in targets.items()},
-                    **models,
-                }
+                try:
+                    conflicts = await self._gateway_conflicts(
+                        set(targets), physical_models
+                    )
+                except HTTPException:
+                    logger.warning("Omitting gateway aliases with unknown ownership")
+                else:
+                    # A startup change or concurrent registration can cause an
+                    # ambiguous UID. Do not advertise a model that returns 409.
+                    models = {
+                        **{uid: target.info(uid) for uid, target in targets.items()},
+                        **models,
+                    }
+                    for uid in conflicts:
+                        models.pop(uid, None)
 
             model_list = []
             refresh_cache = revision == model_cache_revision()
@@ -3111,7 +3155,7 @@ class RESTfulAPI(CancelMixin):
 
     async def describe_model(self, model_uid: str) -> JSONResponse:
         if model_uid.startswith("external:"):
-            target = self._gateway_targets(model_uid).get(model_uid)
+            target = (await self._gateway_targets(model_uid)).get(model_uid)
             if target is not None:
                 await self._check_gateway_alias(model_uid)
                 return JSONResponse(content=target.info(model_uid))
@@ -3254,6 +3298,11 @@ class RESTfulAPI(CancelMixin):
         else:
             peft_model_config = None
 
+        from .routers.providers import check_gateway_uid_available
+
+        await check_gateway_uid_available(
+            self, model_uid if model_uid is not None else model_name
+        )
         try:
             model_uid = await (await self._get_supervisor_ref()).launch_builtin_model(
                 model_uid=model_uid,
@@ -3603,6 +3652,12 @@ class RESTfulAPI(CancelMixin):
         replica_config = _parse_replica_config(payload)
         autoscaling = payload.get("autoscaling")
 
+        from .routers.providers import check_gateway_uid_available
+
+        await check_gateway_uid_available(
+            self,
+            model_uid if model_uid is not None else model_version.partition("--")[0],
+        )
         try:
             model_uid = await (
                 await self._get_supervisor_ref()
@@ -7194,8 +7249,10 @@ class RESTfulAPI(CancelMixin):
         # Keep the original OpenAI parameters for external targets. The local
         # path adds engine-specific fields such as max_tokens and template kwargs.
         provider = None
-        if resolve_model is None and body.model.startswith("external:"):
-            provider = self._gateway_targets(body.model).get(body.model)
+        external_uid = resolve_model is None and body.model.startswith("external:")
+        if external_uid:
+            self._check_model_access(request, body.model, "LLM")
+            provider = (await self._gateway_targets(body.model)).get(body.model)
         if provider is None:
             raw_body = _normalize_token_router_chat_payload(raw_body)
         exclude = {
@@ -7268,7 +7325,7 @@ class RESTfulAPI(CancelMixin):
             model_uid = await resolve_model(model_uid)
         self._set_trace_model(model_uid)
         self._set_trace_model_type("llm")
-        if resolve_model is None:
+        if resolve_model is None and not external_uid:
             self._check_model_access(request, model_uid, "LLM")
         admission_response = await _run_inference_admission(request, model_uid)
         if admission_response is not None:

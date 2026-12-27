@@ -46,7 +46,7 @@ const abilityIcons = new Map<ModelAbility, LucideIcon>([
 ]);
 
 interface ServiceCardProps {
-  model: ModelListItem;
+  model: ModelListItem & { uidConflict?: boolean };
   sourceLabel: string;
   route?: TokenRouterItem;
   actions?: ReactNode;
@@ -131,6 +131,9 @@ export function ServiceCard({
                 <span className="truncate" title={localName}>
                   · {localName}
                 </span>
+              )}
+              {model.uidConflict && (
+                <span className="text-destructive">{t('modelServices.uidConflict')}</span>
               )}
               {kind === 'router' && model.router_status && (
                 <RouterStatusBadge status={model.router_status} />

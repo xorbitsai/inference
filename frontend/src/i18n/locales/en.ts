@@ -205,6 +205,7 @@ const en = {
     createRouted: 'Create routed model',
     editRouted: 'Edit routed model',
     resources: 'Router nodes and tokenizers',
+    uidConflict: 'Model ID already in use',
     noRoutes: 'No routed models yet',
     routeHint: 'Use one model ID to route requests to different backends.',
     tools: 'Tools',

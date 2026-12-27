@@ -40,6 +40,10 @@ def test_config(config, monkeypatch):
     with pytest.raises(ValueError, match="API key"):
         load_gateway_models()
     monkeypatch.setenv("TEST_GATEWAY_KEY", "test-provider-key")
+    for host in ("localhost", "127.0.0.1", "[::1]"):
+        url = f"http://{host}:8000/v1"
+        config.write_text(json.dumps({"fast": {**CONFIG, "base_url": url}}))
+        assert load_gateway_models()[UID].url == url + "/chat/completions"
     for change in (
         {"base_url": "http://provider.example/v1"},
         {"base_url": "https://user:password@provider.example/v1"},
@@ -69,6 +73,8 @@ def gateway(config):
     supervisor = api._supervisor_ref = AsyncMock()
     supervisor.list_models.return_value = {"local": {"model_type": "LLM"}}
     supervisor.list_virtual_models.return_value = {}
+    supervisor.list_token_routers.return_value = []
+    supervisor.get_instance_info.return_value = []
     supervisor.resolve_token_router_runtime.return_value = None
     supervisor.can_launch_model_uid.return_value = True
     app = FastAPI(lifespan=api._lifespan)
@@ -497,6 +503,8 @@ async def test_provider_store_fails_closed_on_wrong_key(management):
             )
         ).status_code == 503
         assert "local" in (await client.get("/v1/models")).text
+        api._advanced_auth_service.validate_model_access.return_value = False
+        assert (await client.post("/v1/chat/completions", json=BODY)).status_code == 403
         assert path.read_bytes() == encrypted
 
 
@@ -517,9 +525,148 @@ async def test_file_alias_added_after_management_save(management):
         assert response.status_code == 409
         assert "external:managed" not in (await client.get("/v1/models")).text
         assert (await client.get("/v1/providers")).json()["data"] == [item]
+        other = {**MANAGED, "models": [{**MANAGED["models"][0], "alias": "other"}]}
+        created = (await client.post("/v1/providers", json=other)).json()
         assert (
             await client.delete(
-                "/v1/providers/" + item["id"], params={"revision": item["revision"]}
+                "/v1/providers/" + created["id"],
+                params={"revision": created["revision"]},
             )
         ).status_code == 200
+
+        path = "/v1/providers/" + item.pop("id")
+        item["name"] = "Renamed"
+        edited = await client.put(path, json=item)
+        assert edited.status_code == 200
+        item["revision"] = edited.json()["revision"]
+        assert (await client.get("/v1/models/external:managed")).status_code == 409
+        item["models"][0]["enabled"] = False
+        disabled = await client.put(path, json=item)
+        assert disabled.status_code == 200
         assert "external:managed" in (await client.get("/v1/models")).text
+        item["revision"] = disabled.json()["revision"]
+        item["models"][0]["enabled"] = True
+        assert (await client.put(path, json=item)).status_code == 409
+        item["models"][0]["alias"] = "renamed"
+        assert (await client.put(path, json=item)).status_code == 200
+        assert "external:renamed" in (await client.get("/v1/models")).text
+
+
+@pytest.mark.asyncio
+async def test_gateway_uid_claims(management):
+    from xinference.api.tests.test_token_router_api import create_app, router_payload
+
+    api, app = management
+    supervisor = api._supervisor_ref
+    app.post("/v1/models")(api.launch_model)
+    app.post("/v1/models/instance")(api.launch_model_by_version)
+    routers = create_app(supervisor)
+    routers.state.api = api
+    async with client_for(app) as client, client_for(routers) as control:
+        saved = await client.post("/v1/providers", json=MANAGED)
+        assert saved.status_code == 201
+        for uid in (UID, "external:managed"):
+            model = {"model_name": "local", "model_engine": "vLLM", "model_uid": uid}
+            assert (await client.post("/v1/models", json=model)).status_code == 409
+            by_version = {"model_version": "local--7B--pytorch--none", "model_uid": uid}
+            assert (
+                await client.post("/v1/models/instance", json=by_version)
+            ).status_code == 409
+            path = "/v1/token_routers"
+            create = {**router_payload(), "virtual_model_uid": uid}
+            assert (await control.post(path, json=create)).status_code == 409
+            create.pop("router_uid")
+            update = {**create, "revision": 1}
+            assert (
+                await control.put(path + "/router-a", json=update)
+            ).status_code == 409
+            supervisor.get_token_router.return_value = create
+            assert (await control.post(path + "/router-a/enable")).status_code == 409
+        supervisor.create_token_router.assert_not_awaited()
+        supervisor.update_token_router.assert_not_awaited()
+        supervisor.set_token_router_enabled.assert_not_awaited()
+        supervisor.launch_builtin_model.assert_not_awaited()
+        supervisor.launch_model_by_version.assert_not_awaited()
+        # Existing local UIDs with this prefix still work when no alias claims them.
+        model["model_uid"] = "external:legacy"
+        supervisor.launch_builtin_model.return_value = model["model_uid"]
+        assert (await client.post("/v1/models", json=model)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_loading_local_model_owns_gateway_uid(management):
+    api, app = management
+    api._supervisor_ref.get_instance_info.return_value = [
+        {"model_uid": uid, "status": "LOADING"} for uid in (UID, "external:managed")
+    ]
+    async with client_for(app) as client:
+        assert UID not in (await client.get("/v1/models")).text
+        assert (await client.post("/v1/providers", json=MANAGED)).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_disabled_router_owns_uid_even_if_feature_is_off(management, monkeypatch):
+    api, app = management
+    supervisor = api._supervisor_ref
+    monkeypatch.setattr(
+        "xinference.api.restful_api.XINFERENCE_TOKEN_ROUTER_ENABLED", False
+    )
+    supervisor.list_token_routers.return_value = [
+        {"virtual_model_uid": uid, "enabled": False}
+        for uid in (UID, "external:managed")
+    ]
+    supervisor.resolve_token_router_runtime.return_value = {"available": False}
+    async with client_for(app) as client:
+        assert (await client.post("/v1/providers", json=MANAGED)).status_code == 409
+        assert UID not in (await client.get("/v1/models")).text
+        assert (await client.get(f"/v1/models/{UID}")).status_code == 409
+        assert (await client.post("/v1/chat/completions", json=BODY)).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_gateway_supervisor_unavailable(gateway):
+    api, app = gateway
+    api._gateway_client = AsyncMock()
+    api._supervisor_ref.resolve_token_router_runtime.side_effect = TimeoutError()
+    async with client_for(app) as client:
+        assert (await client.get(f"/v1/models/{UID}")).status_code == 503
+        assert (await client.post("/v1/chat/completions", json=BODY)).status_code == 503
+        api._gateway_client.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_malformed_provider_file_keeps_local_models_visible(management):
+    from xinference.api.oauth2.advanced.crypto import aes_encrypt
+
+    api, app = management
+    store = api._provider_store
+    store.path.parent.mkdir()
+    malformed = aes_encrypt('[{"models": [{}]}]', store._key)
+    store.path.write_bytes(malformed)
+    async with client_for(app) as client:
+        assert (await client.get("/v1/providers")).status_code == 503
+        assert (await client.post("/v1/providers", json=MANAGED)).status_code == 503
+        assert (await client.post("/v1/chat/completions", json=BODY)).status_code == 503
+        assert "local" in (await client.get("/v1/models")).text
+        assert store.path.read_bytes() == malformed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error, status", [(httpx.ReadTimeout, 504), (httpx.ReadError, 502)]
+)
+async def test_gateway_non_stream_body_failure(gateway, error, status):
+    class FailedBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"private"
+            raise error("secret")
+
+    api, app = gateway
+    api._gateway_client = AsyncMock()
+    upstream = httpx.Response(200, stream=FailedBody())
+    api._gateway_client.send.return_value = upstream
+    async with client_for(app) as client:
+        res = await client.post("/v1/chat/completions", json=BODY)
+    assert res.status_code == status
+    assert "private" not in res.text and "secret" not in res.text
+    assert upstream.is_closed

@@ -1003,6 +1003,33 @@ it('merges route configs with live services once and keeps inactive routes manag
   assert.ok(!host.querySelector('article[aria-label="external:fast"]'));
 });
 
+it('keeps conflicting routes manageable separately from the live model', async () => {
+  globalContext.clusterAuth.auth = true;
+  menuAuth.hasRouterList = true;
+  menuAuth.canWriteRouters = true;
+  models = [running(), ...virtualModels()];
+  instances = [instance('READY')];
+  routeConfigs = [uid, 'external:fast'].map((id, i) => ({
+    router_uid: 'conflict-' + i,
+    virtual_model_uid: id,
+    enabled: false,
+    status: 'disabled',
+  }));
+  await mount(undefined, true);
+  for (const id of [uid, 'external:fast']) {
+    const cards = host.querySelectorAll('article[aria-label="' + id + '"]');
+    assert.equal(cards.length, 2);
+    assert.match(cards[0].textContent!, /runningModels.tryApi/);
+  }
+  await act(async () => button('modelServices.routed')!.click());
+  for (const id of [uid, 'external:fast']) {
+    const card = host.querySelector('article[aria-label="' + id + '"]')!;
+    assert.match(card.textContent!, /modelServices.uidConflict/);
+    assert.ok(button('common.operation ' + id));
+    assert.doesNotMatch(card.textContent!, /runningModels.tryApi|modelServices.try/);
+  }
+});
+
 it('keeps route-only users out of the model and instance APIs', async () => {
   globalContext.clusterAuth.auth = true;
   menuAuth.hasModelsList = false;

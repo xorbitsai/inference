@@ -688,3 +688,15 @@ msgstr "채팅을 지원하지 않는 것으로 확인된 모델은 목록과 �
 #: ../../source/getting_started/environments.rst:490
 msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
 msgstr "별칭을 볼 수 있는 사용자는 공급자 이름도 볼 수 있습니다. 모델 서비스 화면과 모델 목록 및 상세 정보 API는 **공급자** 에 설정한 이름을 사용합니다. 파일에 정의한 별칭은 선택 필드인 ``provider_name`` 으로 표시 이름을 지정할 수 있습니다."
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "설정이 잘못되었거나 API 키가 없으면 시작할 수 없습니다. 파일의 별칭이 **공급자** 에서 활성화된 별칭과 충돌하면 해당 ID가 모델 목록에서 숨겨지고 요청 시 HTTP 409가 반환됩니다. 저장된 별칭을 비활성화하거나 이름을 변경하세요."
+
+#: ../../source/getting_started/environments.rst:501
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "``XINFERENCE_AUTH_ENCRYPTION_KEY`` 를 변경하면 ``providers.enc`` 파일을 읽을 수 없습니다(HTTP 503). 원래 키를 복원하거나 파일을 다른 곳으로 옮긴 후 공급자를 다시 설정하세요."
+
+#: ../../source/getting_started/environments.rst:505
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "관리자는 다음 엔드포인트에서 공급자를 조회, 생성, 테스트, 수정 및 삭제할 수 있습니다. 현재 ``revision`` 값을 수정 요청의 본문이나 삭제 요청의 쿼리에 지정하세요."

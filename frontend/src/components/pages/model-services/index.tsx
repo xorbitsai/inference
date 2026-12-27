@@ -206,6 +206,8 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-5">
           {visible.map((model) => {
             const kind = sourceOf(model);
+            const cardKey =
+              kind === 'router' ? 'router:' + (model.router_uid || model.id) : 'model:' + model.id;
             const route =
               kind === 'router' && model.router_uid ? byRouter.get(model.router_uid) : undefined;
             const destination =
@@ -216,7 +218,7 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
                   : undefined;
             return (
               <ServiceCard
-                key={model.id}
+                key={cardKey}
                 model={model}
                 sourceLabel={(kind === 'external' && model.provider_name) || labels[kind]}
                 destination={destination}
@@ -233,8 +235,8 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
                     />
                   )
                 }
-                expanded={kind === 'router' && expanded === model.id}
-                onExpand={() => setExpanded(expanded === model.id ? undefined : model.id)}
+                expanded={expanded === cardKey}
+                onExpand={() => setExpanded(expanded === cardKey ? undefined : cardKey)}
                 revision={revision}
                 canTry={clusterAuth?.auth === false || hasModelsRead}
                 onApi={() => setApiUid(model.id)}

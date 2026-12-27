@@ -52,9 +52,12 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
   const isCloud = endpoint === XINFERENCE_MODEL_API_BASE_URL;
   const keepKey = provider && endpoint === provider.base_url;
   const ready = Boolean(endpoint && (apiKey.trim() || keepKey));
-  const used = new Set(reserved);
-  const invalid = models.map(({ alias }) => {
-    const conflict = used.has(alias);
+  const previous = new Map(provider?.models.map((row) => [row.alias, row]));
+  const used = new Set<string>();
+  const invalid = models.map(({ alias, model, enabled }) => {
+    const prior = previous.get(alias);
+    const retained = prior?.model === model && (!enabled || prior.enabled);
+    const conflict = used.has(alias) || (reserved.has(alias) && !retained);
     used.add(alias);
     return !validAlias.test(alias)
       ? t('providers.format')
@@ -103,7 +106,10 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
   function add(id: string) {
     const model = id.trim();
     if (!model || selected.has(model)) return;
-    setModels([...models, { model, alias: suggestAlias(model, used), enabled: true }]);
+    setModels([
+      ...models,
+      { model, alias: suggestAlias(model, new Set([...reserved, ...used])), enabled: true },
+    ]);
     setQuery('');
   }
 
@@ -147,6 +153,8 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
                       setName(item.name);
                       setUrl(item.url);
                       setApiKey('');
+                      setModels([]);
+                      setQuery('');
                     }
                   }}
                 >

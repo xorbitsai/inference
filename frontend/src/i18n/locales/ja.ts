@@ -206,6 +206,7 @@ const ja = {
     createRouted: 'ルーティングモデルを作成',
     editRouted: 'ルーティングモデルを編集',
     resources: 'ルーターノードとトークナイザー',
+    uidConflict: 'モデル ID は使用中です',
     noRoutes: 'ルーティングモデルがありません',
     routeHint: '1 つのモデル ID で複数のバックエンドにリクエストを振り分けます。',
     tools: 'ツール',
