@@ -275,6 +275,30 @@ def leaves(entries):
     return (i for i in range(len(entries)) if i not in parents)
 
 
+def offer_layout(path: Path, digest: str) -> tuple[int, int, set[bytes]]:
+    """Compare scheduler-visible prefixes without requiring identical page IDs."""
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise RuntimeError("SGLang KV handoff manifest mismatch")
+    offer = json.loads(data)
+    # SRT schedules the same prefill length on every stage. Hash each path
+    # incrementally so sibling order and edge splits do not affect the check.
+    entries = offer["entries"]
+    paths: list = []
+    for parent, tokens, extra, salt, _ in entries:
+        if parent == -1:
+            key = hashlib.sha256(json.dumps([extra, salt]).encode())
+        else:
+            key = paths[parent].copy()
+        key.update(array("q", tokens))
+        paths.append(key)
+    return (
+        offer["page"],
+        len(offer["free"]),
+        {paths[i].digest() for i in leaves(entries)},
+    )
+
+
 def validate_offer(offer, count, page):
     if offer["count"] != count or offer["page"] != page or not offer["free"]:
         raise ValueError("Incompatible SGLang KV geometry")

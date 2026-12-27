@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import threading
@@ -73,12 +74,12 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
         for k in ("gpu_id_step", "dcp_size", "attn_cp_size", "dp_size", "nnodes")
     ) or config.get("disaggregation_mode") not in (None, "null"):
         return False
-    if config.get("kv_cache_dtype", "auto") not in ("auto", "float16", "bfloat16"):
+    if config.get("kv_cache_dtype", "auto") not in ("auto", "bf16", "bfloat16"):
         return False
     if os.environ.get("SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND", "python") != "python":
         return False
     if any(
-        os.getenv(key, "").lower() in {"1", "true", "yes"}
+        os.getenv(key, "").lower() in {"1", "true", "yes", "y"}
         for key in ("SGLANG_USE_HND_KVCACHE", "SGLANG_ENABLE_POST_CAPTURE_KV_SIZING")
     ):
         return False
@@ -234,10 +235,19 @@ def _launch(model, launch, path, slot, previous, tp, pp):
     if errors:
         raise errors[0]
     try:
-        if not source and (path / "unsupported").exists():
-            # Native first launch only. A replacement must always import KV.
+        # An alternate native allocator may bypass the buffer hook entirely.
+        # Never downgrade a partial IPC launch or a replacement.
+        if not source and (
+            (path / "unsupported").exists()
+            or (
+                not (path / "pool_ready").exists()
+                and not any(path.glob("*.bytes"))
+                and not any(path.glob("*.ready"))
+            )
+        ):
             close_pool(model._kv_pool)
             model._kv_pool = model._kv_generation = None
+            reset_retired_pool(path.parent)
             # Absence selects SGLang's existing weight-only reload contract.
             # False would forbid replacement, as it does for unshared vLLM.
             model.__dict__.pop("_kv_handoff", None)
@@ -304,9 +314,30 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
             # A failed lend may have reached only some ranks. Already
             # reclaimed ranks return an empty result on retry.
             results = [r for r in results if r] or [{}]
-        if any(r != results[0] for r in results[1:]):
+        if all(r == results[0] for r in results[1:]):
+            return results[0]
+        if operation == "reclaim" or any(
+            "digest" not in r or r.get("blocks") != results[0].get("blocks")
+            for r in results
+        ):
             raise RuntimeError("SGLang TP/PP ranks disagree on the KV handoff")
-        return results[0]
+        # Physical page IDs are local to each rank. Pair each import with
+        # its own export in PP-major, TP-minor order. Only revisit manifests
+        # on divergent exports, before the target consumes the files.
+        if operation == "lend":
+            from .kv_rank import offer_layout
+
+            target = path.parent / uuid.UUID(hex=peer).hex
+            layouts = (
+                offer_layout(target / f"{i}.offer", r["digest"])
+                for i, r in enumerate(results)
+            )
+            first = next(layouts)
+            if any(layout != first for layout in layouts):
+                raise RuntimeError(
+                    "SGLang TP/PP ranks disagree on KV prefixes or capacity"
+                )
+        return dict(blocks=results[0]["blocks"], digest=[r["digest"] for r in results])
     finally:
         (path / key).unlink(missing_ok=True)
         for reply in replies:
@@ -321,17 +352,26 @@ def _reclaim(model, failed):
         slot = 1 - read_slot(path)
         for rank in range(model._device_count):
             stack.enter_context(writer_lease(path.parent, slot, rank))
-        if failed:
-            target = path.parent / uuid.UUID(hex=failed).hex
-            if target == path:
-                raise ValueError("Cannot revoke the serving KV generation")
-            if target.is_dir():
-                (target / "revoked").touch()
-        elif not any(p != path and p.is_dir() for p in path.parent.iterdir()):
-            # Idle preflight still fences orphan writers, without putting a
-            # control request behind a long forward pass on the live engine.
-            return {}
-        return _send(model, "reclaim", failed)
+        # A failed cleanup can outlive the scheduler's peer record.
+        name = uuid.UUID(hex=failed).hex if failed else None
+        if name == path.name:
+            raise ValueError("Cannot revoke the serving KV generation")
+        targets = [
+            p
+            for p in path.parent.iterdir()
+            if p != path
+            and (name is None or p.name == name)
+            and re.fullmatch("[0-9a-f]{32}", p.name)
+            and not p.is_symlink()
+            and p.is_dir()
+        ]
+        if not targets and name is None:
+            return
+        for target in targets:
+            (target / "revoked").touch()
+        _send(model, "reclaim", failed)
+        for target in targets:
+            shutil.rmtree(target)
 
 
 async def operate(model, operation: str, payload: Any):
@@ -348,14 +388,9 @@ async def operate(model, operation: str, payload: Any):
     deadline = time.monotonic() + 30
     while True:
         try:
-            result = await asyncio.to_thread(_reclaim, model, payload)
-            break
+            await asyncio.to_thread(_reclaim, model, payload)
+            return
         except BlockingIOError:
             if time.monotonic() >= deadline:
                 raise TimeoutError("SGLang KV peer still holds a writer lease")
             await asyncio.sleep(0.1)
-    peer = result.get("peer") or payload
-    if peer:
-        previous = model._kv_generation.parent / uuid.UUID(hex=peer).hex
-        if previous != model._kv_generation and previous.is_dir():
-            await asyncio.to_thread(shutil.rmtree, previous)

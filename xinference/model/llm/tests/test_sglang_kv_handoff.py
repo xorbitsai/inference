@@ -72,6 +72,30 @@ def test_startup_rejects_changed_pipeline_layout_and_restores_env(
     assert kv_handoff.GENERATION not in os.environ
 
 
+@pytest.mark.parametrize("replacement", [False, True])
+def test_incomplete_rank_records_never_use_native_fallback(
+    tmp_path, monkeypatch, replacement
+):
+    root = tmp_path / "sglang-kv"
+    root.mkdir()
+    model = SimpleNamespace(
+        _model_config=dict(tp_size=2),
+        _weight_cache=SimpleNamespace(directory=tmp_path),
+        _kv_source=generation(root, 0).name if replacement else None,
+    )
+    monkeypatch.setattr(kv_handoff, "KVPool", Mock(return_value=Mock()))
+    runtime = Mock()
+
+    def launch():
+        if not replacement:
+            (model._kv_generation / "0.bytes").write_text("1024")
+        return runtime
+
+    with pytest.raises(FileNotFoundError):
+        kv_handoff.start_runtime(model, launch)
+    runtime.shutdown.assert_called_once()
+
+
 def test_shutdown_waits_for_last_mapping(monkeypatch):
     monkeypatch.setattr(kv_handoff.time, "sleep", Mock())
     pool = SimpleNamespace(close=Mock(side_effect=[BlockingIOError(), None]))
@@ -156,8 +180,9 @@ def test_tp_pp_fences_all_writers_before_reclaim(tmp_path, monkeypatch):
         with pytest.raises(BlockingIOError):
             kv_handoff._reclaim(model, replacement.name)
     send.assert_not_called()
+    send.side_effect = lambda *_: (replacement / "revoked").read_text()
     kv_handoff._reclaim(model, replacement.name)
-    assert (replacement / "revoked").is_file()
+    assert not replacement.exists()
     send.assert_called_once_with(model, "reclaim", replacement.name)
 
 
@@ -200,6 +225,10 @@ def test_sglang_eligibility(tmp_path, monkeypatch):
     config = {"tp_size": 2, "pp_size": 2, "enable_hierarchical_cache": True}
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
     assert kv_handoff.supported(str(tmp_path), config, "0.5.23")
+    for dtype in ("auto", "bf16", "bfloat16"):
+        assert kv_handoff.supported(
+            str(tmp_path), dict(config, kv_cache_dtype=dtype), "0.5.23"
+        )
     assert not kv_handoff.supported(str(tmp_path), config, "0.5.22")
     for unsupported in (
         dict(dp_size=2),
@@ -211,6 +240,7 @@ def test_sglang_eligibility(tmp_path, monkeypatch):
         dict(max_total_tokens="8192"),
         dict(max_total_tokens=512, page_size=64),
         dict(kv_cache_dtype="fp8_e4m3"),
+        dict(kv_cache_dtype="float16"),
         dict(enable_lmcache=True),
         dict(disaggregation_mode="decode"),
         dict(disable_radix_cache=True),
@@ -224,8 +254,9 @@ def test_sglang_eligibility(tmp_path, monkeypatch):
     assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
     monkeypatch.delenv("SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND")
     for key in ("SGLANG_USE_HND_KVCACHE", "SGLANG_ENABLE_POST_CAPTURE_KV_SIZING"):
-        monkeypatch.setenv(key, "1")
-        assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
+        for value in ("1", "Y"):
+            monkeypatch.setenv(key, value)
+            assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
         monkeypatch.delenv(key)
     monkeypatch.setattr(torch.version, "hip", "rocm")
     assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
@@ -290,63 +321,45 @@ async def test_sglang_preflight_requires_shared_runtime(monkeypatch):
             await prepare()
 
 
-def test_lend_reserves_strict_prefill_budget_on_both_sides(tmp_path, monkeypatch):
-    torch = pytest.importorskip("torch")
-    monkeypatch.setitem(
-        sys.modules,
-        "sglang.srt.mem_cache.base_prefix_cache",
-        SimpleNamespace(EvictParams=dict),
-    )
-    monkeypatch.setattr(torch.cuda, "synchronize", Mock())
-    monkeypatch.setattr(kv_rank, "_rank", lambda: (0, 0, 0))
+def test_lend_reserves_strict_prefill_budget_on_both_sides(tmp_path, rank_scheduler):
+    scheduler, _ = rank_scheduler
     source, target = generation(tmp_path, 0), generation(tmp_path, 1)
     (target / "source").write_text(source.name)
     page = 64
-    allocator = SimpleNamespace(device="cpu", free_group=None)
-    allocator.available_size = lambda: len(allocator.free_pages) * page
-
-    def alloc(tokens):
-        pages = allocator.free_pages[: tokens // page]
-        allocator.free_pages = allocator.free_pages[tokens // page :]
-        return (pages[:, None] * page + torch.arange(page)).flatten()
-
-    allocator.alloc = Mock(side_effect=alloc)
-    monkeypatch.setattr(kv_rank.Rank, "snapshot", Mock(return_value=[]))
-    tree = Mock()
-    tree.evictable_size.return_value = tree.protected_size.return_value = 0
-    scheduler = SimpleNamespace(
-        max_req_len=4095,
-        token_to_kv_pool_allocator=allocator,
-        invariant_checker=SimpleNamespace(),
-        tree_cache=tree,
-    )
     # 128 usable pages fit both contexts but not SRT's admission overhead.
     rank = kv_rank.Rank(source, 8768, page)
-    rank.reset(allocator)
+    src = scheduler(rank, context=4096)
+    allocator = src.token_to_kv_pool_allocator
+    src.tree_cache.evictable_size = lambda: 0
     assert allocator.available_size() == 2 * 4096
     with pytest.raises(ValueError, match="Insufficient free"):
-        rank.lend(scheduler, target.name)
+        rank.lend(src, target.name)
     assert rank.peer is rank.held is None
-    allocator.alloc.assert_not_called()
-    tree.evict.assert_not_called()
+    assert allocator.available_size() == 2 * 4096
 
-    # If two idle pages can be evicted, neither scheduler should get stuck
-    # on a 4000-token prompt with its maximum 94-token completion.
+    # With two evictable pages, both schedulers can admit a 4000-token
+    # prompt and its maximum completion, including SRT's page overhead.
     rank = kv_rank.Rank(source, 8768 + 2 * page, page)
-    rank.reset(allocator)
-    idle, allocator.free_pages = allocator.free_pages[:2], allocator.free_pages[2:]
-    tree.evictable_size.return_value = 2 * page
+    src = scheduler(rank, context=4096)
+    allocator = src.token_to_kv_pool_allocator
+    idle = allocator.alloc(2 * page)[::page] // page
+    src.tree_cache.evictable_size = lambda: 2 * page
 
     def evict(params):
         assert params["num_tokens"] == 2 * page
-        allocator.free_pages = torch.cat((allocator.free_pages, idle))
+        allocator.free_page_ids(idle)
 
-    tree.evict.side_effect = evict
-    rank.lend(scheduler, target.name)
-    assert 4000 + 94 + page < allocator.available_size() == rank.held.numel() * page
+    src.tree_cache.evict = evict
+    rank.lend(src, target.name)
+    max_new = src.max_req_len - 4000 - 1
+    assert max_new == 94
+    assert (
+        4000 + max_new + page < allocator.available_size() == rank.held.numel() * page
+    )
 
 
-def test_branching_tree_round_trip(tmp_path, monkeypatch):
+@pytest.fixture
+def rank_scheduler(monkeypatch):
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.cuda, "synchronize", Mock())
     monkeypatch.setattr(kv_rank, "_rank", lambda: (0, 0, 0))
@@ -371,22 +384,25 @@ def test_branching_tree_round_trip(tmp_path, monkeypatch):
             sys.modules, "sglang.srt.mem_cache." + module, SimpleNamespace(**fields)
         )
 
-    source = generation(tmp_path, 0)
-    target = generation(tmp_path, 1)
-    (target / "source").write_text(source.name)
-    a, b = [kv_rank.Rank(path, 65536, 2) for path in (source, target)]
-
-    def scheduler(rank):
+    def scheduler(rank, context=1024):
+        page = rank.page
+        pool = SimpleNamespace(_xinference_rank=rank)
+        worker = SimpleNamespace(model_runner=SimpleNamespace(token_to_kv_pool=pool))
+        info = (rank.count * page, context, 4, None, context - 1, context - 6)
         allocator = SimpleNamespace(device="cpu", free_group=None)
         rank.reset(allocator)
 
         def alloc(count):
-            pages = allocator.free_pages[: count // 2]
-            allocator.free_pages = allocator.free_pages[count // 2 :]
-            return (pages[:, None] * 2 + torch.arange(2)).flatten()
+            pages = allocator.free_pages[: count // page]
+            allocator.free_pages = allocator.free_pages[count // page :]
+            return (pages[:, None] * page + torch.arange(page)).flatten()
+
+        def free(pages):
+            allocator.free_pages = torch.cat((allocator.free_pages, pages))
 
         allocator.alloc = alloc
-        allocator.available_size = lambda: 2 * len(allocator.free_pages)
+        allocator.free_page_ids = free
+        allocator.available_size = lambda: page * len(allocator.free_pages)
         nodes = []
 
         def add(parent, key, value):
@@ -405,10 +421,11 @@ def test_branching_tree_round_trip(tmp_path, monkeypatch):
             root_node=SimpleNamespace(children={}),
             _add_new_node=add,
             inc_full_pin=Mock(),
+            dec_full_pin=Mock(),
             nodes=nodes,
         )
         return SimpleNamespace(
-            max_req_len=1024,
+            max_req_len=kv_rank._worker_info(lambda _: info, worker)[4],
             invariant_checker=SimpleNamespace(),
             token_to_kv_pool_allocator=allocator,
             flush_cache=Mock(return_value=True),
@@ -417,6 +434,17 @@ def test_branching_tree_round_trip(tmp_path, monkeypatch):
             ),
         )
 
+    return scheduler, Key
+
+
+def test_branching_tree_round_trip(tmp_path, rank_scheduler):
+    import torch
+
+    scheduler, Key = rank_scheduler
+    source = generation(tmp_path, 0)
+    target = generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+    a, b = [kv_rank.Rank(path, 65536, 2) for path in (source, target)]
     src, dst = scheduler(a), scheduler(b)
     tree = src.tree_cache.tree_core
     alloc = src.token_to_kv_pool_allocator.alloc
@@ -460,6 +488,101 @@ def test_branching_tree_round_trip(tmp_path, monkeypatch):
     prefix.key.pop()
     with pytest.raises(ValueError, match="incomplete"):
         a.snapshot(tree)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["pages", "swap", "salt", "capacity"])
+async def test_pp_pairs_rank_manifests(tmp_path, monkeypatch, rank_scheduler, change):
+    import requests
+
+    scheduler, Key = rank_scheduler
+    source, target = generation(tmp_path, 0), generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+
+    def model(path):
+        return SimpleNamespace(
+            _kv_generation=path,
+            _device_count=4,
+            _model_config=dict(pp_size=2),
+            _engine=SimpleNamespace(url=path.name),
+        )
+
+    def post(url, **kwargs):
+        path = source if url.startswith(source.name) else target
+        key = next(iter(kwargs["json"]["server_args"])).split("_")[-1]
+        op, peer = json.loads((path / key).read_text())
+        for i in range(4):
+            monkeypatch.setattr(kv_rank, "_rank", lambda i=i: (i // 2, i % 2, i))
+            rank = kv_rank.Rank(path, 8192, 2)
+            engine = scheduler(rank)
+            if op == "lend":
+                pool = engine.token_to_kv_pool_allocator
+                pool.free_pages = pool.free_pages.roll(i)
+                core = engine.tree_cache.tree_core
+                salt = "B" if i == 3 and change == "salt" else "A"
+                # Same logical prefix, different physical pages and edge splits.
+                parent = core.root_node
+                for ids in [[1, 2], [3, 4]] if i >= 2 else [[1, 2, 3, 4]]:
+                    parent = core._add_new_node(
+                        parent, Key(ids, cache_salt=salt), pool.alloc(len(ids))
+                    )
+                if i == 3 and change == "capacity":
+                    pool.alloc(4)
+            result = getattr(rank, op)(engine, peer)
+            kv_handoff.write_record(path / f"{key}.{i}.result", result)
+        return Mock()
+
+    monkeypatch.setattr(requests, "post", post)
+    if change in ("salt", "capacity"):
+        with pytest.raises(RuntimeError, match="prefixes or capacity"):
+            await kv_handoff.operate(model(source), "lend", target.name)
+        return
+    offer = await kv_handoff.operate(model(source), "lend", target.name)
+    assert len(set(offer["digest"])) == 4
+    if change == "swap":
+        first, last = target / "0.offer", target / "3.offer"
+        data = first.read_bytes()
+        first.write_bytes(last.read_bytes())
+        last.write_bytes(data)
+        with pytest.raises(RuntimeError, match="manifest mismatch"):
+            await kv_handoff.operate(model(target), "accept", offer)
+    else:
+        assert await kv_handoff.operate(model(target), "accept", offer) == 2
+
+
+@pytest.mark.parametrize("failure", ["alloc", "snapshot", "pins", "accept"])
+def test_reclaim_after_partial_handoff(tmp_path, monkeypatch, rank_scheduler, failure):
+    scheduler, Key = rank_scheduler
+    source, target = generation(tmp_path, 0), generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+    rank = kv_rank.Rank(source, 8192, 2)
+    src = scheduler(rank)
+    pool = src.token_to_kv_pool_allocator
+    core = src.tree_cache.tree_core
+    core._add_new_node(core.root_node, Key([1, 2]), pool.alloc(2))
+    before = sorted(pool.free_pages.tolist())
+    with monkeypatch.context() as patch:
+        if failure == "alloc":
+            patch.setattr(pool, "alloc", lambda _: None)
+        elif failure == "snapshot":
+            patch.setattr(rank, "snapshot", Mock(side_effect=RuntimeError("snapshot")))
+        elif failure == "pins":
+            patch.setattr(src.tree_cache, "protected_size", lambda: 0)
+        with pytest.raises(RuntimeError, match="reserve|snapshot|pin all|ownership"):
+            rank.lend(src, target.name)
+            if failure == "accept":
+                replacement = kv_rank.Rank(target, 8192, 2)
+                dst = scheduler(replacement)
+                dst.tree_cache.protected_size = lambda: 0
+                replacement.accept(dst, source.name)
+    assert rank.reclaim(src, target.name) == {"peer": target.name}
+    assert not rank.reclaim(src, target.name)
+    assert sorted(pool.free_pages.tolist()) == before
+    assert not rank.pins and rank.held is None
+    assert core.inc_full_pin.call_count == core.dec_full_pin.call_count
+    summary = rank.lend(src, target.name)
+    retry = kv_rank.Rank(target, 8192, 2)
+    assert retry.accept(scheduler(retry), source.name) == summary
 
 
 def test_worker_info_reports_usable_capacity(tmp_path):
@@ -506,6 +629,29 @@ def test_pp_waits_for_late_scheduler(tmp_path, monkeypatch):
     monkeypatch.setattr(requests, "post", post)
     assert kv_handoff._send(model, "accept", "peer") == {}
     assert list(path.iterdir()) == [path / "slot"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux CUDA IPC")
+async def test_idle_reclaim_retries_orphan_cleanup(tmp_path, monkeypatch):
+    current = generation(tmp_path, 0)
+    orphan = generation(tmp_path, 1)
+    (orphan / "revoked").touch()
+    unrelated = tmp_path / "other"
+    unrelated.mkdir()
+    link = tmp_path / uuid.uuid4().hex
+    link.symlink_to(unrelated)
+    model = SimpleNamespace(_kv_generation=current, _device_count=2)
+    send = Mock(side_effect=[RuntimeError("not ready"), {}])
+    monkeypatch.setattr(kv_handoff, "_send", send)
+    with pytest.raises(RuntimeError, match="not ready"):
+        await kv_handoff.operate(model, "reclaim", None)
+    assert orphan.exists()
+    await kv_handoff.operate(model, "reclaim", None)
+    assert not orphan.exists()
+    assert current.exists() and link.is_symlink() and not list(unrelated.iterdir())
+    await kv_handoff.operate(model, "reclaim", None)
+    assert send.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -747,7 +893,8 @@ def test_load_selects_sglang_runtime(monkeypatch, case):
         shared.assert_not_called()
 
 
-def test_initial_native_layout_preserves_runtime(tmp_path, monkeypatch):
+@pytest.mark.parametrize("unsupported", [True, False])
+def test_initial_native_layout_preserves_runtime(tmp_path, monkeypatch, unsupported):
     pool, runtime = Mock(), Mock()
 
     def init(root, ranks):
@@ -768,7 +915,8 @@ def test_initial_native_layout_preserves_runtime(tmp_path, monkeypatch):
     )
 
     def launch():
-        (model._kv_generation / "unsupported").touch()
+        if unsupported:
+            (model._kv_generation / "unsupported").touch()
         return runtime
 
     assert kv_handoff.start_runtime(model, launch) is runtime
@@ -777,6 +925,7 @@ def test_initial_native_layout_preserves_runtime(tmp_path, monkeypatch):
     assert "context_length" in metadata["parameters"]
     assert model.validate_reload({"context_length": 4096})["context_length"] == 4096
     assert model._kv_generation is model._kv_pool is None
+    assert not (tmp_path / "sglang-kv").exists()
     pool.close.assert_called_once()
     runtime.shutdown.assert_not_called()
 

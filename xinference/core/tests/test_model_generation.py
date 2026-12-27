@@ -1445,6 +1445,9 @@ class KVGeneration(ServingGeneration, CancelMixin):
             return {"blocks": 2, "target": payload}
         if operation == "accept":
             assert payload["target"] == self.name
+            if hasattr(self, "admission_gate"):
+                self.admission_entered.set()
+                await self.admission_gate.wait()
             if self.name == "reject":
                 raise ValueError("Invalid partition")
             return payload["blocks"]
@@ -1532,9 +1535,20 @@ async def test_kv_handoff_keeps_preflight_live_and_preserves_abort_window():
                     {"supports_thinking_budget": name == "new"},
                 ]
                 assert await source.chat(request_id="before") == name
-                await source.replace_kv_generation(
-                    candidate, name, "cache", current.uid
+                await candidate.hold_next_chat()
+                cutover = asyncio.ensure_future(
+                    source.replace_kv_generation(candidate, name, "cache", current.uid)
                 )
+                try:
+                    await asyncio.wait_for(candidate.wait_for_pending_chat(), 3)
+                    # The source has lent pages and the target has not committed.
+                    assert (
+                        await asyncio.wait_for(source.chat(request_id="during"), 3)
+                        == name
+                    )
+                finally:
+                    await candidate.release_pending_chat()
+                    await cutover
                 assert len([item async for item in stream]) == 9
                 await _release_model_stream(source, stream)
                 with pytest.raises(RequestIdConflictError, match="aborted"):
