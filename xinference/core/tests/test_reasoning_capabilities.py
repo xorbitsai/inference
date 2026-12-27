@@ -214,6 +214,85 @@ async def test_slow_reasoning_does_not_block_agent_discovery(discovery, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_cancelled_caller_leaves_shared_reasoning_probe_running(
+    discovery, monkeypatch
+):
+    monkeypatch.setattr(supervisor_module, "_THINKING_DISCOVERY_WAIT", 5)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return True
+
+    discovery._all_replicas_support.side_effect = slow
+    probe = discovery._supports_thinking_budget
+    first = asyncio.create_task(probe("model"))
+    second = asyncio.create_task(probe("model"))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert not second.done()
+    finally:
+        release.set()
+    assert await second
+    assert await probe("model")
+    discovery._all_replicas_support.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        "scale",
+        "remove_shard",
+        "partial_termination",
+        "register_rank",
+        "unregister_rank",
+    ],
+)
+async def test_route_changes_clear_cached_reasoning_support(discovery, change):
+    info = discovery._model_uid_to_replica_info["model"]
+    assert await discovery._supports_thinking_budget("model")
+    assert info.thinking_budget is not None
+
+    if change == "scale":
+        info.active_replica_ids.pop()
+        discovery._refresh_replica_scheduler(info)
+    elif change == "remove_shard":
+        # Keep the replica routed so scheduler refresh cannot mask a missed reset.
+        shards = [SimpleNamespace(address=name) for name in ("left", "right")]
+        info.replica_to_worker_refs[0] = shards
+        discovery._replica_model_uid_to_worker = {"model-rep0": shards}
+        discovery._replica_model_uid_to_worker_shards = {}
+        discovery._remove_worker_from_replica_mappings("left")
+        assert discovery._replica_model_uid_to_worker["model-rep0"] is shards[1]
+    elif change == "partial_termination":
+        # A failed sibling keeps the group alive after the first route is gone.
+        discovery._replica_model_uid_to_worker = {
+            "model-rep0": SimpleNamespace(terminate_model=AsyncMock()),
+            "model-rep1": SimpleNamespace(
+                terminate_model=AsyncMock(side_effect=RuntimeError("busy"))
+            ),
+        }
+        with pytest.raises(RuntimeError, match="busy"):
+            await discovery._terminate_model("model")
+        assert set(discovery._replica_model_uid_to_worker) == {"model-rep1"}
+    else:
+        discovery._pd_roles = {}
+        discovery._collective_manager_mapping = {"model": AsyncMock()}
+        await discovery.call_collective_manager("model", change, 1)
+
+    assert discovery._model_uid_to_replica_info["model"] is info
+    assert info.thinking_budget is None
+    discovery._all_replicas_support.return_value = False
+    assert not await discovery._supports_thinking_budget("model")
+    assert discovery._all_replicas_support.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_refresh_is_bounded_and_honors_explicit_rejection(discovery, monkeypatch):
     del discovery._all_replicas_support
     discovery._replica_model_uid_to_worker = {
