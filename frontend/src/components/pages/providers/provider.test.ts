@@ -55,10 +55,25 @@ it('sends a newly entered key on creation', async (t) => {
   ]);
 });
 
+it('discovers Xinference Model API models using the cloud endpoint and the provided key', async (t) => {
+  const cloud = presets[0];
+  assert.equal(cloud.name, 'Xinference Model API');
+  assert.equal(cloud.url, 'https://cloud.xinference.co/v1');
+  const post = t.mock.method(request, 'post', async () => ({ models: ['glm-5.3'] }));
+  assert.deepEqual(await discover(cloud.url, 'cloud-key'), { models: ['glm-5.3'] });
+  assert.deepEqual(post.mock.calls[0].arguments.slice(0, 2), [
+    '/v1/providers/discover',
+    { base_url: cloud.url, api_key: 'cloud-key' },
+  ]);
+  assert.equal(providerBrand('https://cloud.xinference.co.example/v1'), undefined);
+  assert.equal(providerBrand('http://localhost:9997/v1'), undefined);
+  assert.ok(existsSync('public/logo.png'));
+});
+
 it('uses bundled provider logos for known endpoints only', () => {
   assert.deepEqual(
     presets.map(({ url }) => providerBrand(url)),
-    ['deepseek', 'openai', 'openrouter', undefined]
+    ['xinference', 'deepseek', 'openai', 'openrouter', undefined]
   );
   assert.equal(providerBrand('https://API.DEEPSEEK.com/'), 'deepseek');
   for (const url of [

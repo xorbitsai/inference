@@ -1,6 +1,9 @@
+import { XINFERENCE_MODEL_API_BASE_URL } from '@/constants';
+
 // Only local, bundled artwork. Do not send model IDs or private endpoint URLs
 // to a favicon service, and never treat an arbitrary hostname as a known brand.
 const endpoints = [
+  [new URL(XINFERENCE_MODEL_API_BASE_URL).hostname, 'xinference'],
   ['api.deepseek.com', 'deepseek'],
   ['api.openai.com', 'openai'],
   ['openrouter.ai', 'openrouter'],

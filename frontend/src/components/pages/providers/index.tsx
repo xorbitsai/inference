@@ -20,9 +20,10 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import PageContainer from '@/components/ui/page-container';
 import { Switch } from '@/components/ui/switch';
+import { XINFERENCE_MODEL_API_BASE_URL } from '@/constants';
 import { useI18n } from '@/contexts/i18n-context';
 import request from '@/lib/request';
-import { copyToClipboard } from '@/lib/utils';
+import { cn, copyToClipboard } from '@/lib/utils';
 import {
   discover,
   errorMessage,
@@ -276,7 +277,12 @@ export default function ProvidersPage() {
                 key={url}
                 disabled={pending}
                 onClick={() => setEditing({ preset })}
-                className="group flex min-w-0 items-center gap-3 rounded-2xl border bg-card p-4 text-left shadow-sm transition-[box-shadow,border-color] hover:border-primary/40 hover:shadow-md focus-visible:outline-primary sm:flex-col sm:items-start sm:gap-4 sm:p-5"
+                className={cn(
+                  'group flex min-w-0 items-center gap-3 rounded-2xl border bg-card p-4 text-left shadow-sm transition-[box-shadow,border-color] hover:border-primary/40 hover:shadow-md focus-visible:outline-primary sm:gap-4 sm:p-5',
+                  url === XINFERENCE_MODEL_API_BASE_URL
+                    ? 'col-span-full border-primary/20 bg-gradient-to-r from-primary/[0.06] to-card'
+                    : 'sm:flex-col sm:items-start'
+                )}
               >
                 <BrandMark brand={providerBrand(url)} className="size-12 rounded-xl" />
                 <div className="min-w-0 flex-1 sm:w-full">
@@ -285,7 +291,14 @@ export default function ProvidersPage() {
                     {url ? new URL(url).hostname : t('providers.compatible')}
                   </p>
                 </div>
-                <span className="flex shrink-0 items-center justify-between text-sm font-medium text-primary sm:w-full sm:border-t sm:pt-3">
+                <span
+                  className={cn(
+                    'flex shrink-0 items-center justify-between text-sm font-medium text-primary',
+                    url === XINFERENCE_MODEL_API_BASE_URL
+                      ? 'sm:gap-2 sm:rounded-lg sm:bg-primary sm:px-4 sm:py-2 sm:text-primary-foreground'
+                      : 'sm:w-full sm:border-t sm:pt-3'
+                  )}
+                >
                   <span className="hidden sm:inline">{t('providers.connect')}</span>
                   <ArrowRight className="size-4 transition-transform group-hover:translate-x-1" />
                 </span>

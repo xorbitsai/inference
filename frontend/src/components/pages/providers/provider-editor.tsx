@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { CheckCircle2, Plus, Unplug, X } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, Plus, Unplug, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { XINFERENCE_CLOUD_KEYS_URL, XINFERENCE_MODEL_API_BASE_URL } from '@/constants';
 import { useI18n } from '@/contexts/i18n-context';
 import { cn } from '@/lib/utils';
 import { providerBrand } from '../gateway/brand';
@@ -48,6 +49,8 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
   const [error, setError] = useState('');
   const [probeError, setProbeError] = useState('');
   const endpoint = url.trim().replace(/\/+$/, '');
+  const activePreset = presets.find((item) => item.url === endpoint);
+  const isCloud = endpoint === XINFERENCE_MODEL_API_BASE_URL;
   const keepKey = provider && endpoint === provider.base_url;
   const ready = Boolean(endpoint && (apiKey.trim() || keepKey));
   const used = new Set(reserved);
@@ -136,12 +139,10 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
                   key={item.url}
                   size="sm"
                   variant="outline"
+                  aria-pressed={item.url === (activePreset?.url ?? '')}
                   className={cn(
-                    'h-11 rounded-lg px-2',
-                    (item.url
-                      ? endpoint === item.url
-                      : !presets.some((p) => p.url && p.url === endpoint)) &&
-                      'border-primary bg-primary/5 text-primary'
+                    'h-11 rounded-lg px-2 aria-pressed:border-primary aria-pressed:bg-primary/5 aria-pressed:text-primary',
+                    item.url === XINFERENCE_MODEL_API_BASE_URL && 'col-span-full'
                   )}
                   onClick={() => {
                     if (endpoint !== item.url) {
@@ -165,7 +166,7 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 maxLength={80}
-                placeholder="DeepSeek"
+                placeholder={activePreset?.name || t('providers.name')}
               />
             </label>
             <label className="space-y-1.5">
@@ -182,20 +183,34 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
             </label>
           </div>
           <div className="flex flex-wrap items-end gap-2">
-            <label className="min-w-40 flex-1 space-y-1.5">
-              <span>API Key</span>
+            <div className="min-w-40 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-2">
+                <label htmlFor="provider-api-key">API Key</label>
+                {isCloud && (
+                  <a
+                    href={XINFERENCE_CLOUD_KEYS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 text-xs font-medium text-primary hover:underline"
+                  >
+                    {t('runningModels.detail.getApiKey')}
+                    <ArrowUpRight className="size-3.5" />
+                  </a>
+                )}
+              </div>
               <Input
+                id="provider-api-key"
                 type="password"
                 autoComplete="new-password"
                 maxLength={8192}
                 value={apiKey}
-                placeholder={keepKey ? t('providers.keep') : 'sk-…'}
+                placeholder={keepKey ? t('providers.keep') : isCloud ? 'xi-sk-…' : 'sk-…'}
                 onChange={(e) => {
                   setApiKey(e.target.value);
                   resetProbe();
                 }}
               />
-            </label>
+            </div>
             <Button
               variant="outline"
               onClick={probe}

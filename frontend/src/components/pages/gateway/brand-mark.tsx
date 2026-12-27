@@ -11,7 +11,12 @@ type Props = {
 
 export function BrandMark({ brand, fallback = 'custom', className }: Props) {
   const Icon = fallback === 'router' ? Route : fallback === 'external' ? Cloud : Plug;
-  const src = brand ? `/model-logos/${brand}.svg` : fallback === 'local' ? '/logo.png' : undefined;
+  const src =
+    brand === 'xinference' || (!brand && fallback === 'local')
+      ? '/logo.png'
+      : brand
+        ? `/model-logos/${brand}.svg`
+        : undefined;
   return (
     <span
       aria-hidden="true"

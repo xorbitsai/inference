@@ -1,3 +1,4 @@
+import { XINFERENCE_MODEL_API_BASE_URL } from '@/constants';
 import request from '@/lib/request';
 
 export type Binding = { model: string; alias: string; enabled: boolean };
@@ -12,6 +13,7 @@ export type Provider = {
 export type Catalog = { data: Provider[]; file_models: string[] };
 
 export const presets = [
+  { name: 'Xinference Model API', url: XINFERENCE_MODEL_API_BASE_URL },
   { name: 'DeepSeek', url: 'https://api.deepseek.com/v1' },
   { name: 'OpenAI', url: 'https://api.openai.com/v1' },
   { name: 'OpenRouter', url: 'https://openrouter.ai/api/v1' },
