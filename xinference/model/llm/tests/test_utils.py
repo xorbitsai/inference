@@ -1146,6 +1146,9 @@ def test_async_prepare_reasoning_keeps_leading_chunk_without_text(leading):
     "texts, reasoning, content, insert_start_tag",
     [
         (["\n", "<think>", "a", "</think>", "b"], "a", "b", True),
+        (["\n", "<th", "in", "k>a</think>b"], "a", "b", True),
+        (["<", "3 is less</think>b"], "\n<3 is less", "b", True),
+        (["a</think>use <think>x"], "\na", "use <think>x", True),
         (["\n", "hi"], "\n\nhi", "", True),
         (["a", "</think>", "b", "</think>", "c"], "\na", "b</think>c", True),
         (["a", "</think>", "b", "</think>", "c"], "a", "b</think>c", False),
@@ -1192,6 +1195,51 @@ def test_to_chat_completion_chunks_start_tag_after_leading_whitespace(
         deltas = [chunk["choices"][0]["delta"] for chunk in results if chunk["choices"]]
         assert "".join(d.get("reasoning_content") or "" for d in deltas) == reasoning
         assert "".join(d.get("content") or "" for d in deltas) == content
+
+
+@pytest.mark.parametrize("end", ["finish", "usage", "eof"])
+def test_prepare_reasoning_preserves_incomplete_start_per_choice(end):
+    parser = ReasoningParser(True, "<think>", "</think>")
+    base = {"id": "cmpl-test", "model": "test-model", "created": 123}
+
+    def _source():
+        yield {
+            **base,
+            "object": "text_completion",
+            "choices": [{"index": 0, "text": "<th"}, {"index": 1, "text": "<t"}],
+        }
+        yield {**base, "choices": [{"index": 1, "text": "hink>ok"}]}
+        if end == "finish":
+            yield {
+                **base,
+                "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
+            }
+        elif end == "usage":
+            yield {**base, "choices": [], "usage": {"total_tokens": 3}}
+
+    async def _chunks():
+        for chunk in _source():
+            yield chunk
+
+    async def _collect():
+        return [
+            chunk
+            async for chunk in parser.prepare_reasoning_content_streaming(_chunks())
+        ]
+
+    for results in (
+        list(parser.prepare_reasoning_content_sync(_source())),
+        asyncio.run(_collect()),
+    ):
+        texts = ["", ""]
+        for chunk in results:
+            for choice in chunk["choices"]:
+                texts[choice["index"]] += choice["text"]
+        assert texts == ["<think>\n<th", "<think>ok"]
+        if end == "finish":
+            assert results[-1]["choices"][0]["finish_reason"] == "stop"
+        elif end == "usage":
+            assert results[-1]["usage"] == {"total_tokens": 3}
 
 
 def test_async_to_chat_completion_chunks_with_reasoning_keeps_empty_stream():
