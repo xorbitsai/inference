@@ -753,9 +753,16 @@ def test_scale_in_requires_dense_srt_layout(tmp_path):
     (tmp_path / "tokenizer.json").write_text("{}")
     cache = dict(address="a", uid="c", scale_in="native", sglang_version="0.5.23")
     single = {"tp_size": 1}
-    configure_xavier(str(tmp_path), single, dict(cache))
+    configure_xavier(str(tmp_path), single, dict(cache, replicas=3))
+    assert single["hicache_host_memory_fraction"] == 0.1667
     assert _storage_config(single)["scale_in"] == "native"
     assert _storage_config(single)["pools"]
+    with pytest.raises(ValueError, match="max_replicas"):
+        configure_xavier(str(tmp_path), {}, dict(cache))
+    manual = {"hicache_ratio": 1.5}
+    configure_xavier(str(tmp_path), manual, dict(cache, replicas=None))
+    assert manual["hicache_ratio"] == 1.5
+    assert "hicache_host_memory_fraction" not in manual
     for options in ({"pp_size": 2}, {"hicache_host_memory_mode": "buffer_only"}):
         with pytest.raises(ValueError, match="SGLang Xavier scale-in"):
             configure_xavier(str(tmp_path), options, dict(cache))
@@ -868,7 +875,7 @@ def test_scale_in_preserves_device_and_host_pages_per_rank(
 
 
 @pytest.mark.parametrize(
-    "expire", ["prepare_scale_in", "reserve_scale_in", "revoke", None]
+    "expire", ["prepare_scale_in", "reserve_scale_in", "copy", "revoke", None]
 )
 def test_scale_in_storage_budget(scale_in_command, monkeypatch, expire):
     from unittest.mock import Mock
@@ -888,6 +895,8 @@ def test_scale_in_storage_budget(scale_in_command, monkeypatch, expire):
         if method == "verified_pages":
             if expire == "revoke":
                 command.unlink()
+            if expire == "copy":
+                return [False] * len(keys)
             return [False] + [True] * (len(keys) - 1)
         if method == "put":
             return [calls.count("put") > 1]  # LMCache L1 pressure
@@ -909,6 +918,15 @@ def test_scale_in_storage_budget(scale_in_command, monkeypatch, expire):
     monkeypatch.setattr(
         scale_in, "time", SimpleNamespace(monotonic=lambda: now, sleep=lambda _: None)
     )
+    if expire == "copy":
+
+        def slow_copy(*args):
+            nonlocal now
+            calls.append("copy")
+            now = 90
+            return b"page"
+
+        monkeypatch.setattr(scale_in, "_read_page", slow_copy)
     if expire is None:
         assert scale_in.preserve(scheduler, "lease", 90, command)["blocks"] == 4097
         assert calls == [
@@ -947,6 +965,7 @@ def scale_in_model(tmp_path, monkeypatch):
     monkeypatch.setattr(kv_rank, "_rank", lambda: (0, 0, 0))
     model = object.__new__(SGLANGModel)
     model._model_config = {"tp_size": 2}
+    model._init_weight_cache(model._model_config)
     model._engine = SimpleNamespace(url="http://localhost")
     model.set_xavier_config(
         dict(

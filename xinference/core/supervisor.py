@@ -5452,10 +5452,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     )
                     xavier_config[flag] = True
                     if sglang_xavier:
+                        assert policy is not None
                         pool_config = xavier_config["cpu_prefix_cache"]
-                        pool_config["replicas"] = (
-                            getattr(policy, "max_replicas", None) or replica
-                        )
+                        # Scale-out reuses this budget. The initial placement
+                        # count is not an upper bound for automatic sizing.
+                        pool_config["replicas"] = policy.dict().get("max_replicas")
                         if shared_cache_backend:
                             pool_config.update(
                                 capacity_bytes=cache_backend_config["cpu_bytes"],

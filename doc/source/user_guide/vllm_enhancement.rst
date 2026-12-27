@@ -137,7 +137,7 @@ SGLang sizes each replica's HiCache host pool from free host memory without coun
 
 Ordinary SGLang replicas share CPU HiCache pages. Explicit prefill/decode roles use Xavier GPU-to-GPU transfer instead. For same-engine or cross-engine P/D and per-replica engine settings, see :ref:`user_guide_pd_separation`.
 
-With a replica policy that supports Xavier handoff, use SGLang 0.5.23 and full-attention Qwen2, Qwen3 or Llama. Use one Worker per replica, identical weights and TP layout, and PP=1. Before scale-in, every TP rank reserves all reusable GPU and HiCache pages in shared CPU memory or LMCache (0.5.9 to <0.6, filesystem L2). If any rank fails, the replica stays online. Surviving and new replicas fetch matching prefixes on demand.
+With a replica policy that supports Xavier handoff, use SGLang 0.5.23 and full-attention Qwen2, Qwen3 or Llama. Use one Worker per replica, identical weights and TP layout, and PP=1. Before scale-in, every TP rank reserves all reusable GPU and HiCache pages in shared CPU memory or LMCache (0.5.9 to <0.6, filesystem L2). If any rank fails, the replica stays online. Surviving and new replicas fetch matching prefixes on demand. For automatic HiCache sizing, set ``max_replicas`` in the replica policy. If the policy has no upper limit, set ``hicache_ratio``, ``hicache_size`` or ``hicache_host_memory_fraction`` explicitly.
 
 .. _xavier-trt-llm:
 

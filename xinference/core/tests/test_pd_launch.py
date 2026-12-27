@@ -2349,9 +2349,9 @@ async def test_xavier_replica_handoff(
     for replica in kwargs["replica_config"]:
         replica.role = None
     provider = MagicMock(SUPPORTS_XAVIER_SCALE_IN=False)
-    provider.prepare_launch = AsyncMock(
-        return_value=(MagicMock(max_replicas=3), kwargs["replica_config"])
-    )
+    policy = MagicMock(spec=["dict"])
+    policy.dict.return_value = {"max_replicas": 3}
+    provider.prepare_launch = AsyncMock(return_value=(policy, kwargs["replica_config"]))
     monkeypatch.setattr(
         "xinference.core.supervisor.resolve_replica_policy_provider", lambda: provider
     )

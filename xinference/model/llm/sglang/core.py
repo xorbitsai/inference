@@ -401,6 +401,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             cache["uid"] = cache["uid"].decode()
         cache["scale_in"] = "native" if config.get("native_scale_in") else "lmcache"
         self._scale_in_directory = Path(config["scale_in_path"]).parent
+        # The Worker probes weight retention before load consumes this key.
+        # Keep the same Xavier eligibility check when preparing the runtime.
+        self._reload_config["_xavier_cache_config"] = dict(cache)
         cast(dict, self._model_config)["_xavier_cache_config"] = cache
 
     async def preserve_replica_prefix_cache(self, lease: str) -> None:

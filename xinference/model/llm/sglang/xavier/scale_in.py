@@ -92,11 +92,15 @@ def preserve(scheduler, lease: str, deadline: float, command: Path) -> dict:
     for start in range(0, len(keys), step):
         batch = keys[start : start + step]
         found = rpc("verified_pages", batch)
-        missing = {
-            key: _read_page(storage.mem_pool_host, device, pages[logical[start + i]])
-            for i, (key, hit) in enumerate(zip(batch, found, strict=True))
-            if not hit
-        }
+        missing = {}
+        for i, (key, hit) in enumerate(zip(batch, found, strict=True)):
+            if not hit:
+                # A synchronous device copy can consume the remaining budget.
+                # Do not start another page after revocation or timeout.
+                check()
+                missing[key] = _read_page(
+                    storage.mem_pool_host, device, pages[logical[start + i]]
+                )
         copied += len(missing)
         while missing:
             saved = rpc("put", list(missing), list(missing.values()))

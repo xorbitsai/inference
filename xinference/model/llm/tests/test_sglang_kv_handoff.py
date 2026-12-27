@@ -911,8 +911,9 @@ def test_daemon_stops_on_pool_close_timeout(monkeypatch):
     "limit,page,eligible",
     [(512, None, False), (640, None, False), (832, None, True), (800, 4, True)],
 )
+@pytest.mark.parametrize("scale_in", [False, True])
 def test_xavier_retention_probe_matches_load(
-    tmp_path, monkeypatch, limit, page, eligible
+    tmp_path, monkeypatch, limit, page, eligible, scale_in
 ):
     from .. import weight_cache
     from ..sglang.core import SGLANGModel
@@ -939,19 +940,32 @@ def test_xavier_retention_probe_matches_load(
     model = object.__new__(SGLANGModel)
     model.model_path = str(tmp_path)
     model._n_worker = 1
-    config = model._model_config = dict(max_total_tokens=limit, _xavier_cache_config={})
+    config = model._model_config = dict(max_total_tokens=limit)
+    if not scale_in:
+        config["_xavier_cache_config"] = {}
     if page is not None:
         config["page_size"] = page
     model._init_weight_cache(config)
+    if scale_in:
+        model.set_xavier_config(
+            dict(
+                native_scale_in=True,
+                cpu_prefix_cache={"uid": "cache", "address": "a", "replicas": 2},
+                scale_in_path=str(tmp_path / "command"),
+            )
+        )
     model._resolve_weight_cache()
     probed = model._enable_weight_cache
     assert config.get("page_size") == page
-    configure_xavier(model.model_path, config, config.pop("_xavier_cache_config"))
+    cache = config.pop("_xavier_cache_config")
+    cache["sglang_version"] = "0.5.23"
+    configure_xavier(model.model_path, config, cache)
     model._resolve_weight_cache()
     assert config["page_size"] == (page or 64)
     assert model._enable_weight_cache is probed is eligible
     assert getattr(model, "_kv_handoff", False) is eligible
     if not eligible:
+        assert not model.get_reload_config()["enabled"]
         model._weight_cache_option = True
         with pytest.raises(ValueError, match="SGLang Xavier.*shared GPU KV pool"):
             model._resolve_weight_cache()

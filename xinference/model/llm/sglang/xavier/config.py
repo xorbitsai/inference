@@ -260,13 +260,21 @@ def _check_engine_options(model_config: dict) -> None:
 _HOST_MEMORY_FRACTION = 0.5
 
 
-def _size_host_pools(model_config: dict, replicas: int, self_paged: bool) -> None:
+def _size_host_pools(
+    model_config: dict, replicas: int | None, self_paged: bool
+) -> None:
     if any(
         model_config.get(name) is not None
         for name in ("hicache_ratio", "hicache_size", "hicache_host_memory_fraction")
     ):
         return
-    share = round(_HOST_MEMORY_FRACTION / max(1, replicas), 4)
+    if type(replicas) is not int or replicas < 1:
+        raise ValueError(
+            "Automatic SGLang HiCache sizing requires a positive max_replicas "
+            "in the replica policy. Otherwise set hicache_ratio, hicache_size "
+            "or hicache_host_memory_fraction explicitly."
+        )
+    share = round(_HOST_MEMORY_FRACTION / replicas, 4)
     if self_paged:
         # DeepSeek-V4 host pools cannot be auto-sized or given a fixed size.
         # Its compressed device pools hold tens of millions of tokens, so the
@@ -390,7 +398,7 @@ def _configure_pools(
     cache_config["identity"] = identity
     _size_host_pools(
         model_config,
-        cache_config.get("replicas", 1),
+        cache_config.get("replicas", None if cache_config.get("scale_in") else 1),
         model_type in _SELF_PAGED_MODEL_TYPES,
     )
     _enable_hicache(
