@@ -237,7 +237,7 @@ const zhTW = {
     newKey: '上游網址已變更，請重新輸入金鑰。',
     test: '測試連線',
     connected: '連線成功',
-    found: '連線成功，找到 {{count}} 個模型',
+    found: '連線成功，找到 {{count}} 個對話模型',
     failed: '請求失敗',
     models: '新增對話模型',
     search: '搜尋目錄或輸入模型 ID',

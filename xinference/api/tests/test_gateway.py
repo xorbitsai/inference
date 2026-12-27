@@ -385,6 +385,68 @@ async def test_provider_discovery_isolated(management, monkeypatch, status):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rows, expected",
+    [
+        (
+            [
+                {"id": model, "owned_by": "hosted", "object": "model"}
+                for model in (
+                    "deepseek-v4.1-flash",
+                    "glm-5.3",
+                    "minimax-h3",
+                    "qwen3-embedding-0.6b",
+                    "qwen3-embedding-8b",
+                )
+            ],
+            ["deepseek-v4.1-flash", "glm-5.3"],
+        ),
+        (
+            [
+                {"id": "opaque-1", "model_type": "embedding"},
+                {"id": "opaque-2", "model_type": "video"},
+                {"id": "base", "model_type": "LLM", "model_ability": ["generate"]},
+                {
+                    "id": "vision",
+                    "model_type": "LLM",
+                    "model_ability": ["chat", "vision"],
+                },
+                {"id": "vendor/embedding-chat", "model_ability": ["chat"]},
+                {"id": "image", "architecture": {"output_modalities": ["image"]}},
+                {
+                    "id": "mixed",
+                    "architecture": {"output_modalities": ["text", "audio"]},
+                },
+                {"id": "vendor/new-model"},
+                {"id": "vendor/new-model"},
+                {"id": "vendor/Qwen3-Reranker-8B"},
+                {"id": "text-embedding-3-small"},
+                {"id": "whisper-1"},
+                {"id": "gpt-image-1"},
+            ],
+            ["mixed", "vendor/embedding-chat", "vendor/new-model", "vision"],
+        ),
+        ([{"id": "deepdoc"}, {"id": "d3-flash"}, {"id": "tts-1"}], []),
+        ([{"not_an_id": "invalid"}], None),
+    ],
+)
+async def test_provider_discovery_chat_models(management, monkeypatch, rows, expected):
+    _, app = management
+
+    async def upstream(_self, request):
+        return httpx.Response(200, json={"data": rows})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", upstream)
+    async with client_for(app) as client:
+        res = await client.post("/v1/providers/discover", json=MANAGED)
+    if expected is None:
+        assert res.status_code == 502
+    else:
+        assert res.status_code == 200
+        assert res.json() == {"models": expected}
+
+
+@pytest.mark.asyncio
 async def test_provider_store_fails_closed_on_wrong_key(management):
     from xinference.api.provider_store import ProviderStore
 

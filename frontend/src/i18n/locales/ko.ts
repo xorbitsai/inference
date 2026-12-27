@@ -230,7 +230,7 @@ const ko = {
     newKey: 'URL이 변경되었으므로 키를 다시 입력하세요.',
     test: '연결 테스트',
     connected: '연결됨',
-    found: '연결 성공 · 모델 {{count}}개 발견',
+    found: '연결 성공 · 채팅 모델 {{count}}개 발견',
     failed: '요청 실패',
     models: '채팅 모델 추가',
     search: '카탈로그 검색 또는 모델 ID 직접 입력',

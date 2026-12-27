@@ -662,3 +662,7 @@ msgstr "指定 JSON 檔案的路徑，將別名對應至相容於 OpenAI 的對�
 #: ../../source/getting_started/environments.rst:478
 msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
 msgstr "啟用進階驗證後，管理員也可以在 **模型供應商** 頁面測試連線、選擇或輸入對話模型 ID 並設定別名。測試僅讀取模型清單，不會傳送對話請求。儲存後立即在目前的 API 主機生效。伺服器使用從驗證加密金鑰衍生的金鑰，將設定加密儲存在 ``$XINFERENCE_HOME/gateway/providers.enc`` 中。設定檔中的別名在介面上是唯讀的。外部模型會拒絕需要 ``cache_salt`` 的請求。"
+
+#: ../../source/getting_started/environments.rst:486
+msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
+msgstr "模型清單和數量會排除已知的非對話模型。如果供應商只傳回模型 ID，Xinference 會根據內建模型目錄和常見命名規則進行篩選。新增陌生的模型 ID 前，請先確認它支援對話。"

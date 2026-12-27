@@ -231,7 +231,7 @@ const ja = {
     newKey: 'URL が変更されたため、キーを再入力してください。',
     test: '接続テスト',
     connected: '接続済み',
-    found: '接続成功 · {{count}} 件のモデル',
+    found: '接続成功 · チャットモデル {{count}} 件',
     failed: 'リクエスト失敗',
     models: 'チャットモデルを追加',
     search: 'カタログを検索またはモデル ID を入力',

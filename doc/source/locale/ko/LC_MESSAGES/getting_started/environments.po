@@ -680,3 +680,7 @@ msgstr "별칭을 OpenAI 호환 채팅 엔드포인트에 연결하는 JSON 파�
 #: ../../source/getting_started/environments.rst:478
 msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
 msgstr "고급 인증을 활성화하면 관리자는 **모델 공급자** 에서 연결을 테스트하고 채팅 모델 ID를 선택하거나 입력하여 별칭을 지정할 수 있습니다. 테스트는 채팅 요청을 보내지 않고 모델 목록만 읽습니다. 저장 즉시 현재 API 호스트에 적용됩니다. 서버는 인증용 암호화 키에서 파생된 키로 설정을 암호화하여 ``$XINFERENCE_HOME/gateway/providers.enc`` 에 저장합니다. 파일에 지정된 별칭은 UI에서 읽기 전용입니다. 외부 모델은 ``cache_salt`` 가 필요한 요청을 거부합니다."
+
+#: ../../source/getting_started/environments.rst:486
+msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
+msgstr "채팅을 지원하지 않는 것으로 확인된 모델은 목록과 개수에서 제외됩니다. 공급자가 모델 ID만 반환하면 Xinference는 내장 카탈로그와 일반적인 명명 규칙을 사용해 모델을 필터링합니다. 낯선 ID를 추가하기 전에 채팅 지원 여부를 확인하세요."

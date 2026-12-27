@@ -225,7 +225,7 @@ const zh = {
     newKey: '上游地址已更改，请重新填写密钥。',
     test: '测试连接',
     connected: '连接成功',
-    found: '连接成功，发现 {{count}} 个模型',
+    found: '连接成功，发现 {{count}} 个对话模型',
     failed: '请求失败',
     models: '添加对话模型',
     search: '搜索目录或手动输入模型 ID',

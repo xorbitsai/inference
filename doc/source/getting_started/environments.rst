@@ -482,3 +482,7 @@ on this API host. The server encrypts these settings in
 ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the
 authentication encryption secret. File aliases are read-only in the UI.
 External models reject requests that require ``cache_salt``.
+
+Discovery excludes known non-chat models from the list and count. If the
+provider returns only model IDs, Xinference uses the built-in catalog and
+common naming patterns. Check unfamiliar IDs before adding them.

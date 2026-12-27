@@ -230,7 +230,7 @@ const en = {
     newKey: 'Enter a new key for the changed URL.',
     test: 'Test connection',
     connected: 'Connected',
-    found: 'Connected · {{count}} models found',
+    found: 'Connected · {{count}} chat models found',
     failed: 'Request failed',
     models: 'Add chat models',
     search: 'Search the catalog or enter a model ID',

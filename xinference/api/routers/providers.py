@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from functools import cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import httpx
 from fastapi import HTTPException, Request, Security
 
+from ..._model_catalog import MODEL_KINDS, model_package_name
 from ..provider_store import (
     Provider,
     ProviderConflict,
@@ -114,6 +118,46 @@ async def delete_provider(
     return JSONResponse(content={"deleted": True})
 
 
+@cache
+def _non_llm_names() -> set[str]:
+    # Split catalog filenames match model names. No need to load model engines
+    # or parse hundreds of specs just to recognize IDs such as MiniMax-H3.
+    root = Path(__file__).resolve().parents[2] / "model"
+    return {
+        path.stem.casefold()
+        for kind in MODEL_KINDS
+        if kind != "llm"
+        for path in (root / model_package_name(kind) / "models").glob("*.json")
+    }
+
+
+_NON_CHAT_ID = re.compile(
+    r"(?:^|[-_.:])(?:embed|embeddings?|rerank(?:er)?|moderation|whisper|transcribe|"
+    r"tts|dall-e|gpt-image|sora)(?:$|[-_.:])"
+)
+
+
+def _is_chat_candidate(row: dict) -> bool:
+    abilities = row.get("model_ability")
+    if isinstance(abilities, list) and abilities:
+        return "chat" in abilities
+    kind = row.get("model_type") or row.get("type")
+    if isinstance(kind, str) and kind.lower() in MODEL_KINDS:
+        return kind.lower() == "llm"
+
+    # OpenRouter describes outputs separately from multimodal inputs.
+    architecture = row.get("architecture")
+    if isinstance(architecture, dict):
+        outputs = architecture.get("output_modalities")
+        if isinstance(outputs, list) and outputs and "text" not in outputs:
+            return False
+
+    # OpenAI-compatible lists may only give an ID. Keep unfamiliar aliases
+    # usable without making an inference request to test each one.
+    name = row["id"].rsplit("/", 1)[-1].casefold()
+    return name not in _non_llm_names() and not _NON_CHAT_ID.search(name)
+
+
 async def discover_models(request: Request) -> JSONResponse:
     data = await _payload(request)
     current = None
@@ -156,19 +200,18 @@ async def discover_models(request: Request) -> JSONResponse:
         catalog = json.loads(content)
         if not isinstance(catalog, dict) or not isinstance(catalog.get("data"), list):
             raise ValueError
-        ids = sorted(
-            {
-                row["id"]
-                for row in catalog["data"]
-                if isinstance(row, dict)
-                and isinstance(row.get("id"), str)
-                and 0 < len(row["id"]) <= 512
-                and row["id"].isprintable()
-                and row["id"] != key
-            }
-        )
-        if catalog["data"] and not ids:
+        rows = [
+            row
+            for row in catalog["data"]
+            if isinstance(row, dict)
+            and isinstance(row.get("id"), str)
+            and 0 < len(row["id"]) <= 512
+            and row["id"].isprintable()
+            and row["id"] != key
+        ]
+        if catalog["data"] and not rows:
             raise ValueError
+        ids = sorted({row["id"] for row in rows if _is_chat_candidate(row)})
     except (TimeoutError, httpx.TimeoutException):
         raise HTTPException(504, "Provider connection timed out") from None
     except httpx.HTTPError:
