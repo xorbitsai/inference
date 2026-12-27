@@ -2295,7 +2295,7 @@ class AsyncClient:
         response = await self.session.delete(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to register model, detail: {await _get_error_string(response)}"
+                f"Failed to unregister model, detail: {await _get_error_string(response)}"
             )
 
         response_data = await response.json()
