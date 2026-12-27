@@ -216,25 +216,51 @@ async def test_cancelled_caller_keeps_slot_until_worker_finishes(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_request_recovers_broken_worker_pool(tmp_path: Path) -> None:
+@pytest.mark.parametrize("extra_cancellations", [0, 2])
+async def test_cancelled_request_recovers_broken_worker_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_cancellations: int
+) -> None:
     service, _ = make_service(tmp_path)
     release = tmp_path / "crash-worker"
+    starting = asyncio.Event()
+    resume = asyncio.Event()
+    start = service.start
+
+    async def paused_start() -> None:
+        starting.set()
+        await resume.wait()
+        await start()
+
     try:
         await service.start()
+        original_pids = service.worker_pids
+        monkeypatch.setattr(service, "start", paused_start)
         task = asyncio.create_task(
             service.estimate(payload(f"__wait__:{release}"), input_bytes=10)
         )
         await wait_for_active(service)
-        task.cancel()
+        task.cancel("original")
         await asyncio.sleep(0)
         release.touch()
-        with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(starting.wait(), timeout=10)
+        assert service.worker_pids == ()
+        for _ in range(extra_cancellations):
+            task.cancel("repeated")
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert (await service.snapshot()).active == 1
+        resume.set()
+        with pytest.raises(asyncio.CancelledError) as exc:
             await task
 
         assert (await service.snapshot()).active == 0
+        assert exc.value.args == ("original",)
+        assert len(service.worker_pids) == 1
+        assert service.worker_pids != original_pids
         result = await service.estimate(payload(), input_bytes=10)
         assert result.prompt_tokens == 1
     finally:
+        resume.set()
         release.touch()
         await service.aclose()
 
