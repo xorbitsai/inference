@@ -2577,14 +2577,26 @@ class RESTfulAPI(CancelMixin):
             async with asyncio.timeout(5):
                 supervisor = await self._get_supervisor_ref()
                 if physical is None:
-                    physical = await supervisor.list_models()
+                    # On provider save, include enabled autostart entries that
+                    # haven't published an instance yet.
+                    running, autostart = await asyncio.gather(
+                        supervisor.list_models(),
+                        supervisor.get_autostart_model_summary(),
+                    )
+                    claimed = {
+                        row["model_uid"]
+                        for row in autostart["models"]
+                        if row["enabled"]
+                    }
+                    claimed.update(running)
+                else:
+                    claimed = set(physical)
                 # Loading models can already own a UID before list_models
                 # advertises it. Query in bulk, not once per provider binding.
                 routers, instances = await asyncio.gather(
                     supervisor.list_token_routers(),
                     supervisor.get_instance_info(None, None),
                 )
-                claimed = set(physical)
                 claimed.update(row["virtual_model_uid"] for row in routers)
                 claimed.update(
                     row["model_uid"] for row in instances if row["status"] != "ERROR"
@@ -3571,7 +3583,9 @@ class RESTfulAPI(CancelMixin):
         *,
         assistant_claim: bool = False,
     ) -> JSONResponse:
+        from ..core.autostart import normalize_autostart_model_entry
         from ..core.launch_history_store import AssistantAutostartConflict
+        from .routers.providers import check_gateway_uid_available
 
         try:
             if isinstance(user, dict):
@@ -3589,10 +3603,17 @@ class RESTfulAPI(CancelMixin):
                     entry["_assistant_keep_paused"] = entry.get("keep_paused")
                 else:
                     entry.pop("_assistant_setup_id", None)
+            normalized = normalize_autostart_model_entry(entry)
+            if normalized["enabled"]:
+                await check_gateway_uid_available(
+                    self, normalized["launch"]["model_uid"]
+                )
             config = await (await self._get_supervisor_ref()).upsert_autostart_model(
                 entry, username=username
             )
             return JSONResponse(content=config)
+        except HTTPException:
+            raise
         except AssistantAutostartConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as ve:

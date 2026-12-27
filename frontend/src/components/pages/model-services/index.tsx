@@ -41,11 +41,16 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
   const loading = catalog.loading || routes.loading;
   const [query, setQuery] = useState('');
   const [selectedSource, setSource] = useState<Source>(initialRouted ? 'router' : 'all');
-  const source = !canListModels
-    ? 'router'
-    : selectedSource === 'router' && !routes.enabled
-      ? 'all'
-      : selectedSource;
+  const counts = { all: services.length, local: 0, external: 0, router: 0 };
+  for (const model of services) counts[sourceOf(model)]++;
+  // Users with only models:list can filter live routes, but not browse the management catalog.
+  const showRouted = routes.canList || (routes.enabled && counts.router > 0);
+  const source =
+    !canListModels && routes.canList
+      ? 'router'
+      : selectedSource === 'router' && !showRouted
+        ? 'all'
+        : selectedSource;
   const [editor, setEditor] = useState<TokenRouterItem | null>();
   const changeSource = (next: Source) => {
     setSource(next);
@@ -58,7 +63,9 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
   };
   const [expanded, setExpanded] = useState<string>();
   const [apiUid, setApiUid] = useState<string>();
-  const apiModel = services.find((model) => model.id === apiUid && model.runtimeAvailable);
+  const canTry = clusterAuth?.auth === false || hasModelsRead;
+  const apiModel =
+    canTry && services.find((model) => model.id === apiUid && model.runtimeAvailable);
   const canManageProviders =
     clusterUIConfig?.auth_advanced && isAdmin && hasPageAccess('/providers');
   const canLaunch =
@@ -69,8 +76,6 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
     external: t('providers.external'),
     router: t('modelServices.routed'),
   };
-  const counts = { all: services.length, local: 0, external: 0, router: 0 };
-  for (const model of services) counts[sourceOf(model)]++;
   const keyword = query.trim().toLowerCase();
   const visible = services.filter(
     (model) =>
@@ -116,7 +121,7 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1" role="group" aria-label={t('modelServices.source')}>
             {sources
-              .filter((key) => (key === 'router' ? routes.enabled : canListModels))
+              .filter((key) => (key === 'router' ? showRouted : canListModels))
               .map((key) => (
                 <Button
                   key={key}
@@ -238,8 +243,7 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
                 expanded={expanded === cardKey}
                 onExpand={() => setExpanded(expanded === cardKey ? undefined : cardKey)}
                 revision={revision}
-                canTry={clusterAuth?.auth === false || hasModelsRead}
-                onApi={() => setApiUid(model.id)}
+                onApi={canTry ? () => setApiUid(model.id) : undefined}
               />
             );
           })}

@@ -107,7 +107,8 @@ export default function ProvidersPage() {
   }
 
   const pending = Boolean(busy) || loading;
-  const reserved = new Set(catalog?.file_models.map((uid) => uid.slice('external:'.length)));
+  const fileAliases = new Set(catalog?.file_models.map((uid) => uid.slice('external:'.length)));
+  const reserved = new Set(fileAliases);
   catalog?.data.forEach((item) => {
     if (item.id !== editing?.provider?.id) item.models.forEach((row) => reserved.add(row.alias));
   });
@@ -244,14 +245,21 @@ export default function ProvidersPage() {
                             <ModelMark id={row.model} />
                             {row.model}
                           </span>
-                          <button
-                            className="flex min-w-0 items-center gap-2 text-left font-mono text-xs text-muted-foreground hover:text-primary"
-                            title={t('providers.copy')}
-                            onClick={() => void copyToClipboard('external:' + row.alias)}
-                          >
-                            <span className="break-all">external:{row.alias}</span>
-                            <Copy className="size-3.5 shrink-0" />
-                          </button>
+                          <div className="min-w-0">
+                            <button
+                              className="flex min-w-0 items-center gap-2 text-left font-mono text-xs text-muted-foreground hover:text-primary"
+                              title={t('providers.copy')}
+                              onClick={() => void copyToClipboard('external:' + row.alias)}
+                            >
+                              <span className="break-all">external:{row.alias}</span>
+                              <Copy className="size-3.5 shrink-0" />
+                            </button>
+                            {row.enabled && fileAliases.has(row.alias) && (
+                              <p className="mt-1 text-xs text-destructive">
+                                {t('providers.fileConflict')}
+                              </p>
+                            )}
+                          </div>
                         </div>
                         <Switch
                           aria-label={t('providers.enabled') + ' ' + row.alias}

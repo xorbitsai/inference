@@ -775,6 +775,46 @@ msgstr "Una configurazione non valida o la mancanza di una chiave API impedisce 
 msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
 msgstr "Se modifichi ``XINFERENCE_AUTH_ENCRYPTION_KEY``, ``providers.enc`` diventa illeggibile (HTTP 503). Ripristina la chiave originale oppure sposta il file e riconfigura i fornitori."
 
-#: ../../source/getting_started/environments.rst:505
+#: ../../source/getting_started/environments.rst:508
 msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
 msgstr "Gli amministratori possono usare questi endpoint per elencare, creare, testare, aggiornare ed eliminare i fornitori. Specifica la ``revision`` corrente nel corpo della richiesta di aggiornamento o nella query di eliminazione."
+
+#: ../../source/getting_started/environments.rst:505
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "Mantieni identiche le impostazioni dei fornitori e gli alias di avvio su tutti i server API che condividono un supervisore. Xinference non li sincronizza tra gli host."
+
+#: ../../source/getting_started/environments.rst:511
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "Questi endpoint richiedono l’autenticazione avanzata e il permesso ``admin``. Se l’autenticazione avanzata è disattivata, restituiscono HTTP 404."
+
+#: ../../source/getting_started/environments.rst:514
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "La creazione e l’aggiornamento restituiscono il fornitore salvato con ``id`` e ``revision``, senza ``api_key``. Durante l’aggiornamento invia l’elenco ``models`` completo. Per riutilizzare una chiave salvata, mantieni invariato ``base_url`` e ometti ``api_key``. Per cercare modelli con la chiave salvata includi anche ``id`` e ``revision``."
+
+#: ../../source/getting_started/environments.rst:552
+msgid "Cause"
+msgstr "Causa"
+
+#: ../../source/getting_started/environments.rst:554
+msgid "Invalid JSON or a body that is not an object"
+msgstr "JSON non valido o corpo diverso da un oggetto"
+
+#: ../../source/getting_started/environments.rst:555
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "Revisione obsoleta, fornitore assente o conflitto di ID modello"
+
+#: ../../source/getting_started/environments.rst:556
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "Campi non validi, revisione mancante durante l’eliminazione o nuova chiave richiesta"
+
+#: ../../source/getting_started/environments.rst:557
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "Ricerca non riuscita o catalogo non valido"
+
+#: ../../source/getting_started/environments.rst:558
+msgid "Provider storage or model ownership check unavailable"
+msgstr "Archivio dei fornitori o verifica della proprietà del modello non disponibile"
+
+#: ../../source/getting_started/environments.rst:559
+msgid "Provider discovery timed out"
+msgstr "Tempo scaduto per la ricerca dei modelli"

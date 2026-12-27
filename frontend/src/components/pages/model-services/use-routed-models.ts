@@ -12,7 +12,7 @@ import {
   routerBackendList,
 } from '../token-router/router-config-normalizer';
 
-export function useRoutedModels(revision: number) {
+export function useRouterAccess() {
   const auth = useMenuAuth();
   const { clusterUIConfig, globalReady } = useGlobal();
   const enabled = clusterUIConfig?.token_router_enabled !== false;
@@ -22,6 +22,11 @@ export function useRoutedModels(revision: number) {
     auth.hasPageAccess('/token-router') &&
     (clusterUIConfig?.auth_advanced === false || auth.hasRouterList)
   );
+  return { auth, clusterUIConfig, enabled, canList, ready: globalReady && auth.permissionsReady };
+}
+
+export function useRoutedModels(revision: number) {
+  const { auth, clusterUIConfig, enabled, canList } = useRouterAccess();
   const { canWriteRouters, canOperateRouters } = resolveRouterCapabilities({
     globalReady: canList,
     authAdvanced: clusterUIConfig?.auth_advanced,

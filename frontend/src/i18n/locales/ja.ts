@@ -246,6 +246,8 @@ const ja = {
     upstream: '提供元のモデル ID',
     alias: 'Xinference エイリアス',
     format: '英数字で始め、英数字、ピリオド、ハイフン、アンダースコアのみを使用してください。',
+    fileConflict:
+      '起動設定ファイルに同じエイリアスがあります。ここで無効にするか名前を変更してください。',
     duplicate: 'このエイリアスは使用中です。',
     saved: 'プロバイダーを保存しました',
     count: '{{total}} 件中 {{count}} 件有効',

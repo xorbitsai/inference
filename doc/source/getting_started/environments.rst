@@ -502,13 +502,59 @@ Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable
 (HTTP 503). Restore the original key or move the file aside and reconfigure the
 providers.
 
+Keep provider settings and startup aliases identical on all API servers
+sharing a supervisor. Xinference does not synchronize them across hosts.
+
 Administrators can list, create, test, update and delete providers using these
 endpoints. Use the current ``revision`` in the update body or delete query.
 
+These endpoints require advanced authentication and the ``admin`` scope. With
+advanced authentication disabled, they return HTTP 404.
+
+Create and update return the saved provider with ``id`` and ``revision``,
+without ``api_key``. Send the full ``models`` list on update. To reuse a
+stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery
+with a stored key, also supply ``id`` and ``revision``.
+
 .. code-block:: text
 
-   GET    /v1/providers
-   POST   /v1/providers
-   POST   /v1/providers/discover
-   PUT    /v1/providers/{provider_id}
-   DELETE /v1/providers/{provider_id}?revision={revision}
+   GET /v1/providers
+   200 {"data": [{"id": "p0", "revision": "r1", "name": "Other",
+                  "base_url": "https://other.example/v1", "models": []}],
+        "file_models": ["external:deepseek"]}
+
+   POST /v1/providers
+   {"name": "Example", "base_url": "https://example.com/v1", "api_key": "<key>",
+    "models": [{"model": "vendor/chat", "alias": "fast", "enabled": true}]}
+   201 {"id": "p1", "revision": "r1", "name": "Example",
+        "base_url": "https://example.com/v1",
+        "models": [{"model": "vendor/chat", "alias": "fast", "enabled": true}]}
+
+   POST /v1/providers/discover
+   {"base_url": "https://example.com/v1", "api_key": "<key>"}
+   200 {"models": ["vendor/chat"]}
+
+   POST /v1/providers/discover
+   {"base_url": "https://example.com/v1", "id": "p1", "revision": "r1"}
+   200 {"models": ["vendor/chat"]}
+
+   PUT /v1/providers/p1
+   {"revision": "r1", "name": "Example", "base_url": "https://example.com/v1",
+    "models": [{"model": "vendor/chat", "alias": "fast", "enabled": false}]}
+   200 {"id": "p1", "revision": "r2", "name": "Example",
+        "base_url": "https://example.com/v1",
+        "models": [{"model": "vendor/chat", "alias": "fast", "enabled": false}]}
+
+   DELETE /v1/providers/p1?revision=r2
+   200 {"deleted": true}
+
+=====  ======================================================================
+HTTP   Cause
+=====  ======================================================================
+400    Invalid JSON or a body that is not an object
+409    Stale revision, missing provider or model ID conflict
+422    Invalid fields, missing revision on delete or new key required
+502    Discovery failed or the provider returned an invalid catalog
+503    Provider storage or model ownership check unavailable
+504    Provider discovery timed out
+=====  ======================================================================

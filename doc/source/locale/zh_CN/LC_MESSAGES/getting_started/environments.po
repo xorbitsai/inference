@@ -755,6 +755,46 @@ msgstr "配置无效或缺少 API 密钥会导致启动失败。如果文件中�
 msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
 msgstr "更改 ``XINFERENCE_AUTH_ENCRYPTION_KEY`` 后将无法读取 ``providers.enc`` （HTTP 503）。请恢复原密钥，或移走该文件后重新配置供应商。"
 
-#: ../../source/getting_started/environments.rst:505
+#: ../../source/getting_started/environments.rst:508
 msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
 msgstr "管理员可以通过以下接口列出、创建、测试、更新和删除供应商。更新时在请求体中提供当前的 ``revision`` ，删除时将其作为查询参数。"
+
+#: ../../source/getting_started/environments.rst:505
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "共享同一 Supervisor 的所有 API 服务器必须保持供应商配置和启动文件中的别名一致。Xinference 不会在主机间同步这些设置。"
+
+#: ../../source/getting_started/environments.rst:511
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "这些接口要求启用高级认证并具有 ``admin`` 权限。未启用高级认证时，接口返回 HTTP 404。"
+
+#: ../../source/getting_started/environments.rst:514
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "创建和更新会返回保存的供应商信息，其中包含 ``id`` 和 ``revision`` ，不包含 ``api_key`` 。更新时请提交完整的 ``models`` 列表。要复用已保存的密钥，请保持 ``base_url`` 不变并省略 ``api_key`` 。使用已保存的密钥查询模型列表时，还需提供 ``id`` 和 ``revision`` 。"
+
+#: ../../source/getting_started/environments.rst:552
+msgid "Cause"
+msgstr "原因"
+
+#: ../../source/getting_started/environments.rst:554
+msgid "Invalid JSON or a body that is not an object"
+msgstr "JSON 无效或请求体不是对象"
+
+#: ../../source/getting_started/environments.rst:555
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "版本已过期、供应商不存在或模型 ID 冲突"
+
+#: ../../source/getting_started/environments.rst:556
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "字段无效、删除时缺少版本号或需要新密钥"
+
+#: ../../source/getting_started/environments.rst:557
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "查询失败或供应商返回的模型列表无效"
+
+#: ../../source/getting_started/environments.rst:558
+msgid "Provider storage or model ownership check unavailable"
+msgstr "供应商存储不可用或无法检查模型 ID 归属"
+
+#: ../../source/getting_started/environments.rst:559
+msgid "Provider discovery timed out"
+msgstr "查询供应商模型列表超时"

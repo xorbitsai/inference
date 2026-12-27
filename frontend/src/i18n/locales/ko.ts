@@ -245,6 +245,8 @@ const ko = {
     upstream: '공급자 모델 ID',
     alias: 'Xinference 별칭',
     format: '영문자나 숫자로 시작하고 영문자, 숫자, 마침표, 하이픈, 밑줄만 사용하세요.',
+    fileConflict:
+      '시작 설정 파일에 같은 별칭이 있습니다. 여기에서 비활성화하거나 이름을 변경하세요.',
     duplicate: '이미 사용 중인 별칭입니다.',
     saved: '공급자를 저장했습니다',
     count: '{{total}}개 중 {{count}}개 활성화',

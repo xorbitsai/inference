@@ -54,8 +54,7 @@ interface ServiceCardProps {
   expanded: boolean;
   onExpand: () => void;
   revision: number;
-  canTry: boolean;
-  onApi: () => void;
+  onApi?: () => void;
 }
 
 export function ServiceCard({
@@ -67,7 +66,6 @@ export function ServiceCard({
   expanded,
   onExpand,
   revision,
-  canTry,
   onApi,
 }: ServiceCardProps) {
   const { t } = useI18n();
@@ -210,7 +208,7 @@ export function ServiceCard({
             </span>
           </div>
         )}
-        {model.runtimeAvailable && (
+        {model.runtimeAvailable && onApi && (
           <div className="mt-auto flex flex-wrap items-center justify-between gap-1 border-t pt-3">
             <Button
               size="sm"
@@ -221,17 +219,15 @@ export function ServiceCard({
               <Code />
               {t('runningModels.tryApi')}
             </Button>
-            {canTry && (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="bg-primary/[0.08] px-3 text-primary hover:bg-primary hover:text-primary-foreground"
-                onClick={() => router.push(modelServiceHref(model.id))}
-              >
-                {chat ? <MessageCircleMore /> : <Play />}
-                {t(chat ? 'launchModel.chat' : 'modelServices.try')}
-              </Button>
-            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              className="bg-primary/[0.08] px-3 text-primary hover:bg-primary hover:text-primary-foreground"
+              onClick={() => router.push(modelServiceHref(model.id))}
+            >
+              {chat ? <MessageCircleMore /> : <Play />}
+              {t(chat ? 'launchModel.chat' : 'modelServices.try')}
+            </Button>
           </div>
         )}
       </div>

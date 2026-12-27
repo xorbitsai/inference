@@ -692,6 +692,46 @@ msgstr "設定が無効な場合や API キーがない場合は起動できま�
 msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
 msgstr "``XINFERENCE_AUTH_ENCRYPTION_KEY`` を変更すると ``providers.enc`` を読み取れなくなります（HTTP 503）。元のキーに戻すか、ファイルを別の場所に移してプロバイダーを再設定してください。"
 
-#: ../../source/getting_started/environments.rst:505
+#: ../../source/getting_started/environments.rst:508
 msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
 msgstr "管理者は以下のエンドポイントでプロバイダーの一覧取得、作成、テスト、更新、削除ができます。現在の ``revision`` を更新時はリクエスト本文、削除時はクエリに指定してください。"
+
+#: ../../source/getting_started/environments.rst:505
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "同じ Supervisor を共有するすべての API サーバーで、プロバイダー設定と起動ファイルのエイリアスを統一してください。Xinference はホスト間でこれらを同期しません。"
+
+#: ../../source/getting_started/environments.rst:511
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "これらのエンドポイントには高度な認証と ``admin`` スコープが必要です。高度な認証が無効な場合は HTTP 404 が返ります。"
+
+#: ../../source/getting_started/environments.rst:514
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "作成と更新では、保存したプロバイダーの情報が ``id`` と ``revision`` を含み、 ``api_key`` を除いた形で返ります。更新時は ``models`` の一覧全体を送信します。保存済みのキーを再利用するには ``base_url`` を変えずに ``api_key`` を省略します。保存済みのキーでモデルを検索する場合は ``id`` と ``revision`` も指定してください。"
+
+#: ../../source/getting_started/environments.rst:552
+msgid "Cause"
+msgstr "原因"
+
+#: ../../source/getting_started/environments.rst:554
+msgid "Invalid JSON or a body that is not an object"
+msgstr "JSON が無効、または本文がオブジェクトではない"
+
+#: ../../source/getting_started/environments.rst:555
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "リビジョンが古い、プロバイダーが存在しない、またはモデル ID が重複"
+
+#: ../../source/getting_started/environments.rst:556
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "フィールドが無効、削除時のリビジョンが未指定、または新しいキーが必要"
+
+#: ../../source/getting_started/environments.rst:557
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "検索に失敗、またはプロバイダーのモデル一覧が無効"
+
+#: ../../source/getting_started/environments.rst:558
+msgid "Provider storage or model ownership check unavailable"
+msgstr "プロバイダーの保存先にアクセスできない、またはモデル ID の所有者を確認できない"
+
+#: ../../source/getting_started/environments.rst:559
+msgid "Provider discovery timed out"
+msgstr "モデル検索がタイムアウト"

@@ -240,6 +240,7 @@ const zh = {
     upstream: '上游模型 ID',
     alias: 'Xinference 别名',
     format: '以英文字母或数字开头，仅支持英文字母、数字、点、连字符和下划线。',
+    fileConflict: '启动配置文件中已有此别名，请在这里停用或重命名。',
     duplicate: '该别名已被占用。',
     saved: '已保存供应商',
     count: '已启用 {{count}} / {{total}}',

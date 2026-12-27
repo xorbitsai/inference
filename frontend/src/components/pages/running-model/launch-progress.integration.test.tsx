@@ -47,6 +47,7 @@ const globalContext = {
   globalReady: true,
 };
 const menuAuth = {
+  permissionsReady: true,
   isAdmin: false,
   hasRouterRead: false,
   hasModelsRead: true,
@@ -156,13 +157,15 @@ function button(label: string) {
     (item) => item.textContent === label || item.getAttribute('aria-label') === label
   );
 }
-async function mount(modelUid?: string, services = false) {
+async function renderPage(page: React.ReactNode) {
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  await act(async () =>
-    root.render(services ? <ModelServices /> : <RunningModel modelUid={modelUid} />)
-  );
+  await act(async () => root.render(page));
+}
+
+function mount(modelUid?: string, services = false) {
+  return renderPage(services ? <ModelServices /> : <RunningModel modelUid={modelUid} />);
 }
 
 beforeEach(async () => {
@@ -956,7 +959,55 @@ it('preserves links to external services from the original model list', async ()
   assert.deepEqual(navigations, ['/model-services?model_uid=external%3Afast']);
 });
 
-it('shows available service IDs without offering chat or router details without read permissions', async () => {
+it('falls back to all services without router access or live routes', async () => {
+  globalContext.clusterAuth.auth = true;
+  models = [running()];
+  instances = [];
+  await renderPage(<ModelServices initialRouted />);
+  assert.equal(button('modelServices.routed'), undefined);
+  assert.equal(button('modelServices.all')?.getAttribute('aria-pressed'), 'true');
+  assert.doesNotMatch(host.textContent!, /modelServices.noRoutes/);
+  assert.ok(!reads.includes('/v1/token_routers'));
+});
+
+it('only redirects legacy bookmarks to router management with list access', async () => {
+  const Legacy = require('@/app/token-router/page').default;
+  globalContext.clusterAuth.auth = true;
+  await renderPage(<Legacy />);
+  assert.deepEqual(navigations, ['/model-services']);
+  menuAuth.hasRouterList = true;
+  await act(async () => root.render(<Legacy />));
+  assert.deepEqual(navigations, ['/model-services', '/model-services?tab=routed']);
+  assert.deepEqual(reads, []);
+});
+
+it('marks only enabled provider bindings that collide with startup aliases', async () => {
+  const Providers = require('../providers').default;
+  request.get = async <T,>() =>
+    ({
+      data: [
+        {
+          id: 'test',
+          name: 'Example',
+          base_url: 'https://provider.example/v1',
+          models: [
+            { model: 'a', alias: 'conflict', enabled: true },
+            { model: 'b', alias: 'disabled', enabled: false },
+            { model: 'c', alias: 'ordinary', enabled: true },
+          ],
+        },
+      ],
+      file_models: ['external:conflict', 'external:disabled'],
+    }) as T;
+  await renderPage(<Providers />);
+  const warnings = [...host.querySelectorAll('p')].filter(
+    (el) => el.textContent === 'providers.fileConflict'
+  );
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].parentElement!.textContent!, /external:conflict/);
+});
+
+it('shows service IDs without offering API, chat or router details without read permissions', async () => {
   globalContext.clusterAuth.auth = true;
   menuAuth.hasModelsRead = false;
   models = virtualModels();
@@ -964,6 +1015,9 @@ it('shows available service IDs without offering chat or router details without 
   await mount(undefined, true);
   assert.match(host.textContent!, /external:fast/);
   assert.equal(button('launchModel.chat'), undefined);
+  assert.equal(button('runningModels.tryApi'), undefined);
+  await act(async () => button('modelServices.routed')!.click());
+  assert.equal(host.querySelectorAll('article').length, 1);
   await act(async () => button('route-a')!.click());
   assert.match(host.textContent!, /runningModels.routerRuntimePermissionRequired/);
   assert.ok(!reads.some((url) => url.includes('token_routers')));

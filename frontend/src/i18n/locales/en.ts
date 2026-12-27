@@ -246,6 +246,7 @@ const en = {
     alias: 'Xinference alias',
     format:
       'Start with a letter or digit. Use only letters, digits, dots, hyphens and underscores.',
+    fileConflict: 'This alias is also in the startup file. Disable or rename it here.',
     duplicate: 'This alias is already in use.',
     saved: 'Provider saved',
     count: '{{count}} of {{total}} enabled',

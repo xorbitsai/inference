@@ -75,6 +75,7 @@ def gateway(config):
     supervisor.list_virtual_models.return_value = {}
     supervisor.list_token_routers.return_value = []
     supervisor.get_instance_info.return_value = []
+    supervisor.get_autostart_model_summary.return_value = {"models": []}
     supervisor.resolve_token_router_runtime.return_value = None
     supervisor.can_launch_model_uid.return_value = True
     app = FastAPI(lifespan=api._lifespan)
@@ -591,6 +592,42 @@ async def test_gateway_uid_claims(management):
         model["model_uid"] = "external:legacy"
         supervisor.launch_builtin_model.return_value = model["model_uid"]
         assert (await client.post("/v1/models", json=model)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_autostart_checks_normalized_gateway_uid(management):
+    api, app = management
+    path = "/v1/autostart/models"
+    app.post(path)(api.upsert_autostart_model)
+    upsert = api._supervisor_ref.upsert_autostart_model
+    upsert.return_value = {"models": []}
+    async with client_for(app) as client:
+        assert (await client.post("/v1/providers", json=MANAGED)).status_code == 201
+        for entry in (
+            {"launch": {"model_name": "local", "model_uid": " external:managed "}},
+            {"model_name": UID},
+            {"launch": {"model_name": UID, "model_uid": ""}},
+        ):
+            assert (await client.post(path, json=entry)).status_code == 409
+        upsert.assert_not_awaited()
+        # Disabling a legacy conflict must remain possible.
+        for entry in (
+            {"enabled": False, "launch": {"model_name": "local", "model_uid": UID}},
+            {"launch": {"model_name": "local", "model_uid": "external:legacy"}},
+        ):
+            assert (await client.post(path, json=entry)).status_code == 200
+            upsert.assert_awaited_with(entry, username="")
+
+
+@pytest.mark.asyncio
+async def test_provider_checks_pending_autostart_uid(management):
+    api, app = management
+    entry = {"model_uid": "external:managed", "enabled": True}
+    api._supervisor_ref.get_autostart_model_summary.return_value = {"models": [entry]}
+    async with client_for(app) as client:
+        assert (await client.post("/v1/providers", json=MANAGED)).status_code == 409
+        entry["enabled"] = False
+        assert (await client.post("/v1/providers", json=MANAGED)).status_code == 201
 
 
 @pytest.mark.asyncio

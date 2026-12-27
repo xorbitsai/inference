@@ -252,6 +252,7 @@ const zhTW = {
     upstream: '上游模型 ID',
     alias: 'Xinference 別名',
     format: '開頭須為英文字母或數字，僅限英文字母、數字、點、連字號和底線。',
+    fileConflict: '啟動設定檔中已有此別名，請在這裡停用或重新命名。',
     duplicate: '此別名已被使用。',
     saved: '已儲存供應商',
     count: '已啟用 {{count}} / {{total}}',

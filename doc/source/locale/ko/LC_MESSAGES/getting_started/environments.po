@@ -697,6 +697,46 @@ msgstr "설정이 잘못되었거나 API 키가 없으면 시작할 수 없습�
 msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
 msgstr "``XINFERENCE_AUTH_ENCRYPTION_KEY`` 를 변경하면 ``providers.enc`` 파일을 읽을 수 없습니다(HTTP 503). 원래 키를 복원하거나 파일을 다른 곳으로 옮긴 후 공급자를 다시 설정하세요."
 
-#: ../../source/getting_started/environments.rst:505
+#: ../../source/getting_started/environments.rst:508
 msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
 msgstr "관리자는 다음 엔드포인트에서 공급자를 조회, 생성, 테스트, 수정 및 삭제할 수 있습니다. 현재 ``revision`` 값을 수정 요청의 본문이나 삭제 요청의 쿼리에 지정하세요."
+
+#: ../../source/getting_started/environments.rst:505
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "같은 Supervisor를 공유하는 모든 API 서버에서 공급자 설정과 시작 파일의 별칭을 동일하게 유지하세요. Xinference는 호스트 간에 이 설정을 동기화하지 않습니다."
+
+#: ../../source/getting_started/environments.rst:511
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "이 엔드포인트에는 고급 인증과 ``admin`` 권한이 필요합니다. 고급 인증을 끄면 HTTP 404를 반환합니다."
+
+#: ../../source/getting_started/environments.rst:514
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "생성 및 수정 시 저장된 공급자 정보에 ``id`` 와 ``revision`` 이 포함되고 ``api_key`` 는 제외됩니다. 수정 시 전체 ``models`` 목록을 보내세요. 저장된 키를 재사용하려면 ``base_url`` 을 그대로 두고 ``api_key`` 를 생략하세요. 저장된 키로 모델을 조회할 때는 ``id`` 와 ``revision`` 도 지정하세요."
+
+#: ../../source/getting_started/environments.rst:552
+msgid "Cause"
+msgstr "원인"
+
+#: ../../source/getting_started/environments.rst:554
+msgid "Invalid JSON or a body that is not an object"
+msgstr "잘못된 JSON 또는 객체가 아닌 요청 본문"
+
+#: ../../source/getting_started/environments.rst:555
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "오래된 버전, 공급자 없음 또는 모델 ID 충돌"
+
+#: ../../source/getting_started/environments.rst:556
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "잘못된 필드, 삭제 시 버전 누락 또는 새 키 필요"
+
+#: ../../source/getting_started/environments.rst:557
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "조회 실패 또는 공급자가 잘못된 모델 목록을 반환함"
+
+#: ../../source/getting_started/environments.rst:558
+msgid "Provider storage or model ownership check unavailable"
+msgstr "공급자 저장소에 접근할 수 없거나 모델 ID 소유권 확인 불가"
+
+#: ../../source/getting_started/environments.rst:559
+msgid "Provider discovery timed out"
+msgstr "공급자 모델 목록 조회 시간 초과"
