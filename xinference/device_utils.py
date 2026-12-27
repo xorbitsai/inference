@@ -17,7 +17,7 @@ import logging
 import os
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Literal, Optional, Set, Union, cast
+from typing import Any, Callable, Dict, List, Literal, Optional, Set, Union, cast
 
 import torch
 
@@ -116,7 +116,7 @@ _IXML_LIB_CANDIDATES = (
 _IXML_NAME_BUFFER_SIZE = 96
 _ixml: Optional["_IxML"] = None
 _ixml_initialized = False
-_iluvatar_available: Optional[bool] = None
+_iluvatar_physical: Optional[bool] = None
 
 
 class _IxMLMemory(ctypes.Structure):
@@ -271,31 +271,73 @@ def _ixml_device_name(handle: ctypes.c_void_p) -> Optional[str]:
     return buf.value.decode(errors="replace")
 
 
-def _has_iluvatar_device() -> bool:
+def _iluvatar_visible_gpu_ids(device_count: int) -> List[int]:
+    env_val = os.getenv("CUDA_VISIBLE_DEVICES", None)
+    if env_val is None:
+        return list(range(device_count))
+
+    visible_ids: List[int] = []
+    for id_str in env_val.split(","):
+        try:
+            physical_id = int(id_str.strip())
+        except ValueError:
+            continue
+        if 0 <= physical_id < device_count and physical_id not in visible_ids:
+            visible_ids.append(physical_id)
+    return visible_ids
+
+
+def _iluvatar_cuda_visible() -> bool:
+    # Worker CPU-only launches set CUDA_VISIBLE_DEVICES=-1. ixML still sees the
+    # physical cards, so backend selection must follow process-visible CUDA.
+    try:
+        return bool(torch.cuda.is_available() and torch.cuda.device_count() > 0)
+    except Exception:
+        return False
+
+
+def _probe_iluvatar_gpu(gpu_id: int) -> bool:
+    handle = _ixml_device_handle(gpu_id)
+    if _load_ixml().get_name is None:
+        return True
+    name = _ixml_device_name(handle)
+    return bool(name and "iluvatar" in name.lower())
+
+
+def _has_iluvatar_device(*, visible_only: bool) -> bool:
     count = _ixml_device_count()
     if count <= 0:
         return False
+    gpu_ids = _iluvatar_visible_gpu_ids(count) if visible_only else list(range(count))
     # Require an Iluvatar product name when ixML can report it, so a stray
     # libixml install cannot take over detection on a non-Iluvatar host.
-    if _load_ixml().get_name is None:
-        return True
-    for gpu_id in range(count):
-        name = _ixml_device_name(_ixml_device_handle(gpu_id))
-        if name and "iluvatar" in name.lower():
-            return True
+    # Skip individual handle/query failures so one inaccessible GPU cannot hide
+    # a healthy visible device.
+    for gpu_id in gpu_ids:
+        try:
+            if _probe_iluvatar_gpu(gpu_id):
+                return True
+        except Exception:
+            continue
     return False
 
 
 def is_iluvatar_available() -> bool:
-    global _iluvatar_available
-    if _iluvatar_available is not None:
-        return _iluvatar_available
+    global _iluvatar_physical
+    if _iluvatar_physical is None:
+        try:
+            _ixml_init()
+            _iluvatar_physical = _has_iluvatar_device(visible_only=False)
+        except Exception:
+            _iluvatar_physical = False
+    if not _iluvatar_physical:
+        return False
+    if not _iluvatar_cuda_visible():
+        return False
     try:
-        _ixml_init()
-        _iluvatar_available = _has_iluvatar_device()
+        return _has_iluvatar_device(visible_only=True)
     except Exception:
-        _iluvatar_available = False
-    return _iluvatar_available
+        return False
 
 
 def is_rocm_available() -> bool:
@@ -528,18 +570,21 @@ def _get_iluvatar_gpu_mem_info(gpu_id: int) -> Dict[str, Union[str, int, float]]
     name = queried_name or f"Iluvatar GPU {gpu_id}"
 
     total = used = free = 0
+    memory_measured = False
     if ixml.get_memory is not None:
         mem = _IxMLMemory()
         if ixml.get_memory(handle, ctypes.byref(mem)) == 0:
             total, used, free = int(mem.total), int(mem.used), int(mem.free)
+            memory_measured = True
 
-    if total == 0:
+    if not memory_measured:
         torch_index = _iluvatar_torch_device_index(gpu_id)
         if torch_index is not None:
             try:
                 free_bytes, total_bytes = torch.cuda.mem_get_info(torch_index)
                 total, free = int(total_bytes), int(free_bytes)
                 used = max(total - free, 0)
+                memory_measured = True
             except Exception:
                 pass
 
@@ -549,16 +594,22 @@ def _get_iluvatar_gpu_mem_info(gpu_id: int) -> Dict[str, Union[str, int, float]]
         if ixml.get_utilization(handle, ctypes.byref(rates)) == 0:
             util = int(rates.gpu)
 
-    return {
+    info: Dict[str, Union[str, int, float]] = {
         "name": name,
         "total": total,
         "used": used,
         "free": free,
-        "used_memory_mib": used / 1024**2,
-        "free_memory_mib": free / 1024**2,
-        "total_memory_mib": total / 1024**2,
         "util": util,
     }
+    # Normalized MiB fields are measured values. Omitting them means unknown;
+    # a successful query may still report zero free memory.
+    if memory_measured:
+        info.update(
+            used_memory_mib=used / 1024**2,
+            free_memory_mib=free / 1024**2,
+            total_memory_mib=total / 1024**2,
+        )
+    return info
 
 
 def _get_metax_gpu_mem_info(gpu_id: int) -> Dict[str, Union[str, int, float]]:
@@ -711,6 +762,12 @@ def get_nvidia_gpu_info() -> Dict[str, Any]:
 
 
 def get_iluvatar_gpu_info() -> Dict[str, Any]:
+    env_val = os.getenv("CUDA_VISIBLE_DEVICES", None)
+    # An empty mask means the process should see no GPUs. The shared collector
+    # treats a missing value and an empty value the same way, so handle the
+    # empty mask here and leave the NVIDIA path unchanged.
+    if env_val is not None and not env_val.strip():
+        return {}
     try:
         return _collect_gpu_info_with_env(
             "CUDA_VISIBLE_DEVICES",
