@@ -115,6 +115,102 @@ async def test_pd_description_probes_router_without_selecting_a_replica(monkeypa
     assert "supports_chat_session_affinity" not in description
 
 
+@pytest.fixture
+def discovery(monkeypatch):
+    monkeypatch.setattr(supervisor_module, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+    owner = SupervisorActor.__new__(SupervisorActor)
+    owner._pd_model_mapping = {}
+    owner._model_reload_tasks = {}
+    owner._model_reload_status = {}
+    owner._model_uid_to_replica_info = {"model": owner._build_replica_info(2)}
+    owner.describe_model = AsyncMock(
+        side_effect=lambda _: {"model_type": "LLM", "model_ability": ["chat"]}
+    )
+    owner._supports_agent_cache_lifecycle = AsyncMock(return_value=True)
+    owner._supports_chat_priority = AsyncMock(return_value=True)
+    owner._all_replicas_support = AsyncMock(return_value=True)
+    return owner
+
+
+@pytest.mark.asyncio
+async def test_slow_reasoning_does_not_block_agent_discovery(discovery, monkeypatch):
+    monkeypatch.setattr(supervisor_module, "_THINKING_DISCOVERY_WAIT", 0.02)
+    release = asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        await release.wait()
+        return True
+
+    discovery._all_replicas_support.side_effect = slow
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(
+                *(discovery.describe_running_model("model") for _ in range(2))
+            ),
+            1,
+        )
+        for result in results:
+            assert result["supports_chat_session_affinity"]
+            assert result["supports_chat_priority"]
+            assert result["supports_agent_cache_lifecycle"]
+            assert not result["supports_thinking_budget"]
+        pending = discovery._model_uid_to_replica_info["model"].thinking_budget.pending
+        assert pending is not None
+    finally:
+        release.set()
+    await pending
+    assert (await discovery.describe_running_model("model"))["supports_thinking_budget"]
+    discovery._all_replicas_support.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_refresh_is_bounded_and_honors_explicit_rejection(discovery):
+    probe = discovery._supports_thinking_budget
+    discovery._all_replicas_support.side_effect = [True, None, None, True, False, True]
+    assert await probe("model")
+    state = discovery._model_uid_to_replica_info["model"].thinking_budget
+    state.refresh_at = 0
+    assert await probe("model")
+    await state.pending
+    assert await probe("model")
+    assert discovery._all_replicas_support.await_count == 2
+    # A transient error cannot extend the last success beyond its hard expiry.
+    state.valid_until = 0
+    assert not await probe("model")
+    assert await probe("model")
+    state.refresh_at = 0
+    assert await probe("model")
+    await state.pending
+    assert not await probe("model")
+    discovery._model_reload_status["model"] = {"operation_id": "new"}
+    assert await probe("model")
+    assert discovery._all_replicas_support.await_count == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["reload", "scale", "replace"])
+async def test_obsolete_probe_cannot_publish_reasoning_support(discovery, change):
+    info = discovery._model_uid_to_replica_info["model"]
+
+    async def obsolete(*args, **kwargs):
+        if change == "reload":
+            discovery._model_reload_status["model"] = {"operation_id": "reload"}
+        elif change == "scale":
+            discovery._refresh_replica_scheduler(info)
+        else:
+            discovery._model_uid_to_replica_info["model"] = (
+                discovery._build_replica_info(2)
+            )
+        return True
+
+    discovery._all_replicas_support.side_effect = obsolete
+    assert not await discovery._supports_thinking_budget("model")
+    discovery._all_replicas_support.side_effect = None
+    discovery._all_replicas_support.return_value = False
+    assert not await discovery._supports_thinking_budget("model")
+    assert discovery._all_replicas_support.await_count == 2
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pd", [False, True])
 async def test_description_does_not_wait_for_stalled_capability_probes(monkeypatch, pd):

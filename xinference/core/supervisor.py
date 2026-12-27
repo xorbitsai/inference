@@ -338,6 +338,15 @@ class _CacheLifecycleProbe:
 
 
 @dataclass
+class _ThinkingBudgetProbe:
+    reload_id: Optional[str]
+    pending: Optional[asyncio.Task[None]] = None
+    supported: bool = False
+    refresh_at: float = 0.0
+    valid_until: float = 0.0
+
+
+@dataclass
 class ReplicaInfo:
     replica: int
     scheduler: Iterator[int]
@@ -356,11 +365,18 @@ class ReplicaInfo:
     cache_lifecycle: Optional[_CacheLifecycleProbe] = field(
         default=None, repr=False, compare=False
     )
+    thinking_budget: Optional[_ThinkingBudgetProbe] = field(
+        default=None, repr=False, compare=False
+    )
     pending_xavier_ready: bool = False
     unconfirmed_xavier: Dict[int, Tuple[str, Optional[str]]] = field(
         default_factory=dict
     )
     pending_service_notification: bool = False
+
+    def invalidate_capabilities(self) -> None:
+        self.cache_lifecycle = None
+        self.thinking_budget = None
 
 
 @dataclass(eq=False)
@@ -439,6 +455,11 @@ _MAX_ROUTING_KEYS_PER_MODEL = 4096
 _MAX_CHAT_PREFIX_PROBES = 128
 _AFFINITY_CAPACITY_TIMEOUT = 1
 _CHAT_ROUTING_PROBE_TIMEOUT = 0.1
+# A cold optional probe may take longer than the whole model discovery request.
+_THINKING_DISCOVERY_WAIT = 0.25
+_THINKING_REFRESH_INTERVAL = 60.0
+_THINKING_RETRY_INTERVAL = 5.0
+_THINKING_MAX_AGE = 120.0
 _CACHE_LIFECYCLE_REFRESH_INTERVAL = 60.0
 _CACHE_LIFECYCLE_RETRY_INTERVAL = 5.0
 # Bound staleness if a worker recovers a model locally without replaying routes.
@@ -794,7 +815,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_info.replica = len(replica_info.active_replica_ids)
         replica_info.scheduler = itertools.cycle(replica_info.active_replica_ids)
         replica_info.prefix_probes = None
-        replica_info.cache_lifecycle = None
+        replica_info.invalidate_capabilities()
         replica_info.flights = PrefillFlights()
 
     def _get_model_replica_lock(self, model_uid: str) -> asyncio.Lock:
@@ -1081,7 +1102,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 replica_info = self._model_uid_to_replica_info.get(model_uid)
                 if replica_info is not None:
                     # Removing one shard can change the route without pruning a replica.
-                    replica_info.cache_lifecycle = None
+                    replica_info.invalidate_capabilities()
                     replica_info.replica_to_worker_refs[replica_idx] = [
                         worker_ref
                         for worker_ref in replica_info.replica_to_worker_refs[
@@ -7620,7 +7641,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # A sibling may fail termination, leaving the model partially routed.
             info = self._model_uid_to_replica_info.get(model_uid)
             if info is not None:
-                info.cache_lifecycle = None
+                info.invalidate_capabilities()
 
         replica_info = self._model_uid_to_replica_info.get(model_uid, None)
         if replica_info is None:
@@ -12579,7 +12600,66 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 and result.get("supports_thinking_budget") is True
             )
 
-        return (await self._all_replicas_support(model_uid, probe, timeout=3)) is True
+        # Router membership and rolling replacements can change behind the
+        # same UID. Probe those directly, with no cached or detached work.
+        info = getattr(self, "_model_uid_to_replica_info", {}).get(model_uid)
+        reload_tasks = getattr(self, "_model_reload_tasks", None)
+        if (
+            info is None
+            or reload_tasks is None
+            or model_uid in self._pd_model_mapping
+            or model_uid in reload_tasks
+        ):
+            if info is not None:
+                info.thinking_budget = None
+            # Match the deadline of the other uncached capability checks.
+            return (
+                await self._all_replicas_support(model_uid, probe, timeout=1)
+            ) is True
+
+        def reload_id() -> Optional[str]:
+            return self._model_reload_status.get(model_uid, {}).get("operation_id")
+
+        state = info.thinking_budget
+        if state is None or state.reload_id != reload_id():
+            state = info.thinking_budget = _ThinkingBudgetProbe(reload_id())
+
+        def current() -> bool:
+            return (
+                self._model_uid_to_replica_info.get(model_uid) is info
+                and info.thinking_budget is state
+                and model_uid not in self._pd_model_mapping
+                and model_uid not in reload_tasks
+                and state.reload_id == reload_id()
+            )
+
+        async def refresh() -> None:
+            try:
+                result = await self._all_replicas_support(model_uid, probe, timeout=3)
+                if not current():
+                    return
+                now = time.monotonic()
+                if result is None:
+                    # Never prolong a previous answer after a transient failure.
+                    state.refresh_at = now + _THINKING_RETRY_INTERVAL
+                    return
+                state.supported = result
+                state.refresh_at = now + _THINKING_REFRESH_INTERVAL
+                state.valid_until = now + _THINKING_MAX_AGE
+            finally:
+                state.pending = None
+
+        now = time.monotonic()
+        expired = now >= state.valid_until
+        if expired or now >= state.refresh_at:
+            if state.pending is None:
+                state.pending = asyncio.create_task(refresh())
+            if expired:
+                # A slow replica must not hold up the independent agent hints.
+                # Leave the shared probe running for later callers, with its
+                # original RPC deadline, even if this caller is cancelled.
+                await asyncio.wait({state.pending}, timeout=_THINKING_DISCOVERY_WAIT)
+        return current() and time.monotonic() < state.valid_until and state.supported
 
     async def _all_replicas_support(
         self,
@@ -13986,7 +14066,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if func_name in ("unregister_rank", "register_rank") and args and args[0] > 0:
             info = self._model_uid_to_replica_info.get(model_uid)
             if info is not None:
-                info.cache_lifecycle = None
+                info.invalidate_capabilities()
             if func_name == "unregister_rank":
                 await self.unregister_pd_replica(
                     model_uid, build_replica_model_uid(model_uid, args[0] - 1)
