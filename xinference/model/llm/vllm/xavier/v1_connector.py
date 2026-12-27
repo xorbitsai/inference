@@ -15,13 +15,15 @@ import asyncio
 import logging
 import math
 import sys
+import threading
 import time
 import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from queue import SimpleQueue
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -78,6 +80,9 @@ logger = logging.getLogger(__name__)
 
 _MAX_READ_BYTES = 1024 * 1024
 _MAX_READ_BLOCKS = 64
+# Start with one nominal packed window. Scheduling policy is independent
+# of export batch size and shared-memory allocation.
+_DEFAULT_ASYNC_SNAPSHOT_THRESHOLD_BYTES = 32 * 1024 * 1024
 _MAX_EXPORT_BYTES = 32 * 1024 * 1024
 _MAX_PENDING_EXPORT_BYTES = 8 * _MAX_EXPORT_BYTES
 # A TP worker stages its shard synchronously: one export batch per engine step.
@@ -129,6 +134,17 @@ _MAX_PREFETCH_LOOKUP_POLLS = 512
 _TP_SHARD_SEPARATOR = "@tp"
 
 
+def _group_spec(group):
+    # vLLM 0.35 moved the block size and prefix policy onto KVCacheGroup
+    # and replaced the single spec with per-layer specs. Only adapt ordinary
+    # full attention here; other layouts need their own manager semantics.
+    if hasattr(group, "kv_cache_spec"):
+        return group.kv_cache_spec
+    if group.manager_cls.__name__ == "FullAttentionManager":
+        return group
+    raise ValueError(f"Unsupported Xavier KV cache manager: {group.manager_cls}")
+
+
 async def _turn_loop() -> None:
     """Let ready callbacks run, without waiting for anything."""
     for _ in range(_LOOP_TURNS_PER_POLL):
@@ -174,6 +190,7 @@ class XavierKVSchema(KVConnectorHandshakeMetadata):
     block_size: int
     layers: Dict[str, Tuple[Tuple[int, ...], torch.dtype]]
     cache_dtype: str
+    async_snapshot_ready: bool = False
 
 
 @dataclass
@@ -196,6 +213,7 @@ class XavierLoadRequest:
     local_hit_tokens: int = 0
     prefetch_shards: bool = False
     live_fallback_sources: Dict[int, int] = field(default_factory=dict)
+    async_snapshot: bool = False
 
 
 class _HostShardLoadWatchdog:
@@ -244,6 +262,7 @@ class _PrefetchLookup:
     local_tokens: int
     external_tokens: int
     retry_at: float
+    can_overlap: bool = False
 
 
 @dataclass
@@ -352,6 +371,103 @@ class XavierConnectorMetadata(KVConnectorMetadata):
     # Finished requests whose blocks stay allocated until every TP worker
     # reports them in ``finished_sending``.
     drain_requests: List[XavierStoreRequest] = field(default_factory=list)
+    idle_snapshot_poll: bool = False
+
+
+class _SnapshotReceiver:
+    """One thread owns the RPC loop, actor clients, read mappings and CUDA stream."""
+
+    def __init__(self, worker, device):
+        self.device = device
+        self._queue: SimpleQueue = SimpleQueue()
+        self._gate = threading.Lock()
+        self._closed = False
+        # vLLM may shut down after Python has already stopped executor pools.
+        # Keep teardown inside the owning thread, behind all submitted writes.
+        started: Future = Future()
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(
+                started,
+                worker._vllm_config,
+                worker._role,
+                worker._kv_cache_config,
+                worker._registered_kv_caches.copy(),
+            ),
+            name="xavier-recv",
+            daemon=True,
+        )
+        self._thread.start()
+        started.result()
+
+    def _run(self, started, config, role, cache_config, caches):
+        try:
+            torch.cuda.set_device(self.device)
+            self._stream = torch.cuda.Stream(device=self.device)
+            # Construct private connector state. Never copy live xoscar refs,
+            # asyncio tasks or local mappings from the model thread.
+            reader = XavierConnector(config, role, cache_config)
+            reader._registered_kv_caches = caches
+            reader._loop = acquire_actor_loop()
+            self._reader = reader
+        except BaseException as error:
+            started.set_exception(error)
+            return
+        started.set_result(None)
+        try:
+            while (item := self._queue.get()) is not None:
+                job, request, ready = item
+                try:
+                    job.set_result(self._receive(request, ready))
+                except BaseException as error:
+                    job.set_exception(error)
+                finally:
+                    # Avoid retaining a large prefix mapping while idle.
+                    del item, job, request, ready
+        finally:
+            reader.shutdown()
+
+    def submit(self, request: XavierLoadRequest) -> Future:
+        # Ordered after block initialization and any earlier export gather.
+        ready = torch.cuda.current_stream(self.device).record_event()
+        job: Future = Future()
+        # Never queue a write behind the shutdown sentinel. The gate only
+        # protects queue insertion, never CUDA, an RPC or the thread join.
+        with self._gate:
+            if self._closed:
+                raise RuntimeError("Xavier snapshot receiver is closed")
+            job.set_running_or_notify_cancel()
+            self._queue.put((job, request, ready))
+        return job
+
+    @torch.inference_mode()
+    def _receive(self, request: XavierLoadRequest, ready) -> bool:
+        try:
+            with torch.cuda.stream(self._stream):
+                try:
+                    self._stream.wait_event(ready)
+                    self._reader._load_request_blocks(request)
+                except Exception:
+                    logger.warning(
+                        "Xavier snapshot load failed: %s",
+                        request.request_id,
+                        exc_info=True,
+                    )
+                    return False
+                finally:
+                    # A partial scatter can outlive an RPC failure. Never report
+                    # completion (even failure) if the stream cannot be drained.
+                    self._stream.synchronize()
+            return True
+        finally:
+            self._reader._release_lease_quietly(request)
+
+    def close(self) -> None:
+        with self._gate:
+            if not self._closed:
+                self._closed = True
+                self._queue.put(None)
+        self._thread.join()
 
 
 class XavierConnector(KVConnectorBase_V1, SupportsHMA):
@@ -402,7 +518,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._recurrent_groups = {
             i
             for i, group in enumerate(kv_cache_config.kv_cache_groups)
-            if hasattr(group.kv_cache_spec, "mamba_cache_mode")
+            if hasattr(_group_spec(group), "mamba_cache_mode")
         }
         self._has_recurrent_cache = bool(self._recurrent_groups)
         self._shared_recurrent_prefix = shared_recurrent_prefix
@@ -530,10 +646,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if MM_ADMISSION and multimodal:
             specs = getattr(kv_cache_config, "kv_cache_groups", None) or []
             if specs and all(
-                hasattr(g.kv_cache_spec, "prefix_cacheable") for g in specs
+                hasattr(_group_spec(g), "prefix_cacheable") for g in specs
             ):
                 self._admission_groups = tuple(
-                    i for i, g in enumerate(specs) if g.kv_cache_spec.prefix_cacheable
+                    i for i, g in enumerate(specs) if _group_spec(g).prefix_cacheable
                 )
         self._block_size = self._resolve_block_size(
             kv_cache_config, strict=self._snapshot_shards > 1 or multimodal
@@ -575,6 +691,31 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             and self._is_consumer
             and bool(getattr(scheduler_config, "max_num_inflight_kv_loads", None))
         )
+        groups = kv_cache_config.kv_cache_groups
+        self._async_snapshot_load = (
+            self._async_snapshot_lookup
+            and type(self) is XavierConnector
+            and self._xavier_config.get("world_size", 0) > 2
+            and sys.platform == "linux"
+            and not use_lmcache
+            and self._snapshot_shards == 1
+            and getattr(scheduler_config, "max_num_inflight_kv_loads", None) == 1
+            and hasattr(KVConnectorBase_V1, "get_transfer_results")
+            and len(groups) == 1
+            and (
+                getattr(getattr(groups[0], "manager_cls", None), "__name__", None)
+                == "FullAttentionManager"
+                or type(getattr(groups[0], "kv_cache_spec", None)).__name__
+                == "FullAttentionSpec"
+            )
+        )
+        self._snapshot_receiver: Optional[_SnapshotReceiver] = None
+        self._snapshot_jobs: Dict[Future, str] = {}
+        self._snapshot_block_bytes = 0
+        self._async_snapshot_threshold_bytes = self._xavier_config.get(
+            "async_snapshot_threshold_bytes", _DEFAULT_ASYNC_SNAPSHOT_THRESHOLD_BYTES
+        )
+        self._snapshot_candidates: Dict[str, "Request"] = {}
         self._batch_lookup = self._prefetch_shards or self._async_snapshot_lookup
         self._lookup_batch_queue: List[Tuple[Any, bool, Dict[int, int], Any]] = []
         self._lookup_batch_task: Optional[asyncio.Task] = None
@@ -664,6 +805,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._packed_reads = False
         self._prefetch_buffer: Optional["LocalReadBuffer"] = None
         self._prefetch_buffer_checked = False
+        self._foreground_read: Optional["LocalReadBuffer"] = None
+        self._foreground_read_checked = False
         self._local_read_checked = False
         # Map each writer to its lanes. Writers near the same L1 node share
         # the underlying allocation on the actor.
@@ -708,7 +851,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._state_groups: frozenset[int] = frozenset()
         self._prefix_groups: frozenset[int] = frozenset(range(len(groups)))
         self._group_block_sizes: List[int] = [
-            int(getattr(group.kv_cache_spec, "block_size", 0) or 0) for group in groups
+            int(getattr(_group_spec(group), "block_size", 0) or 0) for group in groups
         ]
         self._handoff_backoff = 1
         self._anchor_group = 0
@@ -729,7 +872,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         prefix: Set[int] = set()
         kinds = []
         for group_id, group in enumerate(groups):
-            spec = group.kv_cache_spec
+            spec = _group_spec(group)
             specs = list((getattr(spec, "kv_cache_specs", None) or {}).values()) or [
                 spec
             ]
@@ -1184,7 +1327,30 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 self._session_refresh_at = time.monotonic() + 1.0
                 logger.debug("Xavier session retention unavailable", exc_info=True)
 
+    def _close_snapshot_receiver(self) -> None:
+        receiver = getattr(self, "_snapshot_receiver", None)
+        if receiver is not None:
+            self._snapshot_receiver = None
+            receiver.close()
+
     def shutdown(self):
+        XavierConnector._close_snapshot_receiver(self)
+        try:
+            XavierConnector._shutdown_connector(self)
+        finally:
+            # Surface a failed CUDA fence only after cleaning up both loops.
+            for job in self.__dict__.pop("_snapshot_jobs", {}):
+                job.result()
+
+    def _shutdown_connector(self) -> None:
+        if getattr(self, "_async_snapshot_load", False):
+            self._snapshot_candidates.clear()
+            # Positive hits can be parked waiting for destination allocation.
+            # Only leases not yet handed to a worker remain in this map.
+            for req_id, request in list(self._leased_requests.items()):
+                del self._leased_requests[req_id]
+                self._requests_need_load.pop(req_id, None)
+                self._release_lease_quietly(request)
         task = getattr(self, "_session_refresh", None)
         if task is not None:
             self._session_refresh = None
@@ -1271,7 +1437,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 if uploader is not None:
                     uploader.shutdown()
                     self._shard_uploader = None
-                for name in ("_local_read", "_prefetch_buffer"):
+                for name in ("_local_read", "_prefetch_buffer", "_foreground_read"):
                     local_read = getattr(self, name, None)
                     if local_read is not None:
                         local_read.close()
@@ -1288,14 +1454,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
 
     def start_load_kv(self, forward_context: "ForwardContext", **kwargs: Any) -> None:
         if not getattr(self, "_prefetch_shards", False):
-            return self._start_load_kv(forward_context)
+            return XavierConnector._start_load_kv(self, forward_context)
         # Running the shared loop for a reservation can also wake an older
         # read. Keep all asynchronous shard uploads out of this callback.
         self._shard_io_ready.clear()
         try:
             if self._shard_reservations:
                 self._call(_turn_loop())
-            self._start_load_kv(forward_context)
+            XavierConnector._start_load_kv(self, forward_context)
         finally:
             self._shard_io_ready.set()
 
@@ -1316,6 +1482,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         metadata = self._get_connector_metadata()
         assert isinstance(metadata, XavierConnectorMetadata)
         self._direct_sends.update(metadata.direct_sends)
+        if (
+            getattr(metadata, "idle_snapshot_poll", False)
+            and self._snapshot_jobs
+            and not metadata.load_requests
+        ):
+            # No forward or new transfer this step. Yield the GIL to the
+            # receiver instead of spinning EngineCore until the next RPC.
+            wait(self._snapshot_jobs, timeout=0.001)
         if not self._is_consumer or not metadata.load_requests:
             return
 
@@ -1323,7 +1497,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self._call(self._submit_gpu_requests(metadata.load_requests))
             return
 
-        load_requests = metadata.load_requests
+        load_requests = []
+        for load in metadata.load_requests:
+            if getattr(load, "async_snapshot", False):
+                job = self._submit_snapshot_load(load)
+                self._snapshot_jobs[job] = load.request_id
+            else:
+                load_requests.append(load)
         if getattr(self, "_prefetch_shards", False):
             prefetches = [load for load in load_requests if load.prefetch_shards]
             if prefetches:
@@ -1364,6 +1544,26 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             if release_error is not None and not load_failed:
                 raise release_error
 
+    def _submit_snapshot_load(self, load: XavierLoadRequest) -> Future:
+        receiver = self._snapshot_receiver
+        try:
+            if (
+                receiver is not None
+                and load.local_transfers_by_group.get(0)
+                and not torch.cuda.is_current_stream_capturing()
+            ):
+                return receiver.submit(load)
+        except Exception:
+            logger.warning(
+                "Cannot submit Xavier snapshot load: %s", load.request_id, exc_info=True
+            )
+        # No write was queued. Fail just this receive and let the rest of the
+        # batch proceed. Once queued, only the receiver may release the lease.
+        self._release_lease_quietly(load)
+        failed: Future = Future()
+        failed.set_result(False)
+        return failed
+
     def get_finished(self, finished_req_ids: set[str]) -> tuple[set[str], set[str]]:
         sent = set()
         self._poll_ipc_exports()
@@ -1376,16 +1576,22 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             transfer = self.__dict__.get("_gpu_worker_ref", self._transfer_ref)
             sent = self._call(transfer.poll_direct_gpu_v1())
             self._direct_sends.difference_update(sent)
+        received = set()
+        for job in list(getattr(self, "_snapshot_jobs", ())):
+            if job.done():
+                request_id = self._snapshot_jobs.pop(job)
+                if not job.result():
+                    self._failed_shard_loads.add(request_id)
+                received.add(request_id)
         if not (
             self._gpu_load_jobs
             or getattr(self, "_late_shard_loads", None)
             or getattr(self, "_pending_shard_releases", None)
         ):
-            return sent, set()
+            return sent, received
         # Pump responses on the shared actor loop without waiting for any RPC.
         # CUDA writes and lease cleanup progress in the independent actor process.
         self._call(_turn_loop())
-        received = set()
         for task in list(self._gpu_load_jobs):
             if task.done():
                 self._invalid_block_ids.update(task.result() or ())
@@ -1421,6 +1627,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     def register_kv_caches(
         self, kv_caches: Dict[str, torch.Tensor | Sequence[torch.Tensor]]
     ):
+        XavierConnector._close_snapshot_receiver(self)
+        # A completed but unpolled write targeted the previous registration.
+        # Report it as a failed receive with its normal completion, so vLLM
+        # cannot publish an unwritten prefix in the replacement cache.
+        for job, request_id in getattr(self, "_snapshot_jobs", {}).items():
+            job.result()
+            self._failed_shard_loads.add(request_id)
         if self._snapshot_shards > 1:
             self._snapshot_shard = self._current_snapshot_shard()
         # Every TP rank in every pipeline stage owns one shard of each block.
@@ -1548,6 +1761,22 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self, "_grouped_direct", False
         ):
             self._cpu_export_block_bytes = self._cache_export_block_bytes()
+        if getattr(self, "_async_snapshot_load", False):
+            devices = {
+                tensor.device
+                for layer, cache in kv_caches.items()
+                for _, tensor in self._iter_kv_tensors(layer, cache)
+            }
+            if len(devices) == 1 and next(iter(devices)).type == "cuda":
+                try:
+                    self._snapshot_receiver = _SnapshotReceiver(
+                        self, next(iter(devices))
+                    )
+                    self._kv_schema.async_snapshot_ready = True
+                except Exception:
+                    logger.warning(
+                        "Cannot start Xavier snapshot receiver", exc_info=True
+                    )
         cache_groups = {
             layer_name: self._get_layer_group_id(layer_name)
             for layer_name in self._registered_kv_caches
@@ -1594,6 +1823,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         first = schemas[0]
         if len(schemas) == 1 and not self._direct_handoff:
             self._kv_schema = first
+            # A worker without a usable stream/thread retains synchronous loads.
+            self._snapshot_block_bytes = 0
+            if getattr(self, "_async_snapshot_load", False) and getattr(
+                first, "async_snapshot_ready", False
+            ):
+                self._snapshot_block_bytes = sum(
+                    math.prod(shape) * dtype.itemsize
+                    for shape, dtype in first.layers.values()
+                )
             return
         layers: Dict[str, Tuple[Tuple[int, ...], torch.dtype]] = {}
         for schema in schemas:
@@ -1952,6 +2190,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 return lookup.external_tokens, lookup.external_tokens > 0
             self._shard_prefetch_lookups.pop(request.request_id, None)
         elif getattr(self, "_async_snapshot_lookup", False):
+            # A failed asynchronous receive retries with local computation.
+            if getattr(
+                self, "_async_snapshot_load", False
+            ) and self._has_shard_prefetch_attempt(request):
+                return 0, False
             async_lookup = self.may_load_async(request)
             if async_lookup:
                 cached = self._snapshot_lookup_cache.get(request.request_id)
@@ -1960,7 +2203,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                         cached.local_tokens == num_computed_tokens
                         and time.monotonic() < cached.retry_at
                     ):
-                        return cached.external_tokens, False
+                        return self._select_snapshot_load(request.request_id, cached)
                     self._snapshot_lookup_cache.pop(request.request_id, None)
             else:
                 # Resumable or prefix-skipping requests keep the synchronous
@@ -1989,12 +2232,37 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 if external_tokens > 0
                 else _PREFETCH_LOOKUP_INTERVAL
             )
-            self._snapshot_lookup_cache[request.request_id] = _PrefetchLookup(
+            cached = _PrefetchLookup(
                 num_computed_tokens,
                 external_tokens,
                 time.monotonic() + ttl,
+                can_overlap=asynchronous,
             )
+            self._snapshot_lookup_cache[request.request_id] = cached
+            return self._select_snapshot_load(request.request_id, cached)
         return external_tokens, asynchronous
+
+    def _select_snapshot_load(
+        self, request_id: str, lookup: _PrefetchLookup
+    ) -> tuple[int, bool]:
+        # Cache the reservation and locality, but recheck live decode work on
+        # each admission attempt. Allocation freezes the decision for the worker.
+        load = self._requests_need_load.get(request_id)
+        if load is None:
+            return 0, False
+        if not lookup.can_overlap:
+            return lookup.external_tokens, False
+        load.async_snapshot = any(
+            other_id != request_id
+            and getattr(getattr(other, "status", None), "name", None) == "RUNNING"
+            and not getattr(other, "is_prefill_chunk", True)
+            and other.num_computed_tokens >= other.num_prompt_tokens
+            # Pending outputs can still stall behind a synchronous restore.
+            # Protect the last decode until the scheduler retires the request.
+            and other.num_output_tokens > 0
+            for other_id, other in self._snapshot_candidates.items()
+        )
+        return lookup.external_tokens, load.async_snapshot
 
     def _match_snapshot_prefix(
         self,
@@ -2047,6 +2315,12 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             lease=f"{self._rank}:{uuid.uuid4().hex}",
             local_hit_tokens=num_computed_tokens,
             prefetch_shards=prefetch_shards,
+            async_snapshot=(
+                async_lookup
+                and self._async_snapshot_load
+                and matched_blocks * self._snapshot_block_bytes
+                > self._async_snapshot_threshold_bytes
+            ),
             live_fallback_sources=live_fallback_sources,
         )
         if not prefetch_shards:
@@ -2064,7 +2338,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             matched_blocks,
             matched_tokens,
         )
-        return matched_tokens, prefetch_shards or self._gpu_budget is not None
+        return (
+            matched_tokens,
+            load.async_snapshot or prefetch_shards or self._gpu_budget is not None,
+        )
 
     async def _find_snapshot_prefix(
         self,
@@ -2149,6 +2426,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if getattr(self, "_async_snapshot_lookup", False):
             self._cancel_prefetch_lookup(request.request_id)
             self._snapshot_lookup_cache.pop(request.request_id, None)
+            if self._async_snapshot_load and self._snapshot_block_bytes:
+                # The scheduler updates the same Request throughout its lifetime.
+                self._snapshot_candidates[request.request_id] = request
+            if self._async_snapshot_load and num_external_tokens <= 0:
+                pending = self._requests_need_load.get(request.request_id)
+                if pending and pending.lease and not pending.local_transfers_by_group:
+                    del self._requests_need_load[request.request_id]
+                    self._leased_requests.pop(request.request_id, None)
+                    self._release_lease_quietly(pending)
         if getattr(self, "_prefetch_shards", False):
             self._cancel_prefetch_lookup(request.request_id)
             self._shard_prefetch_lookups.pop(request.request_id, None)
@@ -2238,15 +2524,27 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 }
             local_transfers_by_group[group_id] = updated
 
+        if load_request.async_snapshot:
+            # A full-attention restore needs every accepted destination.
+            # Preserve the allocation marker even for an incomplete mapping
+            # so the worker can fail the receive and unblock the scheduler.
+            expected = (
+                accepted_blocks - load_request.local_hit_tokens // self._block_size
+            )
+            destinations = local_transfers_by_group.get(0, {})
+            if sum(map(len, destinations.values())) != expected:
+                local_transfers_by_group = {0: {}}
+
         self._requests_need_load[request.request_id] = XavierLoadRequest(
             request_id=request.request_id,
             transfers=load_request.transfers,
             lease=load_request.lease,
             local_transfers_by_group=local_transfers_by_group,
             prefetch_shards=load_request.prefetch_shards,
+            async_snapshot=load_request.async_snapshot,
             live_fallback_sources=load_request.live_fallback_sources,
         )
-        if load_request.prefetch_shards:
+        if load_request.prefetch_shards or load_request.async_snapshot:
             self._shard_prefetch_attempted[request.request_id] = getattr(
                 request, "num_preemptions", 0
             )
@@ -2277,6 +2575,12 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             if drains:
                 meta.drain_requests = drains
         if self._is_consumer:
+            if getattr(self, "_async_snapshot_load", False):
+                meta.idle_snapshot_poll = not scheduler_output.num_scheduled_tokens
+                for req_id in (
+                    getattr(scheduler_output, "preempted_req_ids", None) or ()
+                ):
+                    self._snapshot_candidates.pop(req_id, None)
             self._build_load_meta(scheduler_output, meta)
         return meta
 
@@ -2291,6 +2595,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if getattr(self, "_async_snapshot_lookup", False):
             self._cancel_prefetch_lookup(request.request_id)
             self._snapshot_lookup_cache.pop(request.request_id, None)
+            self._snapshot_candidates.pop(request.request_id, None)
+            self._shard_prefetch_attempted.pop(request.request_id, None)
         # A TP drain took what it needs in request_finished_all_groups.
         self.__dict__.get("_store_hashes", {}).pop(request.request_id, None)
         self.__dict__.get("_drain_from", {}).pop(request.request_id, None)
@@ -2405,7 +2711,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         pending = self._requests_need_load.get(request.request_id)
         if (
             pending is not None
-            and (self._gpu_budget is not None or pending.prefetch_shards)
+            and (
+                self._gpu_budget is not None
+                or pending.prefetch_shards
+                or pending.async_snapshot
+            )
             and pending.local_transfers_by_group
         ):
             # Allocation already put this request in WAITING_FOR_REMOTE_KVS.
@@ -2756,6 +3066,21 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return await transfer.reserve_remote_shards_v1(
                 request.lease, request.transfers
             )
+        if request.async_snapshot:
+            # Check placement during reservation, without another scheduler RPC.
+            try:
+                reserved, local = await transfer.reserve_snapshot_load_v1(
+                    request.lease, request.transfers
+                )
+            except AttributeError as exc:
+                # An older actor cannot confirm locality. Only retry when the
+                # method itself is missing, never after an ambiguous reserve.
+                if "has no attribute 'reserve_snapshot_load_v1'" not in str(exc):
+                    raise
+                request.async_snapshot = False
+            else:
+                request.async_snapshot = local
+                return reserved
         return await transfer.reserve_remote_blocks_v1(request.lease, request.transfers)
 
     def _release_lease_quietly(self, request) -> None:
@@ -3226,7 +3551,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         from ...xavier.backends.torch.request_transfer import PackedRead
 
         first = await self._attach_local_read(transfer, packed=True)
-        if first is None or not self._packed_reads:
+        foreground = first is getattr(self, "_foreground_read", None)
+        if first is None or not (foreground or self._packed_reads):
             return 0
         layout = tuple(
             (name, tuple(t.shape[1:]), t.dtype) for name, t in caches.items()
@@ -3294,7 +3620,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     try:
                         if end < len(keys):
                             # Allocate only after the peer confirmed row support.
-                            if not offset:
+                            if not offset and not foreground:
                                 second = await self._attach_prefetch_buffer(transfer)
                                 if second is not None and (
                                     second.capacity < first.capacity
@@ -4027,6 +4353,23 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             rank = None
         if slot or rank is not None:
             return await self._attach_local_read_lane(transfer, slot, rank)
+        if any(not job.done() for job in getattr(self, "_snapshot_jobs", ())):
+            # The receiver owns both packed slots until its last RPC drains.
+            # Never wait for those slots on the forward path. An unavailable
+            # foreground lane falls back to the standard tensor RPC.
+            from ...xavier.backends.torch.local_read import LocalReadBuffer
+
+            lane = self._foreground_read
+            if lane is not None and not lane.valid():
+                lane.close()
+                self._foreground_read = None
+                self._foreground_read_checked = False
+            if not self._foreground_read_checked:
+                self._foreground_read = LocalReadBuffer.attach(
+                    await transfer.get_packed_read_metadata_v1(foreground=True)
+                )
+                self._foreground_read_checked = True
+            return self._foreground_read
         local = self._local_read
         if local is not None and not local.valid():
             local.close()
@@ -5555,12 +5898,18 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     def _build_load_meta(
         self, scheduler_output: SchedulerOutput, meta: XavierConnectorMetadata
     ) -> None:
-        if self._gpu_budget is not None or getattr(self, "_prefetch_shards", False):
+        if (
+            self._gpu_budget is not None
+            or getattr(self, "_prefetch_shards", False)
+            or getattr(self, "_async_snapshot_load", False)
+        ):
             # Async loads are waiting for KV, not scheduled for a forward pass.
             # Transfer lease ownership only after destination allocation.
             for req_id, load in list(self._requests_need_load.items()):
                 if load.local_transfers_by_group and (
-                    self._gpu_budget is not None or load.prefetch_shards
+                    self._gpu_budget is not None
+                    or load.prefetch_shards
+                    or load.async_snapshot
                 ):
                     meta.load_requests.append(load)
                     del self._requests_need_load[req_id]
@@ -5682,7 +6031,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         cacheable = frozenset(
             i
             for i, group in enumerate(groups)
-            if getattr(group.kv_cache_spec, "prefix_cacheable", True)
+            if getattr(_group_spec(group), "prefix_cacheable", True)
         )
         if not cacheable:
             raise ValueError("Xavier V1 requires a prefix-cacheable KV cache group")
@@ -5708,7 +6057,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 getattr(kv_cache_config, "kv_cache_groups", None) or []
             )
             if self._is_store_group(i)
-            and (size := getattr(group.kv_cache_spec, "block_size", None)) is not None
+            and (size := getattr(_group_spec(group), "block_size", None)) is not None
         }
         if len(sizes) > 1:
             if strict:
