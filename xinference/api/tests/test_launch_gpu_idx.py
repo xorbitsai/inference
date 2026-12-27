@@ -78,3 +78,22 @@ async def test_launch_gpu_idx_still_checked_against_replica():
 
     assert response.status_code == 400
     launch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gpu_idx", [[0, 0], [0, 1, 0, 1]])
+async def test_launch_allows_same_gpu_indices_across_replicas(gpu_idx):
+    response, launch = await _post({"gpu_idx": gpu_idx, "replica": 2})
+
+    assert response.status_code == 200
+    assert launch.await_args.kwargs["gpu_idx"] == gpu_idx
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gpu_idx", [[0, 0, 1, 2], [0, 1, 2, 2]])
+async def test_launch_rejects_duplicate_gpu_within_replica(gpu_idx):
+    response, launch = await _post({"gpu_idx": gpu_idx, "replica": 2})
+
+    assert response.status_code == 400
+    assert "gpu_idx" in response.json()["detail"]
+    launch.assert_not_awaited()
