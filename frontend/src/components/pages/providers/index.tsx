@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -20,7 +21,6 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import PageContainer from '@/components/ui/page-container';
 import { Switch } from '@/components/ui/switch';
-import { XINFERENCE_MODEL_API_BASE_URL } from '@/constants';
 import { useI18n } from '@/contexts/i18n-context';
 import request from '@/lib/request';
 import { cn, copyToClipboard } from '@/lib/utils';
@@ -271,32 +271,33 @@ export default function ProvidersPage() {
       {catalog && (
         <section className="space-y-4">
           <h2 className="text-lg font-semibold tracking-tight">{t('providers.start')}</h2>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {presets.map(({ url, name }, preset) => (
+          <div className="grid gap-4 min-[720px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+            {presets.map(({ url, name, featured }, preset) => (
               <button
                 key={url}
                 disabled={pending}
                 onClick={() => setEditing({ preset })}
-                className={cn(
-                  'group flex min-w-0 items-center gap-3 rounded-2xl border bg-card p-4 text-left shadow-sm transition-[box-shadow,border-color] hover:border-primary/40 hover:shadow-md focus-visible:outline-primary sm:gap-4 sm:p-5',
-                  url === XINFERENCE_MODEL_API_BASE_URL
-                    ? 'col-span-full border-primary/20 bg-gradient-to-r from-primary/[0.06] to-card'
-                    : 'sm:flex-col sm:items-start'
-                )}
+                className="group flex min-w-0 items-center gap-3 rounded-2xl border bg-card p-4 text-left shadow-sm transition-[box-shadow,border-color] hover:border-primary/40 hover:shadow-md focus-visible:outline-primary sm:flex-col sm:items-start sm:gap-4"
               >
-                <BrandMark brand={providerBrand(url)} className="size-12 rounded-xl" />
+                <div className="contents sm:flex sm:w-full sm:items-center sm:justify-between sm:gap-1">
+                  <BrandMark brand={providerBrand(url)} />
+                  {featured && (
+                    <span className="order-last inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                      <Sparkles className="size-3" aria-hidden="true" />
+                      {t('launchModel.featuredModel')}
+                    </span>
+                  )}
+                </div>
                 <div className="min-w-0 flex-1 sm:w-full">
                   <h3 className="font-semibold tracking-tight">{name || t('providers.custom')}</h3>
-                  <p className="mt-1 truncate text-xs text-muted-foreground sm:text-sm">
+                  <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                     {url ? new URL(url).hostname : t('providers.compatible')}
                   </p>
                 </div>
                 <span
                   className={cn(
-                    'flex shrink-0 items-center justify-between text-sm font-medium text-primary',
-                    url === XINFERENCE_MODEL_API_BASE_URL
-                      ? 'sm:gap-2 sm:rounded-lg sm:bg-primary sm:px-4 sm:py-2 sm:text-primary-foreground'
-                      : 'sm:w-full sm:border-t sm:pt-3'
+                    'flex shrink-0 items-center justify-between text-sm font-medium text-primary sm:w-full sm:border-t sm:pt-3',
+                    featured && 'hidden sm:flex'
                   )}
                 >
                   <span className="hidden sm:inline">{t('providers.connect')}</span>

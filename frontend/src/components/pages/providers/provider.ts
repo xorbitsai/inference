@@ -13,7 +13,12 @@ export type Provider = {
 export type Catalog = { data: Provider[]; file_models: string[] };
 
 export const presets = [
-  { name: 'Xinference Model API', url: XINFERENCE_MODEL_API_BASE_URL },
+  {
+    name: 'Xinference Model API',
+    shortName: 'Xinference',
+    url: XINFERENCE_MODEL_API_BASE_URL,
+    featured: true,
+  },
   { name: 'DeepSeek', url: 'https://api.deepseek.com/v1' },
   { name: 'OpenAI', url: 'https://api.openai.com/v1' },
   { name: 'OpenRouter', url: 'https://openrouter.ai/api/v1' },

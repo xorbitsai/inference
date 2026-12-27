@@ -15,7 +15,6 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { XINFERENCE_CLOUD_KEYS_URL, XINFERENCE_MODEL_API_BASE_URL } from '@/constants';
 import { useI18n } from '@/contexts/i18n-context';
-import { cn } from '@/lib/utils';
 import { providerBrand } from '../gateway/brand';
 import { BrandMark, ModelMark } from '../gateway/brand-mark';
 import {
@@ -133,17 +132,15 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
         </DialogHeader>
         <fieldset disabled={Boolean(busy)} className="min-w-0 space-y-4 text-sm">
           {!provider && (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
               {presets.map((item) => (
                 <Button
                   key={item.url}
                   size="sm"
                   variant="outline"
                   aria-pressed={item.url === (activePreset?.url ?? '')}
-                  className={cn(
-                    'h-11 rounded-lg px-2 aria-pressed:border-primary aria-pressed:bg-primary/5 aria-pressed:text-primary',
-                    item.url === XINFERENCE_MODEL_API_BASE_URL && 'col-span-full'
-                  )}
+                  aria-label={item.name || t('providers.custom')}
+                  className="h-11 min-w-0 rounded-lg px-1 text-xs aria-pressed:border-primary aria-pressed:bg-primary/5 aria-pressed:text-primary sm:h-[4.5rem] sm:flex-col"
                   onClick={() => {
                     if (endpoint !== item.url) {
                       resetProbe();
@@ -154,7 +151,7 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
                   }}
                 >
                   <BrandMark brand={providerBrand(item.url)} className="size-7 rounded-md ring-0" />
-                  {item.name || t('providers.custom')}
+                  {item.shortName || item.name || t('providers.custom')}
                 </Button>
               ))}
             </div>

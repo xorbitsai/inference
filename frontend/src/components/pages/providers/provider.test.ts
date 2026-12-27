@@ -58,6 +58,10 @@ it('sends a newly entered key on creation', async (t) => {
 it('discovers Xinference Model API models using the cloud endpoint and the provided key', async (t) => {
   const cloud = presets[0];
   assert.equal(cloud.name, 'Xinference Model API');
+  assert.deepEqual(
+    presets.filter((item) => item.featured),
+    [cloud]
+  );
   assert.equal(cloud.url, 'https://cloud.xinference.co/v1');
   const post = t.mock.method(request, 'post', async () => ({ models: ['glm-5.3'] }));
   assert.deepEqual(await discover(cloud.url, 'cloud-key'), { models: ['glm-5.3'] });
