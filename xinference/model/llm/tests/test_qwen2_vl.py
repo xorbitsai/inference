@@ -19,6 +19,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from ..transformers.multimodal.qwen2_audio import Qwen2AudioChatModel
 from ..transformers.multimodal.qwen2_vl import Qwen2VLChatModel
 
 
@@ -222,6 +223,39 @@ def test_finish_reason(tiny_adapter, stream, case, expected):
     elif case == "stop_string_at_limit":
         config["stop"] = f"<{output[-1]}>"
     assert finish_reason(**config) == expected
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "model_limit,max_tokens,eos,expected",
+    [
+        (4, 32, False, "length"),
+        (4, 32, True, "stop"),
+        (None, 7, False, "length"),
+        (None, 7, True, "stop"),
+    ],
+)
+def test_qwen2_audio_finish_reason(
+    tiny_adapter, stream, model_limit, max_tokens, eos, expected
+):
+    """Qwen2-Audio passes max_length, which the model's max_new_tokens overrides."""
+    import torch
+
+    audio = object.__new__(Qwen2AudioChatModel)
+    vars(audio).update(vars(tiny_adapter))
+    audio._processor = SimpleNamespace(tokenizer=tiny_adapter._tokenizer)
+    output = audio._model.generate(
+        torch.tensor([[1, 2, 3]]), max_new_tokens=4, do_sample=False
+    )[0, 3:].tolist()
+    generation_config = audio._model.generation_config
+    generation_config.max_new_tokens = model_limit
+    if eos:
+        assert output[-1] not in output[:-1]
+        generation_config.eos_token_id = output[-1]
+    result = complete(audio, stream, {"max_tokens": max_tokens})
+    result = result[-1] if stream else result
+    assert result["usage"]["completion_tokens"] == 4
+    assert result["choices"][0]["finish_reason"] == expected
 
 
 @pytest.mark.timeout(10)

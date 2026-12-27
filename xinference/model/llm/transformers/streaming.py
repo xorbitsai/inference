@@ -36,9 +36,14 @@ def _reached_token_limit(
     sequences = getattr(output, "sequences", output)
     if not hasattr(sequences, "shape"):  # Not token ids, e.g. ids with audio.
         return False
-    if kwargs.get("max_new_tokens") is not None:
+    config = getattr(getattr(generate, "__self__", None), "generation_config", None)
+    max_new_tokens = kwargs.get("max_new_tokens")
+    if max_new_tokens is None:
+        # Transformers prefers the model's own max_new_tokens over max_length.
+        max_new_tokens = getattr(config, "max_new_tokens", None)
+    if max_new_tokens is not None:
         # Count steps: the output only includes the prompt for some models.
-        limit_hit = steps >= kwargs["max_new_tokens"]
+        limit_hit = steps >= max_new_tokens
     elif kwargs.get("max_length") is not None:
         limit_hit = sequences.shape[-1] >= kwargs["max_length"]
     else:
@@ -47,7 +52,6 @@ def _reached_token_limit(
         return False
     eos_token_id = kwargs.get("eos_token_id")
     if eos_token_id is None:
-        config = getattr(getattr(generate, "__self__", None), "generation_config", None)
         eos_token_id = getattr(config, "eos_token_id", None)
     if eos_token_id is None:
         return True
