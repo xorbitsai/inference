@@ -1,3 +1,4 @@
+# CI: linux
 import asyncio
 import os
 import time
@@ -187,23 +188,27 @@ async def test_cancelled_caller_keeps_slot_until_worker_finishes(
         max_queue=0,
         queue_timeout_seconds=0,
     )
+    release = tmp_path / "release-tokenization"
     try:
         await service.start()
         task = asyncio.create_task(
-            service.estimate(payload("__cpu__:0.25"), input_bytes=10)
+            service.estimate(payload(f"__wait__:{release}"), input_bytes=10)
         )
         await wait_for_active(service)
-        task.cancel()
-        await asyncio.sleep(0.03)
-        assert (await service.snapshot()).active == 1
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+            assert (await service.snapshot()).active == 1
         with pytest.raises(AdmissionRejected):
             await service.estimate(payload(), input_bytes=20)
+        release.touch()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert (await service.snapshot()).active == 0
         rendered = await metrics.render()
         assert 'outcome="cancelled"} 1' in rendered
     finally:
+        release.touch()
         await service.aclose()
 
 
