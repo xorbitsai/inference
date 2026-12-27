@@ -885,6 +885,10 @@ def create_embedding_model_instance(
     if is_wemm_omni:
         model_format = spec.model_format
         quantization = spec.quantization
+    elif quantization or spec.model_format == "ggufv2":
+        # ``match_embedding`` matches quantization case-insensitively; use the
+        # spelling from the matched spec for engine lookup and file names.
+        quantization = spec.quantization
 
     if model_engine is None:
         model_engine = get_default_embedding_engine(model_name, spec.model_format)
