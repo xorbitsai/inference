@@ -993,6 +993,7 @@ def test_xavier_snapshot_handoff(monkeypatch, tmp_path, parallel):
         dict(gpu_cache_bytes=0),
         dict(cpu_prefix_cache={"uid": "prefix"}),
         dict(autoscaling_lmcache=True),
+        dict(native_scale_in=True),
         dict(shared_prefix=True),
         dict(heterogeneous=True),
     ):

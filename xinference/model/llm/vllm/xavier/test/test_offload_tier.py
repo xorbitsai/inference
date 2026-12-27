@@ -122,7 +122,7 @@ def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime, monkeyp
     # Run the RPC inline so Future.result cannot use a wall-clock deadline.
     tier._scale_in_rpc = reject
     deadline = 0.25
-    with pytest.raises(TimeoutError, match="Shared LMCache could not store"):
+    with pytest.raises(TimeoutError, match="Shared Xavier storage could not store"):
         tier.scale_in_publish(keys, [0, 1], deadline)
     assert calls == [("put", [tier._key(key) for key in keys], deadline)] * 3
     assert now == deadline
@@ -169,9 +169,17 @@ def test_scale_in_scheduler_records_outcome_before_barrier(
         }
 
 
-def test_scale_in_batches_only_misses_and_reserves_all_pages(offload_runtime):
+@pytest.mark.parametrize(
+    "native_scale_in, rejection",
+    [(False, None), (True, None), (True, "prepare_scale_in"), (True, "put")],
+)
+def test_scale_in_batches_only_misses_and_reserves_all_pages(
+    request, native_scale_in, rejection
+):
     scale_in = _scale_in_module()
-    tier, rows, *_ = offload_runtime
+    rows = np.zeros((4, 8), dtype=np.uint8)
+    tier = _make_tier(rows, "unused", b"cache", native_scale_in=native_scale_in)
+    request.addfinalizer(tier.shutdown)
     scheduler = scale_in.ScaleInScheduler.__new__(scale_in.ScaleInScheduler)
     scheduler.has_requests = lambda: False
     scheduler.connector = MagicMock()
@@ -198,23 +206,54 @@ def test_scale_in_batches_only_misses_and_reserves_all_pages(offload_runtime):
     hashes = [tier._key(key) for key in keys]
     missing = {0, 3, 5, 8, 4095, 4096, 4099}
     misses = {hashes[i] for i in missing}
-    probes, published, reserved = [], [], []
+    batches = [hashes[:4096], hashes[4096:]]
+    prepares = (
+        [("prepare_scale_in", batch) for batch in batches] if native_scale_in else []
+    )
+    first = [hashes[i] for i in (0, 3, 5, 8)]
+    prefix = [*prepares, ("verified_pages", batches[0]), ("put", first)]
+    events = []
 
     def rpc(method, deadline, batch, *args):
+        events.append((method, batch))
         if method == "verified_pages":
-            probes.append(batch)
             return [key not in misses for key in batch]
         if method == "put":
-            published.extend(batch)
+            if rejection == "put":
+                assert (
+                    events == prefix
+                ), "Native writes must not retry a lost reservation"
+                return [False] * len(batch)
             return [True] * len(batch)
-        assert method == "reserve_scale_in" and args == ("lease",)
-        reserved.append(batch)
-        return True
+        assert method in ("prepare_scale_in", "reserve_scale_in") and args == ("lease",)
+        # Fail the second reservation so an early copy of the first batch is visible.
+        return not (method == rejection and batch == batches[1])
 
     tier._scale_in_rpc = rpc
+    if rejection == "prepare_scale_in":
+        with pytest.raises(RuntimeError, match="Native Xavier cannot reserve"):
+            scheduler._handoff("lease", float("inf"))
+        assert events == prepares
+        primary.prepare_write.assert_not_called()
+        scheduler._executor.collective_rpc.assert_not_called()
+        return
+
+    if rejection == "put":
+        with pytest.raises(RuntimeError, match="Native Xavier lost its KV reservation"):
+            scheduler._handoff("lease", float("inf"))
+        assert events == prefix
+        primary.complete_read.assert_called_once()
+        return
+
     scheduler._handoff("lease", float("inf"))
-    assert probes == reserved == [hashes[:4096], hashes[4096:]]
-    assert published == [hashes[i] for i in sorted(missing)]
+    assert events == [
+        *prefix,
+        ("put", [hashes[4095]]),
+        ("verified_pages", batches[1]),
+        ("put", [hashes[4096], hashes[4099]]),
+        ("reserve_scale_in", batches[0]),
+        ("reserve_scale_in", batches[1]),
+    ]
     calls = scheduler._executor.collective_rpc.call_args_list
     assert [call.kwargs["args"][0] for call in calls] == [
         [0, 3, 5, 8],

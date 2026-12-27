@@ -245,7 +245,7 @@ class XavierOffloadTier(SecondaryTierManager):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(
-                    "Shared LMCache could not store every replica KV block"
+                    "Shared Xavier storage could not store every replica KV block"
                 )
             accepted = self._scale_in_rpc(
                 "put",

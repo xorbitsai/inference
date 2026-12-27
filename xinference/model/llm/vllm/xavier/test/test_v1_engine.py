@@ -667,15 +667,16 @@ def test_scale_in_checkpoint_identity_survives_local_path_changes(
         ("0.34.0", {"kv_transfer_config": {}}, "separate KV offloading or transfer"),
     ],
 )
-def test_autoscaled_lmcache_rejects_incompatible_engine(
-    engine, hybrid_prefix_config, vllm_version, overrides, error
+@pytest.mark.parametrize("flag", ["autoscaling_lmcache", "native_scale_in"])
+def test_replica_handoff_rejects_incompatible_engine(
+    engine, hybrid_prefix_config, vllm_version, overrides, error, flag
 ):
     module, factory = engine
     module.VLLM_VERSION = vllm_version
     with pytest.raises(ValueError, match=error):
         module.XavierEngine.from_engine_args(
             SimpleNamespace(**overrides),
-            xavier_config={**hybrid_prefix_config, "autoscaling_lmcache": True},
+            xavier_config={**hybrid_prefix_config, flag: True},
         )
     factory.assert_not_called()
 
