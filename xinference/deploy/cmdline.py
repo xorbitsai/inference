@@ -1052,14 +1052,29 @@ def model_launch(
     env: Optional[Tuple[Tuple[str, str]]],
 ):
     kwargs = {}
-    for i in range(0, len(ctx.args), 2):
-        if not ctx.args[i].startswith("--"):
+    i = 0
+    while i < len(ctx.args):
+        arg = ctx.args[i]
+        if not arg.startswith("--") or arg == "--":
             raise ValueError(
                 f"You must specify extra kwargs with `--` prefix. "
-                f"There is an error in parameter passing that is {ctx.args[i]}."
+                f"There is an error in parameter passing that is {arg}."
             )
-        param_name = ctx.args[i][2:]
-        param_value = handle_click_args_type(ctx.args[i + 1])
+        if "=" in arg[2:]:
+            param_name, raw_value = arg[2:].split("=", 1)
+            if not param_name:
+                raise ValueError(
+                    f"You must specify extra kwargs with `--` prefix. "
+                    f"There is an error in parameter passing that is {arg}."
+                )
+            i += 1
+        else:
+            if i + 1 >= len(ctx.args):
+                raise ValueError(f"Missing value for extra parameter `{arg}`.")
+            param_name = arg[2:]
+            raw_value = ctx.args[i + 1]
+            i += 2
+        param_value = handle_click_args_type(raw_value)
         if param_name == "model_path":
             # fix for --model_path which is the old fashion to set model_path,
             # now model_path is a builtin option, try to make it compatible
