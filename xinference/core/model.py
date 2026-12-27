@@ -891,6 +891,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._xavier_config = xavier_config
             cast("VLLMBackend", self._model).set_xavier_config(xavier_config)
             self._transfer_ref = None
+        elif xavier_config and self.is_sglang_backend():
+            from ..model.llm.sglang.core import SGLANGModel
+
+            cast(SGLANGModel, self._model).set_xavier_config(xavier_config)
 
         if "_engine_load_reporter" in self.__dict__:
             self._engine_load_reporter.enable_engine_load_reporting()

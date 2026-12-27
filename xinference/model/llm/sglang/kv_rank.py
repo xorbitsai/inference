@@ -17,7 +17,7 @@ from array import array
 from pathlib import Path
 
 from ..vllm.kv_handoff import read_slot, write_record, writer_lease
-from .kv_handoff import GENERATION, PLUGIN, guard_pages, usable_pages
+from .kv_handoff import GENERATION, PLUGIN, SCALE_IN, guard_pages, usable_pages
 
 
 class UnsupportedLayout(ValueError):
@@ -468,26 +468,37 @@ def _dispatch(original, scheduler, recv_req):
     field = next(iter(recv_req.server_args))
     if not field.startswith(PLUGIN + "_"):
         return original(scheduler, recv_req)
-    state = _state(scheduler)
-    if state is None:
-        return original(scheduler, recv_req)
     rank = _rank()[2]
     try:
         key = uuid.UUID(hex=field[len(PLUGIN) + 1 :]).hex
     except ValueError:
         return SetInternalStateReqOutput(updated=False)
-    command = state.path / key
-    if not command.is_file():
-        return SetInternalStateReqOutput(updated=False)
+    directory = os.environ.get(SCALE_IN)
+    command = Path(directory) / key if directory else None
+    scale_in = command is not None and command.is_file()
+    if not scale_in:
+        state = _state(scheduler)
+        if state is None:
+            return original(scheduler, recv_req)
+        command = state.path / key
+        if not command.is_file():
+            return SetInternalStateReqOutput(updated=False)
     try:
         op, peer = json.loads(command.read_text())
-        action = {"lend": state.lend, "accept": state.accept, "reclaim": state.reclaim}[
-            op
-        ]
-        result = action(scheduler, peer)
+        if scale_in:
+            from .xavier.scale_in import preserve
+
+            result = preserve(scheduler, peer)
+        else:
+            action = {
+                "lend": state.lend,
+                "accept": state.accept,
+                "reclaim": state.reclaim,
+            }[op]
+            result = action(scheduler, peer)
     except Exception as exc:
         result = {"error": str(exc) or type(exc).__name__}
-    reply = state.path / f"{key}.{rank}.result"
+    reply = command.parent / f"{key}.{rank}.result"
     write_record(reply, result)
     if not command.exists():
         # A genuine watchdog expiry cancels commands still in transit.
