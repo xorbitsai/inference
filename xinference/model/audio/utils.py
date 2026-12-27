@@ -104,6 +104,48 @@ def _extract_pcm_from_wav_bytes(wav_bytes):
             return wav_file.readframes(num_frames)
 
 
+# Opus encodes only these rates; libsndfile rejects any other.
+_OPUS_SAMPLE_RATES = (8000, 12000, 16000, 24000, 48000)
+
+
+def encode_soundfile_audio(
+    audio: typing.Any,
+    sample_rate: int,
+    response_format: str,
+    channels: int = 1,
+) -> bytes:
+    """Encode audio samples with SoundFile, mapping ``pcm`` to raw s16le."""
+    import soundfile
+
+    fmt = response_format.lower()
+    options = {"format": fmt.upper()}
+    if fmt == "pcm":
+        # SoundFile has no "PCM" format; OpenAI's pcm is raw 16-bit little-endian.
+        options.update(format="RAW", subtype="PCM_16", endian="LITTLE")
+    elif fmt == "opus":
+        # SoundFile has no "OPUS" format either; Opus is written in an Ogg container.
+        if sample_rate not in _OPUS_SAMPLE_RATES:
+            raise InvalidModelRequestError(
+                f"opus output does not support a sample rate of {sample_rate} Hz"
+            )
+        options.update(format="OGG", subtype="OPUS")
+    else:
+        # A stubbed soundfile module may not provide available_formats();
+        # skip the early check then and leave the format to SoundFile.
+        available_formats = getattr(soundfile, "available_formats", None)
+        if (
+            available_formats is not None
+            and options["format"] not in available_formats()
+        ):
+            raise InvalidModelRequestError(
+                f"Unsupported speech format: {response_format}"
+            )
+    with io.BytesIO() as out:
+        with soundfile.SoundFile(out, "w", sample_rate, channels, **options) as f:
+            f.write(audio)
+        return out.getvalue()
+
+
 def decode_audio(audio: bytes, sampling_rate: int) -> np.ndarray:
 
     # Containers with trailing metadata need to seek back to their audio packets.
@@ -378,7 +420,9 @@ def audio_to_bytes(response_format: str, sample_rate: int, tensor: "torch.Tensor
         # read-back below -- fails with ``PermissionError: [WinError 32]``.
         # Create the file, close our handle immediately, and clean it up
         # ourselves instead.
-        fd, temp_path = tempfile.mkstemp(suffix=f".{response_format}")
+        # TorchCodec picks the container from the suffix; PCM is read back from WAV.
+        suffix = ".wav" if response_pcm else f".{response_format}"
+        fd, temp_path = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         try:
             if response_pcm:

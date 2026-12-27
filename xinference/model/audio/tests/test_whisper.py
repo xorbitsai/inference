@@ -300,6 +300,189 @@ def test_whisper_transcription_language(batched, multilingual, language, expecte
         generate.assert_called_once_with(b"audio", **expected)
 
 
+def _multilingual_whisper(generate, lang_to_id=None):
+    from ..whisper import WhisperModel
+
+    model = WhisperModel("test", "/unused", SimpleNamespace(multilingual=True))
+    generation_config = SimpleNamespace(is_multilingual=True)
+    if lang_to_id is not None:
+        generation_config.lang_to_id = lang_to_id
+
+    def pipeline(audio, generate_kwargs):
+        return generate(audio, **generate_kwargs)
+
+    model._model = Mock(wraps=pipeline, generation_config=generation_config)
+    return model
+
+
+@pytest.mark.parametrize("batched", [False, True], ids=["sync", "batched"])
+@pytest.mark.parametrize("task", ["transcriptions", "translations"])
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("", None),
+        ("  ", None),
+        ("Chinese", "Chinese"),
+        ("zh", "zh"),
+        ("<|zh|>", "<|zh|>"),
+        ("<|ZH|>", "<|ZH|>"),
+        ("xx", "error"),
+        ("zh-CN", "error"),
+        ("<|chinese|>", "error"),
+        ("<|english|>", "error"),
+    ],
+)
+def test_whisper_multilingual_language_checked(batched, task, language, expected):
+    from ....core.exceptions import InvalidModelRequestError
+
+    generate = Mock(return_value={"text": "hello"})
+    model = _multilingual_whisper(generate)
+
+    def call():
+        if batched:
+            method = getattr(model, f"async_{task}")
+            return asyncio.run(method(b"audio", language=language))
+        return getattr(model, task)(b"audio", language=language)
+
+    if expected == "error":
+        with pytest.raises(InvalidModelRequestError, match="Unsupported Whisper"):
+            call()
+        generate.assert_not_called()
+        return
+    assert call() == {"text": "hello"}
+    generate_kwargs = generate.call_args.kwargs
+    assert generate_kwargs.get("language") == expected
+
+
+@pytest.mark.parametrize(
+    "language, accepted",
+    [
+        ("Chinese", True),
+        ("zh", True),
+        ("<|zh|>", True),
+        ("<|ZH|>", True),
+        ("English", True),
+        ("<|chinese|>", False),
+        ("German", False),
+        ("de", False),
+        ("<|de|>", False),
+    ],
+)
+def test_whisper_language_checked_against_checkpoint(language, accepted):
+    from ....core.exceptions import InvalidModelRequestError
+
+    generate = Mock(return_value={"text": "hello"})
+    model = _multilingual_whisper(generate, lang_to_id={"<|en|>": 1, "<|zh|>": 2})
+
+    if not accepted:
+        with pytest.raises(InvalidModelRequestError, match="Unsupported Whisper"):
+            model.transcriptions(b"audio", language=language)
+        generate.assert_not_called()
+        return
+    assert model.transcriptions(b"audio", language=language) == {"text": "hello"}
+    assert generate.call_args.kwargs["language"] == language
+
+
+def _language_model(monkeypatch, detected):
+    import numpy as np
+    import torch
+
+    from ..whisper import WhisperModel
+
+    class Extractor:
+        sampling_rate = 16000
+
+        def __call__(self, audio, **kwargs):
+            return SimpleNamespace(input_features=torch.tensor(audio))
+
+    def pipeline(audio, **kwargs):
+        result = {"text": "x", "chunks": [{"text": "x", "timestamp": (0, 1)}]}
+        return [result] * len(audio) if isinstance(audio, list) else result
+
+    backend = SimpleNamespace(
+        generation_config=SimpleNamespace(
+            is_multilingual=True,
+            lang_to_id={"<|en|>": 3, "<|zh|>": 4, "<|de|>": 5},
+        ),
+        device="cpu",
+        dtype=torch.float32,
+        detect_language=Mock(side_effect=detected),
+    )
+    spec = SimpleNamespace(model_name="whisper", multilingual=True)
+    model = WhisperModel("test", "/unused", spec)
+    model._model = Mock(
+        wraps=pipeline,
+        model=backend,
+        generation_config=backend.generation_config,
+        feature_extractor=Extractor(),
+    )
+    decode = Mock(return_value=np.zeros(16, dtype="float32"))
+    monkeypatch.setattr(model, "_decode_audio", decode)
+    return model
+
+
+@pytest.mark.parametrize("batched", [False, True], ids=["sync", "batched"])
+@pytest.mark.parametrize("granularity", ["segment", "word"])
+@pytest.mark.parametrize(
+    "method, language, expected",
+    [
+        ("transcriptions", None, "chinese"),
+        ("transcriptions", "de", "de"),
+        ("translations", None, "english"),
+    ],
+)
+def test_whisper_verbose_json_reports_detected_language(
+    monkeypatch, batched, granularity, method, language, expected
+):
+    import torch
+
+    model = _language_model(monkeypatch, [torch.tensor([4])])
+    kwargs = dict(
+        language=language,
+        response_format="verbose_json",
+        timestamp_granularities=[granularity],
+    )
+    if batched:
+        result = asyncio.run(getattr(model, "async_" + method)(b"audio", **kwargs))
+    else:
+        result = getattr(model, method)(b"audio", **kwargs)
+    assert result["language"] == expected
+    # The upload is decoded once, and only when the language must be detected.
+    detects = expected == "chinese"
+    assert model._decode_audio.call_count == detects
+    assert model._model.model.detect_language.call_count == detects
+    assert isinstance(model._model.call_args.args[0], bytes) != detects
+
+
+def test_whisper_verbose_json_reports_preset_language(monkeypatch):
+    model = _language_model(monkeypatch, [])
+    model._model.model.generation_config.language = "<|zh|>"
+    result = model.transcriptions(b"audio", response_format="verbose_json")
+    assert result["language"] == "chinese"
+    model._model.model.detect_language.assert_not_called()
+
+
+def test_whisper_language_detection_failure_keeps_batch_results(monkeypatch):
+    import torch
+
+    model = _language_model(
+        monkeypatch, [torch.tensor([4]), RuntimeError("failed"), torch.tensor([4])]
+    )
+
+    async def transcribe():
+        return await asyncio.gather(
+            *[
+                model.async_transcriptions(b"audio", response_format="verbose_json")
+                for _ in range(3)
+            ]
+        )
+
+    results = asyncio.run(transcribe())
+    assert model._model.call_count == 1
+    assert [result["text"] for result in results] == ["x"] * 3
+    assert [r["language"] for r in results] == ["chinese", "english", "chinese"]
+
+
 @pytest.mark.parametrize(
     "checkpoint_limit, eos_after, english_only",
     [

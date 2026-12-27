@@ -440,7 +440,7 @@ async def test_replica_prefill_gauges_are_not_duplicated_per_engine(monkeypatch)
 
 
 def test_prefill_recovery_requires_complete_recent_unblocked_samples(recovery_clock):
-    from ..llm.vllm.prefill import RECOVERY_SECONDS
+    from ..llm.prefill import RECOVERY_SECONDS
 
     model = VLLMModel.__new__(VLLMModel)
     model._engine = SimpleNamespace(
@@ -472,7 +472,7 @@ def test_prefill_recovery_requires_complete_recent_unblocked_samples(recovery_cl
 @pytest.mark.asyncio
 async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
     from ...core.metrics import PREFILL_GAUGES
-    from ..llm.vllm.prefill import EnginePressure, PrefillAdmission, PrefillPolicy
+    from ..llm.prefill import EnginePressure, PrefillAdmission, PrefillPolicy
 
     actor, recorder = _actor([_sample(0, True), _sample(1, True)])
     gate = PrefillAdmission(PrefillPolicy(), lambda: EnginePressure(waiting=1))
@@ -505,3 +505,36 @@ async def test_older_replacement_clears_missing_prefill_counters():
     await actor._export_scheduler_metrics()
     assert ("vllm_long_prefill_admissions", "set", "replica", 0) in recorder.calls
     assert ("vllm_pending_prefill_tokens", "set", "replica", 123) in recorder.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_prefill_only_engine_starts_replica_metrics_reporter(
+    monkeypatch, enabled
+):
+    from ..llm.prefill import PrefillMixin
+
+    actor, recorder = _actor([])
+    actor._model = PrefillMixin()
+    actor._model._init_prefill({"prefill_admission": enabled})
+    actor._request_limits = float("inf")
+    actor.record_metrics = AsyncMock()
+    actor._handle_pending_requests = AsyncMock()
+    monkeypatch.setattr(model_module, "SCHEDULER_METRICS_INTERVAL", 0)
+    async with actor._model._admit_prefill("running", 32000, "a"):
+        await actor.__post_create__()
+        try:
+            if not enabled:
+                assert "_scheduler_metrics_task" not in actor.__dict__
+                return
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert (
+                "vllm_pending_prefill_tokens",
+                "set",
+                "replica",
+                32000,
+            ) in recorder.calls
+        finally:
+            await actor._stop_scheduler_metrics()
+            await actor._handle_pending_requests_task

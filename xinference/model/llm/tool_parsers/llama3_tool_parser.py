@@ -77,10 +77,12 @@ class Llama3ToolParser(ToolParser):
                 data = ast.literal_eval(model_output)
             except (ValueError, SyntaxError, TypeError):
                 return [(model_output, None, None)]
-        try:
-            return [(None, data["name"], data["parameters"])]
-        except (KeyError, TypeError):
-            return [(model_output, None, None)]
+        if isinstance(data, dict):
+            name = data.get("name")
+            arguments = data.get("parameters")
+            if isinstance(name, str) and name and isinstance(arguments, dict):
+                return [(None, name, arguments)]
+        return [(model_output, None, None)]
 
     def _leading_call(self, text: str) -> Tuple[int, List[Tuple]]:
         leading = len(text) - len(text.lstrip())
@@ -118,8 +120,8 @@ class Llama3ToolParser(ToolParser):
             except (tokenize.TokenError, IndentationError):
                 return 0, []
         result = self._parse_call(candidate[:end])
-        _, name, arguments = result[0]
-        if isinstance(name, str) and name and isinstance(arguments, dict):
+        _, name, _ = result[0]
+        if name is not None:
             return leading + end, result
         return 0, []
 

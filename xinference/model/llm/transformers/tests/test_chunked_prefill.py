@@ -23,7 +23,7 @@ import asyncio
 import json
 import random
 import types
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import List
 
 import pytest
@@ -36,6 +36,16 @@ from .....core.replica_load import EngineLoad, ReplicaLoad
 from ....scheduler.batch import BatchScheduler
 from ....scheduler.chunked import ChunkedPrefillScheduler
 from ....scheduler.request import InferenceRequest
+from .. import prefill_sdpa as sdpa
+from ._prefill_utils import (
+    _config,
+    _continuation_engine,
+    _family,
+    _llama_config,
+    _make_model,
+    _mistral_config,
+    _WordTokenizer,
+)
 
 # CI pins transformers 4.57 for some jobs; the chunked path falls back to step
 # batching there, so these tests only make sense on transformers >= 5.
@@ -47,28 +57,6 @@ if not (
         "chunked prefill requires the transformers >= 5 layer-based Cache API",
         allow_module_level=True,
     )
-
-
-class _WordTokenizer:
-    padding_side = "left"
-    eos_token_id = 2
-    pad_token_id = 1
-    bos_token_id = 1
-
-    def __call__(self, prompts, padding=False, **kwargs):
-        if isinstance(prompts, str):
-            prompts = [prompts]
-        rows = [
-            [(3 + sum(prompt.encode()) + i * 7) % 64 for i in range(9)]
-            for prompt in prompts
-        ]
-        if padding:
-            max_len = max(len(row) for row in rows)
-            rows = [[1] * (max_len - len(row)) + row for row in rows]
-        return types.SimpleNamespace(input_ids=rows)
-
-    def decode(self, tokens, **kwargs):
-        return " ".join(str(token) for token in tokens)
 
 
 class _PiecesTokenizer(_WordTokenizer):
@@ -97,160 +85,6 @@ class _PiecesTokenizer(_WordTokenizer):
             ):
                 text = text.replace(old, new)
         return text
-
-
-def _family():
-    return types.SimpleNamespace(
-        model_name="test",
-        model_family=None,
-        model_ability=["generate", "chat"],
-        model_specs=[
-            types.SimpleNamespace(
-                model_revision=None, model_format="pytorch", quantization="none"
-            )
-        ],
-        stop=None,
-        stop_token_ids=None,
-        reasoning_start_tag=None,
-        reasoning_end_tag=None,
-        tool_parser=None,
-        chat_template=None,
-        chat_tool_parser_group=None,
-    )
-
-
-def _llama_config():
-    from transformers import LlamaConfig
-
-    return LlamaConfig(
-        vocab_size=64,
-        hidden_size=32,
-        intermediate_size=64,
-        num_hidden_layers=2,
-        num_attention_heads=4,
-        num_key_value_heads=2,
-    )
-
-
-class _TinyCausalWrapper(torch.nn.Module):
-    """Small Qwen3.5-style hybrid model (linear + full attention layers)."""
-
-    def __init__(self, config, text_model_cls):
-        super().__init__()
-        self.config = config
-        self.model = text_model_cls(config)
-        self.lm_head = torch.nn.Linear(
-            config.hidden_size, config.vocab_size, bias=False
-        )
-
-    def get_input_embeddings(self):
-        return self.model.embed_tokens
-
-    def forward(
-        self,
-        input_ids=None,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        use_cache=True,
-        logits_to_keep=0,
-        past_key_values=None,
-        **kwargs,
-    ):
-        cache = cache if cache is not None else past_key_values
-        out = self.model(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            use_cache=use_cache,
-        )
-        hidden = out.last_hidden_state
-        if logits_to_keep:
-            hidden = hidden[:, -logits_to_keep:, :]
-        return types.SimpleNamespace(
-            logits=self.lm_head(hidden),
-            cache=out.cache,
-            past_key_values=out.cache,
-        )
-
-
-def _mistral_config():
-    from transformers import MistralConfig
-
-    return MistralConfig(
-        vocab_size=64,
-        hidden_size=32,
-        intermediate_size=64,
-        num_hidden_layers=2,
-        num_attention_heads=4,
-        num_key_value_heads=2,
-        sliding_window=4,
-        max_position_embeddings=256,
-    )
-
-
-def _make_model(
-    monkeypatch,
-    tmp_path,
-    model_config,
-    hybrid=False,
-    sliding=False,
-    tokenizer=None,
-    *,
-    mistral_config=None,
-):
-    from ..core import PytorchChatModel
-
-    model = PytorchChatModel("test-0", _family(), str(tmp_path), model_config)
-
-    if sliding:
-        from transformers import MistralForCausalLM
-
-        inner = MistralForCausalLM(mistral_config or _mistral_config()).eval()
-    elif hybrid:
-        from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5TextModel
-
-        layer_types = ["linear_attention"] * 3 + ["full_attention"]
-        config = Qwen3_5TextConfig(
-            vocab_size=64,
-            hidden_size=32,
-            intermediate_size=64,
-            num_hidden_layers=len(layer_types),
-            num_attention_heads=4,
-            num_key_value_heads=2,
-            head_dim=8,
-            layer_types=layer_types,
-            linear_num_key_heads=2,
-            linear_num_value_heads=2,
-            linear_key_head_dim=8,
-            linear_value_head_dim=8,
-            linear_conv_kernel_dim=4,
-            max_position_embeddings=256,
-        )
-        inner = _TinyCausalWrapper(config, Qwen3_5TextModel).eval()
-        inner.get_memory_footprint = lambda: 0
-    else:
-        from transformers import LlamaForCausalLM
-
-        inner = LlamaForCausalLM(_llama_config()).eval()
-
-    tokenizer = tokenizer or _WordTokenizer()
-
-    def _load(**kwargs):
-        return inner, tokenizer
-
-    monkeypatch.setattr(model, "_load_model", _load)
-    monkeypatch.setattr(model, "_get_full_prompt", lambda *args, **kwargs: "hello")
-    model.load()
-    return model
-
-
-def _config(**overrides):
-    config = {"device": "cpu", "max_num_seqs": 4, "max_tokens": 8}
-    config.update(overrides)
-    return config
 
 
 async def _chat(model, prompt, config):
@@ -355,6 +189,219 @@ async def test_chunked_backlog_tracks_waiting_queue(chunked_backlog_model, monke
     assert await scheduler.abort_request("last") == "DONE"
     assert not await scheduler.step()
     assert model.get_engine_load() == EngineLoad()
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_reserved_kv_append_and_retry(monkeypatch, tmp_path, hybrid):
+    from ..kv_cache import _ReservedDynamicLayer
+
+    torch.manual_seed(7)
+    engine = _make_model(
+        monkeypatch, tmp_path, _config(), hybrid=hybrid
+    )._chunked_engine
+    assert engine._direct_prefill
+    ids = list(range(3, 16))
+    prefix = engine.pool.create("prefix")
+    engine._forward_arrays([prefix], [ids[:5]])
+    cache = engine.pool.create("request")
+    cache.reserve(len(ids))
+    cache.copy_from(prefix, 5)
+    layers = [t.idx for t in engine.traits.layers if t.attention]
+    before = {i: tuple(x.clone() for x in cache.attention_state(i)) for i in layers}
+
+    # Fail after a layer wrote the tail. No prefix or length should be published.
+    update = _ReservedDynamicLayer.update
+
+    def fail(*args, **kwargs):
+        update(*args, **kwargs)
+        raise RuntimeError("injected failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_ReservedDynamicLayer, "update", fail)
+        with pytest.raises(RuntimeError, match="injected failure"):
+            engine._launch_arrays([cache], [[1, 2, 3]])
+
+    pending = engine._launch_arrays([cache], [ids[5:9]])
+    assert cache.length == 5
+    for i in layers:
+        layer = pending["out_cache"].layers[i]
+        assert isinstance(layer, _ReservedDynamicLayer)
+        assert layer._storage is cache._kv[i]
+        assert layer.get_seq_length() == 9
+        torch.testing.assert_close(cache.attention_state(i), before[i])
+        torch.testing.assert_close(prefix.attention_state(i), before[i])
+
+    engine._finish_arrays(pending)
+    assert cache.length == 9
+    for i in layers:
+        assert cache.attention_state(i)[0].shape[-2] == 9
+    logits = engine._forward_arrays([cache], [ids[9:]])
+    torch.testing.assert_close(
+        logits, engine._raw_forward_logits(ids), atol=1e-4, rtol=1e-4
+    )
+    assert cache.length == len(ids)
+    for i in layers:
+        torch.testing.assert_close(prefix.attention_state(i), before[i])
+
+
+def test_reserved_kv_requires_exclusive_capacity(monkeypatch, tmp_path):
+    from ..kv_cache import RequestKVCache, _ReservedDynamicLayer, gather_batch_cache
+
+    engine = _make_model(monkeypatch, tmp_path, _config())._chunked_engine
+    cache = RequestKVCache(engine.traits, block_size=1)
+    engine._forward_arrays([cache], [[3, 4, 5]])
+
+    def gather(width, rows=1):
+        result, _ = gather_batch_cache(
+            engine.traits,
+            [cache] * rows,
+            engine._model.config,
+            engine._input_device,
+            prefill_width=width,
+        )
+        return result.layers[0]
+
+    assert not isinstance(gather(2), _ReservedDynamicLayer)  # no reserve
+    cache.reserve(8)
+    assert not isinstance(gather(0), _ReservedDynamicLayer)  # persistent decode
+    assert not isinstance(gather(1), _ReservedDynamicLayer)
+    assert not isinstance(gather(2, 2), _ReservedDynamicLayer)
+    layer = gather(2)
+    assert isinstance(layer, _ReservedDynamicLayer)
+    # A model that appends a different width must use ordinary concatenation.
+    one = torch.ones_like(cache.attention_state(0)[0][:, :, :1])
+    keys, values = layer.update(one, one)
+    assert keys.shape[-2] == values.shape[-2] == 4
+    assert not keys.is_set_to(cache._kv[0][0][:, :, :4])
+    assert cache.attention_state(0)[0].shape[-2] == 3
+
+
+def test_continuation_late_hook_cannot_corrupt_prefix():
+    engine = _continuation_engine("llama")
+    assert engine.probe() and engine._direct_prefill
+    tokens = list(range(3, 19))
+    cache = engine.pool.create("custom")
+    cache.reserve(len(tokens))
+    engine._forward_arrays([cache], [tokens[:6]])
+    before = tuple(x.clone() for x in cache.attention_state(0))
+
+    def corrupt(model, args, kwargs, output):
+        kwargs[engine._cache_kwarg].layers[0].keys[:, :, :6].add_(1)
+        raise RuntimeError("custom forward failed")
+
+    with engine._model.register_forward_hook(corrupt, with_kwargs=True):
+        with pytest.raises(RuntimeError, match="custom forward failed"):
+            engine._forward_arrays([cache], [tokens[6:]])
+    assert cache.length == 6
+    torch.testing.assert_close(cache.attention_state(0), before, rtol=0, atol=0)
+    logits = engine._forward_arrays([cache], [tokens[6:]])
+    torch.testing.assert_close(logits, engine._raw_forward_logits(tokens))
+
+
+@pytest.mark.parametrize("global_hook", [False, True])
+def test_continuation_hook_during_gather(monkeypatch, global_hook):
+    from threading import Event
+
+    from .. import chunked_prefill as cp
+    from ..kv_cache import _ReservedDynamicLayer
+
+    engine = _continuation_engine("llama")
+    assert engine.probe() and engine._direct_prefill
+    cache = engine.pool.create("late")
+    cache.reserve(16)
+    engine._forward_arrays([cache], [[1, 2, 3]])
+    before = tuple(t.clone() for t in cache.attention_state(0))
+    ready, resume = Event(), Event()
+    gather = cp.gather_batch_cache
+
+    def pause(*args, **kwargs):
+        result = gather(*args, **kwargs)
+        if ready.is_set():
+            assert not isinstance(result[0].layers[0], _ReservedDynamicLayer)
+            return result
+        assert isinstance(result[0].layers[0], _ReservedDynamicLayer)
+        ready.set()
+        assert resume.wait(10)
+        return result
+
+    def corrupt(module, args, output):
+        if module is engine._model:
+            layer = engine._get_output_cache(output).layers[0]
+            layer.keys.zero_()
+            layer.values.zero_()
+            raise RuntimeError("late hook")
+
+    monkeypatch.setattr(cp, "gather_batch_cache", pause)
+    register = (
+        torch.nn.modules.module.register_module_forward_hook
+        if global_hook
+        else engine._model.register_forward_hook
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(engine._forward_arrays, [cache], [[4, 5]])
+        assert ready.wait(10)
+        with register(corrupt):
+            resume.set()
+            assert not sdpa.standard_decoder(engine._model)
+            with pytest.raises(RuntimeError, match="late hook"):
+                job.result(timeout=10)
+    assert cache.length == 3
+    torch.testing.assert_close(cache.attention_state(0), before, rtol=0, atol=0)
+
+
+def test_continuation_cache_attribute_access_is_isolated():
+    from ..kv_cache import _ReservedDynamicLayer
+
+    storage = [torch.randn(1, 2, 8, 4) for _ in range(2)]
+    prefix = tuple(t[:, :, :3].clone() for t in storage)
+    layer = _ReservedDynamicLayer(storage, 3, 2)
+    tail = torch.ones(1, 2, 2, 4)
+    result = layer.update(tail, tail)
+    assert all(t.is_set_to(s[:, :, :5]) for t, s in zip(result, storage))
+    # Even a hook registered after the last module check gets isolated tensors.
+    layer.keys.zero_()
+    layer.values.zero_()
+    assert layer.get_seq_length() == 5
+    for original, expected in zip(storage, prefix):
+        torch.testing.assert_close(original[:, :, :3], expected, atol=0, rtol=0)
+        torch.testing.assert_close(original[:, :, 3:5], tail)
+
+
+def test_continuation_probe_rejects_modified_prefix(monkeypatch):
+    from ..kv_cache import _ReservedDynamicLayer
+
+    engine = _continuation_engine("llama")
+    update = _ReservedDynamicLayer.update
+
+    def corrupt(self, *args, **kwargs):
+        keys, values = update(self, *args, **kwargs)
+        # Keep the logits unchanged so only the prefix check can detect this.
+        original = keys.clone()
+        keys[:, :, 0].add_(1)
+        return original, values
+
+    monkeypatch.setattr(_ReservedDynamicLayer, "update", corrupt)
+    assert engine.probe() and not engine._direct_prefill
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        torch.cuda.OutOfMemoryError("probe OOM"),
+        RuntimeError("CUDA error: device-side assert triggered"),
+    ],
+)
+def test_continuation_probe_propagates_device_error(monkeypatch, tmp_path, error):
+    from ..kv_cache import _ReservedDynamicLayer
+
+    model = _make_model(monkeypatch, tmp_path, _config())
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(_ReservedDynamicLayer, "update", fail)
+    with pytest.raises(type(error), match=str(error)):
+        model._create_chunked_engine()
 
 
 @pytest.fixture

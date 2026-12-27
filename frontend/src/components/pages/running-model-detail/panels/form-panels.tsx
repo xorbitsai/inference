@@ -5,6 +5,7 @@ import { ArrowLeftRight, Plus, Trash2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { FileUpload } from '@/components/ui/file-upload';
+import { useFormContext } from '@/components/ui/form';
 import { FormField } from '@/components/ui/form-field';
 import { FormList } from '@/components/ui/form-list';
 import { Input } from '@/components/ui/input';
@@ -77,7 +78,7 @@ function normalizeNumberInput(value: unknown) {
   return value === '' ? '' : Number(value);
 }
 
-function PromptFields() {
+function PromptFields({ negative = true }: { negative?: boolean } = {}) {
   const { t } = useI18n();
   return (
     <>
@@ -88,17 +89,20 @@ function PromptFields() {
       >
         <Textarea className="min-h-24" placeholder={t('runningModels.detail.promptPlaceholder')} />
       </FormField>
-      <FormField name="negative_prompt" label={t('runningModels.detail.negativePrompt')}>
-        <Textarea
-          className="min-h-20"
-          placeholder={t('runningModels.detail.negativePromptPlaceholder')}
-        />
-      </FormField>
+      {negative && (
+        <FormField name="negative_prompt" label={t('runningModels.detail.negativePrompt')}>
+          <Textarea
+            className="min-h-20"
+            placeholder={t('runningModels.detail.negativePromptPlaceholder')}
+          />
+        </FormField>
+      )}
     </>
   );
 }
 
 function ScalarSeedField({ form }: Pick<CapabilityFormProps, 'form'>) {
+  const { notifyUserChange } = useFormContext();
   const { t } = useI18n();
   return (
     <div className="flex items-end gap-2">
@@ -129,7 +133,10 @@ function ScalarSeedField({ form }: Pick<CapabilityFormProps, 'form'>) {
         size="icon"
         aria-label={t('runningModels.detail.generateRandomSeed')}
         title={t('runningModels.detail.generateRandomSeed')}
-        onClick={() => form.setFieldValue('seed', createRandomSeed())}
+        onClick={() => {
+          form.setFieldValue('seed', createRandomSeed());
+          notifyUserChange('seed');
+        }}
       >
         <span aria-hidden="true">🎲</span>
       </Button>
@@ -193,11 +200,15 @@ function ImageGenerationFields({
     label: option.value === 'default' ? t('runningModels.detail.defaultOption') : option.label,
   }));
 
+  const { notifyUserChange } = useFormContext();
   const generateRandomSeeds = () => {
+    notifyUserChange('seed');
     form.setFieldValue('seed', formatImageSeeds(generateRandomImageSeeds(imageCount)));
   };
 
   const swapDimensions = () => {
+    notifyUserChange('width');
+    notifyUserChange('height');
     const width = form.getFieldValue('width');
     const height = form.getFieldValue('height');
     form.setFieldsValue({ width: height, height: width });
@@ -309,8 +320,11 @@ function ImageGenerationFields({
 }
 
 function VideoFields({ form, model }: Pick<CapabilityFormProps, 'form' | 'model'>) {
+  const { notifyUserChange } = useFormContext();
   const { t } = useI18n();
   const swapDimensions = () => {
+    notifyUserChange('width');
+    notifyUserChange('height');
     const width = form.getFieldValue('width');
     const height = form.getFieldValue('height');
     form.setFieldsValue({ width: height, height: width });
@@ -638,7 +652,13 @@ export function OcrPanel() {
 export function TextToImagePanel({ form, model }: CapabilityFormProps) {
   return (
     <>
-      <PromptFields />
+      <PromptFields
+        negative={
+          !/^(ming-image|ideogram-?4[.]?6|iris-3b-turbo$|minimax-h3-image$)/i.test(
+            model.model_name || ''
+          )
+        }
+      />
       <ImageGenerationFields form={form} model={model} />
     </>
   );

@@ -1,4 +1,6 @@
 # CI: linux
+import pytest
+
 from ..llama3_tool_parser import Llama3ToolParser
 
 
@@ -159,6 +161,22 @@ class TestLlama3ToolParserSafeParsing:
         model_output = '"just a string"'
         result = self.parser.extract_tool_calls(model_output)
         assert result == [(model_output, None, None)]
+
+
+@pytest.mark.parametrize(
+    "model_output",
+    [
+        '{"name": "demo", "parameters": 7000000000}',
+        '{"name": 7, "parameters": {}}',
+        "{'name': 'demo', 'parameters': ['a', 'b']}",
+        '{"name": "", "parameters": {}}',
+    ],
+)
+def test_non_call_object_stays_content_in_both_modes(model_output):
+    parser = Llama3ToolParser()
+    assert parser.extract_tool_calls_streaming([""], model_output, model_output) is None
+    assert parser.flush_streaming_content(model_output) == model_output
+    assert parser.extract_tool_calls(model_output) == [(model_output, None, None)]
 
 
 def test_streaming_python_literal_tool_call():

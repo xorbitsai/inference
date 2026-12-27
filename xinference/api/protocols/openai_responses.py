@@ -315,6 +315,7 @@ def _convert_tools(
     tools: List[Dict[str, Any]] = []
     custom: Set[str] = set()
     namespaced: Dict[str, tuple[str, str]] = {}
+    identities: Dict[str, tuple[Optional[str], str, str]] = {}
 
     def add(tool: Any, namespace: Optional[str] = None) -> None:
         if not isinstance(tool, dict):
@@ -327,6 +328,13 @@ def _convert_tools(
         if not isinstance(name, str) or not name:
             raise ResponsesProtocolError(f"{tool['type']} tools require a name")
         flat = _flat_name(namespace, name)
+        # Tool choices and returned calls can only refer to the flattened name.
+        identity = (namespace, name, tool["type"])
+        if identities.setdefault(flat, identity) != identity:
+            raise ResponsesProtocolError(
+                f"Multiple tools map to the same chat function name: {flat}",
+                param="tools",
+            )
         if namespace:
             namespaced[flat] = (namespace, name)
         if tool["type"] == "custom":

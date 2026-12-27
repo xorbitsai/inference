@@ -35,6 +35,34 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _check_whisper_language(language: str, generation_config) -> None:
+    # Mirror the lookup transformers does in generate(), where an unknown
+    # language raises a plain ValueError that the API reports as a server error.
+    from transformers.models.whisper.tokenization_whisper import TO_LANGUAGE_CODE
+
+    lang_to_id = getattr(generation_config, "lang_to_id", None)
+    if not isinstance(lang_to_id, dict):
+        lang_to_id = None
+    normalized = language.lower()
+    if lang_to_id is not None:
+        if normalized in lang_to_id:
+            return
+    elif normalized.startswith("<|") and normalized.endswith("|>"):
+        # No checkpoint map to consult: accept any well-formed language token.
+        if normalized[2:-2] in TO_LANGUAGE_CODE.values():
+            return
+    if normalized in TO_LANGUAGE_CODE:
+        language_token = f"<|{TO_LANGUAGE_CODE[normalized]}|>"
+    elif normalized in TO_LANGUAGE_CODE.values():
+        language_token = f"<|{normalized}|>"
+    else:
+        raise InvalidModelRequestError(f"Unsupported Whisper language: {language}")
+    if lang_to_id is not None and language_token not in lang_to_id:
+        raise InvalidModelRequestError(
+            f"Unsupported Whisper language for this model: {language}"
+        )
+
+
 class WhisperModelConfig(TypedDict, total=False):
     chunk_length_s: Optional[float]
     stride_length_s: Optional[float]
@@ -123,17 +151,17 @@ class WhisperModel:
 
     def _generation_kwargs(self, task: str, language: Optional[str]) -> Dict:
         generate_kwargs: Dict = {}
+        # The ASR pipeline applies checkpoint task-specific generation settings.
+        generation_config = getattr(self._model, "generation_config", None)
+        multilingual = getattr(generation_config, "is_multilingual", None)
+        if not isinstance(multilingual, bool):
+            backend = getattr(self._model, "model", None)
+            generation_config = getattr(backend, "generation_config", None)
+            multilingual = getattr(generation_config, "is_multilingual", None)
         if task == "transcribe":
             # Let Whisper's generation config account for the decoder prefix by default.
             if self._max_new_tokens is not None:
                 generate_kwargs["max_new_tokens"] = self._max_new_tokens
-            # The ASR pipeline applies checkpoint task-specific generation settings.
-            generation_config = getattr(self._model, "generation_config", None)
-            multilingual = getattr(generation_config, "is_multilingual", None)
-            if not isinstance(multilingual, bool):
-                backend = getattr(self._model, "model", None)
-                generation_config = getattr(backend, "generation_config", None)
-                multilingual = getattr(generation_config, "is_multilingual", None)
             if multilingual is False:
                 # Transformers rejects both task and language for these checkpoints.
                 if language and language.lower() not in ("en", "english", "<|en|>"):
@@ -142,7 +170,9 @@ class WhisperModel:
                     )
                 return generate_kwargs
         generate_kwargs["task"] = task
-        if language is not None:
+        # A blank form field means no language, as for English-only checkpoints.
+        if language is not None and language.strip():
+            _check_whisper_language(language, generation_config)
             generate_kwargs["language"] = language
         return generate_kwargs
 
@@ -178,18 +208,65 @@ class WhisperModel:
             generate_kwargs, response_format, temperature, timestamp_granularities
         )
         assert callable(self._model)
+        if isinstance(audio, bytes) and self._reports_detected_language(
+            pipeline_kwargs
+        ):
+            audio = self._decode_audio(audio)
         result = self._model(audio, **pipeline_kwargs)
         return self._format_result(
-            result, response_format, temperature, pipeline_kwargs
+            result, response_format, temperature, pipeline_kwargs, audio
         )
 
     @staticmethod
-    def _format_result(results, response_format, temperature, pipeline_kwargs):
+    def _reports_detected_language(pipeline_kwargs: dict) -> bool:
+        # Only verbose_json sets return_timestamps. Translations are English, and
+        # so is the audio of English-only checkpoints, which take no task.
+        generate_kwargs = pipeline_kwargs["generate_kwargs"]
+        return (
+            "return_timestamps" in pipeline_kwargs
+            and generate_kwargs.get("task") == "transcribe"
+            and "language" not in generate_kwargs
+        )
+
+    def _detect_language(self, audio) -> str:
+        # The pipeline's return_language option shifts word timestamps by one
+        # token, so ask the model. The extractor keeps the first 30 seconds.
+        try:
+            from transformers.models.whisper.tokenization_whisper import LANGUAGES
+
+            assert self._model is not None
+            model = self._model.model
+            # A checkpoint can preset the language, then generate() detects nothing.
+            preset = getattr(model.generation_config, "language", None)
+            if preset is not None:
+                preset = preset.strip("<|>")
+                return LANGUAGES.get(preset, preset)
+            extractor = self._model.feature_extractor
+            features = extractor(
+                audio, sampling_rate=extractor.sampling_rate, return_tensors="pt"
+            ).input_features.to(model.device, model.dtype)
+            token_id = model.detect_language(features).item()
+            lang_to_id = model.generation_config.lang_to_id
+            code = next(k for k, v in lang_to_id.items() if v == token_id)[2:-2]
+            return LANGUAGES.get(code, code)
+        except Exception:
+            # The transcription itself succeeded, as did those of its batch peers.
+            logger.warning(
+                "Whisper language detection failed, reporting english", exc_info=True
+            )
+            return "english"
+
+    def _format_result(
+        self, results, response_format, temperature, pipeline_kwargs, audio
+    ):
         if response_format == "json":
             return {"text": results["text"]}
         generate_kwargs = pipeline_kwargs["generate_kwargs"]
         return_timestamps = pipeline_kwargs["return_timestamps"]
-        language = generate_kwargs.get("language", "english")
+        if self._reports_detected_language(pipeline_kwargs):
+            language = self._detect_language(audio)
+        else:
+            language = generate_kwargs.get("language", "english")
         task = generate_kwargs.get("task", "transcribe")
 
         if return_timestamps is True:
@@ -301,13 +378,16 @@ class WhisperModel:
     ) -> List[Union[dict, Exception]]:
         assert callable(self._model)
         first = requests[0]
+        decode = len(requests) > 1 or self._reports_detected_language(
+            first["pipeline_kwargs"]
+        )
         outputs: List[Union[dict, Exception]] = [{} for _ in requests]
         audios = []
         indices = []
         for index, request in enumerate(requests):
             try:
                 audio = request["audio"]
-                if len(requests) > 1 and isinstance(audio, bytes):
+                if decode and isinstance(audio, bytes):
                     audio = self._decode_audio(audio)
                 audios.append(audio)
                 indices.append(index)
@@ -322,13 +402,14 @@ class WhisperModel:
             results = [results]
         if not isinstance(results, list) or len(results) != len(indices):
             raise RuntimeError("Whisper returned an unexpected batch result count")
-        for index, result in zip(indices, results):
+        for index, audio, result in zip(indices, audios, results):
             request = requests[index]
             outputs[index] = self._format_result(
                 result,
                 request["response_format"],
                 request["temperature"],
                 request["pipeline_kwargs"],
+                audio,
             )
         return outputs
 

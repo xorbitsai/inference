@@ -4,6 +4,7 @@
 # You may obtain a copy of the License at
 # http://www.apache.org/licenses/LICENSE-2.0
 
+# CI: linux
 import os
 import signal
 import subprocess
@@ -14,6 +15,18 @@ import psutil
 import pytest
 
 from ..weight_cache import WeightCacheDaemon, _process_group_alive, _watcher_command
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_watcher_ignores_pid_zero(monkeypatch):
+    from types import SimpleNamespace
+
+    from ..weight_cache import _live_group_members
+
+    zero = SimpleNamespace(pid=0, info={"status": psutil.STATUS_RUNNING})
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs: [zero])
+    monkeypatch.setattr(os, "getpgid", lambda pid: os.getpgrp())
+    assert not list(_live_group_members(os.getpgrp(), os.getpid()))
 
 
 def wait_until(predicate, timeout=15):
@@ -57,7 +70,8 @@ def test_watcher_waits_for_ranks_and_escalates(tmp_path, mode):
         f"subprocess.Popen([sys.executable, '-c', {rank_code!r}])\n"
         "while True: time.sleep(0.1)\n"
     )
-    command = _watcher_command(os.getpid(), ["-c", child_code])
+    directory = tmp_path / "xinfw-test"
+    command = _watcher_command(os.getpid(), ["-c", child_code], directory=directory)
     # A watcher must start without importing the model package or GPU libraries.
     # Block those imports in fresh interpreters rather than relaxing timeouts.
     guard = tmp_path / "import-guard"
@@ -84,6 +98,11 @@ def test_watcher_waits_for_ranks_and_escalates(tmp_path, mode):
                 f"Path({str(watcher_pid)!r}).write_text(str(watcher.pid))\n"
                 f"while not Path({str(rank_pid)!r}).exists(): time.sleep(0.05)\n"
             )
+            import fcntl
+
+            (directory / "kv").mkdir(parents=True)
+            lease = (directory / "kv/0.ipc").open("wb")
+            fcntl.flock(lease, fcntl.LOCK_SH)
             parent = subprocess.Popen([sys.executable, "-c", parent_code], env=env)
             wait_until(watcher_pid.exists)
             pgid = int(watcher_pid.read_text())
@@ -95,6 +114,11 @@ def test_watcher_waits_for_ranks_and_escalates(tmp_path, mode):
         rank = int(rank_pid.read_text())
         if mode != "parent_death":
             daemon.stop()
+        else:
+            with lease:
+                wait_until(lambda: not alive(rank))
+                assert directory.exists()
+            wait_until(lambda: not directory.exists())
         wait_until(lambda: not alive(rank) and not alive(pgid))
         assert cleaned.exists() is (mode == "graceful")
     finally:

@@ -1297,3 +1297,86 @@ def test_native_effort_preserves_messages_and_cache_checkpoints():
         prepared["generate_config"]["chat_template_kwargs"]["reasoning_effort"] == "low"
     )
     assert request.cache_control["messages"][0]["content"] == "stable"
+
+
+def test_content_documents_preserve_tool_references_and_image_origin():
+    def content_doc(*blocks, **extra):
+        return {
+            "type": "document",
+            "source": {"type": "content", "content": list(blocks)},
+            **extra,
+        }
+
+    tools = [{"name": "Read", "input_schema": {"type": "object"}}]
+    ref_block = {"type": "tool_reference", "tool_name": "Read"}
+    direct_img = {
+        "type": "image",
+        "source": {"type": "url", "url": "https://example.com/direct.png"},
+    }
+    tool_img = {
+        "type": "image",
+        "source": {"type": "url", "url": "https://example.com/tool.png"},
+    }
+    parsed = parse_anthropic_request(
+        _base_request(
+            tools=tools,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        content_doc(ref_block, title="Catalog"),
+                        content_doc(direct_img, cache_control={"type": "ephemeral"}),
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_1",
+                            "name": "Read",
+                            "input": {},
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_1",
+                            "content": [content_doc(ref_block, tool_img)],
+                        }
+                    ],
+                },
+            ],
+        )
+    )
+    assert parsed.messages[0]["content"] == [
+        {"type": "text", "text": "Catalog\nTool available: Read"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/direct.png"}},
+    ]
+    assert parsed.messages[2] == {
+        "role": "tool",
+        "tool_call_id": "toolu_1",
+        "content": [
+            {"type": "text", "text": "Tool available: Read"},
+            {"type": "image_url", "image_url": {"url": "https://example.com/tool.png"}},
+        ],
+    }
+    assert parsed.content_metrics == {
+        "direct_images": 1,
+        "tool_result_images": 1,
+        "document_pages": 0,
+        "document_count": 3,
+        "total_images": 2,
+    }
+
+    missing_ref = content_doc({"type": "tool_reference", "tool_name": "missing"})
+    with pytest.raises(AnthropicProtocolError, match="Unknown tool reference: missing"):
+        parse_anthropic_request(
+            _base_request(
+                tools=tools,
+                messages=[{"role": "user", "content": [missing_ref]}],
+            )
+        )

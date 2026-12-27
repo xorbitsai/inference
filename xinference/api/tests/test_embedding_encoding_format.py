@@ -116,6 +116,69 @@ async def test_create_embedding_preserves_token_rows_and_weights(encoding_format
 
 
 @pytest.mark.asyncio
+async def test_create_embedding_null_encoding_format_keeps_lists():
+    # Clients that serialize unset fields send JSON null; use the default.
+    vectors = [[0.5, -1.0, 2.0], [0.1, 0.2, 0.3]]
+    api = MagicMock()
+    api._report_error_event = AsyncMock()
+    model = MagicMock(uid="replica-uid")
+    model.create_embedding = AsyncMock(
+        return_value=json.dumps(
+            {
+                "object": "list",
+                "model": "embed-model",
+                "data": [
+                    {"index": i, "object": "embedding", "embedding": vector}
+                    for i, vector in enumerate(vectors)
+                ],
+                "usage": {"prompt_tokens": 2, "total_tokens": 2},
+            }
+        ).encode()
+    )
+    request = MagicMock()
+    request.json = AsyncMock(
+        return_value={
+            "model": "embed-model",
+            "input": ["a", "b"],
+            "encoding_format": None,
+        }
+    )
+
+    with patch.object(restful_api, "require_model", AsyncMock(return_value=model)):
+        response = await restful_api.RESTfulAPI.create_embedding(api, request)
+
+    body = json.loads(response.body)
+    assert [item["embedding"] for item in body["data"]] == vectors
+    assert "encoding_format" not in model.create_embedding.await_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding_format", ["base_64", "Base64", "float32", ""])
+async def test_create_embedding_unknown_encoding_format_is_400(encoding_format):
+    api = MagicMock()
+    api._report_error_event = AsyncMock()
+    model = MagicMock(uid="replica-uid")
+    model.create_embedding = AsyncMock()
+    request = MagicMock()
+    request.json = AsyncMock(
+        return_value={
+            "model": "embed-model",
+            "input": "x",
+            "encoding_format": encoding_format,
+        }
+    )
+
+    with patch.object(restful_api, "require_model", AsyncMock(return_value=model)):
+        with pytest.raises(HTTPException) as raised:
+            await restful_api.RESTfulAPI.create_embedding(api, request)
+
+    assert raised.value.status_code == 400
+    assert "encoding_format" in raised.value.detail
+    # Rejected before any inference is requested.
+    model.create_embedding.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_create_embedding_base64_keeps_sparse_embeddings():
     sparse = {"hello": 0.25, "world": 0.5}
     body, _ = await _create_embedding([sparse], "base64")

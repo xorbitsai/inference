@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Union
 from urllib.parse import quote
@@ -106,6 +107,35 @@ class RESTfulModelHandle:
     def __del__(self):
         if self.session:
             self.close()
+
+
+def _duplex_start(parameters: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "event": "session.start",
+        "protocol_version": 1,
+        "task": "full_duplex",
+        "input": {
+            "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}
+        },
+        "parameters": parameters,
+    }
+
+
+class RESTfulDuplexModelHandle(RESTfulModelHandle):
+    @contextmanager
+    def connect(self, **parameters: Any) -> Iterator[Any]:
+        """Open a duplex session. Read session.started before sending PCM or events."""
+        from websockets.sync.client import connect
+
+        url = self._base_url + _model_instance_path(self._model_uid, "/realtime")
+        with connect(
+            url.replace("http", "ws", 1),
+            additional_headers=self.auth_headers,
+            max_size=2097152,
+            compression=None,
+        ) as ws:
+            ws.send(json.dumps(_duplex_start(parameters), ensure_ascii=False))
+            yield ws
 
 
 class RESTfulEmbeddingModelHandle(RESTfulModelHandle):
@@ -1872,6 +1902,10 @@ class Client:
                 return RESTfulGenerateModelHandle(
                     model_uid, self.base_url, auth_headers=self._headers
                 )
+            elif "full_duplex" in desc["model_ability"]:
+                return RESTfulDuplexModelHandle(
+                    model_uid, self.base_url, auth_headers=self._headers
+                )
             else:
                 raise ValueError(f"Unrecognized model ability: {desc['model_ability']}")
         elif desc["model_type"] == "embedding":
@@ -2022,7 +2056,7 @@ class Client:
         response = self.session.delete(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
-                f"Failed to register model, detail: {_get_error_string(response)}"
+                f"Failed to unregister model, detail: {_get_error_string(response)}"
             )
 
         response_data = response.json()
@@ -2182,7 +2216,7 @@ class Client:
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
-                f"Failed to list model registration, detail: {_get_error_string(response)}"
+                f"Failed to get model registration, detail: {_get_error_string(response)}"
             )
 
         response_data = response.json()

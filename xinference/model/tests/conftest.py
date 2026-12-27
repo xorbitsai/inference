@@ -10,7 +10,8 @@ import pytest
 def recovery_clock(monkeypatch):
     """Advance the sampler, pressure reader and gate without changing asyncio time."""
     from .. import vllm_load
-    from ..llm.vllm import core, prefill
+    from ..llm import prefill
+    from ..llm.vllm import core
 
     clock = SimpleNamespace(now=10.0, **vars(time))
     clock.monotonic = lambda: clock.now

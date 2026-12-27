@@ -43,6 +43,7 @@ from transformers.generation.logits_process import TopPLogitsWarper
 from ....device_utils import empty_cache
 from ....types import max_tokens_field
 from ...scheduler.request import InferenceRequest
+from . import prefill_sdpa as sdpa
 from .kv_cache import (
     CacheTraits,
     KVCachePool,
@@ -203,6 +204,8 @@ class ChunkedPrefillEngine:
         self._pad_token_id: int = 0
         self._peak_cache_bytes = 0
         self._decode_cache_enabled = False
+        self._direct_prefill = False
+        self._continuation_mask: Optional[sdpa.MaskFactory] = None
         self._decode_groups: Dict[Tuple[int, ...], _DecodeGroup] = {}
         self._prefix_cache: Optional[PrefixCache] = None
         self._decode_cache_hits = 0
@@ -250,6 +253,9 @@ class ChunkedPrefillEngine:
             "kv_cache_block_size": block_size,
             "max_batch_cache_bytes": max_batch_cache_bytes,
             "enable_decode_cache": bool(model_config.get("enable_decode_cache", True)),
+            "enable_direct_prefill": bool(
+                model_config.get("enable_direct_prefill", True)
+            ),
             "enable_prefix_cache": bool(model_config.get("enable_prefix_cache", False)),
             "enable_lpm_scheduling": bool(
                 model_config.get("enable_lpm_scheduling", True)
@@ -416,6 +422,8 @@ class ChunkedPrefillEngine:
             self._pool = KVCachePool(
                 traits, block_size=self._config["kv_cache_block_size"]
             )
+            self._direct_prefill = False
+            self._continuation_mask = None
             self._self_test(probe_ids)
             # The persistent decode cache cannot be rebuilt from a trimmed
             # sliding-window dense cache without extra work, so keep the simple
@@ -441,6 +449,8 @@ class ChunkedPrefillEngine:
             logger.info("Chunked prefill disabled for %s: %s", self._model_uid, exc)
             return False
         except Exception as exc:  # pragma: no cover - defensive
+            if sdpa.is_device_error(exc):
+                raise
             self._disabled_reason = f"probe failed: {exc.__class__.__name__}: {exc}"
             logger.warning(
                 "Chunked prefill probe failed for %s: %s",
@@ -463,7 +473,9 @@ class ChunkedPrefillEngine:
         try:
             embed = self._model.get_input_embeddings()
             return embed.weight.device
-        except Exception:  # pragma: no cover - defensive
+        except Exception as exc:  # pragma: no cover - defensive
+            if sdpa.is_device_error(exc):
+                raise
             device = getattr(self._model_obj, "_device", "cpu")
             if isinstance(device, str) and device != "auto":
                 return torch.device(device)
@@ -502,7 +514,9 @@ class ChunkedPrefillEngine:
         if vocab is None:
             try:
                 vocab = self._model.config.get_text_config().vocab_size
-            except Exception:
+            except Exception as exc:
+                if sdpa.is_device_error(exc):
+                    raise
                 vocab = None
         ids = [base] * _PROBE_TOKENS
         # Mix in a few ordinary ids when they are inside the vocabulary, so the
@@ -626,6 +640,68 @@ class ChunkedPrefillEngine:
                 "solo-chunk-b",
             ):
                 self._pool.free(name)
+
+        self._direct_prefill, self._continuation_mask = self._probe_continuation(
+            probe_ids, reference
+        )
+
+    def _probe_continuation(
+        self, ids: List[int], reference: torch.Tensor
+    ) -> Tuple[bool, Optional[sdpa.MaskFactory]]:
+        """Opt in independently. A rejected optimization must not disable batching."""
+        traits = self._traits
+        assert traits is not None
+        if traits.has_sliding or not sdpa.standard_decoder(self._model):
+            return False, None
+
+        prefix = RequestKVCache(traits)
+        prefix_ids, chunk = ids[:3], ids[3:]
+
+        direct = self._config["enable_direct_prefill"]
+
+        def check(factory: Optional[sdpa.MaskFactory]) -> None:
+            # Copy the prefix for each attempt. Never retry on a cache that
+            # may already have consumed part of the chunk.
+            trial = RequestKVCache(traits)
+            trial.reserve(len(ids))
+            trial.copy_from(prefix, prefix.length)
+            pending = self._launch_arrays_once(
+                [trial], [chunk], direct=direct, mask_factory=factory, probing=True
+            )
+            result = self._finish_arrays(pending)
+            self._assert_close("continuation", result[0], reference[0])
+            if direct:
+                for layer in traits.layers:
+                    if not layer.attention:
+                        continue
+                    before = prefix.attention_state(layer.idx)
+                    after = trial.attention_state(layer.idx)
+                    if (
+                        before is None
+                        or after is None
+                        or any(
+                            not torch.equal(old, new[:, :, : prefix.length])
+                            for old, new in zip(before, after)
+                        )
+                    ):
+                        raise KVStorageError("Direct append modified the cached prefix")
+
+        try:
+            self._forward_arrays([prefix], [prefix_ids])
+            if direct:
+                check(None)
+        except Exception as exc:
+            if sdpa.is_device_error(exc):
+                raise
+            logger.debug("Direct KV append unavailable", exc_info=True)
+            direct = False
+
+        if prefix.length != len(prefix_ids) or self._input_device is None:
+            return False, None
+        factory = sdpa.probe_mask(
+            self._model, traits, self._input_device, prefix.length, len(chunk), check
+        )
+        return direct, factory
 
     def _tolerance(self) -> float:
         # Continuing a sequence in a new chunk is not bit-exact against a full
@@ -1331,7 +1407,30 @@ class ChunkedPrefillEngine:
         caches: Sequence[RequestKVCache],
         chunks: Sequence[Sequence[int]],
     ):
-        """Launch the forward of one gathered batch; returns a pending handle."""
+        """Retry unsupported masks once with fresh KV, local to this batch."""
+        try:
+            return self._launch_arrays_once(
+                caches,
+                chunks,
+                direct=self._direct_prefill,
+                mask_factory=self._continuation_mask,
+            )
+        except sdpa.ContinuationUnavailable:
+            logger.debug("Using native continuation attention", exc_info=True)
+        # Release failed forward tensors before gathering the uncommitted prefix.
+        return self._launch_arrays_once(
+            caches, chunks, direct=self._direct_prefill, mask_factory=None
+        )
+
+    def _launch_arrays_once(
+        self,
+        caches: Sequence[RequestKVCache],
+        chunks: Sequence[Sequence[int]],
+        *,
+        direct: bool,
+        mask_factory: Optional[sdpa.MaskFactory],
+        probing: bool = False,
+    ):
         assert self._traits is not None and self._pool is not None
         chunk_len = max(len(chunk) for chunk in chunks)
         device = self._input_device
@@ -1344,10 +1443,49 @@ class ChunkedPrefillEngine:
             caches, chunks, self._input_device
         )
 
+        # Reject padded/small batches before walking the module tree. A single
+        # row may still append directly even if it needs the native mask.
+        continuation = padded_cache_len > 0 and chunk_len > 1
+        direct = (
+            continuation
+            and direct
+            and len(caches) == 1
+            and sdpa.can_share_kv(self._model)
+        )
+        assert device is not None
+        gather_args = (self._traits, caches, self._model.config, device)
         cache_obj, cache_len = gather_batch_cache(
-            self._traits, caches, self._model.config, device  # type: ignore[arg-type]
+            *gather_args, prefill_width=chunk_len if direct else 0
         )
         assert cache_len == padded_cache_len
+        bias = None
+        if (
+            continuation
+            and mask_factory is not None
+            and (
+                probing
+                or chunk_len * (cache_len + chunk_len)
+                >= sdpa.MIN_SDPA_PREFILL_TOKENS**2
+            )
+            and all(c.length == cache_len for c in caches)
+            and all(len(chunk) == chunk_len for chunk in chunks)
+            and sdpa.supports_continuation_bias(
+                self._model, self._traits, self._input_device
+            )
+        ):
+            bias = sdpa.continuation_bias(
+                mask_factory, chunk_len, cache_len + chunk_len, probing=probing
+            )
+
+        # Gather and mask construction can release the GIL. Validate the
+        # decoder again before exposing the request's storage to attention.
+        if direct or bias is not None:
+            if sdpa.standard_decoder(self._model):
+                if bias is not None:
+                    attention_mask = bias
+            elif direct:
+                del cache_obj
+                cache_obj, _ = gather_batch_cache(*gather_args)
         kwargs: Dict[str, Any] = {
             "input_ids": input_ids,
             "attention_mask": attention_mask,
@@ -1357,7 +1495,17 @@ class ChunkedPrefillEngine:
         }
         if self._logits_to_keep_supported:
             kwargs["logits_to_keep"] = 1
-        with torch.inference_mode():
+        with (
+            torch.inference_mode(),
+            sdpa.prefill_context(
+                self._model,
+                self._traits,
+                self._input_device,
+                chunks,
+                chunk_len,
+                cache_len,
+            ),
+        ):
             out = self._model(**kwargs)
         logits = self._last_logits(out.logits)
         out_cache = self._get_output_cache(out)
@@ -1617,6 +1765,7 @@ def extract_engine_config(model_config: Dict[str, Any]) -> Dict[str, Any]:
         ),
         "kv_cache_block_size": model_config.get("kv_cache_block_size", 64),
         "enable_decode_cache": model_config.get("enable_decode_cache", True),
+        "enable_direct_prefill": model_config.get("enable_direct_prefill", True),
         "enable_prefix_cache": model_config.get("enable_prefix_cache", False),
         "enable_lpm_scheduling": model_config.get("enable_lpm_scheduling", True),
         "enable_overlap_scheduling": model_config.get(

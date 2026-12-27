@@ -85,6 +85,9 @@ _AUTH_PREFIXES = (
     "/v1/auth/",
 )
 
+# Polled by the Web UI: the list view and the per-task detail view.
+_GENERATION_TASKS = "/v1/generation-tasks"
+
 
 def should_skip_audit(endpoint: str) -> bool:
     for prefix in _AUDIT_SKIP_ENDPOINTS:
@@ -95,11 +98,19 @@ def should_skip_audit(endpoint: str) -> bool:
 
 def should_skip_completed_audit(method: str, endpoint: str, status_code: int) -> bool:
     """Return whether a completed request is routine audit noise."""
-    return (
-        method == "GET"
-        and endpoint in ("/metrics", "/v1/auth/me")
-        and status_code < 400
-    )
+    if method != "GET" or status_code >= 400:
+        return False
+    return endpoint in ("/metrics", "/v1/auth/me") or _is_generation_poll(endpoint)
+
+
+def _is_generation_poll(endpoint: str) -> bool:
+    """The Web UI polls its own generation list and detail views."""
+    if endpoint == _GENERATION_TASKS:
+        return True
+    if not endpoint.startswith(_GENERATION_TASKS + "/"):
+        return False
+    # Detail only. Cancels, deletes and artifact downloads stay audited.
+    return "/" not in endpoint[len(_GENERATION_TASKS) + 1 :]
 
 
 def classify_endpoint(endpoint: str) -> str:

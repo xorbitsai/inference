@@ -32,6 +32,11 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import torch
 from transformers.cache_utils import DynamicCache
 
+try:
+    from transformers.cache_utils import DynamicLayer
+except ImportError:  # transformers before the layer-based cache API
+    DynamicLayer = object  # type: ignore[assignment,misc]
+
 # The layer-based Cache API (``cache.layers`` + ``CacheLayerMixin``) exists from
 # transformers 5.x on.  Xinference also supports 4.x (the CI model constraints
 # pin 4.57), where the chunked path has to fall back to the previous step
@@ -547,11 +552,89 @@ class RequestKVCache:
         return f"<RequestKVCache length={self.length} layers={len(self._kv)}>"
 
 
+class _ReservedDynamicLayer(DynamicLayer):
+    """One continuation forward over a request's preallocated full KV.
+
+    Only the unused tail may be written. The request still exposes the old
+    prefix until scatter, even if the forward fails after updating this layer.
+    """
+
+    def __init__(self, storage: List[torch.Tensor], past: int, width: int):
+        self._storage: Optional[List[torch.Tensor]] = None
+        super().__init__()
+        self.device = storage[0].device
+        self.is_initialized = True
+        self._storage = storage
+        self._length = past
+        self._past = past
+        self._end = past + width
+
+    def _materialize(self) -> None:
+        # The normal decoder only calls get_seq_length and update. A hook can
+        # appear even after gather. Give direct attribute users an independent
+        # dense layer so an in-place edit cannot corrupt the request prefix.
+        if self._storage is not None:
+            self._keys, self._values = (
+                t[:, :, : self._length].clone() for t in self._storage
+            )
+            self._storage = None
+
+    @property
+    def keys(self):
+        self._materialize()
+        return self._keys
+
+    @keys.setter
+    def keys(self, value):
+        self._materialize()
+        self._keys = value
+
+    @property
+    def values(self):
+        self._materialize()
+        return self._values
+
+    @values.setter
+    def values(self, value):
+        self._materialize()
+        self._values = value
+
+    def get_seq_length(self) -> int:
+        if self._storage is not None:
+            return self._length
+        return super().get_seq_length()
+
+    def update(
+        self, key_states: torch.Tensor, value_states: torch.Tensor, *args, **kwargs
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        if self._storage is None:
+            return super().update(key_states, value_states, *args, **kwargs)
+        k, v = self._storage
+        tail = slice(self._past, self._end)
+        new_keys, new_values = k[:, :, tail], v[:, :, tail]
+        if (
+            self.get_seq_length() != self._past
+            or key_states.shape != new_keys.shape
+            or value_states.shape != key_states.shape
+            or key_states.dtype != k.dtype
+            or value_states.dtype != v.dtype
+            or key_states.device != k.device
+            or value_states.device != v.device
+        ):
+            return super().update(key_states, value_states, *args, **kwargs)
+        new_keys.copy_(key_states)
+        new_values.copy_(value_states)
+        self._length = self._end
+        return k[:, :, : self._end], v[:, :, : self._end]
+
+
 def gather_batch_cache(
     traits: CacheTraits,
     templates: Sequence[RequestKVCache],
     config,
     device: torch.device,
+    *,
+    prefill_width: int = 0,
 ) -> Tuple[DynamicCache, int]:
     """Build a padded dense ``DynamicCache`` from per-request caches.
 
@@ -572,9 +655,26 @@ def gather_batch_cache(
             f"{len(traits.layers)}"
         )
 
+    # Persistent decode batches must always own their storage. Only a single
+    # prefill row can be represented by a view without padding or copying.
+    direct = batch == 1 and cache_len > 0 and prefill_width > 1
     for layer_traits in traits.layers:
         layer = cache.layers[layer_traits.idx]
         if layer_traits.dummy:
+            continue
+        if (
+            direct
+            and type(layer) is DynamicLayer
+            and layer_traits.attention
+            and not layer_traits.linear
+            and not layer_traits.sliding
+            and templates[0]._kv_stored.get(layer_traits.idx) == cache_len
+            and templates[0]._kv_capacity.get(layer_traits.idx, 0)
+            >= cache_len + prefill_width
+        ):
+            cache.layers[layer_traits.idx] = _ReservedDynamicLayer(
+                templates[0]._kv[layer_traits.idx], cache_len, prefill_width
+            )
             continue
         if layer_traits.attention:
             _gather_attention_layer(
@@ -752,6 +852,15 @@ def _scatter_attention_layer(
     padded_cache_len: int,
     padded_chunk_len: int,
 ) -> None:
+    if isinstance(layer, _ReservedDynamicLayer) and layer._storage is not None:
+        tpl = templates[0]
+        total_len = layer.get_seq_length()
+        if (
+            layer._storage is tpl._kv.get(traits.idx)
+            and total_len == padded_cache_len + padded_chunk_len
+        ):
+            tpl._kv_stored[traits.idx] = total_len
+            return
     keys = getattr(layer, "keys", None)
     values = getattr(layer, "values", None)
     if keys is None or values is None or keys.numel() == 0:

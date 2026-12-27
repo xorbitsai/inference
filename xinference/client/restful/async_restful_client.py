@@ -13,6 +13,7 @@
 # limitations under the License.
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Union
 from urllib.parse import quote
@@ -30,7 +31,7 @@ from ..common import (
     normalize_endpoint,
     read_file_input,
 )
-from .restful_client import _model_instance_path
+from .restful_client import _duplex_start, _model_instance_path
 
 if TYPE_CHECKING:
     from ...types import (
@@ -133,6 +134,20 @@ class AsyncRESTfulModelHandle:
 
     def __del__(self):
         _schedule_session_close(self)
+
+
+class AsyncRESTfulDuplexModelHandle(AsyncRESTfulModelHandle):
+    @asynccontextmanager
+    async def connect(
+        self, **parameters: Any
+    ) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+        """Open a duplex session. Read session.started before sending PCM or events."""
+        url = self._base_url + _model_instance_path(self._model_uid, "/realtime")
+        async with self.session.ws_connect(
+            url, headers=self.auth_headers, heartbeat=25, max_msg_size=2097153
+        ) as ws:
+            await ws.send_json(_duplex_start(parameters))
+            yield ws
 
 
 class AsyncRESTfulEmbeddingModelHandle(AsyncRESTfulModelHandle):
@@ -1579,7 +1594,7 @@ class AsyncClient:
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to get cluster information, detail: {await _get_error_string(response)}"
+                f"Failed to fetch VLLM models. detail: {await _get_error_string(response)}"
             )
 
         try:
@@ -1600,7 +1615,7 @@ class AsyncClient:
         response = await self.session.post(url, json=payload)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to get cluster information, detail: {await _get_error_string(response)}"
+                f"Failed to login, detail: {await _get_error_string(response)}"
             )
 
         response_data = await response.json()
@@ -2058,7 +2073,7 @@ class AsyncClient:
         response = await self.session.get(
             url,
             headers=self._headers,
-            params={"model_name": model_name, "model_uid": model_uid},
+            params=_filter_params({"model_name": model_name, "model_uid": model_uid}),
         )
         if response.status != 200:
             raise RuntimeError("Failed to get instance info")
@@ -2116,6 +2131,10 @@ class AsyncClient:
                 )
             elif "generate" in desc["model_ability"]:
                 return AsyncRESTfulGenerateModelHandle(
+                    model_uid, self.base_url, auth_headers=self._headers
+                )
+            elif "full_duplex" in desc["model_ability"]:
+                return AsyncRESTfulDuplexModelHandle(
                     model_uid, self.base_url, auth_headers=self._headers
                 )
             else:
@@ -2276,14 +2295,16 @@ class AsyncClient:
         response = await self.session.delete(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to register model, detail: {await _get_error_string(response)}"
+                f"Failed to unregister model, detail: {await _get_error_string(response)}"
             )
 
         response_data = await response.json()
         await _release_response(response)
         return response_data
 
-    async def list_model_registrations(self, model_type: str) -> List[Dict[str, Any]]:
+    async def list_model_registrations(
+        self, model_type: str, detailed: bool = False
+    ) -> List[Dict[str, Any]]:
         """
         List models registered on the server.
 
@@ -2291,6 +2312,8 @@ class AsyncClient:
         ----------
         model_type: str
             The type of the model.
+        detailed: bool
+            Whether to display detailed information.
 
         Returns
         -------
@@ -2305,7 +2328,11 @@ class AsyncClient:
         """
         await self._ensure_initialized()
         url = f"{self.base_url}/v1/model_registrations/{model_type}"
-        response = await self.session.get(url, headers=self._headers)
+        response = await self.session.get(
+            url,
+            headers=self._headers,
+            params={"detailed": "true" if detailed else "false"},
+        )
         if response.status != 200:
             raise RuntimeError(
                 f"Failed to list model registration, detail: {await _get_error_string(response)}"
@@ -2444,7 +2471,7 @@ class AsyncClient:
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to list model registration, detail: {await _get_error_string(response)}"
+                f"Failed to get model registration, detail: {await _get_error_string(response)}"
             )
 
         response_data = await response.json()

@@ -12,7 +12,7 @@ import pytest
 
 from ...core.exceptions import RequestQueueFullError
 from ...core.tests.test_chat_routing_capacity import _reservation_supervisor
-from ..llm.vllm.prefill import EnginePressure, PrefillAdmission, PrefillPolicy
+from ..llm.prefill import EnginePressure, PrefillAdmission, PrefillPolicy
 
 
 def output(tokens=(1,), cached=0):
@@ -169,7 +169,7 @@ def _clear_pressure(**changes):
 
 @pytest.mark.asyncio
 async def test_recovery_uses_fair_heads_uncached_cost(monkeypatch):
-    from ..llm.vllm import prefill
+    from ..llm import prefill
 
     now = 100.0
     monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: now))
@@ -892,7 +892,7 @@ def test_recovery_falls_back_if_spare_capacity_is_uncertain(pressure):
 
 @pytest.mark.asyncio
 async def test_recovery_defers_to_a_waiter_that_just_became_short(monkeypatch):
-    from ..llm.vllm import prefill
+    from ..llm import prefill
 
     now = 10.0
     monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: now))
@@ -1792,7 +1792,7 @@ async def test_cancelling_xavier_refresh_cancels_tracker_rpc(monkeypatch):
 
 
 def test_adaptive_chunks_only_with_native_support():
-    from ..llm.vllm.prefill import configure_chunks
+    from ..llm.vllm.prefill_config import configure_chunks
 
     class New:
         def __init__(

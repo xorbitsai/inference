@@ -99,6 +99,7 @@ with ``--<option> <value>`` on the command line:
 * ``max_padding_ratio`` (default ``3.0``): maximum padding waste of a gathered batch relative to its real tokens.
 * ``max_batch_cache_bytes`` (default ``1073741824``): memory budget of one gathered batch cache.
 * ``kv_cache_block_size`` (default ``64``): token granularity of per-request cache allocation.
+* ``enable_direct_prefill`` (default ``true``) lets eligible single-request prefill chunks append directly to reserved KV storage. Set it to ``false`` if your model changes cached keys or values in place.
 * ``enable_decode_cache`` (default ``true``): keep a persistent dense decode cache so decode steps do not rebuild the batch cache every token (auto-disabled for sliding-window models; lower memory/latency trade-off only).
 * ``enable_prefix_cache`` (default ``false``): copy the longest common prompt prefix of previous requests instead of recomputing it (opt-in; helps repeated system prompts and lowers TTFT). ``prefix_cache_max_bytes`` (default ``268435456``) bounds the cached KV snapshots.
 * ``enable_lpm_scheduling`` (default ``true``): rank waiting requests by cached prefix length and let shared-prefix requests reuse one prefill; ``prefill_schedule_policy`` (``fcfs`` by default, or ``shortest_remaining``) controls which chunked prompt is serviced first. ``enable_overlap_scheduling`` (default ``true``) launches all physical forwards of a step before sampling, overlapping host-side preparation with GPU execution.

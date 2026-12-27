@@ -60,6 +60,9 @@ def test_is_valid_model_name():
     assert not is_valid_model_name(".")
     assert not is_valid_model_name("..")
     assert not is_valid_model_name("   ")
+    assert not is_valid_model_name("foo\n")
+    assert not is_valid_model_name("foo\r\n")
+    assert not is_valid_model_name("\n")
     assert not is_valid_model_name("")
 
 
@@ -1148,6 +1151,8 @@ def test_async_prepare_reasoning_keeps_leading_chunk_without_text(leading):
         (["a", "</think>", "b", "</think>", "c"], "a", "b</think>c", False),
         (["a</think>b", "c</think>d"], "\na", "bc</think>d", True),
         (["a", "</think>", "use ", "<think>", "x"], "a", "use <think>x", False),
+        (["a</think>use <think>x"], "a", "use <think>x", False),
+        (["pl", "an</think>use <think>x"], "plan", "use <think>x", False),
     ],
 )
 def test_to_chat_completion_chunks_start_tag_after_leading_whitespace(
@@ -4191,7 +4196,7 @@ def test_tojson_tool_history_renders_arguments_as_an_object(model_name):
     )
     tokenizer = None
     if model_name == "gpt-oss":
-        # gpt-oss calls strftime_now, which only apply_chat_template provides.
+        # Exercise the tokenizer path with the gpt-oss template.
         backend = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
         backend.pre_tokenizer = pre_tokenizers.Whitespace()
         tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]")
@@ -4538,6 +4543,39 @@ def test_single_image_content_is_kept():
     original = deepcopy(messages)
     ChatModelMixin().convert_messages_with_content_list_to_str_conversion(messages)
     assert messages == original
+
+
+def test_multiple_images_without_text_render_as_empty_content():
+    from .. import BUILTIN_LLM_FAMILIES
+
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == "qwen3")
+    mixin = ChatModelMixin()
+    mixin.model_family = family
+    images = [
+        {"type": "image_url", "image_url": {"url": f"https://example.com/{n}.png"}}
+        for n in ("a", "b")
+    ]
+    messages = [{"role": "user", "content": images}]
+    prompt = mixin.get_full_context(messages, family.chat_template)
+
+    assert "<|im_start|>user\n<|im_end|>" in prompt
+    assert "example.com" not in prompt
+
+
+def test_mixed_text_and_image_content_has_no_stray_newline():
+    image = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "Describe it"}, image]},
+        {"role": "user", "content": [image, {"type": "text", "text": "Hi"}]},
+    ]
+    ChatModelMixin().convert_messages_with_content_list_to_str_conversion(messages)
+    assert [m["content"] for m in messages] == ["Describe it", "Hi"]
+
+
+def test_raw_template_supports_strftime_now():
+    template = "{{ strftime_now('%Y-%m-%d') }}"
+    prompt = ChatModelMixin()._build_from_raw_template([], template)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", prompt)
 
 
 def test_raw_template_can_omit_generation_prefix():

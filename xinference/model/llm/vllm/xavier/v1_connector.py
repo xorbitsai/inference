@@ -524,6 +524,17 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 "require text-only models or language_model_only=True"
             )
         self._store_group_ids = self._resolve_store_group_ids(kv_cache_config)
+        from .....inference_diagnostics import MM_ADMISSION
+
+        self._admission_groups = None
+        if MM_ADMISSION and multimodal:
+            specs = getattr(kv_cache_config, "kv_cache_groups", None) or []
+            if specs and all(
+                hasattr(g.kv_cache_spec, "prefix_cacheable") for g in specs
+            ):
+                self._admission_groups = tuple(
+                    i for i, g in enumerate(specs) if g.kv_cache_spec.prefix_cacheable
+                )
         self._block_size = self._resolve_block_size(
             kv_cache_config, strict=self._snapshot_shards > 1 or multimodal
         )
@@ -2725,6 +2736,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     self._kv_schema.layers,
                     self._kv_schema.cache_dtype,
                     *self._shard_args(),
+                    **(
+                        {"admission_groups": self._admission_groups}
+                        if getattr(self, "_admission_groups", None)
+                        else {}
+                    ),
                 )
                 is not False
             )
@@ -5805,16 +5821,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 continue
             extra_hash = self._none_hash
             if mm_keys:
-                # As in vLLM's block hashes: every item overlapping the block,
-                # with its offset relative to the block start.
-                end = start + len(chunk)
-                overlapping = [
-                    (identifier, offset - start)
-                    for offset, length, identifier in mm_keys
-                    if offset < end and offset + length > start
-                ]
-                if overlapping:
-                    extra_hash = xxhash.xxh64_intdigest(repr(overlapping).encode())
+                from ..mm_blocks import image_hash
+
+                value = image_hash(mm_keys, start, start + len(chunk))
+                if value is not None:
+                    extra_hash = value
             content_hash = hash_block_tokens(
                 block_idx == 0,
                 self._none_hash if block_idx == 0 else prev_hash,

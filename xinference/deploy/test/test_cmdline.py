@@ -226,6 +226,28 @@ def test_cmdline_model_path_error(setup):
         raise e.with_traceback(tb)
 
 
+def test_register_model_reads_file_as_utf8(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    def cp1252_open(file, mode="r", *args, encoding=None, **kwargs):
+        # Windows opens text files with the locale encoding by default
+        return open(file, mode, *args, encoding=encoding or "cp1252", **kwargs)
+
+    client = MagicMock()
+    monkeypatch.setattr(cmdline_module, "RESTfulClient", lambda **kwargs: client)
+    monkeypatch.setattr(cmdline_module, "open", cp1252_open, raising=False)
+    model = '{"model_name": "custom", "chat_template": "<｜end▁of▁sentence｜>"}'
+    model_file = tmp_path / "model.json"
+    model_file.write_text(model, encoding="utf-8")
+
+    result = CliRunner().invoke(
+        register_model, ["--file", str(model_file), "--api-key", "key"]
+    )
+
+    assert result.exit_code == 0, result.exception
+    assert client.register_model.call_args.kwargs["model"] == model
+
+
 @pytest.mark.platform_slow
 def test_cmdline_of_custom_model(setup):
     endpoint, _ = setup
@@ -1124,6 +1146,21 @@ def test_assistant_default_launch_preserves_explicit_cpu_placement():
     assert "n_gpu" in config and config["n_gpu"] is None
 
 
+def test_assistant_engine_override_does_not_inherit_cpu_placement():
+    from ..assistant_stack import AssistantSettings
+
+    model = {
+        "model_engine": "transformers",
+        "model_format": "pytorch",
+        "quantization": "none",
+        "n_ctx": None,
+        "n_gpu_layers": None,
+        "n_parallel": None,
+    }
+    assert "n_gpu" not in AssistantSettings(model=model).launch()
+    assert AssistantSettings(model={**model, "n_gpu": None}).launch()["n_gpu"] is None
+
+
 def test_assistant_thinking_can_be_explicitly_enabled():
     from ..assistant_stack import AssistantSettings
 
@@ -1736,3 +1773,27 @@ def test_assistant_bootstrap_reuses_generated_admin_credentials(monkeypatch, tmp
     assert json.loads(admin_file.read_text()) == credentials
     assert credentials["username"] == "admin"
     assert len(credentials["password"]) > 32
+
+
+@pytest.mark.parametrize(
+    ("gpu_idx", "expected"),
+    [("0", [0]), ("0,1", [0, 1]), ("0,1,", [0, 1]), ("0, 1", [0, 1])],
+)
+def test_launch_gpu_idx_is_parsed(monkeypatch, gpu_idx, expected):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, gpu_idx, "--gpu-idx"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls["launch_kwargs"]["gpu_idx"] == expected
+
+
+@pytest.mark.parametrize("gpu_idx", ["", ",", "0,a", "gpu0"])
+def test_launch_gpu_idx_rejects_invalid_value(monkeypatch, gpu_idx):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, gpu_idx, "--gpu-idx"
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "--gpu-idx" in result.output
+    assert "launch_kwargs" not in calls

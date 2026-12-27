@@ -119,7 +119,7 @@ def _load_chat_template_file(model_dir: str) -> Optional[str]:
     chat_template_path = _ensure_within_allowed_roots(chat_template_path)
     with open(chat_template_path, "r", encoding="utf-8") as file:
         content = file.read()
-    return content.strip() if content else None
+    return content if content.strip() else None
 
 
 def _get_first_value(config: Dict[str, Any], *keys: str) -> Optional[Any]:
@@ -411,6 +411,8 @@ def build_llm_registration_from_local_config(
         result["chat_template"] = prompt_style.get("chat_template")
         result["stop"] = prompt_style.get("stop")
         result["stop_token_ids"] = prompt_style.get("stop_token_ids")
+    elif chat_template:
+        result["chat_template"] = chat_template
     if "reasoning" in model_ability and prompt_style:
         result["reasoning_start_tag"] = prompt_style.get("reasoning_start_tag")
         result["reasoning_end_tag"] = prompt_style.get("reasoning_end_tag")

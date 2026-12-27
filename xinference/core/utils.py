@@ -373,7 +373,12 @@ def log_sync(logger, level=logging.DEBUG, log_exception=True):
 
 def prefill_routing_enabled(model_engine: Optional[str], policy: Any) -> bool:
     # CLI launch arguments can still contain a JSON-encoded boolean.
-    return (model_engine or "").lower() == "vllm" and not (
+    return (model_engine or "").lower() in {
+        "vllm",
+        "sglang",
+        "trt-llm",
+        "mlx",
+    } and not (
         policy is False or (isinstance(policy, str) and policy.strip() == "false")
     )
 
@@ -702,6 +707,10 @@ def build_subpool_envs_for_python(
         "CONDA_DEFAULT_ENV",
     ):
         result[name] = ""
+    # Both the environment probe (-c) and Xoscar (-m) otherwise prepend
+    # the Worker's current directory even with an empty PYTHONPATH. A
+    # source checkout there can shadow the selected environment's wheel.
+    result["PYTHONSAFEPATH"] = "1"
     result["PATH"] = os.pathsep.join(
         [
             os.path.dirname(python_executable),

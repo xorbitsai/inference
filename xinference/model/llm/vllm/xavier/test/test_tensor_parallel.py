@@ -2781,3 +2781,37 @@ def test_shard_drain_bounds_work_and_tracks_shared_rows(
         assert state.copies.pop()[0] == [12, 13]
     finally:
         worker.shutdown()
+
+
+@pytest.mark.parametrize("other", [(8,), (7,), None])
+def test_admission_requires_agreement_from_all_workers(other):
+    actor = _actor()
+    layers = [{"a": ((2,), torch.float16)}, {"b": ((2,), torch.float16)}]
+    TransferActor.configure_kv_schema_v1(actor, 64, layers[0], "auto", 0, 2, (8,))
+    assert TransferActor.get_admission_groups_v1(actor) is None
+    TransferActor.configure_kv_schema_v1(actor, 64, layers[1], "auto", 1, 2, other)
+    TransferActor.configure_kv_schema_v1(
+        actor, 64, {**layers[0], **layers[1]}, "auto", admission_groups=(8,)
+    )
+    expected = (8,) if other == (8,) else None
+    assert TransferActor.get_admission_groups_v1(actor) == expected
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_mm_admission_reports_cacheable_specs(
+    connector_module, shared_config, monkeypatch, enabled
+):
+    from xinference import inference_diagnostics
+
+    monkeypatch.setattr(inference_diagnostics, "MM_ADMISSION", enabled)
+    shared_config.model_config.is_multimodal_model = True
+    caches = _groups(
+        (["window"], _spec(prefix_cacheable=False, block_size=32)),
+        (["latent"], _spec()),
+        (["index"], _spec()),
+    )
+    instance = connector_module.XavierConnector(shared_config, None, caches)
+    try:
+        assert instance._admission_groups == ((1, 2) if enabled else None)
+    finally:
+        instance.shutdown()

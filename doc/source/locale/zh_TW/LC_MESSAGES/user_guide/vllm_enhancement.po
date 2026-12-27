@@ -454,9 +454,9 @@ msgstr ""
 msgid "LMCache"
 msgstr "LMCache"
 
-#: ../../source/user_guide/vllm_enhancement.rst:213
-msgid "TRT-LLM does not support ``cache_salt`` through this adapter."
-msgstr "此適配器的 TRT-LLM 尚不支援 ``cache_salt``。"
+#: ../../source/user_guide/vllm_enhancement.rst:362
+msgid "TRT-LLM rejects requests that specify ``cache_salt`` if the runtime lacks this parameter or the replica uses ``kv_connector_config``, Xavier or native P/D."
+msgstr "如果執行環境缺少 ``cache_salt`` 參數，或副本使用 ``kv_connector_config``、Xavier 或原生 P/D，TRT-LLM 會拒絕帶有此參數的請求。"
 
 
 #: source/user_guide/vllm_enhancement.rst:184
@@ -654,8 +654,16 @@ msgid "A single non-recurrent vLLM replica with tensor parallelism and ``xavier_
 msgstr "單一非循環 vLLM 副本在啟用張量並行且未設定 ``xavier_gpu_cache_bytes`` 時，可還原自己的 LMCache 快照。vLLM >= ``0.34.0`` 時，這些副本也支援 DP=PCP=DCP=1 的管線並行。每個管線階段的所有 TP rank 都儲存各自的分片後，前綴才可重複使用。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:272
-msgid "For an autoscaled deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. This mode supports a single Supervisor without controller failover. This mode requires a replica policy provider with Xavier scale-in handoff support, vLLM >= ``0.34.0``, < ``0.35``, one full-attention KV group with equal cache and hash block sizes, and one worker per replica with the native vLLM executor. Each replica writes prefix blocks through vLLM offload to the same storage actor, including when the replicas run on different machines. Install LMCache >= ``0.5.9`` and < ``0.6`` on the model-service or supervisor host. The filesystem budget and path belong to that storage host. Replicas must load matching checkpoint assets and use the same KV layout. Their local paths can differ. On each model Worker, allow about ``cpu_bytes`` of ``/dev/shm`` per replica for vLLM staging, in addition to other shared memory use. Include replicas added during scale-out. This budget is separate from LMCache memory on the storage host."
-msgstr "部署自動調整副本數量的服務時，請一併提供 ``autoscaling`` 策略、``enable_xavier=True`` 和上述 LMCache 設定。此模式要求副本策略提供者支援 Xavier 縮減副本時的交接，且 vLLM 版本不得低於 ``0.34.0`` 且低於 ``0.35``。模型只能有一個全注意力 KV 群組，快取區塊與雜湊區塊的大小必須相同。每個副本在單一 Worker 上使用 vLLM 原生執行器執行。即使副本分布在不同機器上，也會透過 vLLM 的卸載機制將前綴區塊寫入同一個儲存 Actor。請在模型服務或 Supervisor 所在的主機上安裝 LMCache >= ``0.5.9`` 且 < ``0.6``。檔案系統容量和路徑均指該主機上的資源。各副本必須載入相同的檢查點檔案並使用相同的 KV 配置，本機路徑可以不同。此模式僅支援單一 Supervisor，且必須關閉控制器容錯移轉。在每台模型 Worker 上，除了其他共用記憶體用量，還要為每個副本預留約 ``cpu_bytes`` 的 ``/dev/shm`` 空間，供 vLLM 暫存資料。擴充時新增的副本也要計入。這部分空間與儲存主機上的 LMCache 記憶體分開計算。"
+msgid "For an autoscaled deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. Use a single Supervisor or a controller that explicitly supports recovering the shared cache service after failover. Manual failover (``HA_MODE=controlled``) cannot recover this service and is unsupported. This mode requires a replica policy provider with Xavier scale-in handoff support, vLLM >= ``0.34.0``, < ``0.35``, one full-attention KV group with equal cache and hash block sizes, and one worker per replica with the native vLLM executor. Each replica writes prefix blocks through vLLM offload to the same storage actor, including when the replicas run on different machines. Install LMCache >= ``0.5.9`` and < ``0.6`` on the model-service or supervisor host. The filesystem budget and path belong to that storage host. Replicas must load matching checkpoint assets and use the same KV layout. Their local paths can differ. On each model Worker, allow about ``cpu_bytes`` of ``/dev/shm`` per replica for vLLM staging, in addition to other shared memory use. Include replicas added during scale-out. This budget is separate from LMCache memory on the storage host."
+msgstr "部署自動調整副本數量的服務時，請一併提供 ``autoscaling`` 策略、``enable_xavier=True`` 和上述 LMCache 設定。此模式要求副本策略提供者支援 Xavier 縮減副本時的交接，且 vLLM 版本不得低於 ``0.34.0`` 且低於 ``0.35``。模型只能有一個全注意力 KV 群組，快取區塊與雜湊區塊的大小必須相同。每個副本在單一 Worker 上使用 vLLM 原生執行器執行。即使副本分布在不同機器上，也會透過 vLLM 的卸載機制將前綴區塊寫入同一個儲存 Actor。請在模型服務或 Supervisor 所在的主機上安裝 LMCache >= ``0.5.9`` 且 < ``0.6``。檔案系統容量和路徑均指該主機上的資源。各副本必須載入相同的檢查點檔案並使用相同的 KV 配置，本機路徑可以不同。請使用單一 Supervisor，或使用明確支援在容錯移轉後復原共用快取服務的控制器。手動容錯移轉模式（``HA_MODE=controlled``）無法復原該服務，因此不支援此設定。在每台模型 Worker 上，除了其他共用記憶體用量，還要為每個副本預留約 ``cpu_bytes`` 的 ``/dev/shm`` 空間，供 vLLM 暫存資料。擴充時新增的副本也要計入。這部分空間與儲存主機上的 LMCache 記憶體分開計算。"
+
+#: user_guide/vllm_enhancement.rst:274
+msgid "For Xavier scale-in with LMCache, the replica policy provider must set ``SUPPORTS_XAVIER_SCALE_IN = True``. If a Supervisor authority is configured, it must also set ``supports_model_service_recovery = True`` and be able to restore the shared cache service after failover. The authority must implement ``destroy_model_service(ref)`` and reject stale sessions when destroying the cache."
+msgstr "使用 LMCache 進行 Xavier 縮容時，副本策略提供者必須設定 ``SUPPORTS_XAVIER_SCALE_IN = True``。若已設定 Supervisor 控制權提供者，該提供者還必須設定 ``supports_model_service_recovery = True``，並能在容錯移轉後還原共用快取服務。控制權提供者還必須實作 ``destroy_model_service(ref)``，在銷毀快取時拒絕已失效的工作階段。"
+
+#: user_guide/vllm_enhancement.rst:276
+msgid "During a handoff with Supervisor failover enabled, a missing inventory entry or a failed health check does not prove that a sibling replica has exited. The Supervisor waits for the Worker currently registered at that address to confirm that the replica is gone and no recovery is pending. A graceful shutdown notice from that Worker or a healthy replica registering again also ends the wait. While retirement is pending, you cannot delete the entire model, pause the Supervisor or replace it."
+msgstr "啟用 Supervisor 容錯移轉後，交接期間的清單遺漏或健康檢查失敗都無法證明其他複本已結束執行。Supervisor 會等待該位址目前註冊的 Worker 確認複本已結束執行且沒有待執行的復原工作。該 Worker 通知正常關機或健康的複本重新註冊後，也會結束等待。等待確認期間，無法刪除整個模型，也無法暫停或更換 Supervisor。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:274
 msgid "Enable prefix caching and set ``DP=PCP=DCP=1``. Tensor and pipeline parallelism are supported. Leave ``speculative_config``, ``kv_offloading_size``, ``kv_transfer_config`` and ``scheduler_cls`` unset. Xavier manages the scheduler and KV transfer, so speculative decoding and separate KV offloading or transfer configurations are incompatible with this mode. If you override ``tokenizer`` or ``hf_config_path``, point each setting to existing local files or directories on every replica. Each setting supplies one path for all Workers. Mounts or symlinks can resolve it to different local locations. All ranks must allocate the same number of KV bytes per block. Each directory is fingerprinted recursively, so the relative paths and contents of all non-hidden files must match across replicas, including unused files such as README."
@@ -668,3 +676,7 @@ msgstr "縮減副本前，Xavier 會將共用 LMCache 中缺少的可重用 GPU 
 #: ../../source/user_guide/vllm_enhancement.rst:278
 msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
 msgstr "自動調整數量的副本需要使用檔案系統 L2 配接器和一致的前綴鍵設定。請選擇 ``sha256`` 或 ``sha256_cbor``，並在所有 Worker 上保持 ``PYTHONHASHSEED`` 未設定或將其設為相同的值。移除副本時，Worker 會持續為快取續租。若 Worker 無法存取快取，租約會在最後一次續租三分鐘後到期。若無法確認引擎暫停、複製或恢復作業的結果，Worker 會先復原來源副本，再讓它接收請求。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:340
+msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
+msgstr "當原生 ``generate_async`` 方法接受 ``cache_salt`` 參數時，一般 TRT-LLM 副本也支援此參數。"

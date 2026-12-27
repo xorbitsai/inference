@@ -34,7 +34,7 @@ export interface GlobalState {
 
 const GlobalContext = createContext<GlobalState | null>(null);
 
-function accountIdentity(token: string | undefined): string | undefined {
+export function accountIdentity(token: string | undefined): string | undefined {
   if (!token || token === NO_AUTH) return undefined;
   const payload = decodeJwtPayload(token);
   // Only a UI cache key: request authorization remains server-side. Unknown

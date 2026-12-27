@@ -1,0 +1,72 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: 2026-12-25 12:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: es\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "**Context Length:** 40960"
+msgstr "**Longitud del contexto:** 40960"
+
+msgid "**Model Name:** MiniCPM-o-4.5"
+msgstr "**Nombre del modelo:** MiniCPM-o-4.5"
+
+msgid "**Languages:** en, zh"
+msgstr "**Idiomas:** en, zh"
+
+msgid "**Abilities:** full_duplex, audio, vision, omni"
+msgstr "**Capacidades:** full_duplex, audio, vision, omni"
+
+msgid "**Description:** Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
+msgstr "**Descripción:** Interacción de voz y visión en dúplex completo al ritmo del audio continuo. Utilice el punto de conexión WebSocket en tiempo real."
+
+msgid "Specifications"
+msgstr "Especificaciones"
+
+msgid "Model Spec 1 (pytorch, 9 Billion)"
+msgstr "Especificación del modelo 1 (pytorch, 9 mil millones)"
+
+msgid "**Model Format:** pytorch"
+msgstr "**Formato del modelo:** pytorch"
+
+msgid "**Model Size (in billions):** 9"
+msgstr "**Tamaño del modelo (en miles de millones):** 9"
+
+msgid "**Quantizations:** none"
+msgstr "**Cuantizaciones:** none"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-4_5"
+msgstr "**ID del modelo:** openbmb/MiniCPM-o-4_5"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5>`__"
+msgstr "**Repositorios de modelos**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5>`__"
+
+msgid "See :ref:`full_duplex` for worker setup and the realtime protocol."
+msgstr "Consulte :ref:`full_duplex` para configurar el worker y conocer el protocolo en tiempo real."
+
+msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
+msgstr "**Motores**: vLLM-Omni, Transformers, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 9 Billion)"
+msgstr "Especificación del modelo 2 (gptq, 9 mil millones)"
+
+msgid "**Model Format:** gptq"
+msgstr "**Formato del modelo:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**Cuantizaciones:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+msgstr "**ID del modelo:** openbmb/MiniCPM-o-4_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+msgstr "**Repositorios de modelos**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**Motores**: SGLang-Omni"

@@ -1277,8 +1277,9 @@ def is_valid_model_name(model_name: str) -> bool:
     if model_name in (".", ".."):
         return False
 
-    # check if contains +\/?%#&=\s
-    return re.match(r"^[^+\\/?%#&=\s]*$", model_name) is not None
+    # check if contains +\/?%#&=\s; fullmatch so that a trailing newline
+    # is rejected too ("$" also matches just before a final "\n").
+    return re.fullmatch(r"[^+\\/?%#&=\s]*", model_name) is not None
 
 
 def parse_uri(uri: str) -> Tuple[str, str]:

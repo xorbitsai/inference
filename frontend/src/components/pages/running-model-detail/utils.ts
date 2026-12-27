@@ -13,6 +13,7 @@ const UNDERSCORED_PRIMARY_ABILITIES: ModelAbility[] = [
 ];
 
 export function getPrimaryModelAbilities(abilities: ModelAbility[] = []) {
+  if (abilities.includes(ModelAbility.FullDuplex)) return [ModelAbility.FullDuplex];
   const streamingOnly = abilities.includes(ModelAbility.Audio2textStreamingOnly);
   return abilities
     .filter((ability) => !ability.includes('_') || UNDERSCORED_PRIMARY_ABILITIES.includes(ability))

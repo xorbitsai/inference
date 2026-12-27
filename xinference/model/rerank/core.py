@@ -297,6 +297,10 @@ def create_rerank_model_instance(
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
     model_family = match_rerank(model_name, model_format, quantization, download_hub)
+    if quantization:
+        # ``match_rerank`` matches quantization case-insensitively; use the
+        # spelling from the matched spec for engine lookup and file names.
+        quantization = model_family.model_specs[0].quantization
 
     if model_engine is None:
         # unlike LLM and for compatibility,

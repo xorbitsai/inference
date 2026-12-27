@@ -34,6 +34,27 @@ class TimedPromptCache:
             if self.entries[key].expires <= now:
                 del self.entries[key]
 
+    def _matches(
+        self, tokens: List[int], checkpoints: Optional[List[int]], now: float
+    ) -> List[Tuple[int, ...]]:
+        missing = [
+            end for end in checkpoints or [] if tuple(tokens[:end]) not in self._known
+        ]
+        limit = min(missing) if missing else len(tokens)
+        return [
+            key
+            for key, entry in self.entries.items()
+            if entry.expires > now
+            and len(key) < len(tokens)
+            and len(key) <= limit
+            and tuple(tokens[: len(key)]) == key
+        ]
+
+    def resident_prefix(self, tokens: List[int], checkpoints: List[int]) -> int:
+        """Estimate reuse without copying KV, renewing leases or changing LRU order."""
+        matches = self._matches(tokens, checkpoints, time.monotonic())
+        return max(map(len, matches), default=0)
+
     def fetch(
         self,
         tokens: List[int],
@@ -42,17 +63,7 @@ class TimedPromptCache:
     ) -> Tuple[Optional[Any], int]:
         now = time.monotonic()
         self._purge_expired(now)
-        missing = [
-            end for end in checkpoints or [] if tuple(tokens[:end]) not in self._known
-        ]
-        limit = min(missing) if missing else len(tokens)
-        matches = [
-            key
-            for key in self.entries
-            if len(key) < len(tokens)
-            and tuple(tokens[: len(key)]) == key
-            and len(key) <= limit
-        ]
+        matches = self._matches(tokens, checkpoints, now)
         if not matches:
             return None, 0
         longest = max(matches, key=len)

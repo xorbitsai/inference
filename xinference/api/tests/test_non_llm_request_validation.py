@@ -3974,6 +3974,18 @@ async def test_speech_defaults_omitted_or_null_speed(api_client, options):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"response_format": None}])
+async def test_speech_defaults_omitted_or_null_response_format(api_client, options):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech", json={"model": "test", "input": "hello", **options}
+        )
+    assert response.status_code == 200, response.text
+    api_client.model.speech.assert_awaited_once()
+    assert api_client.model.speech.await_args.kwargs["response_format"] == "mp3"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("speed", ["0", "-1", "nan", "1e999", "true", "1.25"])
 async def test_multipart_speech_speed(api_client, speed):
     async with api_client.client as client:

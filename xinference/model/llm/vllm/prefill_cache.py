@@ -73,6 +73,14 @@ class GPUBlocks:
                 else:
                     self._clear()
 
+    @staticmethod
+    def _event_digest(tokens, parent, extra):
+        if extra and (
+            parent is not None or len(extra) != 1 or not isinstance(extra[0], str)
+        ):
+            return None
+        return _digest(tokens, extra[0] if extra else None)
+
     def _store(self, group: int, event: dict) -> None:
         hashes = event["block_hashes"]
         size = event["block_size"]
@@ -90,18 +98,19 @@ class GPUBlocks:
         parent = event["parent_block_hash"]
         for i, key in enumerate(hashes):
             extra = extras[i]
-            if extra and (
-                parent is not None or len(extra) != 1 or not isinstance(extra[0], str)
-            ):
-                return
             block = tokens[i * size : (i + 1) * size]
-            edge = (group, parent, _digest(block, extra[0] if extra else None))
+            digest = self._event_digest(block, parent, extra)
+            if digest is None:
+                return
+            edge = (group, parent, digest)
             self._remove(group, key)
             self._edges[edge] = key
             self._reverse[group, key] = edge
             parent = key
 
-    def match(self, ids: list[int], salt: Optional[str], groups: dict[int, int]) -> int:
+    def match(
+        self, ids: list[int], salt: Optional[str], groups: dict[int, int], images=()
+    ) -> int:
         # The last token supplies logits. A hit must cover *all* cache groups
         # at a common block boundary, with no hole in any parent chain.
         if not groups or len(ids) < 2:
@@ -113,6 +122,10 @@ class GPUBlocks:
                 parent = None
                 for i in range(0, end - size + 1, size):
                     digest = _digest(ids[i : i + size], salt if not i else None)
+                    if images:
+                        from .mm_blocks import image_digest, overlaps
+
+                        digest = image_digest(digest, overlaps(images, i, i + size))
                     parent = self._edges.get((group, parent, digest))
                     if parent is None:
                         end = i
@@ -127,7 +140,14 @@ class KVEvents:
     """Own one private IPC stream for one engine generation."""
 
     def __init__(self) -> None:
+        from ....inference_diagnostics import MM_SHADOW
+
         self.blocks = GPUBlocks()
+        self.mm_blocks = None
+        if MM_SHADOW:
+            from .mm_blocks import ImageBlocks
+
+            self.mm_blocks = ImageBlocks()
         self._directory = tempfile.TemporaryDirectory(prefix="xinf-kv-")
         self.endpoint = f"ipc://{self._directory.name}/events"
         self._stop = threading.Event()
@@ -195,6 +215,10 @@ class KVEvents:
                             _, seq, payload = sock.recv_multipart()
                             batch = msgspec.msgpack.decode(payload)
                             self.blocks.apply(int.from_bytes(seq, "big"), batch[1])
+                            if self.mm_blocks is not None:
+                                self.mm_blocks.observe(
+                                    int.from_bytes(seq, "big"), batch[1]
+                                )
                             del batch, payload
         except Exception:
             logger.warning("vLLM cache event stream unavailable", exc_info=True)
@@ -232,10 +256,11 @@ class SnapshotPrefix:
     """Reuse the ordinary connector's salted, content-addressed block directory."""
 
     def __init__(
-        self, ids: list[int], salt: Optional[str], parallel: Any = None
+        self, ids: list[int], salt: Optional[str], parallel: Any = None, images=()
     ) -> None:
         self.ids = ids
         self.salt = salt
+        self.images = images
         self._parallel = parallel
         self._hashes: list[int] = []
 
@@ -245,11 +270,17 @@ class SnapshotPrefix:
         hashes: list[int] = []
         # vLLM must compute the last token to produce logits.
         for start in range(0, len(self.ids) - size, size):
+            extra = None
+            if self.images:
+                from .mm_blocks import image_hash
+
+                extra = image_hash(self.images, start, start + size)
             hashes.append(
                 hash_block_tokens(
                     start == 0,
                     hashes[-1] if hashes else None,
                     self.ids[start : start + size],
+                    extra_hash=extra,
                     cache_salt=self.salt if start == 0 else None,
                 )
             )

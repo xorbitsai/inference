@@ -988,7 +988,10 @@ async def test_completion_disconnect_aborts_propagated_request_id(monkeypatch):
 
     monkeypatch.setattr(restful_api, "require_model", require_model)
     api = _new_api()
-    api._get_supervisor_ref = AsyncMock()
+    supervisor = SimpleNamespace(
+        describe_model=AsyncMock(return_value={"model_ability": ["generate"]})
+    )
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
     response = await api.create_completion(
         _Request(
             {
@@ -2034,7 +2037,10 @@ async def test_completion_reports_the_model_error_when_generation_cannot_start(
     monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=model))
     api = _new_api()
     api.handle_request_limit_error = restful_api.RESTfulAPI.handle_request_limit_error
-    api._get_supervisor_ref = AsyncMock()
+    supervisor = SimpleNamespace(
+        describe_model=AsyncMock(return_value={"model_ability": ["generate"]})
+    )
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
     api._get_model_last_error = AsyncMock(side_effect=lambda uid, error: error)
     app = FastAPI()
     app.add_api_route("/v1/completions", api.create_completion, methods=["POST"])
