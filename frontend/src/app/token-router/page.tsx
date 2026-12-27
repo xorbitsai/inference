@@ -1,10 +1,13 @@
-import { PermissionGuard } from '@/components/auth/permission-guard';
-import TokenRouterPage from '@/components/pages/token-router';
+'use client';
 
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+
+// Preserve bookmarks to the former standalone Token Router page.
 export default function Page() {
-  return (
-    <PermissionGuard scope="routers:list">
-      <TokenRouterPage />
-    </PermissionGuard>
-  );
+  const router = useRouter();
+  useEffect(() => {
+    router.replace('/model-services?tab=routed');
+  }, [router]);
+  return null;
 }

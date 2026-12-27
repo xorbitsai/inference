@@ -37,7 +37,7 @@ export function isModelReady(model: ModelListItem): boolean {
   );
 }
 
-export function useModelInstances() {
+export function useModelInstances(enabled = true) {
   const [runningModels, setRunningModels] = useState<RunningModelItem[]>([]);
   const [instances, setInstances] = useState<ModelInstanceInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,6 +46,13 @@ export function useModelInstances() {
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
 
   useEffect(() => {
+    if (!enabled) {
+      setRunningModels([]);
+      setInstances([]);
+      setLoading(false);
+      setRefreshFailed(false);
+      return;
+    }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -77,7 +84,7 @@ export function useModelInstances() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [revision]);
+  }, [enabled, revision]);
 
   const { models, services } = useMemo(() => {
     const byUid = new Map<string, ModelListItem>();

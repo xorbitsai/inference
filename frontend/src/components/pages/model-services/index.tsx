@@ -1,8 +1,10 @@
 'use client';
 
 import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
-import { Info, Plug, RefreshCw, Rocket, Search, SearchX } from 'lucide-react';
+import type { TokenRouterItem } from '@/types/services';
+import { Info, Plug, Plus, RefreshCw, Rocket, Route, Search, SearchX } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import PageContainer from '@/components/ui/page-container';
@@ -14,23 +16,49 @@ import { useModelInstances } from '../running-model/use-model-instances';
 import { getTryApiAbility, TryApiDrawer } from '../running-model-detail/components/try-api-drawer';
 import { isExternalModel } from '../running-model-detail/utils';
 import { ServiceCard, sourceOf } from './service-card';
+import { RouteActions } from './route-actions';
+import { serviceCatalog, useRoutedModels } from './use-routed-models';
+
+const RouterFormDialog = dynamic(() =>
+  import('../token-router/router-form-dialog').then((mod) => mod.RouterFormDialog)
+);
+const RouterResources = dynamic(() => import('../token-router').then((mod) => mod.RouterResources));
 
 const sources = ['all', 'local', 'external', 'router'] as const;
 type Source = (typeof sources)[number];
 
-export default function ModelServices() {
+export default function ModelServices({ initialRouted = false }: { initialRouted?: boolean }) {
   const { t } = useI18n();
   const router = useRouter();
   const { clusterAuth, clusterUIConfig } = useGlobal();
-  const { isAdmin, hasModelsRead, canWriteModels, hasPageAccess } = useMenuAuth();
-  const { services, loading, refreshFailed, refresh, revision } = useModelInstances();
+  const { isAdmin, hasModelsList, hasModelsRead, canWriteModels, hasPageAccess } = useMenuAuth();
+  const canListModels = !clusterUIConfig?.auth_advanced || hasModelsList;
+  const catalog = useModelInstances(canListModels);
+  const { refresh, revision } = catalog;
+  const routes = useRoutedModels(revision);
+  const services = serviceCatalog(canListModels ? catalog.services : [], routes.items);
+  const byRouter = new Map(routes.items.map((item) => [item.router_uid, item]));
+  const loading = catalog.loading || routes.loading;
   const [query, setQuery] = useState('');
-  const [selectedSource, setSource] = useState<Source>('all');
-  const routerEnabled = clusterUIConfig?.token_router_enabled !== false;
-  const source = selectedSource === 'router' && !routerEnabled ? 'all' : selectedSource;
+  const [selectedSource, setSource] = useState<Source>(initialRouted ? 'router' : 'all');
+  const source = !canListModels
+    ? 'router'
+    : selectedSource === 'router' && !routes.enabled
+      ? 'all'
+      : selectedSource;
+  const [editor, setEditor] = useState<TokenRouterItem | null>();
+  const changeSource = (next: Source) => {
+    setSource(next);
+    if (next === 'router' || source === 'router') {
+      const url = new URL(window.location.href);
+      if (next === 'router') url.searchParams.set('tab', 'routed');
+      else url.searchParams.delete('tab');
+      window.history.replaceState(null, '', url);
+    }
+  };
   const [expanded, setExpanded] = useState<string>();
   const [apiUid, setApiUid] = useState<string>();
-  const apiModel = services.find((model) => model.id === apiUid);
+  const apiModel = services.find((model) => model.id === apiUid && model.runtimeAvailable);
   const canManageProviders =
     clusterUIConfig?.auth_advanced && isAdmin && hasPageAccess('/providers');
   const canLaunch =
@@ -39,7 +67,7 @@ export default function ModelServices() {
     all: t('modelServices.all'),
     local: t('modelServices.local'),
     external: t('providers.external'),
-    router: t('tokenRouter.title'),
+    router: t('modelServices.routed'),
   };
   const counts = { all: services.length, local: 0, external: 0, router: 0 };
   for (const model of services) counts[sourceOf(model)]++;
@@ -56,30 +84,39 @@ export default function ModelServices() {
   return (
     <PageContainer
       title={t('menu.modelServices')}
-      subTitle={services.length > 0 && t('modelServices.description')}
+      subTitle={t('modelServices.description')}
+      headerClassName="flex-col items-start gap-3 md:flex-row md:items-center"
       extraContent={
-        <Button
-          variant="outline"
-          size="icon"
-          aria-label={t('runningModels.refresh')}
-          loading={loading}
-          onClick={refresh}
-        >
-          {!loading && <RefreshCw />}
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          {routes.canWrite && (
+            <Button onClick={() => setEditor(null)}>
+              <Plus />
+              {t('modelServices.createRouted')}
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label={t('runningModels.refresh')}
+            loading={loading}
+            onClick={refresh}
+          >
+            {!loading && <RefreshCw />}
+          </Button>
+        </div>
       }
       contentClassName="min-w-0 space-y-5"
     >
-      {refreshFailed && (
+      {(catalog.refreshFailed || routes.failed) && (
         <p role="status" className="text-sm text-muted-foreground">
           {t('runningModels.statusUnavailable')}
         </p>
       )}
-      {services.length > 0 && (
+      {(services.length > 0 || routes.canList) && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1" role="group" aria-label={t('modelServices.source')}>
             {sources
-              .filter((key) => key !== 'router' || routerEnabled)
+              .filter((key) => (key === 'router' ? routes.enabled : canListModels))
               .map((key) => (
                 <Button
                   key={key}
@@ -88,7 +125,7 @@ export default function ModelServices() {
                   aria-label={labels[key]}
                   aria-pressed={key === source}
                   className="h-9 gap-1.5 rounded-lg border border-transparent px-2 text-xs font-normal text-muted-foreground aria-pressed:border-primary/35 aria-pressed:bg-primary/5 aria-pressed:font-medium aria-pressed:text-primary sm:px-3 sm:text-sm"
-                  onClick={() => setSource(key)}
+                  onClick={() => changeSource(key)}
                 >
                   {labels[key]}
                   <span className="hidden rounded-md bg-muted px-1.5 text-xs tabular-nums text-muted-foreground sm:inline">
@@ -103,14 +140,30 @@ export default function ModelServices() {
               type="search"
               className="rounded-lg pl-9"
               value={query}
-              aria-label={t('runningModels.searchPlaceholder')}
-              placeholder={t('runningModels.searchPlaceholder')}
+              aria-label={t('modelServices.search')}
+              placeholder={t('modelServices.search')}
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
         </div>
       )}
-      {services.length === 0 ? (
+      {source === 'router' && !counts.router && !keyword ? (
+        <div className="flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed p-6 text-center">
+          {loading ? (
+            <RefreshCw className="size-5 animate-spin text-muted-foreground" />
+          ) : (
+            <>
+              <div className="rounded-2xl bg-primary/10 p-3 text-primary">
+                <Route className="size-6" />
+              </div>
+              <h2 className="text-lg font-semibold">{t('modelServices.noRoutes')}</h2>
+              <p className="max-w-md text-sm text-muted-foreground">
+                {t('modelServices.routeHint')}
+              </p>
+            </>
+          )}
+        </div>
+      ) : services.length === 0 ? (
         <div className="flex min-h-80 flex-col items-center justify-center rounded-2xl border bg-gradient-to-b from-muted/30 to-card px-5 py-14 text-center">
           {loading ? (
             <RefreshCw className="size-6 animate-spin text-muted-foreground" />
@@ -153,6 +206,8 @@ export default function ModelServices() {
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-5">
           {visible.map((model) => {
             const kind = sourceOf(model);
+            const route =
+              kind === 'router' && model.router_uid ? byRouter.get(model.router_uid) : undefined;
             const destination =
               kind === 'local' && hasPageAccess('/running-model')
                 ? `/running-model?model_uid=${encodeURIComponent(model.id)}`
@@ -165,6 +220,19 @@ export default function ModelServices() {
                 model={model}
                 sourceLabel={(kind === 'external' && model.provider_name) || labels[kind]}
                 destination={destination}
+                route={route}
+                actions={
+                  route && (
+                    <RouteActions
+                      item={route}
+                      canRead={routes.canRead}
+                      canWrite={routes.canWrite}
+                      canOperate={routes.canOperate}
+                      onEdit={() => setEditor(route)}
+                      refresh={refresh}
+                    />
+                  )
+                }
                 expanded={kind === 'router' && expanded === model.id}
                 onExpand={() => setExpanded(expanded === model.id ? undefined : model.id)}
                 revision={revision}
@@ -180,6 +248,29 @@ export default function ModelServices() {
           <Info className="mt-0.5 size-4 shrink-0" />
           {t('providers.privacy')}
         </p>
+      )}
+      {source === 'router' && routes.canList && (
+        <RouterResources
+          canWrite={routes.canWrite}
+          canOperate={routes.canOperate}
+          revision={revision}
+        />
+      )}
+      {routes.canWrite && editor !== undefined && (
+        <RouterFormDialog
+          open
+          router={editor}
+          onOpenChange={(open) => {
+            if (!open) setEditor(undefined);
+          }}
+          onSaved={() => {
+            if (!editor) {
+              setQuery('');
+              changeSource('router');
+            }
+            refresh();
+          }}
+        />
       )}
       {apiModel && (
         <TryApiDrawer

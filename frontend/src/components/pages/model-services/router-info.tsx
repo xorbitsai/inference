@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Activity, ExternalLink, Loader2, Route } from 'lucide-react';
+import { Activity, Loader2, Route } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { ModelAbility } from '@/constants';
 import { Button } from '@/components/ui/button';
@@ -17,14 +17,9 @@ import type { ModelListItem } from '../running-model/use-model-instances';
 export function RouterInfo({ activeModel }: { activeModel: ModelListItem }) {
   const { t } = useI18n();
   const router = useRouter();
-  const { clusterAuth, clusterUIConfig } = useGlobal();
-  const { hasRouterRead, canAccessRouterPage, canWriteModels, hasModelsRead, hasPageAccess } =
-    useMenuAuth();
+  const { clusterAuth } = useGlobal();
+  const { hasRouterRead, canWriteModels, hasModelsRead, hasPageAccess } = useMenuAuth();
   const canReadRouterRuntime = clusterAuth?.auth === false || hasRouterRead;
-  const canManageRouter =
-    clusterUIConfig?.token_router_enabled !== false &&
-    (clusterAuth?.auth === false || canAccessRouterPage) &&
-    hasPageAccess('/token-router');
   const [routerInstances, setRouterInstances] = useState<TokenRouterRuntimeInstance[]>([]);
   const [routerInstancesLoading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -130,7 +125,8 @@ export function RouterInfo({ activeModel }: { activeModel: ModelListItem }) {
 
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="mr-auto font-medium">{t('runningModels.routerRuntimeInstances')}</h3>
-        {canWriteModels &&
+        {activeModel.runtimeAvailable &&
+          canWriteModels &&
           hasModelsRead &&
           activeModel.model_type === 'LLM' &&
           activeModel.model_ability?.includes(ModelAbility.Chat) &&
@@ -144,12 +140,6 @@ export function RouterInfo({ activeModel }: { activeModel: ModelListItem }) {
               {t('benchmarks.title')}
             </Button>
           )}
-        {canManageRouter && (
-          <Button variant="outline" size="sm" onClick={() => router.push('/token-router')}>
-            <ExternalLink className="mr-1 size-3.5" />
-            {t('runningModels.manageTokenRouter')}
-          </Button>
-        )}
       </div>
       {!canReadRouterRuntime ? (
         <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">

@@ -41,13 +41,20 @@ require('@/contexts/i18n-context');
 require.cache[require.resolve('@/contexts/i18n-context')]!.exports = {
   useI18n: () => ({ t: translate }),
 };
-const globalContext = { clusterAuth: { auth: false } };
+const globalContext = {
+  clusterAuth: { auth: false },
+  clusterUIConfig: { auth_advanced: true, token_router_enabled: true },
+  globalReady: true,
+};
 const menuAuth = {
   isAdmin: false,
   hasRouterRead: false,
   hasModelsRead: true,
   hasPageAccess: () => true,
-  canAccessRouterPage: false,
+  hasModelsList: true,
+  hasRouterList: false,
+  canWriteRouters: false,
+  canOperateRouters: false,
   canWriteModels: false,
 };
 require('@/contexts/global-context');
@@ -81,6 +88,7 @@ let root: Root;
 let host: HTMLDivElement;
 let models: Record<string, unknown>[];
 let instances: Record<string, unknown>[];
+let routeConfigs: Record<string, unknown>[];
 let progress: Record<string, unknown>;
 let reads: string[];
 let posts: string[];
@@ -162,6 +170,13 @@ beforeEach(async () => {
   menuAuth.hasModelsRead = true;
   navigations.length = 0;
   globalContext.clusterAuth.auth = false;
+  globalContext.clusterUIConfig = { auth_advanced: true, token_router_enabled: true };
+  menuAuth.hasModelsList = true;
+  menuAuth.hasRouterList = false;
+  menuAuth.canWriteRouters = false;
+  menuAuth.canOperateRouters = false;
+  routeConfigs = [];
+  window.history.replaceState(null, '', '/');
   menuAuth.canWriteModels = false;
   models = [];
   instances = [instance()];
@@ -187,6 +202,7 @@ beforeEach(async () => {
   request.get = async <T,>(url: string) => {
     reads.push(url);
     if (failReads.has(url)) throw new Error('temporary failure');
+    if (url === '/v1/token_routers') return structuredClone(routeConfigs) as T;
     if (url === '/v1/models') return structuredClone({ data: models }) as T;
     if (url === '/v1/models/instances') return structuredClone(instances) as T;
     if (url.split('?')[0].endsWith('/progress')) return structuredClone(progress) as T;
@@ -924,7 +940,7 @@ it('lists callable services by source, keeping launch and replica management out
   assert.deepEqual(navigations, ['/model-services?model_uid=model%2Fone']);
   await act(async () => filter('providers.external').click());
   assert.deepEqual(ids(), ['external:fast']);
-  await act(async () => filter('tokenRouter.title').click());
+  await act(async () => filter('modelServices.routed').click());
   assert.deepEqual(ids(), ['routed']);
   await act(async () => button('route-a')!.click());
   assert.ok(reads.includes('/v1/token_routers/route-a/instances'));
@@ -951,4 +967,68 @@ it('shows available service IDs without offering chat or router details without 
   await act(async () => button('route-a')!.click());
   assert.match(host.textContent!, /runningModels.routerRuntimePermissionRequired/);
   assert.ok(!reads.some((url) => url.includes('token_routers')));
+});
+
+it('merges route configs with live services once and keeps inactive routes manageable', async () => {
+  globalContext.clusterAuth.auth = true;
+  menuAuth.hasRouterList = true;
+  menuAuth.canWriteRouters = true;
+  models = virtualModels();
+  instances = [];
+  routeConfigs = [
+    { router_uid: 'route-a', virtual_model_uid: 'routed', enabled: true, status: 'degraded' },
+    { router_uid: 'route-b', virtual_model_uid: 'disabled', enabled: false, status: 'disabled' },
+    { router_uid: 'route-c', virtual_model_uid: 'failed', enabled: true, status: 'unavailable' },
+  ];
+  await mount(undefined, true);
+  assert.ok(button('modelServices.createRouted'));
+  assert.equal(host.querySelectorAll('article').length, 4);
+  assert.equal(host.querySelectorAll('article[aria-label="routed"]').length, 1);
+  assert.ok(
+    host
+      .querySelector('article[aria-label="routed"]')!
+      .textContent!.includes('runningModels.tryApi')
+  );
+  for (const id of ['disabled', 'failed']) {
+    const card = host.querySelector('article[aria-label="' + id + '"]')!;
+    assert.ok(button('common.operation ' + id));
+    assert.doesNotMatch(card.textContent!, /runningModels.tryApi|modelServices.try/);
+  }
+  assert.ok(
+    !reads.some((url) => url.includes('tokenizer_assets') || url.includes('token_router_nodes'))
+  );
+  await act(async () => button('modelServices.routed')!.click());
+  assert.equal(host.querySelectorAll('article').length, 3);
+  assert.equal(window.location.search, '?tab=routed');
+  assert.ok(!host.querySelector('article[aria-label="external:fast"]'));
+});
+
+it('keeps route-only users out of the model and instance APIs', async () => {
+  globalContext.clusterAuth.auth = true;
+  menuAuth.hasModelsList = false;
+  menuAuth.hasModelsRead = false;
+  menuAuth.hasRouterList = true;
+  routeConfigs = [
+    { router_uid: 'route-a', virtual_model_uid: 'routed', enabled: true, status: 'ready' },
+  ];
+  await mount(undefined, true);
+  assert.deepEqual(reads, ['/v1/token_routers']);
+  assert.match(host.textContent!, /routed/);
+  assert.equal(button('modelServices.createRouted'), undefined);
+  assert.equal(button('runningModels.tryApi'), undefined);
+  assert.equal(button('common.operation routed'), undefined);
+  assert.equal(button('modelServices.local'), undefined);
+});
+
+it('does not expose route management when the cluster feature is disabled', async () => {
+  globalContext.clusterUIConfig.token_router_enabled = false;
+  menuAuth.hasRouterList = true;
+  menuAuth.canWriteRouters = true;
+  models = [running()];
+  instances = [];
+  await mount(undefined, true);
+  assert.equal(button('modelServices.routed'), undefined);
+  assert.equal(button('modelServices.createRouted'), undefined);
+  assert.ok(!reads.some((url) => url.includes('token_routers')));
+  assert.ok(host.querySelector('article'));
 });

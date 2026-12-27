@@ -43,6 +43,7 @@ require.cache[require.resolve('@/lib/auth-refresh-lock')]!.exports = {
     Promise.resolve(action({ owner: 'test', expires: Date.now() + 15000 })),
 };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+let hasRouterList = false;
 let compactMode = false;
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -97,7 +98,7 @@ require('@/hooks/use-menu-auth');
 require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
   useMenuAuth: () => ({
     isAdmin,
-    canAccessRouterPage: isAdmin,
+    hasRouterList,
     canRegisterModel: isAdmin,
     hasModelsList,
     permissionsReady: true,
@@ -121,6 +122,7 @@ beforeEach(() => {
   locale = 'zh';
   isAdmin = true;
   hasModelsList = true;
+  hasRouterList = true;
   compactMode = false;
   hidden.clear();
   items.length = groups.length = 0;
@@ -157,17 +159,17 @@ it('groups local deployment separately from gateway services and admin tools', a
   assert.equal(section('/running-model'), deployment);
   assert.equal(section('/register-model'), deployment);
   assert.equal(section('/providers'), gateway);
-  assert.equal(section('/token-router'), gateway);
-  assert.match(
-    gateway.textContent!,
-    /menu.modelGateway.*menu.modelServices.*providers.title.*tokenRouter.routingPolicies/
-  );
+  assert.equal(section('/token-router'), undefined);
+  assert.match(gateway.textContent!, /menu.modelGateway.*menu.modelServices.*providers.title/);
   isAdmin = false;
   await render();
   assert.ok(section('/model-services'));
   assert.equal(section('/providers'), undefined);
   assert.equal(section('/token-router'), undefined);
   hasModelsList = false;
+  await render();
+  assert.ok(section('/model-services'));
+  hasRouterList = false;
   await render();
   assert.equal(section('/model-services'), undefined);
   assert.doesNotMatch(host.textContent!, /menu.modelGateway/);
@@ -514,6 +516,7 @@ it('shows the assistant only when model list access and the integration are avai
     assert.equal(host.querySelector('main header [aria-expanded]'), null);
 
     hasModelsList = true;
+    hasRouterList = true;
     await renderPage();
     assert.equal(availabilityChecks, 1);
     assert.equal(host.querySelector('main header [aria-expanded]'), null);

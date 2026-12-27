@@ -625,10 +625,87 @@ export function RouterFormDialog({ open, router, onOpenChange, onSaved }: Props)
     <Dialog open={open} onOpenChange={(nextOpen) => !saving && onOpenChange(nextOpen)}>
       <DialogContent className="max-h-[90vh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-4xl">
         <DialogHeader>
-          <DialogTitle>{editing ? t('tokenRouter.edit') : t('tokenRouter.create')}</DialogTitle>
+          <DialogTitle>
+            {editing ? t('modelServices.editRouted') : t('modelServices.createRouted')}
+          </DialogTitle>
         </DialogHeader>
 
         <Form form={form} onFinish={handleSave} className="space-y-6">
+          <FormSection title={t('tokenRouter.title')}>
+            <div className="md:col-span-2 grid gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                className={`rounded-lg border p-4 text-left transition-colors ${
+                  mode === 'simple' ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
+                } ${router && isTypedTokenRouter(router) ? 'cursor-not-allowed opacity-60' : ''}`}
+                disabled={Boolean(router && isTypedTokenRouter(router))}
+                aria-pressed={mode === 'simple'}
+                onClick={() => setMode('simple')}
+              >
+                <div className="font-medium">{t('tokenRouter.simpleMode')}</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {t('tokenRouter.simpleModeDescription')}
+                </div>
+              </button>
+              <button
+                type="button"
+                className={`rounded-lg border p-4 text-left transition-colors ${
+                  mode === 'advanced' ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
+                }`}
+                aria-pressed={mode === 'advanced'}
+                onClick={() => {
+                  if (mode === 'simple' && !router) {
+                    const next = typedDraftFromRouter(null);
+                    next.backends[0].model_uid = String(
+                      form.getFieldValue('short_model_uid') || ''
+                    );
+                    next.backends[0].max_context_tokens = Number(
+                      form.getFieldValue('short_max_context') || 131072
+                    );
+                    next.backends[0].admission.max_active = Number(
+                      form.getFieldValue('short_max_active') || 8
+                    );
+                    next.backends[0].admission.max_queue = Number(
+                      form.getFieldValue('short_max_queue') || 0
+                    );
+                    next.backends[1].model_uid = String(form.getFieldValue('long_model_uid') || '');
+                    next.backends[1].max_context_tokens = Number(
+                      form.getFieldValue('long_max_context') || 1048576
+                    );
+                    next.backends[1].admission.max_active = Number(
+                      form.getFieldValue('long_max_active') || 1
+                    );
+                    next.backends[1].admission.max_queue = Number(
+                      form.getFieldValue('long_max_queue') || 0
+                    );
+                    const threshold = Number(form.getFieldValue('short_threshold_tokens') || 32768);
+                    const shortRule = next.rules.find((rule) => rule.id === 'short-budget');
+                    const longRule = next.rules.find((rule) => rule.id === 'long-budget');
+                    if (shortRule) shortRule.match.total_tokens_lte = threshold;
+                    if (longRule) longRule.match.total_tokens_gte = threshold + 1;
+                    const thinkingPolicy = String(form.getFieldValue('thinking_policy') || 'long');
+                    next.rules.push({
+                      id: 'thinking-policy',
+                      priority: 110,
+                      match: { thinking: true },
+                      action:
+                        thinkingPolicy === 'reject'
+                          ? { type: 'reject', reason: 'thinking_not_supported' }
+                          : { type: 'route', backend_id: thinkingPolicy },
+                    });
+                    setTypedDraft(next);
+                  }
+                  setMode('advanced');
+                }}
+              >
+                <div className="font-medium">{t('tokenRouter.advancedMode')}</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {t('tokenRouter.advancedModeDescription')}
+                </div>
+              </button>
+            </div>
+          </FormSection>
+
           <FormSection title={t('tokenRouter.sections.basic')}>
             <FormField
               name="router_uid"
@@ -796,79 +873,6 @@ export function RouterFormDialog({ open, router, onOpenChange, onSaved }: Props)
             >
               <Input />
             </FormField>
-          </FormSection>
-
-          <FormSection title={t('tokenRouter.configurationMode')}>
-            <div className="md:col-span-2 grid gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                className={`rounded-lg border p-4 text-left transition-colors ${
-                  mode === 'simple' ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
-                } ${router && isTypedTokenRouter(router) ? 'cursor-not-allowed opacity-60' : ''}`}
-                disabled={Boolean(router && isTypedTokenRouter(router))}
-                onClick={() => setMode('simple')}
-              >
-                <div className="font-medium">{t('tokenRouter.simpleMode')}</div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {t('tokenRouter.simpleModeDescription')}
-                </div>
-              </button>
-              <button
-                type="button"
-                className={`rounded-lg border p-4 text-left transition-colors ${
-                  mode === 'advanced' ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
-                }`}
-                onClick={() => {
-                  if (mode === 'simple' && !router) {
-                    const next = typedDraftFromRouter(null);
-                    next.backends[0].model_uid = String(
-                      form.getFieldValue('short_model_uid') || ''
-                    );
-                    next.backends[0].max_context_tokens = Number(
-                      form.getFieldValue('short_max_context') || 131072
-                    );
-                    next.backends[0].admission.max_active = Number(
-                      form.getFieldValue('short_max_active') || 8
-                    );
-                    next.backends[0].admission.max_queue = Number(
-                      form.getFieldValue('short_max_queue') || 0
-                    );
-                    next.backends[1].model_uid = String(form.getFieldValue('long_model_uid') || '');
-                    next.backends[1].max_context_tokens = Number(
-                      form.getFieldValue('long_max_context') || 1048576
-                    );
-                    next.backends[1].admission.max_active = Number(
-                      form.getFieldValue('long_max_active') || 1
-                    );
-                    next.backends[1].admission.max_queue = Number(
-                      form.getFieldValue('long_max_queue') || 0
-                    );
-                    const threshold = Number(form.getFieldValue('short_threshold_tokens') || 32768);
-                    const shortRule = next.rules.find((rule) => rule.id === 'short-budget');
-                    const longRule = next.rules.find((rule) => rule.id === 'long-budget');
-                    if (shortRule) shortRule.match.total_tokens_lte = threshold;
-                    if (longRule) longRule.match.total_tokens_gte = threshold + 1;
-                    const thinkingPolicy = String(form.getFieldValue('thinking_policy') || 'long');
-                    next.rules.push({
-                      id: 'thinking-policy',
-                      priority: 110,
-                      match: { thinking: true },
-                      action:
-                        thinkingPolicy === 'reject'
-                          ? { type: 'reject', reason: 'thinking_not_supported' }
-                          : { type: 'route', backend_id: thinkingPolicy },
-                    });
-                    setTypedDraft(next);
-                  }
-                  setMode('advanced');
-                }}
-              >
-                <div className="font-medium">{t('tokenRouter.advancedMode')}</div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {t('tokenRouter.advancedModeDescription')}
-                </div>
-              </button>
-            </div>
           </FormSection>
 
           {mode === 'simple' ? (

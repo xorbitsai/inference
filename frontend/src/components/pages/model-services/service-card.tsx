@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+import { isTypedTokenRouter, type TokenRouterItem } from '@/types/services';
 import { useRouter } from 'next/navigation';
 import {
   type LucideIcon,
@@ -23,6 +25,7 @@ import { modelBrand } from '../gateway/brand';
 import { BrandMark } from '../gateway/brand-mark';
 import type { ModelListItem } from '../running-model/use-model-instances';
 import { isExternalModel, isTokenRouterModel } from '../running-model-detail/utils';
+import { routerBackendList } from '../token-router/router-config-normalizer';
 import { RouterStatusBadge } from '../token-router/router-status-badge';
 import { RouterInfo } from './router-info';
 
@@ -45,6 +48,8 @@ const abilityIcons = new Map<ModelAbility, LucideIcon>([
 interface ServiceCardProps {
   model: ModelListItem;
   sourceLabel: string;
+  route?: TokenRouterItem;
+  actions?: ReactNode;
   destination?: string;
   expanded: boolean;
   onExpand: () => void;
@@ -56,6 +61,8 @@ interface ServiceCardProps {
 export function ServiceCard({
   model,
   sourceLabel,
+  route,
+  actions,
   destination,
   expanded,
   onExpand,
@@ -70,6 +77,7 @@ export function ServiceCard({
   const brand =
     kind === 'router' ? undefined : (modelBrand(model.model_name) ?? modelBrand(model.id));
   const abilities = [...new Set(model.model_ability)];
+  const backends = route ? routerBackendList(route) : [];
   const localName =
     model.model_name && model.model_name !== model.id ? model.model_name : model.model_engine;
 
@@ -129,7 +137,26 @@ export function ServiceCard({
               )}
             </div>
           </div>
+          {actions}
         </div>
+        {route && (
+          <div className="min-w-0 space-y-1 text-xs text-muted-foreground">
+            <p>
+              {t('tokenRouter.title')} ·{' '}
+              {isTypedTokenRouter(route)
+                ? t('tokenRouter.typedRulesSummary', { count: route.routing.rules.length })
+                : t('tokenRouter.tokenBudgetSummary', {
+                    threshold: route.routing.short_threshold_tokens.toLocaleString(),
+                  })}
+            </p>
+            {backends.slice(0, 3).map((backend) => (
+              <p key={backend.id} className="truncate" title={backend.model_uid}>
+                {backend.id} · {backend.model_uid}
+              </p>
+            ))}
+            {backends.length > 3 && <p>+{backends.length - 3}</p>}
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-1">
           {model.model_type && (
             <span className="rounded-md bg-primary/[0.07] px-1.5 py-1 text-xs font-medium text-primary">
@@ -167,28 +194,43 @@ export function ServiceCard({
             </button>
           )}
         </div>
-        <div className="mt-auto flex flex-wrap items-center justify-between gap-1 border-t pt-3">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="-ml-2 px-2 text-muted-foreground hover:text-foreground"
-            onClick={onApi}
-          >
-            <Code />
-            {t('runningModels.tryApi')}
-          </Button>
-          {canTry && (
+        {route && !model.runtimeAvailable && (
+          <div className="mt-auto flex min-h-11 flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground">
+            <span>
+              {t('tokenRouter.onlineSummary', {
+                online: route.online_instances,
+                total: route.runtime_instances,
+              })}
+            </span>
+            <span>
+              {t('tokenRouter.revision')} {route.revision}
+            </span>
+          </div>
+        )}
+        {model.runtimeAvailable && (
+          <div className="mt-auto flex flex-wrap items-center justify-between gap-1 border-t pt-3">
             <Button
               size="sm"
               variant="ghost"
-              className="bg-primary/[0.08] px-3 text-primary hover:bg-primary hover:text-primary-foreground"
-              onClick={() => router.push(modelServiceHref(model.id))}
+              className="-ml-2 px-2 text-muted-foreground hover:text-foreground"
+              onClick={onApi}
             >
-              {chat ? <MessageCircleMore /> : <Play />}
-              {t(chat ? 'launchModel.chat' : 'modelServices.try')}
+              <Code />
+              {t('runningModels.tryApi')}
             </Button>
-          )}
-        </div>
+            {canTry && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="bg-primary/[0.08] px-3 text-primary hover:bg-primary hover:text-primary-foreground"
+                onClick={() => router.push(modelServiceHref(model.id))}
+              >
+                {chat ? <MessageCircleMore /> : <Play />}
+                {t(chat ? 'launchModel.chat' : 'modelServices.try')}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
       {kind === 'router' && expanded && (
         <RouterInfo key={`${model.router_uid}:${revision}`} activeModel={model} />

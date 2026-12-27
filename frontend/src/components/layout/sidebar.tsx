@@ -19,7 +19,6 @@ import {
   Globe,
   BotIcon,
   Rocket,
-  Route,
   Plug,
   Monitor,
   ScrollText,
@@ -183,7 +182,7 @@ export function Sidebar() {
     hasMonitorView,
     hasSettingsRead,
     canRegisterModel,
-    canAccessRouterPage,
+    hasRouterList,
     canAccessCacheManagement,
     hasPageAccess,
   } = useMenuAuth();
@@ -240,7 +239,12 @@ export function Sidebar() {
             name: t('menu.modelServices'),
             Icon: Network,
             Extra: ChevronRight,
-            show: !clusterUIConfig?.auth_advanced || hasModelsList,
+            show:
+              !clusterUIConfig?.auth_advanced ||
+              hasModelsList ||
+              (clusterUIConfig?.token_router_enabled !== false &&
+                hasRouterList &&
+                hasPageAccess('/token-router')),
           },
           {
             path: '/providers',
@@ -248,15 +252,6 @@ export function Sidebar() {
             Icon: Plug,
             Extra: ChevronRight,
             show: Boolean(clusterUIConfig?.auth_advanced) && isAdmin,
-          },
-          {
-            path: '/token-router',
-            name: t('tokenRouter.routingPolicies'),
-            Icon: Route,
-            Extra: ChevronRight,
-            show:
-              clusterUIConfig?.token_router_enabled !== false &&
-              (!clusterUIConfig?.auth_advanced || canAccessRouterPage),
           },
         ],
       },
@@ -416,7 +411,7 @@ export function Sidebar() {
     hasMonitorView,
     hasSettingsRead,
     canRegisterModel,
-    canAccessRouterPage,
+    hasRouterList,
     canAccessCacheManagement,
     hasPageAccess,
   ]);
