@@ -240,3 +240,62 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
             "capacity_bytes": self.capacity_bytes,
             "active_handoffs": len(self._handoffs),
         }
+
+
+class XavierReplicaCacheActor(XavierBytesCacheActor):
+    """Protect a donor's complete inventory in the shared native CPU cache."""
+
+    def __init__(self, capacity_bytes: int):
+        super().__init__(capacity_bytes)
+        self._leases: dict[str, tuple[set[str], float]] = {}
+
+    def _expire(self):
+        super()._expire()
+        now = time.monotonic()
+        for lease, (_, deadline) in list(self._leases.items()):
+            if deadline <= now:
+                del self._leases[lease]
+
+    def _pinned(self):
+        return super()._pinned().union(*(keys for keys, _ in self._leases.values()))
+
+    def begin_scale_in(self) -> str:
+        self._expire()
+        lease = uuid.uuid4().hex
+        self._leases[lease] = (set(), time.monotonic() + 180)
+        return lease
+
+    def prepare_scale_in(self, namespace: str, keys: list[str], lease: str) -> bool:
+        self._validate(namespace, keys)
+        held = self._leases.get(lease)
+        if held is None or len(self._pinned().union(keys)) > self._capacity:
+            return False
+        # Pin both hits and future inserts before the first copy. A regular
+        # put can only evict pages outside this union, including across batches.
+        held[0].update(keys)
+        return True
+
+    def verified_pages(self, namespace: str, keys: list[str]) -> list[bool]:
+        return self.contains(namespace, keys)
+
+    def reserve_scale_in(self, namespace: str, keys: list[str], lease: str) -> bool:
+        self._validate(namespace, keys)
+        held = self._leases.get(lease)
+        if (
+            held is None
+            or not held[0].issuperset(keys)
+            or not all(key in self._pages for key in keys)
+        ):
+            return False
+        return self.renew_scale_in(lease)
+
+    def renew_scale_in(self, lease: str) -> bool:
+        self._expire()
+        held = self._leases.get(lease)
+        if held is None:
+            return False
+        self._leases[lease] = (held[0], time.monotonic() + 180)
+        return True
+
+    def release_scale_in(self, lease: str) -> None:
+        self._leases.pop(lease, None)

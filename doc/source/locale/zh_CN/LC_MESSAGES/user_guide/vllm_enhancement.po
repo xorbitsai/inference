@@ -437,18 +437,13 @@ msgstr ""
 msgid "Native storage"
 msgstr "原生存储"
 
-#: ../../source/user_guide/vllm_enhancement.rst:142
-msgid ""
-"The default ``xavier_cache_backend=\"native\"`` uses each engine's Xavier "
-"cache implementation. ``xavier_cache_bytes`` sets the shared CPU budget for "
-"SGLang, TRT-LLM and MLX; it is not a vLLM setting. vLLM's GPU history uses "
-"``xavier_gpu_cache_bytes``. These budgets exclude weights, engine KV pools "
-"and transfer buffers. Choose the engine above before sizing storage."
-msgstr ""
-"默认的 ``xavier_cache_backend=\"native\"`` 使用各引擎自己的 Xavier "
-"缓存实现。``xavier_cache_bytes`` 设置 SGLang、TRT-LLM 和 MLX 的共享 CPU 预算，不适用于 "
-"vLLM。vLLM GPU 历史缓存使用 ``xavier_gpu_cache_bytes``。这些预算不包括权重、引擎 KV "
-"池和传输缓冲区。请先选择上面的引擎，再规划存储容量。"
+#: ../../source/user_guide/vllm_enhancement.rst:226
+msgid "The default ``xavier_cache_backend=\"native\"`` uses each engine's Xavier cache. ``xavier_cache_bytes`` sets the shared CPU budget for vLLM CPU offload, SGLang, TRT-LLM and MLX. For fixed vLLM replicas, ``xavier_gpu_cache_bytes`` controls GPU history. Budget separately for weights, engine KV pools and transfers."
+msgstr "默认的 ``xavier_cache_backend=\"native\"`` 使用各引擎自己的 Xavier 缓存。``xavier_cache_bytes`` 设置 vLLM CPU 卸载、SGLang、TRT-LLM 和 MLX 的共享 CPU 缓存容量。对于固定数量的 vLLM 副本，``xavier_gpu_cache_bytes`` 控制 GPU 历史缓存。权重、引擎 KV 池和传输缓冲区需单独预留空间。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:231
+msgid "With a replica policy that supports Xavier handoff, set ``enable_xavier=True`` on vLLM 0.34.x. Each replica must use one Worker, full attention and the same checkpoint and KV layout. TP and PP are supported. ``xavier_cache_bytes`` defaults to 512 MiB for the shared CPU cache plus the same staging space per replica. Before scale-in, Xavier reserves space for all reusable GPU blocks. If they cannot fit, the replica keeps serving. Surviving and new replicas load the blocks on demand without LMCache."
+msgstr "使用支持 Xavier 交接的副本策略时，在 vLLM 0.34.x 上设置 ``enable_xavier=True``。每个副本需在单个 Worker 上运行，使用全注意力、相同的模型检查点和 KV 布局。支持 TP 和 PP。``xavier_cache_bytes`` 默认为共享 CPU 缓存分配 512 MiB，每个副本另需同等大小的暂存空间。缩容前，Xavier 会为全部可复用的 GPU 块预留空间。若容量不足，原副本继续服务。存活副本和新增副本可按需加载这些块，无需安装 LMCache。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:149
 msgid "LMCache"

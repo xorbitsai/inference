@@ -89,6 +89,7 @@ from ..constants import (
 from ..core.model import ModelActor
 from ..core.status_guard import InstanceInfo, LaunchStatus
 from ..extensions import resolve_replica_policy_provider
+from ..model.llm.xavier.backends.config import uses_replica_handoff
 from ..model.llm.xavier.prefill import PrefillFlights
 from ..model.utils import (
     get_engine_params_by_name,
@@ -5142,19 +5143,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not heterogeneous_pd
             and not heterogeneous_cache
         )
-        autoscaling_lmcache = (
-            policy is not None
-            and enable_xavier
-            and not pd_enabled
-            and n_worker == 1
-            and cache_backend == "lmcache"
+        replica_handoff = (
+            policy is not None and enable_xavier and not pd_enabled and n_worker == 1
         )
-        if policy is not None and enable_xavier and not autoscaling_lmcache:
+        if policy is not None and enable_xavier and not replica_handoff:
             raise ValueError(
                 "Xavier with replica autoscaling requires ordinary single-worker "
-                "vLLM replicas and the LMCache backend"
+                "vLLM replicas"
             )
-        if autoscaling_lmcache:
+        if replica_handoff:
             control = self._controller_control
             if control is not None and (
                 getattr(control.authority, "supports_model_service_recovery", False)
@@ -5164,17 +5161,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
             ):
                 raise ValueError(
-                    "Xavier LMCache scale-in with controller failover requires "
+                    "Xavier scale-in with controller failover requires "
                     "model service recovery and session-fenced destroy_model_service"
                 )
             if cache_backend_config.get("l2_backend", "filesystem") != "filesystem":
                 raise ValueError("Autoscaled LMCache requires filesystem L2 storage")
             if getattr(provider, "SUPPORTS_XAVIER_SCALE_IN", False) is not True:
                 raise ValueError(
-                    "Autoscaled LMCache requires a replica policy provider "
+                    "Xavier scale-in requires a replica policy provider "
                     "with Xavier scale-in handoff support"
                 )
         cache_bytes = kwargs.pop("xavier_cache_bytes", None)
+        if replica_handoff and cache_backend == "native" and cache_bytes is None:
+            cache_bytes = 512 * 1024**2
         xavier_tp = kwargs.get("tensor_parallel_size")
         if xavier_tp is None:
             gpu_indices, gpu_count = (
@@ -5189,7 +5188,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             shared_cache_backend is not None
             and enable_xavier
             and not pd_enabled
-            and not autoscaling_lmcache
+            and not replica_handoff
             and kwargs.get("xavier_gpu_cache_bytes") is None
             and (
                 int(xavier_tp) > 1
@@ -5204,13 +5203,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not pd_enabled
             and not vllm_sharded_lmcache
             and (
-                autoscaling_lmcache
+                replica_handoff
                 or replica == 1
                 or kwargs.get("xavier_gpu_cache_bytes") == 0
             )
         ):
             cache_bytes = cache_backend_config["cpu_bytes"]
-            if not autoscaling_lmcache:
+            if not replica_handoff:
                 kwargs.setdefault("xavier_gpu_cache_bytes", 0)
         vllm_cpu_prefix = enable_xavier and not pd_enabled and cache_bytes is not None
         mlx_prefill = host_handoff and pd_mlx_prefill
@@ -5327,13 +5326,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and replica <= 1
             and gpu_cache_bytes != 0
             and not vllm_sharded_lmcache
-            and not autoscaling_lmcache
+            and not replica_handoff
         ):
             logger.warning("Disabling single-replica Xavier without GPU prefix mode.")
             enable_xavier = False
         use_xavier_collective = (
             enable_xavier
-            and not autoscaling_lmcache
+            and not replica_handoff
             and (not vllm_cpu_prefix or gpu_cache_bytes == 0)
         )
         if use_xavier_collective:
@@ -5420,13 +5419,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "uid": cache_ref.uid,
                     "capacity_bytes": cache_bytes,
                 }
-                if autoscaling_lmcache:
-                    xavier_config["autoscaling_lmcache"] = True
+                if replica_handoff:
+                    flag = (
+                        "native_scale_in"
+                        if cache_backend == "native"
+                        else "autoscaling_lmcache"
+                    )
+                    xavier_config[flag] = True
 
             if (
                 xavier_config is not None
                 and cache_backend != "native"
-                and not autoscaling_lmcache
+                and not replica_handoff
             ):
                 xavier_config["cache_backend"] = {
                     "name": cache_backend,
@@ -5688,6 +5692,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     )
 
                     cache_actor_class = XavierBytesCacheActor
+                    if replica_handoff and not shared_cache_backend:
+                        from ..model.llm.xavier.backends.bytes.storage import (
+                            XavierReplicaCacheActor,
+                        )
+
+                        cache_actor_class = XavierReplicaCacheActor
                     if shared_cache_backend:
                         from ..model.llm.xavier.backends.bytes.history import (
                             XavierHistoryCacheActor,
@@ -5707,7 +5717,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         uid=f"xavier-cache-{model_uid}",
                     )
                     self._xavier_cache_mapping[model_uid] = cache_ref
-                    if autoscaling_lmcache:
+                    if replica_handoff and shared_cache_backend:
                         # A Supervisor upgrade can leave the service pool on
                         # the previous actor class. Keep its constructor wire
                         # compatible and require opt-in before launching workers.
@@ -7952,19 +7962,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # ---- 5. Check scale-up eligibility ---------------------------------------
         xavier_config = launch_args.get("xavier_config")
         if xavier_config:
-            if not xavier_config.get("autoscaling_lmcache"):
+            if not uses_replica_handoff(xavier_config):
                 raise ValueError(
                     "Adding replicas to Xavier-distributed models is not supported."
                 )
             if (
                 model_engine or launch_args.get("model_engine") or ""
             ).lower() != "vllm":
-                raise ValueError("Autoscaled LMCache requires the same vLLM engine")
+                raise ValueError("Xavier scale-out requires the same vLLM engine")
             cache_ref = self._xavier_cache_mapping.get(model_uid)
             if cache_ref is None:
-                raise RuntimeError(f"LMCache storage is unavailable for {model_uid}")
+                raise RuntimeError(f"Xavier storage is unavailable for {model_uid}")
+            flag = (
+                "native_scale_in"
+                if xavier_config.get("native_scale_in")
+                else "autoscaling_lmcache"
+            )
             xavier_config = {
-                "autoscaling_lmcache": True,
+                flag: True,
                 "cpu_prefix_cache": {
                     **xavier_config["cpu_prefix_cache"],
                     "address": cache_ref.address,
@@ -9061,7 +9076,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         launch_args = await xo.wait_for(worker.get_launch_args(replica_uid), 5)
         if not launch_args:
             raise RuntimeError("The source replica changed during scale-in")
-        if not (launch_args.get("xavier_config") or {}).get("autoscaling_lmcache"):
+        if not uses_replica_handoff(launch_args.get("xavier_config")):
             return None
         if drain_ticket is None:
             tokens = await xo.wait_for(

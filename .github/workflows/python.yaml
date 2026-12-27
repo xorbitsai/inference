@@ -812,6 +812,8 @@ jobs:
             xinference/model/llm/vllm/xavier/test/test_async_lookup.py
             xinference/model/llm/vllm/xavier/test/test_remote_kvcache_manager.py
             xinference/model/llm/vllm/xavier/test/test_v1_engine.py
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_storage_rejection_exhausts_its_budget
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_batches_only_misses_and_reserves_all_pages
             xinference/model/llm/vllm/xavier/test/test_prefix_cache_hot_path.py
             xinference/model/llm/vllm/xavier/test/test_snapshot_export_ipc.py
             xinference/model/llm/vllm/xavier/test/test_snapshot_gc_lifecycle.py

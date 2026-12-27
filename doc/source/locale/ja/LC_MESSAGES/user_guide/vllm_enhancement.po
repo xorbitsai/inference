@@ -460,18 +460,13 @@ msgstr ""
 msgid "Native storage"
 msgstr "ネイティブストレージ"
 
-#: ../../source/user_guide/vllm_enhancement.rst:142
-msgid ""
-"The default ``xavier_cache_backend=\"native\"`` uses each engine's Xavier "
-"cache implementation. ``xavier_cache_bytes`` sets the shared CPU budget for "
-"SGLang, TRT-LLM and MLX; it is not a vLLM setting. vLLM's GPU history uses "
-"``xavier_gpu_cache_bytes``. These budgets exclude weights, engine KV pools "
-"and transfer buffers. Choose the engine above before sizing storage."
-msgstr ""
-"既定の ``xavier_cache_backend=\"native\"`` は各エンジンの Xavier "
-"キャッシュ実装を使います。``xavier_cache_bytes`` は SGLang、TRT-LLM、MLX の共有 CPU 予算であり、vLLM "
-"の設定ではありません。vLLM の GPU 履歴は ``xavier_gpu_cache_bytes`` を使います。これらは重み、エンジン KV "
-"プール、転送バッファを含みません。容量を決める前に上記のエンジンを選んでください。"
+#: ../../source/user_guide/vllm_enhancement.rst:226
+msgid "The default ``xavier_cache_backend=\"native\"`` uses each engine's Xavier cache. ``xavier_cache_bytes`` sets the shared CPU budget for vLLM CPU offload, SGLang, TRT-LLM and MLX. For fixed vLLM replicas, ``xavier_gpu_cache_bytes`` controls GPU history. Budget separately for weights, engine KV pools and transfers."
+msgstr "既定の ``xavier_cache_backend=\"native\"`` は各エンジンの Xavier キャッシュを使います。``xavier_cache_bytes`` は vLLM の CPU オフロード、SGLang、TRT-LLM、MLX の共有 CPU キャッシュ容量を指定します。レプリカ数が固定の vLLM では ``xavier_gpu_cache_bytes`` が GPU 履歴を制御します。重み、エンジンの KV プール、転送用の領域は別途確保してください。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:231
+msgid "With a replica policy that supports Xavier handoff, set ``enable_xavier=True`` on vLLM 0.34.x. Each replica must use one Worker, full attention and the same checkpoint and KV layout. TP and PP are supported. ``xavier_cache_bytes`` defaults to 512 MiB for the shared CPU cache plus the same staging space per replica. Before scale-in, Xavier reserves space for all reusable GPU blocks. If they cannot fit, the replica keeps serving. Surviving and new replicas load the blocks on demand without LMCache."
+msgstr "Xavier の引き継ぎに対応するレプリカポリシーを使う場合は、vLLM 0.34.x で ``enable_xavier=True`` を設定します。各レプリカは単一の Worker 上でフルアテンションを使用し、チェックポイントと KV レイアウトを統一してください。TP と PP に対応しています。``xavier_cache_bytes`` の既定値は共有 CPU キャッシュ用の 512 MiB で、各レプリカには別途同容量の一時領域が必要です。縮小前に Xavier は再利用可能なすべての GPU ブロックの領域を予約します。容量が不足するとレプリカは稼働を続けます。残ったレプリカと新しいレプリカは LMCache なしで必要なブロックを読み込めます。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:149
 msgid "LMCache"

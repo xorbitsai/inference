@@ -507,20 +507,13 @@ msgstr ""
 msgid "Native storage"
 msgstr "Almacenamiento nativo"
 
-#: ../../source/user_guide/vllm_enhancement.rst:142
-msgid ""
-"The default ``xavier_cache_backend=\"native\"`` uses each engine's Xavier "
-"cache implementation. ``xavier_cache_bytes`` sets the shared CPU budget for "
-"SGLang, TRT-LLM and MLX; it is not a vLLM setting. vLLM's GPU history uses "
-"``xavier_gpu_cache_bytes``. These budgets exclude weights, engine KV pools "
-"and transfer buffers. Choose the engine above before sizing storage."
-msgstr ""
-"El valor predeterminado ``xavier_cache_backend=\"native\"`` usa la "
-"implementación de caché Xavier de cada motor. ``xavier_cache_bytes`` fija el"
-" presupuesto CPU compartido para SGLang, TRT-LLM y MLX; no es una opción de "
-"vLLM. El historial GPU de vLLM usa ``xavier_gpu_cache_bytes``. Estos "
-"presupuestos excluyen pesos, pools KV del motor y búferes de transferencia. "
-"Elija primero el motor para dimensionar el almacenamiento."
+#: ../../source/user_guide/vllm_enhancement.rst:226
+msgid "The default ``xavier_cache_backend=\"native\"`` uses each engine's Xavier cache. ``xavier_cache_bytes`` sets the shared CPU budget for vLLM CPU offload, SGLang, TRT-LLM and MLX. For fixed vLLM replicas, ``xavier_gpu_cache_bytes`` controls GPU history. Budget separately for weights, engine KV pools and transfers."
+msgstr "El valor predeterminado ``xavier_cache_backend=\"native\"`` usa la caché Xavier de cada motor. ``xavier_cache_bytes`` fija el tamaño de la caché de CPU compartida para la descarga a CPU de vLLM, SGLang, TRT-LLM y MLX. Con un número fijo de réplicas de vLLM, ``xavier_gpu_cache_bytes`` controla el historial de GPU. Reserve memoria aparte para los pesos, los grupos de KV y las transferencias."
+
+#: ../../source/user_guide/vllm_enhancement.rst:231
+msgid "With a replica policy that supports Xavier handoff, set ``enable_xavier=True`` on vLLM 0.34.x. Each replica must use one Worker, full attention and the same checkpoint and KV layout. TP and PP are supported. ``xavier_cache_bytes`` defaults to 512 MiB for the shared CPU cache plus the same staging space per replica. Before scale-in, Xavier reserves space for all reusable GPU blocks. If they cannot fit, the replica keeps serving. Surviving and new replicas load the blocks on demand without LMCache."
+msgstr "Con una política de réplicas compatible con la transferencia de Xavier, configure ``enable_xavier=True`` en vLLM 0.34.x. Cada réplica debe usar un solo Worker, atención completa, el mismo punto de control y la misma disposición de KV. Se admiten TP y PP. Por defecto, ``xavier_cache_bytes`` asigna 512 MiB a la caché de CPU compartida y otro tanto de espacio temporal por réplica. Antes de reducir las réplicas, Xavier reserva espacio para todos los bloques de GPU reutilizables. Si no caben, la réplica sigue atendiendo solicitudes. Las réplicas restantes y las nuevas cargan los bloques bajo demanda sin LMCache."
 
 #: ../../source/user_guide/vllm_enhancement.rst:149
 msgid "LMCache"

@@ -571,8 +571,9 @@ def hybrid_prefix_config():
 
 
 @pytest.mark.parametrize("tp, pp", [(1, 1), (2, 1), (1, 2)])
-def test_autoscaled_lmcache_uses_only_shared_offload(
-    engine, hybrid_prefix_config, monkeypatch, tp, pp
+@pytest.mark.parametrize("flag", ["autoscaling_lmcache", "native_scale_in"])
+def test_replica_handoff_uses_only_shared_offload(
+    engine, hybrid_prefix_config, monkeypatch, tp, pp, flag
 ):
     module, factory = engine
     module.VLLM_VERSION = "0.34.0"
@@ -589,7 +590,7 @@ def test_autoscaled_lmcache_uses_only_shared_offload(
     )
     config = {
         **hybrid_prefix_config,
-        "autoscaling_lmcache": True,
+        flag: True,
         "scale_in_path": "/test/scale-in",
     }
     module.XavierEngine.from_engine_args(args, xavier_config=config)
@@ -610,6 +611,7 @@ def test_autoscaled_lmcache_uses_only_shared_offload(
     (tier,) = transfer.kv_connector_extra_config["secondary_tiers"]
     assert tier["uid"] == b"shared-cache"
     assert tier["model_hash"] == "model-hash"
+    assert tier.get("native_scale_in", False) == (flag == "native_scale_in")
     factory.assert_called_once()
 
 
@@ -665,15 +667,16 @@ def test_scale_in_checkpoint_identity_survives_local_path_changes(
         ("0.34.0", {"kv_transfer_config": {}}, "separate KV offloading or transfer"),
     ],
 )
-def test_autoscaled_lmcache_rejects_incompatible_engine(
-    engine, hybrid_prefix_config, vllm_version, overrides, error
+@pytest.mark.parametrize("flag", ["autoscaling_lmcache", "native_scale_in"])
+def test_replica_handoff_rejects_incompatible_engine(
+    engine, hybrid_prefix_config, vllm_version, overrides, error, flag
 ):
     module, factory = engine
     module.VLLM_VERSION = vllm_version
     with pytest.raises(ValueError, match=error):
         module.XavierEngine.from_engine_args(
             SimpleNamespace(**overrides),
-            xavier_config={**hybrid_prefix_config, "autoscaling_lmcache": True},
+            xavier_config={**hybrid_prefix_config, flag: True},
         )
     factory.assert_not_called()
 

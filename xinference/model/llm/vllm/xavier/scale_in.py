@@ -58,7 +58,7 @@ class ScaleInMultiprocExecutor(_RegisterExecutor, MultiprocExecutor):
         }
         if len(widths) != 1 or 0 in widths:
             raise ValueError(
-                "Xavier LMCache requires equal KV bytes per block on every rank"
+                "Xavier handoff requires equal KV bytes per block on every rank"
             )
         super().initialize_from_config(kv_cache_configs)
 
@@ -92,7 +92,7 @@ class ScaleInScheduler(Scheduler):
             or groups[0].kv_cache_spec.block_size != kwargs["hash_block_size"]
         ):
             raise ValueError(
-                "Autoscaled LMCache handoff requires one full-attention KV group "
+                "Xavier handoff requires one full-attention KV group "
                 "with matching cache and hash block sizes"
             )
         super().__init__(
@@ -128,7 +128,7 @@ class ScaleInScheduler(Scheduler):
         manager = scheduler.manager
         (tier,) = manager.secondary_tiers
         if not isinstance(tier, XavierOffloadTier):
-            raise RuntimeError("Replica cache handoff requires the Xavier LMCache tier")
+            raise RuntimeError("Replica cache handoff requires the Xavier offload tier")
 
         # BlockHashWithGroupId and OffloadKey both append the same four-byte
         # group index. With one full-attention group and one block per chunk,
@@ -156,6 +156,7 @@ class ScaleInScheduler(Scheduler):
             primary = manager.primary_tier
             batch_size = max(1, min(tier.scale_in_batch_size, primary._num_chunks))
             try:
+                tier.scale_in_prepare(keys, lease, deadline)
                 # Presence checks transfer hashes only. Keep CPU staging
                 # bounded separately for the blocks that actually need a copy.
                 for offset in range(0, len(keys), 4096):
