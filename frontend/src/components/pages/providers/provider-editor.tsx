@@ -15,6 +15,8 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/contexts/i18n-context';
 import { cn } from '@/lib/utils';
+import { providerBrand } from '../gateway/brand';
+import { BrandMark, ModelMark } from '../gateway/brand-mark';
 import {
   discover,
   errorMessage,
@@ -117,11 +119,14 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
     >
       <DialogContent
         maskClosable={false}
-        className="max-w-[calc(100%-1rem)] max-h-[92dvh] sm:max-w-2xl"
+        className="max-w-[calc(100%-1rem)] max-h-[92dvh] rounded-2xl p-4 sm:max-w-2xl sm:p-6"
       >
-        <DialogHeader>
-          <DialogTitle>{t(provider ? 'providers.edit' : 'providers.add')}</DialogTitle>
-          <DialogDescription>{t('providers.privacy')}</DialogDescription>
+        <DialogHeader className="flex-row items-center gap-3 pr-6 text-left">
+          <BrandMark brand={providerBrand(endpoint)} />
+          <div className="min-w-0 space-y-1">
+            <DialogTitle>{t(provider ? 'providers.edit' : 'providers.add')}</DialogTitle>
+            <DialogDescription>{t('providers.privacy')}</DialogDescription>
+          </div>
         </DialogHeader>
         <fieldset disabled={Boolean(busy)} className="min-w-0 space-y-4 text-sm">
           {!provider && (
@@ -132,6 +137,7 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
                   size="sm"
                   variant="outline"
                   className={cn(
+                    'h-11 rounded-lg px-2',
                     (item.url
                       ? endpoint === item.url
                       : !presets.some((p) => p.url && p.url === endpoint)) &&
@@ -146,6 +152,7 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
                     }
                   }}
                 >
+                  <BrandMark brand={providerBrand(item.url)} className="size-7 rounded-md ring-0" />
                   {item.name || t('providers.custom')}
                 </Button>
               ))}
@@ -246,7 +253,10 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
                     onClick={() => add(id)}
                     className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left font-mono text-xs hover:bg-muted"
                   >
-                    <span className="break-all">{id}</span>
+                    <span className="flex min-w-0 items-center gap-2 break-all">
+                      <ModelMark id={id} />
+                      {id}
+                    </span>
                     <Plus className="size-4 shrink-0 text-muted-foreground" />
                   </button>
                 ))}

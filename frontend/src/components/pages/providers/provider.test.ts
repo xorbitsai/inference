@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
+import { existsSync } from 'node:fs';
+import { modelBrand, providerBrand } from '../gateway/brand';
 import request from '@/lib/request';
-import { discover, saveProvider, suggestAlias, validAlias } from './provider';
+import { discover, presets, saveProvider, suggestAlias, validAlias } from './provider';
 
 const provider = {
   id: 'stored',
@@ -51,4 +53,49 @@ it('sends a newly entered key on creation', async (t) => {
       models: provider.models,
     },
   ]);
+});
+
+it('uses bundled provider logos for known endpoints only', () => {
+  assert.deepEqual(
+    presets.map(({ url }) => providerBrand(url)),
+    ['deepseek', 'openai', 'openrouter', undefined]
+  );
+  assert.equal(providerBrand('https://API.DEEPSEEK.com/'), 'deepseek');
+  for (const url of [
+    'https://api.openai.com.example.org/v1',
+    'https://api.openai.com@my.example',
+    'https://user@api.openai.com',
+    'http://localhost:9997/v1',
+    'https://',
+  ]) {
+    assert.equal(providerBrand(url), undefined);
+  }
+});
+
+it('matches model families without treating arbitrary IDs as image URLs', () => {
+  const models = {
+    'external:deepseek-chat': 'deepseek',
+    'external:gpt-4o': 'openai',
+    'Qwen/Qwen3-32B': 'qwen',
+    'meta-llama/Llama-3.3-70B-Instruct': 'meta',
+    'llama3:8b': 'meta',
+    'GLM-4.5': 'zhipu',
+    'BAAI/bge-m3': 'baai',
+    'external:claude-sonnet-4': 'claude',
+    'external:openrouter': 'openrouter',
+    'Mistral-Small': 'mistral',
+    'Kimi-K2': 'kimi',
+    'Gemma-3': 'gemma',
+    'Gemini-Flash': 'gemini',
+    'minimax-m2': 'minimax',
+    'grok-4': 'grok',
+    ollama: 'ollama',
+  };
+  for (const [id, brand] of Object.entries(models)) {
+    assert.equal(modelBrand(id), brand);
+    assert.ok(existsSync(`public/model-logos/${brand}.svg`));
+  }
+  assert.equal(modelBrand('external:fast'), undefined);
+  assert.equal(modelBrand('https://example.com/image.svg'), undefined);
+  assert.equal(modelBrand(), undefined);
 });

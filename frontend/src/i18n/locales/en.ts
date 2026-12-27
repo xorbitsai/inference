@@ -200,6 +200,8 @@ const en = {
       'Delete the virtual environment for model {{model}} on worker {{worker}}?',
   },
   modelServices: {
+    tools: 'Tools',
+    reasoning: 'Reasoning',
     description: 'Use a model ID below in your API requests or try a model here.',
     all: 'All',
     local: 'Local',
@@ -212,12 +214,13 @@ const en = {
   providers: {
     external: 'External API',
     title: 'Providers',
-    subtitle:
-      'Connect external chat models and choose which aliases to publish on /v1/chat/completions.',
+    subtitle: 'Connect external model APIs and manage keys and model aliases.',
     authRequired: 'Enable advanced authentication to manage providers.',
     add: 'Add provider',
     edit: 'Edit provider',
-    start: 'Choose a provider to get started',
+    configured: 'Configured providers',
+    start: 'Choose a provider',
+    connect: 'Connect',
     privacy:
       'Requests to enabled aliases send conversations to the provider and may incur charges.',
     custom: 'Custom',

@@ -201,6 +201,8 @@ const ja = {
     deleteEnvironmentConfirm: 'Worker {{worker}} のモデル {{model}} の仮想環境を削除しますか？',
   },
   modelServices: {
+    tools: 'ツール',
+    reasoning: '推論',
     description: '以下のモデル ID で API を呼び出すか、ここでモデルをお試しください。',
     all: 'すべて',
     local: 'ローカル',
@@ -213,11 +215,13 @@ const ja = {
   providers: {
     external: '外部 API',
     title: 'プロバイダー',
-    subtitle: '外部チャットモデルを接続し、/v1/chat/completions で公開するエイリアスを選択します。',
+    subtitle: '外部モデルの API に接続し、キーとモデルのエイリアスを管理します。',
     authRequired: 'プロバイダーの管理には高度な認証を有効にしてください。',
     add: 'プロバイダーを追加',
     edit: 'プロバイダーを編集',
+    configured: '設定済みのプロバイダー',
     start: 'プロバイダーを選択',
+    connect: '接続',
     privacy:
       '有効なエイリアスへのリクエストは会話をプロバイダーに送信し、料金が発生する場合があります。',
     custom: 'カスタム',

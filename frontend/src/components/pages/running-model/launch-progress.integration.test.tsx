@@ -852,7 +852,11 @@ it('shows only local deployments, including failed and loading launches', async 
 });
 
 it('lists callable services by source, keeping launch and replica management out of the gateway', async () => {
-  models = [running(), ...virtualModels(), { ...running(), id: 'loading-model' }];
+  models = [
+    { ...running(), model_name: 'Qwen3-32B' },
+    ...virtualModels(),
+    { ...running(), id: 'loading-model' },
+  ];
   instances = [
     instance('READY'),
     { ...instance(), model_uid: 'loading-model' },
@@ -862,6 +866,9 @@ it('lists callable services by source, keeping launch and replica management out
   const ids = () =>
     [...host.querySelectorAll('article')].map((item) => item.getAttribute('aria-label'));
   assert.deepEqual(ids(), [uid, 'external:fast', 'routed']);
+  assert.ok(host.querySelector('article img[src="/model-logos/qwen.svg"]'));
+  assert.equal(host.querySelector('article[aria-label="external:fast"] img'), null);
+  assert.equal(host.querySelector('button[aria-pressed=true] span')?.textContent, '3');
   assert.equal(button('runningModels.terminateConfirmOk'), undefined);
   assert.equal(button('runningModels.addReplica'), undefined);
   assert.equal(button('runningModels.reload.title'), undefined);
@@ -876,7 +883,7 @@ it('lists callable services by source, keeping launch and replica management out
   );
   const filter = (key: string) =>
     [...host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find(
-      (item) => item.textContent === key
+      (item) => item.getAttribute('aria-label') === key
     )!;
   await act(async () => filter('modelServices.local').click());
   assert.deepEqual(ids(), [uid]);

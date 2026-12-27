@@ -2,44 +2,21 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  ArrowUpRight,
-  ChevronDown,
-  Cloud,
-  Code,
-  Copy,
-  Layers,
-  MessageCircleMore,
-  Network,
-  Play,
-  RefreshCw,
-  Route,
-  Search,
-  SearchX,
-} from 'lucide-react';
+import { Info, Plug, RefreshCw, Rocket, Search, SearchX } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import PageContainer from '@/components/ui/page-container';
-import { ModelAbility } from '@/constants';
 import { useGlobal } from '@/contexts/global-context';
 import { useI18n } from '@/contexts/i18n-context';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
-import { modelServiceHref } from '@/lib/model-instance-url';
-import { cn, copyToClipboard } from '@/lib/utils';
-import { type ModelListItem, useModelInstances } from '../running-model/use-model-instances';
+import { BrandMark } from '../gateway/brand-mark';
+import { useModelInstances } from '../running-model/use-model-instances';
 import { getTryApiAbility, TryApiDrawer } from '../running-model-detail/components/try-api-drawer';
-import { isExternalModel, isTokenRouterModel } from '../running-model-detail/utils';
-import { RouterStatusBadge } from '../token-router/router-status-badge';
-import { RouterInfo } from './router-info';
+import { isExternalModel } from '../running-model-detail/utils';
+import { ServiceCard, sourceOf } from './service-card';
 
 const sources = ['all', 'local', 'external', 'router'] as const;
 type Source = (typeof sources)[number];
-
-function sourceOf(model: ModelListItem) {
-  if (isExternalModel(model)) return 'external';
-  if (isTokenRouterModel(model)) return 'router';
-  return 'local';
-}
 
 export default function ModelServices() {
   const { t } = useI18n();
@@ -64,6 +41,8 @@ export default function ModelServices() {
     external: t('providers.external'),
     router: t('tokenRouter.title'),
   };
+  const counts = { all: services.length, local: 0, external: 0, router: 0 };
+  for (const model of services) counts[sourceOf(model)]++;
   const keyword = query.trim().toLowerCase();
   const visible = services.filter(
     (model) =>
@@ -77,7 +56,7 @@ export default function ModelServices() {
   return (
     <PageContainer
       title={t('menu.modelServices')}
-      subTitle={t('modelServices.description')}
+      subTitle={services.length > 0 && t('modelServices.description')}
       extraContent={
         <Button
           variant="outline"
@@ -89,185 +68,118 @@ export default function ModelServices() {
           {!loading && <RefreshCw />}
         </Button>
       }
-      contentClassName="min-w-0 space-y-4"
+      contentClassName="min-w-0 space-y-5"
     >
       {refreshFailed && (
         <p role="status" className="text-sm text-muted-foreground">
           {t('runningModels.statusUnavailable')}
         </p>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1" role="group" aria-label={t('modelServices.source')}>
-          {sources
-            .filter((key) => key !== 'router' || routerEnabled)
-            .map((key) => (
-              <Button
-                key={key}
-                size="sm"
-                variant="ghost"
-                aria-pressed={key === source}
-                className="px-2 text-xs aria-pressed:bg-primary/10 aria-pressed:text-primary sm:px-3 sm:text-sm"
-                onClick={() => setSource(key)}
-              >
-                {labels[key]}
-              </Button>
-            ))}
-        </div>
-        <label className="relative w-full sm:w-72">
-          <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            className="pl-9"
-            value={query}
-            aria-label={t('runningModels.searchPlaceholder')}
-            placeholder={t('runningModels.searchPlaceholder')}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </label>
-      </div>
-      <div className="divide-y overflow-hidden rounded-xl border bg-card shadow-sm">
-        {!visible.length && (
-          <div className="flex min-h-64 flex-col items-center justify-center gap-3 px-4 text-center">
-            {loading ? (
-              <RefreshCw className="size-6 animate-spin text-muted-foreground" />
-            ) : services.length ? (
-              <SearchX className="size-8 text-muted-foreground" />
-            ) : (
-              <Network className="size-8 text-muted-foreground" />
-            )}
-            <p className="font-medium">
-              {t(
-                loading
-                  ? 'runningModels.loadingModels'
-                  : services.length
-                    ? 'runningModels.noModelsFound'
-                    : 'modelServices.empty'
-              )}
-            </p>
-            {!loading && !services.length && (
-              <div className="flex flex-wrap justify-center gap-2">
-                {canLaunch && (
-                  <Button variant="outline" size="sm" onClick={() => router.push('/launch-model')}>
-                    {t('menu.launchModel')}
-                  </Button>
-                )}
-                {canManageProviders && (
-                  <Button size="sm" onClick={() => router.push('/providers')}>
-                    {t('providers.title')}
-                    <ArrowUpRight />
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-        {visible.map((model) => {
-          const kind = sourceOf(model);
-          const Icon = { local: Layers, external: Cloud, router: Route }[kind];
-          const chat = model.model_ability?.includes(ModelAbility.Chat);
-          const destination =
-            kind === 'local' && hasPageAccess('/running-model')
-              ? `/running-model?model_uid=${encodeURIComponent(model.id)}`
-              : kind === 'external' && canManageProviders
-                ? '/providers'
-                : undefined;
-          return (
-            <article key={model.id} aria-label={model.id}>
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-3 p-4 sm:p-5">
-                <div className="flex min-w-0 flex-[1_1_15rem] items-center gap-3">
-                  <span
-                    className={cn(
-                      'flex size-10 shrink-0 items-center justify-center rounded-xl',
-                      kind === 'local' && 'bg-blue-500/10 text-blue-600 dark:text-blue-400',
-                      kind === 'external' && 'bg-teal-500/10 text-teal-600 dark:text-teal-400',
-                      kind === 'router' && 'bg-violet-500/10 text-violet-600 dark:text-violet-400'
-                    )}
-                  >
-                    <Icon className="size-5" />
+      {services.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1" role="group" aria-label={t('modelServices.source')}>
+            {sources
+              .filter((key) => key !== 'router' || routerEnabled)
+              .map((key) => (
+                <Button
+                  key={key}
+                  size="sm"
+                  variant="ghost"
+                  aria-label={labels[key]}
+                  aria-pressed={key === source}
+                  className="h-9 gap-1.5 rounded-lg border border-transparent px-2 text-xs font-normal text-muted-foreground aria-pressed:border-primary/35 aria-pressed:bg-primary/5 aria-pressed:font-medium aria-pressed:text-primary sm:px-3 sm:text-sm"
+                  onClick={() => setSource(key)}
+                >
+                  {labels[key]}
+                  <span className="hidden rounded-md bg-muted px-1.5 text-xs tabular-nums text-muted-foreground sm:inline">
+                    {counts[key]}
                   </span>
-                  <div className="min-w-0">
-                    <div className="flex min-w-0 items-center gap-1">
-                      <h2 className="truncate font-semibold" title={model.id}>
-                        {model.id}
-                      </h2>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-7 text-muted-foreground"
-                        aria-label={t('modelServices.copy')}
-                        title={t('modelServices.copy')}
-                        onClick={() => void copyToClipboard(model.id)}
-                      >
-                        <Copy className="size-3.5" />
-                      </Button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                      {destination ? (
-                        <button
-                          className="inline-flex items-center gap-0.5 hover:text-primary hover:underline"
-                          onClick={() => router.push(destination)}
-                        >
-                          {labels[kind]}
-                          <ArrowUpRight className="size-3.5" />
-                        </button>
-                      ) : (
-                        <span>{labels[kind]}</span>
-                      )}
-                      {kind === 'router' && model.router_status && (
-                        <RouterStatusBadge status={model.router_status} />
-                      )}
-                      {kind === 'local' && model.model_name !== model.id && (
-                        <span className="truncate">{model.model_name}</span>
-                      )}
-                      {kind === 'router' && (
-                        <button
-                          className="inline-flex max-w-full items-center gap-1 hover:text-primary"
-                          aria-expanded={expanded === model.id}
-                          onClick={() => setExpanded(expanded === model.id ? undefined : model.id)}
-                        >
-                          <span className="truncate">
-                            {model.router_uid || t('runningModels.routerRuntimeSummary')}
-                          </span>
-                          <ChevronDown
-                            className={cn('size-3.5', expanded === model.id && 'rotate-180')}
-                          />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground sm:flex-1">
-                  {model.model_type && (
-                    <span className="rounded-md bg-muted px-2 py-1">{model.model_type}</span>
-                  )}
-                  {model.model_ability?.map((ability) => (
-                    <span key={ability} className="rounded-md border px-2 py-1">
-                      {ability}
-                    </span>
-                  ))}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={() => setApiUid(model.id)}>
-                    <Code />
-                    {t('runningModels.tryApi')}
-                  </Button>
-                  {(clusterAuth?.auth === false || hasModelsRead) && (
-                    <Button size="sm" onClick={() => router.push(modelServiceHref(model.id))}>
-                      {chat ? <MessageCircleMore /> : <Play />}
-                      {t(chat ? 'launchModel.chat' : 'modelServices.try')}
-                    </Button>
-                  )}
-                </div>
-              </div>
-              {kind === 'router' && expanded === model.id && (
-                <RouterInfo key={`${model.router_uid}:${revision}`} activeModel={model} />
+                </Button>
+              ))}
+          </div>
+          <label className="relative w-full sm:w-64">
+            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              className="rounded-lg pl-9"
+              value={query}
+              aria-label={t('runningModels.searchPlaceholder')}
+              placeholder={t('runningModels.searchPlaceholder')}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+        </div>
+      )}
+      {services.length === 0 ? (
+        <div className="flex min-h-80 flex-col items-center justify-center rounded-2xl border bg-gradient-to-b from-muted/30 to-card px-5 py-14 text-center">
+          {loading ? (
+            <RefreshCw className="size-6 animate-spin text-muted-foreground" />
+          ) : (
+            <div className="mb-7 flex items-center justify-center -space-x-1" aria-hidden="true">
+              <BrandMark brand="deepseek" className="size-14 -rotate-12 rounded-2xl shadow-sm" />
+              <BrandMark
+                fallback="local"
+                className="z-10 size-[4.25rem] -translate-y-2 rounded-2xl shadow-md"
+              />
+              <BrandMark brand="openai" className="size-14 rotate-12 rounded-2xl shadow-sm" />
+            </div>
+          )}
+          <h2 className="text-lg font-semibold">
+            {t(loading ? 'runningModels.loadingModels' : 'modelServices.empty')}
+          </h2>
+          {!loading && (canLaunch || canManageProviders) && (
+            <div className="mt-5 flex flex-wrap justify-center gap-3">
+              {canLaunch && (
+                <Button variant="outline" onClick={() => router.push('/launch-model')}>
+                  <Rocket />
+                  {t('menu.launchModel')}
+                </Button>
               )}
-            </article>
-          );
-        })}
-      </div>
+              {canManageProviders && (
+                <Button onClick={() => router.push('/providers')}>
+                  <Plug />
+                  {t('providers.add')}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      ) : !visible.length ? (
+        <div className="flex min-h-52 flex-col items-center justify-center gap-3 rounded-xl border border-dashed text-muted-foreground">
+          <SearchX className="size-7" />
+          {t('runningModels.noModelsFound')}
+        </div>
+      ) : (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-5">
+          {visible.map((model) => {
+            const kind = sourceOf(model);
+            const destination =
+              kind === 'local' && hasPageAccess('/running-model')
+                ? `/running-model?model_uid=${encodeURIComponent(model.id)}`
+                : kind === 'external' && canManageProviders
+                  ? '/providers'
+                  : undefined;
+            return (
+              <ServiceCard
+                key={model.id}
+                model={model}
+                sourceLabel={labels[kind]}
+                destination={destination}
+                expanded={kind === 'router' && expanded === model.id}
+                onExpand={() => setExpanded(expanded === model.id ? undefined : model.id)}
+                revision={revision}
+                canTry={clusterAuth?.auth === false || hasModelsRead}
+                onApi={() => setApiUid(model.id)}
+              />
+            );
+          })}
+        </div>
+      )}
       {visible.some(isExternalModel) && (
-        <p className="text-sm text-muted-foreground">{t('providers.privacy')}</p>
+        <p className="flex items-start gap-2 text-sm text-muted-foreground">
+          <Info className="mt-0.5 size-4 shrink-0" />
+          {t('providers.privacy')}
+        </p>
       )}
       {apiModel && (
         <TryApiDrawer
