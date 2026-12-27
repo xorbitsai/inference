@@ -159,6 +159,8 @@ class Rank:
         if deficit > 0:
             if tree.evictable_size() < deficit:
                 raise ValueError("Insufficient free SGLang KV pages for live handoff")
+            # Reclaim returns capacity if handoff fails. Evicted prefixes
+            # are ordinary cache misses because the peer can reuse their pages.
             tree.evict(EvictParams(num_tokens=deficit))
         count = allocator.available_size() // self.page // 2
         if count < minimum:

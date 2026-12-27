@@ -273,6 +273,37 @@ def test_sglang_eligibility(tmp_path, monkeypatch):
         assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
 
 
+def test_sglang_shared_handoff_validates_reload_settings(monkeypatch):
+    model = WeightCachedModel()
+    model._weight_cache_engine = "sglang"
+    model._init_weight_cache(dict(enable_weight_cache=True))
+    model._kv_handoff = True
+    model._weight_cache = SimpleNamespace(client_config=dict)
+    model.model_path = "/model"
+    model._sanitize_model_config = dict
+    monkeypatch.setitem(
+        sys.modules, "sglang.srt.server_args", SimpleNamespace(ServerArgs=dict)
+    )
+    patch = dict(
+        max_running_requests=8,
+        max_prefill_tokens=4096,
+        chunked_prefill_size=1024,
+        schedule_conservativeness=0.8,
+    )
+    assert model.validate_reload(patch) == patch
+    for setting in (
+        dict(context_length=4096),
+        dict(mem_fraction_static=0.8),
+        dict(disable_cuda_graph=True),
+        dict(cuda_graph_max_bs_decode=8),
+        dict(cuda_graph_max_bs_prefill=4),
+    ):
+        with pytest.raises(
+            ValueError, match="Unsupported execution setting for SGLang KV handoff"
+        ):
+            model.validate_reload(setting)
+
+
 @pytest.mark.asyncio
 async def test_sglang_preflight_requires_shared_runtime(monkeypatch):
     model = WeightCachedModel()
@@ -322,7 +353,7 @@ async def test_sglang_preflight_requires_shared_runtime(monkeypatch):
 
 
 def test_lend_reserves_strict_prefill_budget_on_both_sides(tmp_path, rank_scheduler):
-    scheduler, _ = rank_scheduler
+    scheduler, Key = rank_scheduler
     source, target = generation(tmp_path, 0), generation(tmp_path, 1)
     (target / "source").write_text(source.name)
     page = 64
@@ -339,23 +370,38 @@ def test_lend_reserves_strict_prefill_budget_on_both_sides(tmp_path, rank_schedu
 
     # With two evictable pages, both schedulers can admit a 4000-token
     # prompt and its maximum completion, including SRT's page overhead.
-    rank = kv_rank.Rank(source, 8768 + 2 * page, page)
+    capacity = 8768 + 2 * page
+    rank = kv_rank.Rank(source, capacity, page)
     src = scheduler(rank, context=4096)
     allocator = src.token_to_kv_pool_allocator
-    idle = allocator.alloc(2 * page)[::page] // page
+    before = sorted(allocator.free_pages.tolist())
+    idle = allocator.alloc(2 * page)
+    core = src.tree_cache.tree_core
+    core._add_new_node(core.root_node, Key(range(2 * page)), idle)
     src.tree_cache.evictable_size = lambda: 2 * page
 
     def evict(params):
         assert params["num_tokens"] == 2 * page
-        allocator.free_page_ids(idle)
+        core.root_node.children.clear()
+        core.nodes.clear()
+        allocator.free_page_ids(idle[::page] // page)
 
     src.tree_cache.evict = evict
-    rank.lend(src, target.name)
+    assert rank.lend(src, target.name)["blocks"] == 0
     max_new = src.max_req_len - 4000 - 1
     assert max_new == 94
     assert (
         4000 + max_new + page < allocator.available_size() == rank.held.numel() * page
     )
+    # The target fails before publication. Only capacity can be recovered.
+    replacement = kv_rank.Rank(target, capacity, page)
+    dst = scheduler(replacement, context=4096)
+    dst.flush_cache.return_value = False
+    with pytest.raises(RuntimeError, match="not idle"):
+        replacement.accept(dst, source.name)
+    assert rank.reclaim(src, target.name) == {"peer": target.name}
+    assert sorted(allocator.free_pages.tolist()) == before
+    assert not core.root_node.children and not rank.pins and rank.held is None
 
 
 @pytest.fixture

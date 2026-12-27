@@ -2807,6 +2807,77 @@ async def test_failed_source_fence_is_not_reported_as_restored(forwarded):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("dead", [True, False])
+async def test_initial_sglang_lend_failure_checks_source_health(monkeypatch, dead):
+    from ...model.llm.sglang import kv_handoff
+    from ...model.llm.weight_cache import ModelReloadError
+    from .. import model_generation
+    from .test_model_reload import make_actor, make_pipeline
+
+    source = make_actor()
+    source._model._weight_cache_engine = "sglang"
+    source._model._kv_handoff = True
+    source._model.check_kv_health = AsyncMock(
+        side_effect=ConnectionError("source unreachable") if dead else None
+    )
+    _, worker = make_pipeline(source)
+    uid = "test-replica"
+    ref = worker._model_uid_to_model[uid]
+    ref.model_generation_protocol = AsyncMock(return_value=1)
+    ref.begin_generation_reload = source.begin_generation_reload
+    ref.replace_kv_generation = source.replace_kv_generation
+    ref.fail_generation_reload = AsyncMock(side_effect=source.fail_generation_reload)
+    ref.kv_overlap_operation = source.kv_overlap_operation
+    ref.check_generation_capacity = AsyncMock()
+    snapshot = dict(
+        generation_uid=source.uid,
+        engine="sglang",
+        kv_source="old",
+        config={},
+        cache={"directory": "/cache"},
+    )
+    ref.export_model_generation = AsyncMock(return_value=snapshot)
+    del worker._replace_model_generation
+    worker._supervisor_address = "supervisor"
+    worker._model_uid_to_subpool_addresses = {}
+    worker._append_sub_pool_protected = AsyncMock(return_value="pool")
+    worker._main_pool = SimpleNamespace(remove_sub_pool=AsyncMock(), sub_processes={})
+    monkeypatch.setattr(
+        model_generation,
+        "_prepare_generation_environment",
+        AsyncMock(return_value=(sys.executable, {}, True)),
+    )
+    target = KVGeneration("target")
+    target.load = target.wait_for_load = AsyncMock()
+    monkeypatch.setattr(xo, "create_actor", AsyncMock(return_value=target))
+    error = (
+        ConnectionError("lost reply") if dead else RuntimeError("insufficient pages")
+    )
+    operate = AsyncMock(side_effect=[None, error, None])
+    monkeypatch.setattr(kv_handoff, "operate", operate)
+    with pytest.raises(
+        ModelReloadError if dead else RuntimeError, match=str(error)
+    ) as exc:
+        await worker.reload_model(
+            uid, {"max_running_requests": 8}, 30, operation_id="job"
+        )
+    source._model.check_kv_health.assert_awaited_once()
+    assert target.stopped
+    assert source.get_reload_status()["restored"] is not dead
+    assert worker._model_uid_to_model_status[uid].model_state == (
+        "error" if dead else "ready"
+    )
+    operations = [call.args[1] for call in operate.await_args_list]
+    assert operations == (
+        ["reclaim", "lend"] if dead else ["reclaim", "lend", "reclaim"]
+    )
+    if dead:
+        assert exc.value.restored is False
+    else:
+        assert exc.value is error
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("died", [False, True])
 async def test_lend_waits_for_live_engine_but_detects_lost_utility_reply(died):
     from ...model.llm.weight_cache import ModelReloadError

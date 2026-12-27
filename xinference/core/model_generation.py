@@ -908,24 +908,37 @@ class ModelGenerationMixin:
         except BaseException as exc:
             if self.__dict__.get("_serving_generation") != target:
                 restored = getattr(exc, "restored", None)
-                if lending and previous is not None and restored is None:
-                    # A private lender can exit before it returns an engine
-                    # error. Probe that exact actor before claiming recovery.
+                sglang = getattr(self._model, "_weight_cache_engine", None) == "sglang"
+                source_error = None
+                if lending and restored is None and (previous is not None or sglang):
+                    # A private actor can exit mid-lend. SGLang can also lose
+                    # its HTTP engine while the initial actor is still alive.
                     try:
                         await xo.wait_for(
-                            previous.generation_ready(),
+                            current.generation_ready(),
                             timeout=_generation_probe_timeout(self._model),
                         )
                     except Exception:
                         restored = False
+                        if sglang and isinstance(exc, Exception):
+                            from ..model.llm.weight_cache import ModelReloadError
+
+                            source_error = ModelReloadError(
+                                f"Serving SGLang engine failed health check during KV handoff: {exc}",
+                                restored=False,
+                            )
                 if restored is False:
-                    self.fail_generation_reload(operation_id, str(exc), restored=False)
+                    self.fail_generation_reload(
+                        operation_id, str(source_error or exc), restored=False
+                    )
                 try:
                     # The Worker reclaims the partition after removing the
                     # unpublished pool, even if graceful shutdown fails.
                     await target.retire_generation_engine()
                 except Exception:
                     logger.exception("KV peer requires forced shutdown")
+                if source_error is not None:
+                    raise source_error from exc
             raise
 
     async def commit_model_generation(
