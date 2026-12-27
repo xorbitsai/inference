@@ -2471,7 +2471,7 @@ class AsyncClient:
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to list model registration, detail: {await _get_error_string(response)}"
+                f"Failed to get model registration, detail: {await _get_error_string(response)}"
             )
 
         response_data = await response.json()
