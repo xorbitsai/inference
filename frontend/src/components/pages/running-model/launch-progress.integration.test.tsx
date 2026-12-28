@@ -41,11 +41,21 @@ require('@/contexts/i18n-context');
 require.cache[require.resolve('@/contexts/i18n-context')]!.exports = {
   useI18n: () => ({ t: translate }),
 };
-const globalContext = { clusterAuth: { auth: false } };
+const globalContext = {
+  clusterAuth: { auth: false },
+  clusterUIConfig: { auth_advanced: true, token_router_enabled: true },
+  globalReady: true,
+};
 const menuAuth = {
+  permissionsReady: true,
   isAdmin: false,
   hasRouterRead: false,
-  canAccessRouterPage: false,
+  hasModelsRead: true,
+  hasPageAccess: () => true,
+  hasModelsList: true,
+  hasRouterList: false,
+  canWriteRouters: false,
+  canOperateRouters: false,
   canWriteModels: false,
 };
 require('@/contexts/global-context');
@@ -57,7 +67,15 @@ require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
   useMenuAuth: () => menuAuth,
 };
 require('next/navigation');
-require.cache[require.resolve('next/navigation')]!.exports = { useRouter: () => ({ push() {} }) };
+const navigations: string[] = [];
+const router = {
+  push: (path: string) => navigations.push(path),
+  replace: (path: string) => navigations.push(path),
+};
+require.cache[require.resolve('next/navigation')]!.exports = { useRouter: () => router };
+const ModelServices = require('../model-services')
+  .default as typeof import('../model-services').default;
+
 const request = require('@/lib/request').default as typeof import('@/lib/request').default;
 const RunningModel = require('./index').default as typeof import('./index').default;
 const { translations } = require('@/i18n/translations') as typeof import('@/i18n/translations');
@@ -71,6 +89,7 @@ let root: Root;
 let host: HTMLDivElement;
 let models: Record<string, unknown>[];
 let instances: Record<string, unknown>[];
+let routeConfigs: Record<string, unknown>[];
 let progress: Record<string, unknown>;
 let reads: string[];
 let posts: string[];
@@ -138,16 +157,29 @@ function button(label: string) {
     (item) => item.textContent === label || item.getAttribute('aria-label') === label
   );
 }
-async function mount(modelUid?: string) {
+async function renderPage(page: React.ReactNode) {
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root.render(<RunningModel modelUid={modelUid} />));
+  await act(async () => root.render(page));
+}
+
+function mount(modelUid?: string, services = false) {
+  return renderPage(services ? <ModelServices /> : <RunningModel modelUid={modelUid} />);
 }
 
 beforeEach(async () => {
   localStorage.clear();
+  menuAuth.hasModelsRead = true;
+  navigations.length = 0;
   globalContext.clusterAuth.auth = false;
+  globalContext.clusterUIConfig = { auth_advanced: true, token_router_enabled: true };
+  menuAuth.hasModelsList = true;
+  menuAuth.hasRouterList = false;
+  menuAuth.canWriteRouters = false;
+  menuAuth.canOperateRouters = false;
+  routeConfigs = [];
+  window.history.replaceState(null, '', '/');
   menuAuth.canWriteModels = false;
   models = [];
   instances = [instance()];
@@ -173,6 +205,7 @@ beforeEach(async () => {
   request.get = async <T,>(url: string) => {
     reads.push(url);
     if (failReads.has(url)) throw new Error('temporary failure');
+    if (url === '/v1/token_routers') return structuredClone(routeConfigs) as T;
     if (url === '/v1/models') return structuredClone({ data: models }) as T;
     if (url === '/v1/models/instances') return structuredClone(instances) as T;
     if (url.split('?')[0].endsWith('/progress')) return structuredClone(progress) as T;
@@ -363,7 +396,7 @@ it('clears old progress when a model UID is reused for a new launch', async (con
   assert.match(host.textContent!, /runningModels.statuses.CREATING/);
 });
 
-it('keeps existing running models when the instance API is unavailable and preserves Token Routers', async () => {
+it('keeps local models when the instance API is unavailable and excludes virtual models', async () => {
   models = [
     running(),
     {
@@ -383,7 +416,7 @@ it('keeps existing running models when the instance API is unavailable and prese
   failReads.add('/v1/models/instances');
   await mount();
   assert.match(host.textContent!, /demo/);
-  assert.match(host.textContent!, /Token Router/);
+  assert.doesNotMatch(host.textContent!, /router|Token Router/);
   assert.doesNotMatch(host.textContent!, /hidden-router/);
   assert.ok(button('runningModels.tryApi'));
 });
@@ -775,4 +808,308 @@ it('keeps success and the dialog closed when the model list refresh fails', asyn
   assert.equal(document.querySelector('[role="dialog"]'), null);
   assert.ok(host.textContent?.includes('runningModels.statusUnavailable'));
   assert.deepEqual(successes, ['runningModels.addReplicaSuccess']);
+});
+
+it('keeps enabled external aliases distinct from Token Routers and local replicas', async () => {
+  models = [
+    {
+      id: 'external:fast',
+      model_name: 'external:fast',
+      model_engine: 'openai_compatible',
+      model_type: 'LLM',
+      model_ability: ['chat'],
+      model_kind: 'virtual',
+      virtual_model_type: 'external',
+    },
+  ];
+  instances = [];
+  await mount(undefined, true);
+  assert.match(host.querySelector('article')!.textContent!, /providers.external/);
+  assert.match(host.textContent!, /providers.privacy/);
+  assert.doesNotMatch(
+    host.textContent!,
+    /Token Router|runningModels.routerStatus|runningModels.addReplica/
+  );
+  assert.ok(button('runningModels.tryApi'));
+  assert.equal(button('benchmarks.title'), undefined);
+});
+
+it('shows and searches the provider separately from the model brand without admin access', async () => {
+  globalContext.clusterAuth.auth = true;
+  const external = virtualModels()[0];
+  models = [
+    {
+      ...external,
+      id: 'external:deepseek-v4.1-flash',
+      model_name: 'external:deepseek-v4.1-flash',
+      provider_name: 'Xinference Model API',
+    },
+    { ...external, provider_name: 'Research cluster' },
+  ];
+  instances = [];
+  await mount(undefined, true);
+  const first = host.querySelector('article')!;
+  assert.ok(first.querySelector('img[src="/model-logos/deepseek.svg"]'));
+  assert.match(first.textContent!, /Xinference Model API/);
+  assert.doesNotMatch(first.textContent!, /providers.external/);
+  assert.equal(button('Xinference Model API'), undefined);
+  assert.ok(!reads.some((url) => url.includes('/v1/providers')));
+
+  const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      search,
+      'RESEARCH'
+    );
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  assert.equal(host.querySelectorAll('article').length, 1);
+  assert.match(host.querySelector('article')!.textContent!, /Research cluster/);
+});
+
+function virtualModels() {
+  return [
+    {
+      id: 'external:fast',
+      model_name: 'external:fast',
+      model_kind: 'virtual',
+      virtual_model_type: 'external',
+      model_engine: 'openai_compatible',
+    },
+    {
+      id: 'routed',
+      model_name: 'router',
+      router_uid: 'route-a',
+      model_engine: 'token_router',
+      router_status: 'degraded',
+    },
+    {
+      id: 'disabled',
+      model_name: 'disabled',
+      model_engine: 'token_router',
+      router_status: 'disabled',
+    },
+    { id: 'offline', model_name: 'offline', model_kind: 'virtual', router_status: 'unavailable' },
+  ];
+}
+
+it('shows only local deployments, including failed and loading launches', async () => {
+  models = [...virtualModels(), running()];
+  instances = [instance(), { ...instance('ERROR'), model_uid: 'failed-launch' }];
+  await mount();
+  assert.match(host.textContent!, /model\/one/);
+  assert.match(host.textContent!, /failed-launch/);
+  assert.doesNotMatch(host.textContent!, /external:fast|routed|route-a|disabled|offline/);
+  assert.ok(!reads.some((url) => url.includes('token_routers')));
+});
+
+it('lists callable services by source, keeping launch and replica management out of the gateway', async () => {
+  models = [
+    { ...running(), model_name: 'Qwen3-32B' },
+    ...virtualModels(),
+    { ...running(), id: 'loading-model' },
+  ];
+  instances = [
+    instance('READY'),
+    { ...instance(), model_uid: 'loading-model' },
+    { ...instance('ERROR'), model_uid: 'failed-launch' },
+  ];
+  await mount(undefined, true);
+  const ids = () =>
+    [...host.querySelectorAll('article')].map((item) => item.getAttribute('aria-label'));
+  assert.deepEqual(ids(), [uid, 'external:fast', 'routed']);
+  assert.ok(host.querySelector('article img[src="/model-logos/qwen.svg"]'));
+  assert.equal(host.querySelector('article[aria-label="external:fast"] img'), null);
+  assert.equal(host.querySelector('button[aria-pressed=true] span')?.textContent, '3');
+  assert.equal(button('runningModels.terminateConfirmOk'), undefined);
+  assert.equal(button('runningModels.addReplica'), undefined);
+  assert.equal(button('runningModels.reload.title'), undefined);
+  assert.ok(
+    !reads.some(
+      (url) =>
+        url.includes('replicas') ||
+        url.includes('autostart') ||
+        url.includes('cluster/info') ||
+        url.includes('token_routers')
+    )
+  );
+  const filter = (key: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find(
+      (item) => item.getAttribute('aria-label') === key
+    )!;
+  await act(async () => filter('modelServices.local').click());
+  assert.deepEqual(ids(), [uid]);
+  await act(async () => button('launchModel.chat')!.click());
+  assert.deepEqual(navigations, ['/model-services?model_uid=model%2Fone']);
+  await act(async () => filter('providers.external').click());
+  assert.deepEqual(ids(), ['external:fast']);
+  await act(async () => filter('modelServices.routed').click());
+  assert.deepEqual(ids(), ['routed']);
+  await act(async () => button('route-a')!.click());
+  assert.ok(reads.includes('/v1/token_routers/route-a/instances'));
+  assert.match(host.textContent!, /runningModels.routerRuntimeSummary/);
+  await act(async () => button('runningModels.refresh')!.click());
+  assert.equal(reads.filter((url) => url === '/v1/token_routers/route-a/instances').length, 2);
+});
+
+it('preserves links to external services from the original model list', async () => {
+  models = virtualModels();
+  instances = [];
+  await mount('external:fast');
+  assert.deepEqual(navigations, ['/model-services?model_uid=external%3Afast']);
+});
+
+it('falls back to all services without router access or live routes', async () => {
+  globalContext.clusterAuth.auth = true;
+  models = [running()];
+  instances = [];
+  await renderPage(<ModelServices initialRouted />);
+  assert.equal(button('modelServices.routed'), undefined);
+  assert.equal(button('modelServices.all')?.getAttribute('aria-pressed'), 'true');
+  assert.doesNotMatch(host.textContent!, /modelServices.noRoutes/);
+  assert.ok(!reads.includes('/v1/token_routers'));
+});
+
+it('only redirects legacy bookmarks to router management with list access', async () => {
+  const Legacy = require('@/app/token-router/page').default;
+  globalContext.clusterAuth.auth = true;
+  await renderPage(<Legacy />);
+  assert.deepEqual(navigations, ['/model-services']);
+  menuAuth.hasRouterList = true;
+  await act(async () => root.render(<Legacy />));
+  assert.deepEqual(navigations, ['/model-services', '/model-services?tab=routed']);
+  assert.deepEqual(reads, []);
+});
+
+it('marks only enabled provider bindings that collide with startup aliases', async () => {
+  const Providers = require('../providers').default;
+  request.get = async <T,>() =>
+    ({
+      data: [
+        {
+          id: 'test',
+          name: 'Example',
+          base_url: 'https://provider.example/v1',
+          models: [
+            { model: 'a', alias: 'conflict', enabled: true },
+            { model: 'b', alias: 'disabled', enabled: false },
+            { model: 'c', alias: 'ordinary', enabled: true },
+          ],
+        },
+      ],
+      file_models: ['external:conflict', 'external:disabled'],
+    }) as T;
+  await renderPage(<Providers />);
+  const warnings = [...host.querySelectorAll('p')].filter(
+    (el) => el.textContent === 'providers.fileConflict'
+  );
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].parentElement!.textContent!, /external:conflict/);
+});
+
+it('shows service IDs without offering API, chat or router details without read permissions', async () => {
+  globalContext.clusterAuth.auth = true;
+  menuAuth.hasModelsRead = false;
+  models = virtualModels();
+  instances = [];
+  await mount(undefined, true);
+  assert.match(host.textContent!, /external:fast/);
+  assert.equal(button('launchModel.chat'), undefined);
+  assert.equal(button('runningModels.tryApi'), undefined);
+  await act(async () => button('modelServices.routed')!.click());
+  assert.equal(host.querySelectorAll('article').length, 1);
+  await act(async () => button('route-a')!.click());
+  assert.match(host.textContent!, /runningModels.routerRuntimePermissionRequired/);
+  assert.ok(!reads.some((url) => url.includes('token_routers')));
+});
+
+it('merges route configs with live services once and keeps inactive routes manageable', async () => {
+  globalContext.clusterAuth.auth = true;
+  menuAuth.hasRouterList = true;
+  menuAuth.canWriteRouters = true;
+  models = virtualModels();
+  instances = [];
+  routeConfigs = [
+    { router_uid: 'route-a', virtual_model_uid: 'routed', enabled: true, status: 'degraded' },
+    { router_uid: 'route-b', virtual_model_uid: 'disabled', enabled: false, status: 'disabled' },
+    { router_uid: 'route-c', virtual_model_uid: 'failed', enabled: true, status: 'unavailable' },
+  ];
+  await mount(undefined, true);
+  assert.ok(button('modelServices.createRouted'));
+  assert.equal(host.querySelectorAll('article').length, 4);
+  assert.equal(host.querySelectorAll('article[aria-label="routed"]').length, 1);
+  assert.ok(
+    host
+      .querySelector('article[aria-label="routed"]')!
+      .textContent!.includes('runningModels.tryApi')
+  );
+  for (const id of ['disabled', 'failed']) {
+    const card = host.querySelector('article[aria-label="' + id + '"]')!;
+    assert.ok(button('common.operation ' + id));
+    assert.doesNotMatch(card.textContent!, /runningModels.tryApi|modelServices.try/);
+  }
+  assert.ok(
+    !reads.some((url) => url.includes('tokenizer_assets') || url.includes('token_router_nodes'))
+  );
+  await act(async () => button('modelServices.routed')!.click());
+  assert.equal(host.querySelectorAll('article').length, 3);
+  assert.equal(window.location.search, '?tab=routed');
+  assert.ok(!host.querySelector('article[aria-label="external:fast"]'));
+});
+
+it('keeps conflicting routes manageable separately from the live model', async () => {
+  globalContext.clusterAuth.auth = true;
+  menuAuth.hasRouterList = true;
+  menuAuth.canWriteRouters = true;
+  models = [running(), ...virtualModels()];
+  instances = [instance('READY')];
+  routeConfigs = [uid, 'external:fast'].map((id, i) => ({
+    router_uid: 'conflict-' + i,
+    virtual_model_uid: id,
+    enabled: false,
+    status: 'disabled',
+  }));
+  await mount(undefined, true);
+  for (const id of [uid, 'external:fast']) {
+    const cards = host.querySelectorAll('article[aria-label="' + id + '"]');
+    assert.equal(cards.length, 2);
+    assert.match(cards[0].textContent!, /runningModels.tryApi/);
+  }
+  await act(async () => button('modelServices.routed')!.click());
+  for (const id of [uid, 'external:fast']) {
+    const card = host.querySelector('article[aria-label="' + id + '"]')!;
+    assert.match(card.textContent!, /modelServices.uidConflict/);
+    assert.ok(button('common.operation ' + id));
+    assert.doesNotMatch(card.textContent!, /runningModels.tryApi|modelServices.try/);
+  }
+});
+
+it('keeps route-only users out of the model and instance APIs', async () => {
+  globalContext.clusterAuth.auth = true;
+  menuAuth.hasModelsList = false;
+  menuAuth.hasModelsRead = false;
+  menuAuth.hasRouterList = true;
+  routeConfigs = [
+    { router_uid: 'route-a', virtual_model_uid: 'routed', enabled: true, status: 'ready' },
+  ];
+  await mount(undefined, true);
+  assert.deepEqual(reads, ['/v1/token_routers']);
+  assert.match(host.textContent!, /routed/);
+  assert.equal(button('modelServices.createRouted'), undefined);
+  assert.equal(button('runningModels.tryApi'), undefined);
+  assert.equal(button('common.operation routed'), undefined);
+  assert.equal(button('modelServices.local'), undefined);
+});
+
+it('does not expose route management when the cluster feature is disabled', async () => {
+  globalContext.clusterUIConfig.token_router_enabled = false;
+  menuAuth.hasRouterList = true;
+  menuAuth.canWriteRouters = true;
+  models = [running()];
+  instances = [];
+  await mount(undefined, true);
+  assert.equal(button('modelServices.routed'), undefined);
+  assert.equal(button('modelServices.createRouted'), undefined);
+  assert.ok(!reads.some((url) => url.includes('token_routers')));
+  assert.ok(host.querySelector('article'));
 });

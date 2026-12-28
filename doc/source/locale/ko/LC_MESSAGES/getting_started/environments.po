@@ -668,3 +668,87 @@ msgstr ""
 "위젯 세션을 열거나 갱신하려면 로그인한 사용자에게 ``models:list`` 권한이 필요합니다. 도구 액세스는 최대 15분 동안 지속되며"
 " 로그인 토큰이 먼저 만료되면 즉시 종료됩니다. 동일한 사용자는 도구 액세스 만료 후 최대 1시간 이내에 유효한 로그인 토큰으로 세션을 "
 "갱신할 수 있습니다. 세션은 메모리에 유지되므로 Xinference를 재시작한 후에는 다시 열어야 합니다."
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "별칭을 OpenAI 호환 채팅 엔드포인트에 연결하는 JSON 파일의 경로입니다. API 서버에 공급자 키를 설정하고 변경 후 서버를 다시 시작하세요. 루프백 테스트를 제외하고 HTTPS를 사용하세요. 이 예시에서 ``model=\"external:deepseek\"`` 로 ``/v1/chat/completions`` 에 요청하면 대화가 DeepSeek으로 전송되며 요금이 부과될 수 있습니다. Xinference 인증으로 이 별칭에 대한 접근을 제한하세요."
+
+#: ../../source/getting_started/environments.rst:480
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "고급 인증을 활성화하면 관리자는 **모델 공급자** 에서 연결을 테스트하고 채팅 모델 ID를 선택하거나 입력하여 별칭을 지정할 수 있습니다. 테스트는 채팅 요청을 보내지 않고 모델 목록만 읽습니다. 저장 즉시 현재 API 호스트에 적용됩니다. 서버는 인증용 암호화 키에서 파생된 키로 설정을 암호화하여 ``$XINFERENCE_HOME/gateway/providers.enc`` 에 저장합니다. 파일에 지정된 별칭은 UI에서 읽기 전용입니다. 외부 모델은 ``cache_salt`` 가 필요한 요청을 거부합니다."
+
+#: ../../source/getting_started/environments.rst:488
+msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
+msgstr "채팅을 지원하지 않는 것으로 확인된 모델은 목록과 개수에서 제외됩니다. 공급자가 모델 ID만 반환하면 Xinference는 내장 카탈로그와 일반적인 명명 규칙을 사용해 모델을 필터링합니다. 낯선 ID를 추가하기 전에 채팅 지원 여부를 확인하세요."
+
+#: ../../source/getting_started/environments.rst:492
+msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
+msgstr "별칭을 볼 수 있는 사용자는 공급자 이름도 볼 수 있습니다. 모델 서비스 화면과 모델 목록 및 상세 정보 API는 **공급자** 에 설정한 이름을 사용합니다. 파일에 정의한 별칭은 선택 필드인 ``provider_name`` 으로 표시 이름을 지정할 수 있습니다."
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "설정이 잘못되었거나 API 키가 없으면 시작할 수 없습니다. 파일의 별칭이 **공급자** 에서 활성화된 별칭과 충돌하면 해당 ID가 모델 목록에서 숨겨지고 요청 시 HTTP 409가 반환됩니다. 저장된 별칭을 비활성화하거나 이름을 변경하세요."
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "자동 시작 항목을 활성화하면 모델이 시작되기 전에도 모델 ID가 예약됩니다. Xinference는 시작 시 설정 파일의 별칭과 충돌하는 ID를 로그에 기록합니다. 충돌을 해결할 때까지 해당 ID를 모델 목록에서 숨기고 이 ID에 대한 요청에 HTTP 409를 반환합니다."
+
+#: ../../source/getting_started/environments.rst:506
+msgid "Each API process shares a pool of 100 connections across external chat providers and keeps up to 20 idle connections. Requests wait up to 5 seconds for a connection from the pool before returning HTTP 504. Non-streaming responses larger than 8 MiB return HTTP 502."
+msgstr "각 API 프로세스의 외부 채팅 제공업체는 최대 100개의 연결을 지원하는 풀을 공유합니다. 풀에는 유휴 연결을 최대 20개까지 유지합니다. 5초 안에 풀에서 연결을 얻지 못하면 HTTP 504를 반환합니다. 비스트리밍 응답이 8 MiB를 초과하면 HTTP 502를 반환합니다."
+
+#: ../../source/getting_started/environments.rst:511
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "외부 채팅 요청의 연결 제한 시간은 10초입니다. 데이터 청크 사이의 간격을 포함해 300초 동안 데이터를 받지 못하면 읽기 시간이 초과됩니다. 응답을 시작하기 전에 시간이 초과되면 HTTP 504를 반환합니다. 스트리밍이 이미 시작된 경우 스트림이 중간에 종료됩니다."
+
+#: ../../source/getting_started/environments.rst:516
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "``XINFERENCE_AUTH_ENCRYPTION_KEY`` 를 변경하면 ``providers.enc`` 파일을 읽을 수 없습니다(HTTP 503). 원래 키를 복원하거나 파일을 다른 곳으로 옮긴 후 공급자를 다시 설정하세요."
+
+#: ../../source/getting_started/environments.rst:520
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "같은 Supervisor를 공유하는 모든 API 서버에서 공급자 설정과 시작 파일의 별칭을 동일하게 유지하세요. Xinference는 호스트 간에 이 설정을 동기화하지 않습니다."
+
+#: ../../source/getting_started/environments.rst:523
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "관리자는 다음 엔드포인트에서 공급자를 조회, 생성, 테스트, 수정 및 삭제할 수 있습니다. 현재 ``revision`` 값을 수정 요청의 본문이나 삭제 요청의 쿼리에 지정하세요."
+
+#: ../../source/getting_started/environments.rst:526
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "이 엔드포인트에는 고급 인증과 ``admin`` 권한이 필요합니다. 고급 인증을 끄면 HTTP 404를 반환합니다."
+
+#: ../../source/getting_started/environments.rst:529
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "생성 및 수정 시 저장된 공급자 정보에 ``id`` 와 ``revision`` 이 포함되고 ``api_key`` 는 제외됩니다. 수정 시 전체 ``models`` 목록을 보내세요. 저장된 키를 재사용하려면 ``base_url`` 을 그대로 두고 ``api_key`` 를 생략하세요. 저장된 키로 모델을 조회할 때는 ``id`` 와 ``revision`` 도 지정하세요."
+
+#: ../../source/getting_started/environments.rst:567
+msgid "Cause"
+msgstr "원인"
+
+#: ../../source/getting_started/environments.rst:569
+msgid "Invalid JSON or a body that is not an object"
+msgstr "잘못된 JSON 또는 객체가 아닌 요청 본문"
+
+#: ../../source/getting_started/environments.rst:570
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "오래된 버전, 공급자 없음 또는 모델 ID 충돌"
+
+#: ../../source/getting_started/environments.rst:571
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "잘못된 필드, 삭제 시 버전 누락 또는 새 키 필요"
+
+#: ../../source/getting_started/environments.rst:572
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "조회 실패 또는 공급자가 잘못된 모델 목록을 반환함"
+
+#: ../../source/getting_started/environments.rst:573
+msgid "Provider storage or model ownership check unavailable"
+msgstr "공급자 저장소에 접근할 수 없거나 모델 ID 소유권 확인 불가"
+
+#: ../../source/getting_started/environments.rst:574
+msgid "Provider discovery timed out"
+msgstr "공급자 모델 목록 조회 시간 초과"

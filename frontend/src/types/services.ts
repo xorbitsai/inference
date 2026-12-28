@@ -261,6 +261,7 @@ export interface RunningModelItem {
   model_engine?: string;
   model_kind?: string;
   virtual_model_type?: string;
+  provider_name?: string;
   router_uid?: string;
   router_status?: string;
   route_profile?: string;
@@ -306,6 +307,7 @@ export interface RunningModelDetail {
   model_engine?: string;
   model_kind?: string;
   virtual_model_type?: string;
+  provider_name?: string;
   router_uid?: string;
   router_status?: string;
   route_profile?: string;

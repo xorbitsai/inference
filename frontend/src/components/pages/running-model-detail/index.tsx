@@ -36,11 +36,14 @@ import { RouterStatusBadge } from '@/components/pages/token-router/router-status
 import {
   getDefaultModelAbility,
   getPrimaryModelAbilities,
+  isExternalModel,
   isTokenRouterModel,
+  isVirtualModel,
   transformRunningModelDetail,
 } from './utils';
 
 interface RunningModelDetailProps {
+  service?: boolean;
   modelUid: string;
 }
 
@@ -94,7 +97,14 @@ function ModelDetails({
           label={t('runningModels.modelEngine')}
           value={model.model_engine || model.model_hub}
         />
-        {tokenRouterModel ? (
+        {isExternalModel(model) ? (
+          <>
+            <DetailItem label={t('runningModels.modelKind')} value={t('providers.external')} />
+            {model.provider_name && (
+              <DetailItem label={t('providers.name')} value={model.provider_name} />
+            )}
+          </>
+        ) : tokenRouterModel ? (
           <>
             <DetailItem
               label={t('runningModels.modelKind')}
@@ -178,7 +188,7 @@ const EmptyForAbility = () => {
     </div>
   );
 };
-const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
+const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid, service = false }) => {
   const router = useRouter();
   const { t } = useI18n();
   const [model, setModel] = useState<RunningModelDetailType | null>(null);
@@ -186,7 +196,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
   const tokenRouterModel = isTokenRouterModel(model);
   const runtime = useModelRuntime(
     modelUid,
-    model?.model_type === 'LLM' && !tokenRouterModel ? model : null
+    model?.model_type === 'LLM' && !isVirtualModel(model) ? model : null
   );
   const routerCanServe =
     !tokenRouterModel || ['ready', 'degraded'].includes(model?.router_status || '');
@@ -323,8 +333,10 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
             variant="ghost"
             size="icon"
             className="size-8 shrink-0 rounded-full"
-            aria-label={t('runningModels.detail.backToRunningModels')}
-            onClick={() => router.back()}
+            aria-label={t(
+              service ? 'modelServices.back' : 'runningModels.detail.backToRunningModels'
+            )}
+            onClick={() => (service ? router.push('/model-services') : router.back())}
           >
             <ArrowLeft className="size-5" />
           </Button>
@@ -346,7 +358,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
               onChange={handleAbility}
             />
           )}
-          {['vllm', 'sglang'].includes((model?.model_engine || '').toLowerCase()) &&
+          {!service &&
+            ['vllm', 'sglang'].includes((model?.model_engine || '').toLowerCase()) &&
             (model?.model_type || 'LLM') === 'LLM' &&
             (model?.n_worker || 1) === 1 && (
               <Button variant="outline" onClick={() => setReloadOpen(true)}>
@@ -363,6 +376,9 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       {model && (
         <div className="flex h-full flex-col gap-5">
           <ModelDetails model={model} modelUid={modelUid} runtime={runtime} />
+          {isExternalModel(model) && (
+            <p className="text-sm text-muted-foreground">{t('providers.privacy')}</p>
+          )}
           {!routerCanServe && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
               {t('runningModels.routerRequestUnavailable', {

@@ -304,7 +304,7 @@ export function ChatPanel({ model, modelUid, runtimeContextLength }: ChatPanelPr
           // if max_tokens = 0, fetch err
           max_tokens: requestSettings.max_tokens || undefined,
           messages,
-          stream_options: { include_usage: true },
+          ...(requestSettings.stream && { stream_options: { include_usage: true } }),
         },
         options: {
           onData,

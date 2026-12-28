@@ -452,3 +452,124 @@ session. Tool access lasts up to 15 minutes and ends sooner if the login token
 expires. The same user can renew the session with a valid login token for up
 to one hour after tool access expires. The session is kept in memory, so
 users must reopen it after Xinference restarts.
+
+XINFERENCE_GATEWAY_CONFIG
+~~~~~~~~~~~~~~~~~~~~~~~~~
+Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set
+the provider key on the API server and restart it after changes. Use HTTPS
+except for loopback tests. In this example, requests to ``/v1/chat/completions``
+with ``model="external:deepseek"`` send the conversation to DeepSeek and may
+incur charges. Restrict access to this alias with Xinference authentication.
+
+.. code-block:: bash
+
+   cat > gateway.json <<'JSON'
+   {
+     "deepseek": {
+       "base_url": "https://api.deepseek.com/v1",
+       "model": "deepseek-flash",
+       "api_key_env": "DEEPSEEK_API_KEY"
+     }
+   }
+   JSON
+   read -rsp 'DeepSeek API key: ' DEEPSEEK_API_KEY
+   export DEEPSEEK_API_KEY
+   export XINFERENCE_GATEWAY_CONFIG="$PWD/gateway.json"
+   xinference-local -H 127.0.0.1 -p 9997
+
+With advanced authentication, administrators can also open **Providers** to
+test an endpoint, select or enter chat model IDs and assign aliases. Testing
+reads the model list without sending a chat request. Saving applies immediately
+on this API host. The server encrypts these settings in
+``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the
+authentication encryption secret. File aliases are read-only in the UI.
+External models reject requests that require ``cache_salt``.
+
+Discovery excludes known non-chat models from the list and count. If the
+provider returns only model IDs, Xinference uses the built-in catalog and
+common naming patterns. Check unfamiliar IDs before adding them.
+
+The provider name is visible to users who can see the alias. Model Services and
+the model list and detail APIs use the name set in **Providers**. For a file
+alias, set the optional ``provider_name`` field to supply this display name.
+
+An invalid configuration or missing API key prevents startup. If a file alias
+conflicts with an enabled alias in **Providers**, Xinference omits it from the
+model list and returns HTTP 409 for that ID. Disable or rename the stored alias
+to resolve the conflict.
+
+An enabled autostart entry reserves its model ID even before the model starts.
+At startup, Xinference logs any conflict with a file alias. It hides the
+conflicting ID from the model list and returns HTTP 409 for requests to that ID
+until you resolve the conflict.
+
+Each API process shares a pool of 100 connections across external chat
+providers and keeps up to 20 idle connections. Requests wait up to 5 seconds
+for a connection from the pool before returning HTTP 504. Non-streaming
+responses larger than 8 MiB return HTTP 502.
+
+For external chat requests, the connection timeout is 10 seconds. The read
+timeout is 300 seconds of inactivity, including gaps between chunks. A timeout
+before the response starts returns HTTP 504. If streaming has already started,
+the stream ends early.
+
+Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable
+(HTTP 503). Restore the original key or move the file aside and reconfigure the
+providers.
+
+Keep provider settings and startup aliases identical on all API servers
+sharing a supervisor. Xinference does not synchronize them across hosts.
+
+Administrators can list, create, test, update and delete providers using these
+endpoints. Use the current ``revision`` in the update body or delete query.
+
+These endpoints require advanced authentication and the ``admin`` scope. With
+advanced authentication disabled, they return HTTP 404.
+
+Create and update return the saved provider with ``id`` and ``revision``,
+without ``api_key``. Send the full ``models`` list on update. To reuse a
+stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery
+with a stored key, also supply ``id`` and ``revision``.
+
+.. code-block:: text
+
+   GET /v1/providers
+   200 {"data": [{"id": "p0", "revision": "r1", "name": "Other",
+                  "base_url": "https://other.example/v1", "models": []}],
+        "file_models": ["external:deepseek"]}
+
+   POST /v1/providers
+   {"name": "Example", "base_url": "https://example.com/v1", "api_key": "<key>",
+    "models": [{"model": "vendor/chat", "alias": "fast", "enabled": true}]}
+   201 {"id": "p1", "revision": "r1", "name": "Example",
+        "base_url": "https://example.com/v1",
+        "models": [{"model": "vendor/chat", "alias": "fast", "enabled": true}]}
+
+   POST /v1/providers/discover
+   {"base_url": "https://example.com/v1", "api_key": "<key>"}
+   200 {"models": ["vendor/chat"]}
+
+   POST /v1/providers/discover
+   {"base_url": "https://example.com/v1", "id": "p1", "revision": "r1"}
+   200 {"models": ["vendor/chat"]}
+
+   PUT /v1/providers/p1
+   {"revision": "r1", "name": "Example", "base_url": "https://example.com/v1",
+    "models": [{"model": "vendor/chat", "alias": "fast", "enabled": false}]}
+   200 {"id": "p1", "revision": "r2", "name": "Example",
+        "base_url": "https://example.com/v1",
+        "models": [{"model": "vendor/chat", "alias": "fast", "enabled": false}]}
+
+   DELETE /v1/providers/p1?revision=r2
+   200 {"deleted": true}
+
+=====  ======================================================================
+HTTP   Cause
+=====  ======================================================================
+400    Invalid JSON or a body that is not an object
+409    Stale revision, missing provider or model ID conflict
+422    Invalid fields, missing revision on delete or new key required
+502    Discovery failed or the provider returned an invalid catalog
+503    Provider storage or model ownership check unavailable
+504    Provider discovery timed out
+=====  ======================================================================

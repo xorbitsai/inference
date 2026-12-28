@@ -6,6 +6,7 @@ import request from '@/lib/request';
 import type { LaunchProgressResponse, ModelInstanceInfo, RunningModelItem } from '@/types/services';
 import {
   isTokenRouterModel,
+  isVirtualModel,
   transformRunningModelDetail,
 } from '@/components/pages/running-model-detail/utils';
 
@@ -36,7 +37,7 @@ export function isModelReady(model: ModelListItem): boolean {
   );
 }
 
-export function useModelInstances() {
+export function useModelInstances(enabled = true) {
   const [runningModels, setRunningModels] = useState<RunningModelItem[]>([]);
   const [instances, setInstances] = useState<ModelInstanceInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -45,6 +46,13 @@ export function useModelInstances() {
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
 
   useEffect(() => {
+    if (!enabled) {
+      setRunningModels([]);
+      setInstances([]);
+      setLoading(false);
+      setRefreshFailed(false);
+      return;
+    }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -76,14 +84,15 @@ export function useModelInstances() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [revision]);
+  }, [enabled, revision]);
 
-  const models = useMemo(() => {
+  const { models, services } = useMemo(() => {
     const byUid = new Map<string, ModelListItem>();
     for (const model of runningModels) {
       if (
         isTokenRouterModel(model) &&
-        ['unavailable', 'disabled'].includes(String(model.router_status || '').toLowerCase())
+        model.router_status &&
+        !['ready', 'degraded'].includes(model.router_status.toLowerCase())
       ) {
         continue;
       }
@@ -96,7 +105,7 @@ export function useModelInstances() {
     for (const instance of instances) {
       if (instance.status === 'TERMINATED') continue;
       const running = byUid.get(instance.model_uid);
-      if (running && isTokenRouterModel(running)) continue;
+      if (running && isVirtualModel(running)) continue;
       byUid.set(instance.model_uid, {
         id: instance.model_uid,
         model_name: instance.model_name,
@@ -108,10 +117,16 @@ export function useModelInstances() {
         instance,
       });
     }
-    return [...byUid.values()];
+    // Instance records include launches and failures. Only models advertised
+    // by /v1/models and ready to serve belong in the gateway catalog.
+    const items = [...byUid.values()];
+    return {
+      models: items.filter((model) => !isVirtualModel(model)),
+      services: items.filter(isModelReady),
+    };
   }, [instances, runningModels]);
 
-  return { models, loading, refreshFailed, refresh };
+  return { models, services, loading, refreshFailed, refresh, revision };
 }
 
 export function useInstanceLaunchProgress(model?: ModelListItem) {

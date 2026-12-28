@@ -745,3 +745,87 @@ msgstr ""
 "usuario puede renovar la sesión con un token válido hasta una hora después de"
 " que caduque el acceso a las herramientas. La sesión se conserva en memoria y"
 " debe volver a abrirse después de reiniciar Xinference."
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "Ruta del archivo JSON que asocia alias a puntos de conexión de chat compatibles con OpenAI. Configure la clave del proveedor en el servidor de la API y reinícielo después de cada cambio. Use HTTPS salvo en las pruebas de bucle local. En este ejemplo, las solicitudes a ``/v1/chat/completions`` con ``model=\"external:deepseek\"`` envían la conversación a DeepSeek y pueden generar cargos. Restrinja el acceso a este alias con la autenticación de Xinference."
+
+#: ../../source/getting_started/environments.rst:480
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "Con la autenticación avanzada, los administradores pueden abrir **Providers** para probar un endpoint, seleccionar o introducir identificadores de modelos de chat y asignar alias. La prueba lee la lista de modelos sin enviar solicitudes de chat. Al guardar, los cambios se aplican de inmediato en este servidor de API. El servidor cifra estos ajustes en ``$XINFERENCE_HOME/gateway/providers.enc`` con una clave derivada de la clave de cifrado de autenticación. Los alias del archivo son de solo lectura en la interfaz. Los modelos externos rechazan las solicitudes que requieren ``cache_salt``."
+
+#: ../../source/getting_started/environments.rst:488
+msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
+msgstr "La lista y el recuento excluyen los modelos que se sabe que no admiten chat. Si el proveedor solo devuelve identificadores de modelo, Xinference usa el catálogo integrado y los patrones de nombres habituales. Compruebe los identificadores desconocidos antes de añadirlos."
+
+#: ../../source/getting_started/environments.rst:492
+msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
+msgstr "Los usuarios que pueden ver el alias también ven el nombre del proveedor. La página de servicios de modelos y las API de lista y detalles de modelos usan el nombre configurado en **Providers**. Para los alias definidos en un archivo, indique el nombre que se mostrará en el campo opcional ``provider_name``."
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "Una configuración no válida o la falta de una clave de API impide el inicio. Si un alias del archivo coincide con uno activo en **Providers**, el ID se oculta en la lista de modelos y las solicitudes devuelven HTTP 409. Desactive el alias guardado o cambie su nombre."
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "Una entrada de inicio automático habilitada reserva el ID del modelo incluso antes de que se inicie. Al arrancar, Xinference registra cualquier conflicto con un alias del archivo de configuración. Hasta que resuelva el conflicto, Xinference oculta el ID afectado en la lista de modelos y devuelve HTTP 409 para las solicitudes dirigidas a ese ID."
+
+#: ../../source/getting_started/environments.rst:506
+msgid "Each API process shares a pool of 100 connections across external chat providers and keeps up to 20 idle connections. Requests wait up to 5 seconds for a connection from the pool before returning HTTP 504. Non-streaming responses larger than 8 MiB return HTTP 502."
+msgstr "Cada proceso de la API comparte un grupo de hasta 100 conexiones entre los proveedores de chat externos y mantiene hasta 20 conexiones inactivas. Las solicitudes esperan hasta 5 segundos para obtener una conexión del grupo antes de devolver HTTP 504. Las respuestas sin transmisión que superan los 8 MiB devuelven HTTP 502."
+
+#: ../../source/getting_started/environments.rst:511
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "En las solicitudes de chat externas, el tiempo de espera de conexión es de 10 segundos. La lectura caduca tras 300 segundos de inactividad, incluso entre bloques de datos. Si el tiempo se agota antes de que comience la respuesta, Xinference devuelve HTTP 504. Si la transmisión ya ha comenzado, finaliza antes de tiempo."
+
+#: ../../source/getting_started/environments.rst:516
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "Al cambiar ``XINFERENCE_AUTH_ENCRYPTION_KEY``, no se puede leer ``providers.enc`` (HTTP 503). Restaure la clave original o mueva el archivo y vuelva a configurar los proveedores."
+
+#: ../../source/getting_started/environments.rst:520
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "Mantenga la misma configuración de proveedores y los mismos alias de inicio en todos los servidores de API que compartan un supervisor. Xinference no los sincroniza entre hosts."
+
+#: ../../source/getting_started/environments.rst:523
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "Los administradores pueden usar estos endpoints para listar, crear, probar, actualizar y eliminar proveedores. Indique la ``revision`` actual en el cuerpo de la actualización o en la consulta de eliminación."
+
+#: ../../source/getting_started/environments.rst:526
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "Estos endpoints requieren autenticación avanzada y el permiso ``admin``. Si la autenticación avanzada está desactivada, devuelven HTTP 404."
+
+#: ../../source/getting_started/environments.rst:529
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "La creación y la actualización devuelven el proveedor guardado con ``id`` y ``revision``, sin ``api_key``. Al actualizar, envíe la lista ``models`` completa. Para reutilizar una clave guardada, mantenga ``base_url`` sin cambios y omita ``api_key``. Para consultar modelos con esa clave, incluya también ``id`` y ``revision``."
+
+#: ../../source/getting_started/environments.rst:567
+msgid "Cause"
+msgstr "Causa"
+
+#: ../../source/getting_started/environments.rst:569
+msgid "Invalid JSON or a body that is not an object"
+msgstr "JSON no válido o el cuerpo no es un objeto"
+
+#: ../../source/getting_started/environments.rst:570
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "Revisión obsoleta, proveedor inexistente o conflicto de ID de modelo"
+
+#: ../../source/getting_started/environments.rst:571
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "Campos no válidos, falta la revisión al eliminar o se requiere una nueva clave"
+
+#: ../../source/getting_started/environments.rst:572
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "Falló la consulta o el proveedor devolvió un catálogo no válido"
+
+#: ../../source/getting_started/environments.rst:573
+msgid "Provider storage or model ownership check unavailable"
+msgstr "Almacenamiento de proveedores o comprobación del ID de modelo no disponibles"
+
+#: ../../source/getting_started/environments.rst:574
+msgid "Provider discovery timed out"
+msgstr "Se agotó el tiempo de consulta de modelos"

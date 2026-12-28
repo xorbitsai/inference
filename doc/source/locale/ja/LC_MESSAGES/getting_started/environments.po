@@ -663,3 +663,87 @@ msgstr ""
 "ウィジェットセッションの開始や更新には、``models:list`` 権限を持つログイン済みセッションが必要です。ツールへのアクセスは最長 15 "
 "分間で、ログイントークンが先に期限切れになった場合はその時点で終了します。同じユーザーであれば、ツールアクセス終了後 1 "
 "時間以内に有効なログイントークンでセッションを更新できます。セッションはメモリに保持されるため、Xinference の再起動後は開き直してください。"
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "エイリアスを OpenAI 互換のチャットエンドポイントに対応付ける JSON ファイルのパスです。API サーバーにプロバイダーのキーを設定し、変更後に再起動してください。ループバックテスト以外では HTTPS を使用してください。この例では ``/v1/chat/completions`` に ``model=\"external:deepseek\"`` を指定してリクエストすると、会話が DeepSeek に送信され、料金が発生する場合があります。Xinference の認証でこのエイリアスへのアクセスを制限してください。"
+
+#: ../../source/getting_started/environments.rst:480
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "高度な認証が有効な場合、管理者は **プロバイダー** で接続をテストし、チャットモデル ID を選択または入力してエイリアスを割り当てられます。テストはモデル一覧を取得するだけで、チャットリクエストは送信しません。保存するとこの API ホストにすぐに反映されます。サーバーは認証用の暗号鍵から派生した鍵で設定を暗号化し、``$XINFERENCE_HOME/gateway/providers.enc`` に保存します。設定ファイルのエイリアスは画面上では読み取り専用です。外部モデルは ``cache_salt`` が必須のリクエストを拒否します。"
+
+#: ../../source/getting_started/environments.rst:488
+msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
+msgstr "チャットに対応していないことがわかっているモデルは一覧と件数から除外されます。プロバイダーがモデル ID のみを返す場合、Xinference は組み込みカタログと一般的な命名規則に基づいて絞り込みます。見慣れない ID は追加する前にチャットに対応しているか確認してください。"
+
+#: ../../source/getting_started/environments.rst:492
+msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
+msgstr "エイリアスを表示できるユーザーにはプロバイダー名も表示されます。モデルサービス画面とモデルの一覧・詳細 API では、 **プロバイダー** で設定した名前が使われます。ファイルで定義したエイリアスには、任意の ``provider_name`` フィールドで表示名を指定できます。"
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "設定が無効な場合や API キーがない場合は起動できません。ファイルのエイリアスが **プロバイダー** で有効なエイリアスと重複すると、その ID はモデル一覧に表示されず、リクエストには HTTP 409 が返ります。保存済みのエイリアスを無効にするか、名前を変更してください。"
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "自動起動を有効にすると、モデルの起動前でもそのモデル ID が予約されます。Xinference は起動時に設定ファイルのエイリアスとの競合をログに記録します。競合が解消されるまで、該当する ID はモデル一覧に表示されず、その ID へのリクエストには HTTP 409 が返されます。"
+
+#: ../../source/getting_started/environments.rst:506
+msgid "Each API process shares a pool of 100 connections across external chat providers and keeps up to 20 idle connections. Requests wait up to 5 seconds for a connection from the pool before returning HTTP 504. Non-streaming responses larger than 8 MiB return HTTP 502."
+msgstr "各 API プロセスでは、すべての外部チャットプロバイダーが最大 100 接続のプールを共有し、アイドル接続を最大 20 件保持します。プールから 5 秒以内に接続を取得できない場合は HTTP 504 が返されます。非ストリーミング応答が 8 MiB を超える場合は HTTP 502 が返されます。"
+
+#: ../../source/getting_started/environments.rst:511
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "外部チャットリクエストの接続タイムアウトは 10 秒です。チャンク間の待ち時間も含め、300 秒間データを受信しないと読み取りがタイムアウトします。応答開始前にタイムアウトした場合は HTTP 504 が返されます。ストリーミングがすでに始まっている場合は、途中で終了します。"
+
+#: ../../source/getting_started/environments.rst:516
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "``XINFERENCE_AUTH_ENCRYPTION_KEY`` を変更すると ``providers.enc`` を読み取れなくなります（HTTP 503）。元のキーに戻すか、ファイルを別の場所に移してプロバイダーを再設定してください。"
+
+#: ../../source/getting_started/environments.rst:520
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "同じ Supervisor を共有するすべての API サーバーで、プロバイダー設定と起動ファイルのエイリアスを統一してください。Xinference はホスト間でこれらを同期しません。"
+
+#: ../../source/getting_started/environments.rst:523
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "管理者は以下のエンドポイントでプロバイダーの一覧取得、作成、テスト、更新、削除ができます。現在の ``revision`` を更新時はリクエスト本文、削除時はクエリに指定してください。"
+
+#: ../../source/getting_started/environments.rst:526
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "これらのエンドポイントには高度な認証と ``admin`` スコープが必要です。高度な認証が無効な場合は HTTP 404 が返ります。"
+
+#: ../../source/getting_started/environments.rst:529
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "作成と更新では、保存したプロバイダーの情報が ``id`` と ``revision`` を含み、 ``api_key`` を除いた形で返ります。更新時は ``models`` の一覧全体を送信します。保存済みのキーを再利用するには ``base_url`` を変えずに ``api_key`` を省略します。保存済みのキーでモデルを検索する場合は ``id`` と ``revision`` も指定してください。"
+
+#: ../../source/getting_started/environments.rst:567
+msgid "Cause"
+msgstr "原因"
+
+#: ../../source/getting_started/environments.rst:569
+msgid "Invalid JSON or a body that is not an object"
+msgstr "JSON が無効、または本文がオブジェクトではない"
+
+#: ../../source/getting_started/environments.rst:570
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "リビジョンが古い、プロバイダーが存在しない、またはモデル ID が重複"
+
+#: ../../source/getting_started/environments.rst:571
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "フィールドが無効、削除時のリビジョンが未指定、または新しいキーが必要"
+
+#: ../../source/getting_started/environments.rst:572
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "検索に失敗、またはプロバイダーのモデル一覧が無効"
+
+#: ../../source/getting_started/environments.rst:573
+msgid "Provider storage or model ownership check unavailable"
+msgstr "プロバイダーの保存先にアクセスできない、またはモデル ID の所有者を確認できない"
+
+#: ../../source/getting_started/environments.rst:574
+msgid "Provider discovery timed out"
+msgstr "モデル検索がタイムアウト"

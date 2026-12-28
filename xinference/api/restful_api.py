@@ -83,6 +83,7 @@ from ..constants import (
     XINFERENCE_AUTH_DB_PATH,
     XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     XINFERENCE_DEFAULT_ENDPOINT_PORT,
+    XINFERENCE_HOME,
     XINFERENCE_HTTP_LIMIT_CONCURRENCY,
     XINFERENCE_HTTP_REQUEST_TIMEOUT,
     XINFERENCE_HTTP_TIMEOUT_KEEP_ALIVE,
@@ -125,6 +126,7 @@ from ..core.utils import CancelMixin, list_model_registrations_compat
 from ..request_priority import CHAT_PRIORITY_HINT, is_interactive_priority_hint
 from ..router.constants import TOKEN_ROUTER_BACKEND_AUTHORIZATION_HEADER
 from ..router.credentials import token_router_data_plane_token
+from ..router.gateway import GatewayModel, load_gateway_models
 from ..types import CreateChatCompletion, PeftModelConfig, max_tokens_field
 from .frontend_static import mount_frontend
 from .model_request_logging import (
@@ -163,6 +165,7 @@ from .protocols.openai_responses import (
     responses_error_code,
     responses_stream_events,
 )
+from .provider_store import ProviderStore, ProviderUnavailable
 from .replica_drain import ReplicaDrainMiddleware, ReplicaDrainRequests
 from .responses import JSONResponse
 from .schemas import (
@@ -1717,7 +1720,9 @@ def _log_setup_required_notice(setup_token: str) -> None:
 
 
 class RESTfulAPI(CancelMixin):
-    # Add new class attributes
+    _gateway_models: Optional[dict[str, GatewayModel]] = None
+    _gateway_client: Optional[httpx.AsyncClient] = None
+    _provider_store: Optional[ProviderStore] = None
     _allowed_ip_list: Optional[List[ipaddress.IPv4Network]] = None
     _cluster_metrics_task: Optional[asyncio.Task[None]] = None
 
@@ -1734,6 +1739,23 @@ class RESTfulAPI(CancelMixin):
         gc.freeze()
         jobs = getattr(getattr(_app, "state", None), "generation_tasks", None)
         try:
+            if self._gateway_models:
+                # Keep the API available to resolve a conflict. Discovery and
+                # inference recheck ownership, including after an admin edit.
+                try:
+                    async with asyncio.timeout(5):
+                        autostart = await self._gateway_autostart_uids()
+                    conflicts = self._gateway_models.keys() & autostart
+                    if conflicts:
+                        logger.warning(
+                            "Startup gateway aliases blocked by enabled autostart models: %s",
+                            sorted(conflicts),
+                        )
+                except Exception:
+                    logger.warning(
+                        "Cannot verify startup gateway aliases against autostart",
+                        exc_info=True,
+                    )
             if jobs is not None and (jobs.root / "tasks.db").is_file():
                 try:
                     await jobs.start()
@@ -1767,10 +1789,12 @@ class RESTfulAPI(CancelMixin):
                             exc_info=True,
                         )
             finally:
-                try:
-                    await self._close_elasticsearch_client()
-                finally:
-                    await self._close_token_router_client()
+                async with AsyncExitStack() as clients:
+                    if self._gateway_client is not None:
+                        clients.push_async_callback(self._gateway_client.aclose)
+                        self._gateway_client = None
+                    clients.push_async_callback(self._close_token_router_client)
+                    clients.push_async_callback(self._close_elasticsearch_client)
 
     def __init__(
         self,
@@ -1781,6 +1805,7 @@ class RESTfulAPI(CancelMixin):
         api_key_cache_enabled: bool = True,
     ):
         super().__init__()
+        self._gateway_models = load_gateway_models()
         self._supervisor_address = supervisor_address
         self._host = host
         self._port = port
@@ -1819,6 +1844,11 @@ class RESTfulAPI(CancelMixin):
                 jwt_secret_key=jwt_secret_key,
                 encryption_key=encryption_key,
                 api_key_cache_enabled=api_key_cache_enabled,
+            )
+            self._provider_store = ProviderStore(
+                Path(XINFERENCE_HOME) / "gateway" / "providers.enc",
+                encryption_key,
+                set(self._gateway_models or {}),
             )
             self._auth_service = self._advanced_auth_service
             setup_token = self._advanced_auth_service.setup_token
@@ -2524,7 +2554,167 @@ class RESTfulAPI(CancelMixin):
         is_stream = bool(raw_body.get("stream", False))
         response_headers = _token_router_response_headers(upstream_response)
         response_headers.setdefault("x-request-id", request_id)
+        return await self._relay_chat_response(
+            request, upstream_response, response_headers, is_stream, runtime
+        )
 
+    async def _gateway_targets(
+        self, uid: Optional[str] = None
+    ) -> dict[str, GatewayModel]:
+        configured = self._gateway_models or {}
+        if self._provider_store is None:
+            return configured
+        try:
+            managed = await asyncio.to_thread(self._provider_store.models)
+        except (ProviderUnavailable, ValueError, OSError) as exc:
+            if not isinstance(exc, ProviderUnavailable):
+                logger.exception("Cannot load gateway models")
+            if uid is None:
+                # Local model discovery must survive an unreadable provider store.
+                return {}
+            raise HTTPException(503, "Cannot load the provider configuration") from None
+        if not configured or not managed:
+            return managed or configured
+        # Never silently switch a UID to a different endpoint after a restart.
+        conflicts = configured.keys() & managed.keys()
+        if uid in conflicts:
+            raise HTTPException(
+                409, "Gateway alias is also defined in the startup file"
+            )
+        return {
+            k: v for k, v in {**configured, **managed}.items() if k not in conflicts
+        }
+
+    async def _gateway_autostart_uids(self) -> set[str]:
+        # Waiting for a worker or retrying a launch still reserves the UID.
+        supervisor = await self._get_supervisor_ref()
+        summary = await supervisor.get_autostart_model_summary()
+        return {row["model_uid"] for row in summary["models"] if row["enabled"]}
+
+    async def _gateway_conflicts(
+        self, aliases: set[str], physical: Optional[dict] = None
+    ) -> set[str]:
+        # list_virtual_models skips disabled routers, but they still own the UID.
+        try:
+            async with asyncio.timeout(5):
+                supervisor = await self._get_supervisor_ref()
+                if physical is None:
+                    physical = await supervisor.list_models()
+                # Loading models can already own a UID before list_models
+                # advertises it. Query in bulk, not once per provider binding.
+                claimed, routers, instances = await asyncio.gather(
+                    self._gateway_autostart_uids(),
+                    supervisor.list_token_routers(),
+                    supervisor.get_instance_info(None, None),
+                )
+                claimed.update(physical)
+                claimed.update(row["virtual_model_uid"] for row in routers)
+                claimed.update(
+                    row["model_uid"] for row in instances if row["status"] != "ERROR"
+                )
+                return aliases & claimed
+        except Exception:
+            logger.exception(
+                "Cannot check gateway aliases against local models and routers"
+            )
+            raise HTTPException(503, "Cannot verify gateway model ownership") from None
+
+    async def _check_gateway_alias(self, model_uid: str) -> None:
+        # Recheck before egress, including pending local launches and router
+        # configurations added on another API host since the provider was saved.
+        try:
+            async with asyncio.timeout(5):
+                supervisor = await self._get_supervisor_ref()
+                autostart, runtime, available = await asyncio.gather(
+                    self._gateway_autostart_uids(),
+                    supervisor.resolve_token_router_runtime(model_uid),
+                    supervisor.can_launch_model_uid(model_uid),
+                )
+        except Exception:
+            logger.exception("Cannot verify gateway model ownership for %s", model_uid)
+            raise HTTPException(503, "Cannot verify gateway model ownership") from None
+        if model_uid in autostart or runtime is not None or not available:
+            raise HTTPException(
+                409, "Gateway alias conflicts with a local or virtual model"
+            )
+
+    async def _proxy_gateway_chat(
+        self, request: Request, model_uid: str, payload: dict, provider: GatewayModel
+    ) -> Response:
+        self._apply_cache_salt(request, payload)
+        if "cache_salt" in payload:
+            raise InferenceRequestRejected(
+                400,
+                "External models cannot enforce cache_salt",
+                reason="invalid_cache_salt",
+            )
+        await self._check_gateway_alias(model_uid)
+        if self._gateway_client is None:
+            self._gateway_client = httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+                timeout=httpx.Timeout(300, connect=10, pool=5),
+                follow_redirects=False,
+                trust_env=False,
+            )
+        headers = {"x-request-id": get_model_request_id(request)}
+        try:
+            upstream = await self._gateway_client.send(
+                provider.request(payload), stream=True
+            )
+            if upstream.is_success:
+                streaming = bool(payload.get("stream"))
+                relay_headers = headers.copy()
+                relay_headers["content-type"] = (
+                    "text/event-stream" if streaming else "application/json"
+                )
+                if "content-encoding" in upstream.headers:
+                    relay_headers["content-encoding"] = upstream.headers[
+                        "content-encoding"
+                    ]
+                return await self._relay_chat_response(
+                    request,
+                    upstream,
+                    relay_headers,
+                    streaming,
+                    {"virtual_model_uid": model_uid},
+                    max_body_bytes=8 * 1024 * 1024,
+                )
+            # Provider errors may echo credentials or prompts. Never relay their
+            # body, cookies, auth challenges or redirects to the calling client.
+            # An expired provider credential must not trigger client re-login.
+            status = (
+                upstream.status_code
+                if upstream.is_error and upstream.status_code not in (401, 403)
+                else 502
+            )
+            if "retry-after" in upstream.headers:
+                headers["retry-after"] = upstream.headers["retry-after"]
+            await upstream.aclose()
+        except httpx.TimeoutException:
+            status = 504
+        except httpx.HTTPError:
+            status = 502
+        return JSONResponse(
+            content={
+                "error": {
+                    "message": "External chat provider request failed",
+                    "type": "upstream_error",
+                }
+            },
+            status_code=status,
+            headers=headers,
+        )
+
+    @staticmethod
+    async def _relay_chat_response(
+        request: Request,
+        upstream_response: httpx.Response,
+        response_headers: dict[str, str],
+        is_stream: bool,
+        runtime: dict,
+        *,
+        max_body_bytes: Optional[int] = None,
+    ) -> Response:
         if is_stream and upstream_response.status_code < 400:
             cleanup_task: asyncio.Task[None] | None = None
 
@@ -2551,7 +2741,7 @@ class RESTfulAPI(CancelMixin):
                 except Exception as exc:
                     report_stream_failure(request, exc, FailureOrigin.UPSTREAM)
                     logger.exception(
-                        "Token Router stream failed: virtual_model_uid=%s "
+                        "Upstream chat stream failed: virtual_model_uid=%s "
                         "router_uid=%s instance_id=%s",
                         runtime.get("virtual_model_uid"),
                         runtime.get("router_uid"),
@@ -2571,13 +2761,20 @@ class RESTfulAPI(CancelMixin):
             )
 
         try:
-            response_body = b"".join(
-                [chunk async for chunk in upstream_response.aiter_raw()]
-            )
+            response_body = bytearray()
+            async for chunk in upstream_response.aiter_raw():
+                if (
+                    max_body_bytes is not None
+                    and len(response_body) + len(chunk) > max_body_bytes
+                ):
+                    raise httpx.RemoteProtocolError(
+                        "External chat response is too large"
+                    )
+                response_body.extend(chunk)
         finally:
             await upstream_response.aclose()
         return Response(
-            content=response_body,
+            content=bytes(response_body),
             status_code=upstream_response.status_code,
             headers=response_headers,
         )
@@ -2879,6 +3076,24 @@ class RESTfulAPI(CancelMixin):
                 models = {**physical_models, **virtual_models}
             else:
                 models = physical_models
+            targets = await self._gateway_targets()
+            if targets:
+                try:
+                    conflicts = await self._gateway_conflicts(
+                        set(targets), physical_models
+                    )
+                except HTTPException:
+                    # The failed check was logged. Keep local models visible.
+                    pass
+                else:
+                    # A startup change or concurrent registration can cause an
+                    # ambiguous UID. Do not advertise a model that returns 409.
+                    models = {
+                        **{uid: target.info(uid) for uid, target in targets.items()},
+                        **models,
+                    }
+                    for uid in conflicts:
+                        models.pop(uid, None)
 
             model_list = []
             refresh_cache = revision == model_cache_revision()
@@ -2982,6 +3197,11 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=404, detail=str(exc))
 
     async def describe_model(self, model_uid: str) -> JSONResponse:
+        if model_uid.startswith("external:"):
+            target = (await self._gateway_targets(model_uid)).get(model_uid)
+            if target is not None:
+                await self._check_gateway_alias(model_uid)
+                return JSONResponse(content=target.info(model_uid))
         try:
             data = await (await self._get_supervisor_ref()).describe_running_model(
                 model_uid
@@ -3046,7 +3266,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
-        model_uid = payload.get("model_uid")
+        requested_uid = payload.get("model_uid")
         model_name = payload.get("model_name")
         model_engine = payload.get("model_engine")
         model_size_in_billions = payload.get("model_size_in_billions")
@@ -3121,9 +3341,11 @@ class RESTfulAPI(CancelMixin):
         else:
             peft_model_config = None
 
-        try:
-            model_uid = await (await self._get_supervisor_ref()).launch_builtin_model(
-                model_uid=model_uid,
+        from .routers.providers import commit_local_claim
+
+        async def launch() -> str:
+            return await (await self._get_supervisor_ref()).launch_builtin_model(
+                model_uid=requested_uid,
                 model_name=model_name,
                 model_engine=model_engine,
                 model_size_in_billions=model_size_in_billions,
@@ -3148,6 +3370,11 @@ class RESTfulAPI(CancelMixin):
                 replica_config=replica_config,
                 **kwargs,
             )
+
+        try:
+            model_uid = await commit_local_claim(
+                self, requested_uid if requested_uid is not None else model_name, launch
+            )
         except HTTPException:
             raise
         except ValueError as ve:
@@ -3159,7 +3386,7 @@ class RESTfulAPI(CancelMixin):
         except asyncio.CancelledError:
             # Cancelled by the user. str() on a CancelledError is empty, so
             # reporting it verbatim surfaces a blank error in the UI.
-            logger.info("Launch of %s was cancelled", model_uid)
+            logger.info("Launch of %s was cancelled", requested_uid)
             raise HTTPException(status_code=499, detail="Launch cancelled")
         except Exception as e:
             logger.error(str(e), exc_info=True)
@@ -3389,7 +3616,9 @@ class RESTfulAPI(CancelMixin):
         *,
         assistant_claim: bool = False,
     ) -> JSONResponse:
+        from ..core.autostart import normalize_autostart_model_entry
         from ..core.launch_history_store import AssistantAutostartConflict
+        from .routers.providers import commit_local_claim
 
         try:
             if isinstance(user, dict):
@@ -3407,10 +3636,18 @@ class RESTfulAPI(CancelMixin):
                     entry["_assistant_keep_paused"] = entry.get("keep_paused")
                 else:
                     entry.pop("_assistant_setup_id", None)
-            config = await (await self._get_supervisor_ref()).upsert_autostart_model(
-                entry, username=username
-            )
+            normalized = normalize_autostart_model_entry(entry)
+            uid = normalized["launch"]["model_uid"] if normalized["enabled"] else None
+
+            async def save() -> dict:
+                return await (await self._get_supervisor_ref()).upsert_autostart_model(
+                    entry, username=username
+                )
+
+            config = await commit_local_claim(self, uid, save)
             return JSONResponse(content=config)
+        except HTTPException:
+            raise
         except AssistantAutostartConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as ve:
@@ -3452,7 +3689,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
-        model_uid = payload.get("model_uid")
+        requested_uid = payload.get("model_uid")
         model_engine = payload.get("model_engine")
         model_type = payload.get("model_type")
         model_version = payload.get("model_version")
@@ -3470,11 +3707,11 @@ class RESTfulAPI(CancelMixin):
         replica_config = _parse_replica_config(payload)
         autoscaling = payload.get("autoscaling")
 
-        try:
-            model_uid = await (
-                await self._get_supervisor_ref()
-            ).launch_model_by_version(
-                model_uid=model_uid,
+        from .routers.providers import commit_local_claim
+
+        async def launch() -> str:
+            return await (await self._get_supervisor_ref()).launch_model_by_version(
+                model_uid=requested_uid,
                 model_engine=model_engine,
                 model_type=model_type,
                 model_version=model_version,
@@ -3484,6 +3721,16 @@ class RESTfulAPI(CancelMixin):
                 replica_config=replica_config,
                 **({"autoscaling": autoscaling} if autoscaling is not None else {}),
             )
+
+        uid = (
+            requested_uid
+            if requested_uid is not None
+            else model_version.partition("--")[0]
+        )
+        try:
+            model_uid = await commit_local_claim(self, uid, launch)
+        except HTTPException:
+            raise
         except ValueError as ve:
             logger.error(str(ve), exc_info=True)
             raise HTTPException(status_code=400, detail=str(ve))
@@ -7058,7 +7305,15 @@ class RESTfulAPI(CancelMixin):
         cache_session = raw_body.pop("cache_session", None)
         priority_hint = raw_body.pop(CHAT_PRIORITY_HINT, None)
         body = _parse_llm_request(CreateChatCompletion, raw_body)
-        raw_body = _normalize_token_router_chat_payload(raw_body)
+        # Keep the original OpenAI parameters for external targets. The local
+        # path adds engine-specific fields such as max_tokens and template kwargs.
+        provider = None
+        external_uid = resolve_model is None and body.model.startswith("external:")
+        if external_uid:
+            self._check_model_access(request, body.model, "LLM")
+            provider = (await self._gateway_targets(body.model)).get(body.model)
+        if provider is None:
+            raw_body = _normalize_token_router_chat_payload(raw_body)
         exclude = {
             "prompt",
             "model",
@@ -7111,7 +7366,7 @@ class RESTfulAPI(CancelMixin):
         if body.max_completion_tokens is not None:
             kwargs["max_tokens"] = body.max_completion_tokens
 
-        if body.logit_bias is not None:
+        if provider is None and body.logit_bias is not None:
             raise HTTPException(status_code=501, detail="Not implemented")
 
         messages = body.messages and list(body.messages) or None
@@ -7129,11 +7384,17 @@ class RESTfulAPI(CancelMixin):
             model_uid = await resolve_model(model_uid)
         self._set_trace_model(model_uid)
         self._set_trace_model_type("llm")
-        if resolve_model is None:
+        if resolve_model is None and not external_uid:
             self._check_model_access(request, model_uid, "LLM")
         admission_response = await _run_inference_admission(request, model_uid)
         if admission_response is not None:
             return admission_response
+        if provider is not None:
+            if "stream" in raw_body:
+                raw_body["stream"] = bool(body.stream)
+            return await self._proxy_gateway_chat(
+                request, model_uid, raw_body, provider
+            )
         try:
             expanded_messages = await expand_chat_pdfs(messages)
         except ValueError as exc:
