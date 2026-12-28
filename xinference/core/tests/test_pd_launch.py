@@ -2317,11 +2317,25 @@ async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "count,options",
-    [(1, {}), (2, {"xavier_cache_backend": "native", "xavier_cache_bytes": 8192})],
+    "engine,count,options",
+    [
+        ("vLLM", 1, {}),
+        ("vLLM", 2, {"xavier_cache_backend": "native", "xavier_cache_bytes": 8192}),
+        ("SGLang", 1, {}),
+        (
+            "SGLang",
+            2,
+            {
+                "xavier_cache_backend": "lmcache",
+                "xavier_cache_backend_config": dict(
+                    cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+                ),
+            },
+        ),
+    ],
 )
-async def test_native_xavier_replica_handoff(
-    launch_runtime, monkeypatch, count, options
+async def test_xavier_replica_handoff(
+    launch_runtime, monkeypatch, engine, count, options
 ):
     supervisor, workers, actors, _ = launch_runtime
     supervisor._start_replica_autoscaler = MagicMock()
@@ -2335,29 +2349,38 @@ async def test_native_xavier_replica_handoff(
     for replica in kwargs["replica_config"]:
         replica.role = None
     provider = MagicMock(SUPPORTS_XAVIER_SCALE_IN=False)
-    provider.prepare_launch = AsyncMock(
-        return_value=(MagicMock(), kwargs["replica_config"])
-    )
+    policy = MagicMock(spec=["dict"])
+    policy.dict.return_value = {"max_replicas": 3}
+    provider.prepare_launch = AsyncMock(return_value=(policy, kwargs["replica_config"]))
     monkeypatch.setattr(
         "xinference.core.supervisor.resolve_replica_policy_provider", lambda: provider
     )
-    kwargs.update(enable_xavier=True, autoscaling={}, **options)
+    kwargs.update(model_engine=engine, enable_xavier=True, autoscaling={}, **options)
     with pytest.raises(ValueError, match="Xavier scale-in handoff support"):
         await supervisor.launch_builtin_model(**kwargs)
     assert not actors
     provider.SUPPORTS_XAVIER_SCALE_IN = True
     await supervisor.launch_builtin_model(**kwargs)
-    cache = actors["XavierReplicaCacheActor"]
-    assert "XavierHistoryCacheActor" not in actors
-    expected = options.get("xavier_cache_bytes", 512 * 1024**2)
-    assert cache.constructor_kwargs["capacity_bytes"] == expected
+    lmcache = options.get("xavier_cache_backend") == "lmcache"
+    assert "XavierCacheActor" not in actors
+    if lmcache:
+        cache = actors["XavierHistoryCacheActor"]
+        cache.enable_scale_in.assert_awaited_once()
+        expected = options["xavier_cache_backend_config"]["cpu_bytes"]
+    else:
+        cache = actors["XavierReplicaCacheActor"]
+        assert "XavierHistoryCacheActor" not in actors
+        expected = options.get("xavier_cache_bytes", 512 * 1024**2)
+        assert cache.constructor_kwargs["capacity_bytes"] == expected
     for worker in workers:
         worker.launch_rank0_model.assert_not_awaited()
         assert worker.launch_builtin_model.call_args.kwargs["xavier_config"] == {
-            "native_scale_in": True,
+            ("autoscaling_lmcache" if lmcache else "native_scale_in"): True,
             "cpu_prefix_cache": {
                 "address": cache.address,
                 "uid": cache.uid,
                 "capacity_bytes": expected,
+                **({"replicas": 3} if engine == "SGLang" else {}),
+                **({"read_timeout": 30.0} if lmcache else {}),
             },
         }

@@ -42,6 +42,7 @@ from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
+from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_load import BacklogTimer, EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
@@ -388,13 +389,42 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     def driver_info(self) -> Optional[dict]:
         return self._driver_info
 
+    def set_xavier_config(self, config: dict) -> None:
+        from pathlib import Path
+
+        from ..xavier.backends.config import uses_replica_handoff
+
+        if not uses_replica_handoff(config):
+            raise ValueError("SGLang requires a replica KV handoff configuration")
+        cache = dict(config["cpu_prefix_cache"])
+        if isinstance(cache["uid"], bytes):
+            cache["uid"] = cache["uid"].decode()
+        cache["scale_in"] = "native" if config.get("native_scale_in") else "lmcache"
+        self._scale_in_directory = Path(config["scale_in_path"]).parent
+        # The Worker probes weight retention before load consumes this key.
+        # Keep the same Xavier eligibility check when preparing the runtime.
+        self._reload_config["_xavier_cache_config"] = dict(cache)
+        cast(dict, self._model_config)["_xavier_cache_config"] = cache
+
+    async def preserve_replica_prefix_cache(self, lease: str) -> None:
+        from .kv_handoff import _send
+
+        # Cancelling to_thread alone would settle the drain while ranks still
+        # hold the lease. Let _send revoke the command and join them first.
+        await finish_before_cancelling(
+            asyncio.to_thread(_send, self, "scale_in", lease)
+        )
+
     def enable_engine_load_reporting(self) -> None:
         config = cast(Dict[str, Any], self._model_config or {})
         if (
             self._n_worker != 1
             or config.get("dp_size", 1) != 1
             or config.get("pp_size", 1) != 1
-            or config.get("_xavier_cache_config")
+            or (
+                config.get("_xavier_cache_config")
+                and not hasattr(self, "_scale_in_directory")
+            )
             or config.get("_nixl_config")
         ):
             raise ValueError(
@@ -675,6 +705,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             self._engine = (
                 start_runtime(self, launch)
                 if getattr(self, "_kv_handoff", False)
+                or hasattr(self, "_scale_in_directory")
                 else launch()
             )
             if cache_config is not None and cache_config.get("role"):

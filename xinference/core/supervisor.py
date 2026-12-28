@@ -5165,13 +5165,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not heterogeneous_pd
             and not heterogeneous_cache
         )
-        replica_handoff = (
-            policy is not None and enable_xavier and not pd_enabled and n_worker == 1
-        )
-        if policy is not None and enable_xavier and not replica_handoff:
+        policy_xavier = policy is not None and (enable_xavier or sglang_xavier)
+        replica_handoff = policy_xavier and not pd_enabled and n_worker == 1
+        if policy_xavier and not replica_handoff:
             raise ValueError(
                 "Xavier with replica autoscaling requires ordinary single-worker "
-                "vLLM replicas"
+                "vLLM or SGLang replicas"
             )
         if replica_handoff:
             control = self._controller_control
@@ -5302,14 +5301,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             if heterogeneous_cache
                             else "NVIDIA/MLX PD requires PyTorch NVIDIA and MLX Metal weights"
                         )
-        if sglang_xavier:
+        if sglang_xavier and not replica_handoff:
             kwargs["_xavier_cache_config"] = {
                 "address": (service_address or model_service_address(self)),
                 "uid": f"xavier-cache-{model_uid}",
                 # Replicas may share a host; each sizes its HiCache pool alone.
                 "replicas": replica,
             }
-        if shared_cache_backend and (sglang_xavier or trt_xavier):
+        if (
+            shared_cache_backend
+            and (sglang_xavier or trt_xavier)
+            and not replica_handoff
+        ):
             kwargs["_xavier_cache_config"]["read_timeout"] = cache_backend_config[
                 "read_timeout"
             ]
@@ -5433,7 +5436,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 else None
             )
 
-            if vllm_cpu_prefix:
+            if vllm_cpu_prefix or replica_handoff:
                 cache_ref = self._xavier_cache_mapping[model_uid]
                 xavier_config = xavier_config or {}
                 xavier_config["cpu_prefix_cache"] = {
@@ -5448,6 +5451,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         else "autoscaling_lmcache"
                     )
                     xavier_config[flag] = True
+                    if sglang_xavier:
+                        assert policy is not None
+                        pool_config = xavier_config["cpu_prefix_cache"]
+                        # Scale-out reuses this budget. The initial placement
+                        # count is not an upper bound for automatic sizing.
+                        pool_config["replicas"] = policy.dict().get("max_replicas")
+                        if shared_cache_backend:
+                            pool_config.update(
+                                capacity_bytes=cache_backend_config["cpu_bytes"],
+                                read_timeout=cache_backend_config["read_timeout"],
+                            )
 
             if (
                 xavier_config is not None
@@ -5708,7 +5722,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         uid=f"xavier-history-{model_uid}",
                     )
                     self._xavier_history_mapping[model_uid] = [history]
-                if heterogeneous_cache or vllm_cpu_prefix:
+                if heterogeneous_cache or vllm_cpu_prefix or replica_handoff:
                     from ..model.llm.xavier.backends.bytes.storage import (
                         XavierBytesCacheActor,
                     )
@@ -5762,7 +5776,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     if not hasattr(self, "_xavier_cache_mapping"):
                         self._xavier_cache_mapping = {}
                     self._xavier_cache_mapping[model_uid] = cache_ref
-                if sglang_xavier or mlx_xavier or trt_xavier:
+                if (sglang_xavier or mlx_xavier or trt_xavier) and not replica_handoff:
                     if mlx_xavier:
                         from ..model.llm.xavier.backends.bytes.storage import (
                             XavierBytesCacheActor,
@@ -7988,10 +8002,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 raise ValueError(
                     "Adding replicas to Xavier-distributed models is not supported."
                 )
-            if (
-                model_engine or launch_args.get("model_engine") or ""
-            ).lower() != "vllm":
-                raise ValueError("Xavier scale-out requires the same vLLM engine")
+            engine = launch_args.get("model_engine") or ""
+            if engine.lower() not in ("vllm", "sglang"):
+                raise ValueError("Xavier scale-out requires a vLLM or SGLang source")
+            if model_engine and model_engine.lower() != engine.lower():
+                raise ValueError(f"Xavier scale-out requires the same {engine} engine")
             cache_ref = self._xavier_cache_mapping.get(model_uid)
             if cache_ref is None:
                 raise RuntimeError(f"Xavier storage is unavailable for {model_uid}")

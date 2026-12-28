@@ -3,6 +3,7 @@
 """SGLang HiCache read/write adapter backed by Xavier's shared page storage."""
 
 import asyncio
+import hashlib
 import importlib.metadata
 import logging
 import threading
@@ -14,7 +15,7 @@ from sglang.srt.mem_cache.hicache_storage import HiCacheStorage
 
 from ...xavier.actor_loop import acquire_actor_loop, release_actor_loop
 from ...xavier.backends.bytes.fragments import fragment_batch_pages, select_fragment
-from ...xavier.contract import KVCacheContract
+from ...xavier.contract import KVCacheContract, fingerprint_metadata
 from ...xavier.parallel import ParallelKV
 
 logger = logging.getLogger(__name__)
@@ -85,7 +86,7 @@ class XavierHiCacheStorage(HiCacheStorage):
         self._rpc_ref = None
         self._rpc_lock = threading.Lock()
 
-    def _rpc(self, method, *args, **kwargs):
+    def _rpc(self, method, *args, deadline=None, **kwargs):
         if self._closed:
             raise RuntimeError("Xavier storage is closed")
         with self._rpc_lock:
@@ -112,6 +113,8 @@ class XavierHiCacheStorage(HiCacheStorage):
                 self._rpc_ref = await xo.actor_ref(
                     address=self._config["address"], uid=self._config["uid"]
                 )
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("SGLang KV handoff timed out")
             return await getattr(self._rpc_ref, method)(*args, **kwargs)
 
         with self._rpc_lock:
@@ -120,11 +123,18 @@ class XavierHiCacheStorage(HiCacheStorage):
             timeout = max(10, self._config.get("read_timeout", 0) + 1)
             if method == "configure_pipeline_pools":
                 timeout = max(timeout, 35)
+            wait = timeout + 1
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("SGLang KV handoff timed out")
+                timeout = min(timeout, remaining)
+                wait = min(wait, remaining)
             future = asyncio.run_coroutine_threadsafe(
                 asyncio.wait_for(invoke(), timeout=timeout), loop
             )
         try:
-            return future.result(timeout=timeout + 1)
+            return future.result(timeout=wait)
         except BaseException:
             future.cancel()
             raise
@@ -453,7 +463,22 @@ class XavierHiCacheStorage(HiCacheStorage):
             "tp_size": None if self._is_mla else self._tp_size,
             "hash_format": "sglang-storage-chain-v1",
         }
-        if self._pp_size > 1:
+        if self._config.get("scale_in"):
+            if self._is_mla or self._pp_size != 1 or set(self._layouts) != {_KV}:
+                raise ValueError("SGLang scale-in requires a single dense KV pool")
+            size = self._layouts[_KV]["page_bytes"]
+            namespace = fingerprint_metadata(
+                {"identity": identity, "pools": self._layouts}
+            )
+            metadata = self._rpc("configure_pages", namespace, size)
+            self._namespace = metadata["namespace"]
+            self._batch_size = max(
+                1,
+                min(
+                    _MAX_RPC_ENTRIES, metadata["capacity_pages"], _MAX_RPC_BYTES // size
+                ),
+            )
+        elif self._pp_size > 1:
             deadline = time.monotonic() + 30
             while self._namespace is None:
                 self._namespace = self._rpc(
@@ -489,11 +514,51 @@ class XavierHiCacheStorage(HiCacheStorage):
             pool = f"{pool}@pp{self._pp_rank}"
         return [pool, key]
 
+    def _page_keys(self, entries):
+        # SRT already hashes the salted prefix. Include the shard suffix in
+        # each opaque page key, keeping the same identity for reads and export.
+        return [hashlib.sha256(key.encode()).hexdigest() for _, key in entries]
+
+    def _get_replica_pages(self, keys):
+        pages = self._rpc("get", self._namespace, keys)
+        if self._config["scale_in"] == "lmcache" and len(pages) < len(keys):
+            # A burst of handoff writes can fill L1 until the next eviction
+            # tick. Retry only the unread suffix, and only for a live page.
+            deadline = time.monotonic() + min(1.5, self._config["read_timeout"])
+            while len(pages) < len(keys) and time.monotonic() < deadline:
+                remaining = keys[len(pages) :]
+                if not self._rpc("contains", self._namespace, remaining[:1])[0]:
+                    break
+                time.sleep(0.1)
+                pages.extend(self._rpc("get", self._namespace, remaining))
+        return pages + [None] * (len(keys) - len(pages))
+
+    def _replica_rpc(self, method, entries, pages):
+        """The protected byte store owns a single dense pool per deployment."""
+        results = []
+        step = self._batch_size
+        for offset in range(0, len(entries), step):
+            keys = self._page_keys(entries[offset : offset + step])
+            if method == "get_pool_pages":
+                batch = self._get_replica_pages(keys)
+            elif pages is not None:
+                batch = self._rpc(
+                    "put", self._namespace, keys, pages[offset : offset + step]
+                )
+            else:
+                batch = self._rpc("contains", self._namespace, keys)
+            if len(batch) != len(keys):
+                raise ValueError("Xavier returned a short replica page batch")
+            results.extend(batch)
+        return results
+
     def _pool_rpc(self, method, entries, pages=None):
         """Batched RPC; a failure turns the whole request into misses."""
         results = []
         writers = {}
         try:
+            if self._config.get("scale_in"):
+                return self._replica_rpc(method, entries, pages), {}
             for offset in range(0, len(entries), _MAX_RPC_ENTRIES):
                 batch = entries[offset : offset + _MAX_RPC_ENTRIES]
                 args = (self._namespace, batch)
@@ -656,13 +721,17 @@ class XavierHiCacheStorage(HiCacheStorage):
     def _log_restore(self, results, writers, nbytes):
         log = logger.info if self._tp_rank == 0 else logger.debug
         log(
-            "Xavier restored %s (%d bytes) on TP rank %d of replica %s from "
-            "pages written by %s",
+            "Xavier restored %s (%d bytes) on TP rank %d of replica %s%s",
             ", ".join(f"{name}={sum(ok)}" for name, ok in results.items()),
             nbytes,
             self._tp_rank,
             self._config.get("replica", "?"),
-            ", ".join(f"{name or '?'}:{count}" for name, count in writers.items()),
+            (
+                " from pages written by "
+                + ", ".join(f"{name or '?'}:{count}" for name, count in writers.items())
+                if writers
+                else ""
+            ),
         )
 
     def batch_get_v2(self, transfers, extra_info=None):
@@ -672,6 +741,10 @@ class XavierHiCacheStorage(HiCacheStorage):
         return self._batch_io_v2(transfers, write=True)
 
     def get_stats(self):
+        if self._config.get("scale_in"):
+            # SRT polls every scheduler tick and expects a local StorageMetrics
+            # object or None. Shared actor counters are queried separately.
+            return None
         return self._rpc("get_stats")
 
     def close(self):

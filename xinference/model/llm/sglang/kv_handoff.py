@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -28,6 +28,7 @@ from ..vllm.kv_handoff import (
 
 PLUGIN = "xinference_kv_handoff"
 GENERATION = "XINFERENCE_SGLANG_KV_GENERATION"
+SCALE_IN = "XINFERENCE_SGLANG_SCALE_IN"
 logger = logging.getLogger(__name__)
 
 
@@ -133,18 +134,54 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
 
 
 def register() -> None:
-    """Run only in a generation using IPC, never in the weight daemon."""
-    if not os.environ.get(GENERATION):
+    """Install rank control independently of the optional weight IPC pool."""
+    ipc = os.environ.get(GENERATION)
+    if not ipc and not os.environ.get(SCALE_IN):
         return
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
     from . import kv_rank
 
     for name, hook in kv_rank.HOOKS.items():
-        HookRegistry.register("sglang.srt." + name, hook, HookType.AROUND)
+        if ipc or hook is kv_rank._dispatch:
+            HookRegistry.register("sglang.srt." + name, hook, HookType.AROUND)
+
+
+@contextmanager
+def _rank_environment(model, generation=None):
+    # Only Python TreeCore exposes the radix nodes to the scheduler hook.
+    env = {"SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND": "python"}
+    if generation is not None:
+        env[GENERATION] = str(generation)
+    if hasattr(model, "_scale_in_directory"):
+        if not any(
+            ep.name == PLUGIN for ep in entry_points(group="sglang.srt.plugins")
+        ):
+            raise RuntimeError(
+                "SGLang Xavier scale-in requires the Xinference KV plugin"
+            )
+        env[SCALE_IN] = str(model._scale_in_directory)
+    plugins = os.environ.get("SGLANG_PLUGINS")
+    if plugins and PLUGIN not in plugins.split(","):
+        env["SGLANG_PLUGINS"] = plugins + "," + PLUGIN
+    saved = {name: os.environ.get(name) for name in env}
+    try:
+        os.environ.update(env)
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def start_runtime(model: Any, launch: Any) -> Any:
+    if hasattr(model, "_scale_in_directory") and not getattr(
+        model, "_kv_handoff", False
+    ):
+        with _rank_environment(model):
+            return launch()
     config = model._model_config
     tp, pp = int(config["tp_size"]), int(config.get("pp_size", 1))
     model._device_count = tp * pp
@@ -215,12 +252,6 @@ def _launch(model, launch, path, slot, previous, tp, pp):
     (path / "slot").write_text(str(slot))
     if source:
         (path / "source").write_text(previous.name)
-    # SRT's Python TreeCore exposes the radix nodes and supports full-path
-    # pins. The Rust backend in 0.5.23 does not export node keys.
-    env = {"SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND": "python", GENERATION: str(path)}
-    plugins = os.environ.get("SGLANG_PLUGINS")
-    if plugins and PLUGIN not in plugins.split(","):
-        env["SGLANG_PLUGINS"] = plugins + "," + PLUGIN
     result = []
     errors = []
 
@@ -231,9 +262,7 @@ def _launch(model, launch, path, slot, previous, tp, pp):
             errors.append(exc)
 
     thread = threading.Thread(target=load)
-    saved = {name: os.environ.get(name) for name in env}
-    try:
-        os.environ.update(env)
+    with _rank_environment(model, path):
         thread.start()
         try:
             if model._kv_pool is not None:
@@ -244,12 +273,6 @@ def _launch(model, launch, path, slot, previous, tp, pp):
                 result[0].shutdown()
             raise
         thread.join()
-    finally:
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
     if errors:
         raise errors[0]
     try:
@@ -299,19 +322,31 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
     """SRT dispatches set_internal_state on the scheduler thread of each rank."""
     import requests
 
-    path = model._kv_generation
+    scale_in = operation == "scale_in"
+    path = model._scale_in_directory if scale_in else model._kv_generation
+    ranks = model._model_config["tp_size"] if scale_in else model._device_count
     key = uuid.uuid4().hex
-    write_record(path / key, [operation, peer])
+    command = path / key
     api_key = model._model_config.get("admin_api_key") or model._model_config.get(
         "api_key"
     )
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    replies = [path / f"{key}.{i}.result" for i in range(model._device_count)]
+    replies = [path / f"{key}.{i}.result" for i in range(ranks)]
     # Only stage zero answers HTTP. Each PP stage receives the command
     # serially and may need a full SRT watchdog interval to make progress.
     stage_timeout = float(model._model_config.get("watchdog_timeout") or 300)
+    if scale_in:
+        # Leave time for cleanup within the supervisor's 125-second drain RPC.
+        stage_timeout = min(stage_timeout, 115)
     stages = int(model._model_config.get("pp_size", 1))
-    deadline = time.monotonic() + stages * stage_timeout
+    start = time.monotonic()
+    deadline = start + stages * stage_timeout
+    if scale_in:
+        # All ranks run on this Worker. Queueing in SRT consumes the same
+        # monotonic budget as the snapshot and storage calls.
+        write_record(command, [operation, peer, min(start + 90, deadline)])
+    else:
+        write_record(command, [operation, peer])
     try:
         response = requests.post(
             model._engine.url + "/set_internal_state",
@@ -328,6 +363,13 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
         for rank, r in enumerate(results):
             if "error" in r:
                 raise RuntimeError(f"SGLang KV rank {rank}: {r['error']}")
+        if scale_in:
+            if not results or any(
+                "digest" not in r or "blocks" not in r or r != results[0]
+                for r in results
+            ):
+                raise RuntimeError("SGLang TP ranks disagree on the KV handoff")
+            return results[0]
         if operation == "reclaim":
             # A failed lend may have reached only some ranks. Already
             # reclaimed ranks return an empty result on retry.
@@ -357,7 +399,16 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
                 )
         return dict(blocks=results[0]["blocks"], digest=[r["digest"] for r in results])
     finally:
-        (path / key).unlink(missing_ok=True)
+        if scale_in:
+            import fcntl
+
+            # Losing the HTTP response does not stop a scheduler. Revoke
+            # queued work and wait for active ranks to leave preserve().
+            with command.open() as marker:
+                command.unlink()
+                fcntl.flock(marker, fcntl.LOCK_EX)
+        else:
+            command.unlink(missing_ok=True)
         for reply in replies:
             reply.unlink(missing_ok=True)
 
