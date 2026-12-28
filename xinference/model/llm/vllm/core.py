@@ -2204,11 +2204,25 @@ class VLLMModel(WeightCachedModel, LLM):
             configure_tokenizer_pool(
                 cast(dict, self._model_config), self._xavier_config
             )
+            xavier_args = dict(self._model_config)
+            # vLLM 0.35 derives recurrent caching from the group manager.
+            # Preserve the documented legacy option for hybrid prefix users.
+            if (
+                self._model_config.get("mamba_cache_mode") == "align"
+                and (
+                    self._xavier_config.get("cpu_prefix_cache")
+                    or self._xavier_config.get("gpu_cache_bytes") == 0
+                )
+                and self._xavier_config.get("role") not in ("prefill", "decode")
+                and "mamba_cache_mode"
+                not in inspect.signature(AsyncEngineArgs).parameters
+            ):
+                xavier_args.pop("mamba_cache_mode", None)
             engine_args = AsyncEngineArgs(
                 model=self.model_path,
                 enable_lora=enable_lora,
                 max_loras=max_loras,
-                **self._model_config,
+                **xavier_args,
             )
 
             logger.debug(f"Start xavier for vllm with config: {self._xavier_config}")

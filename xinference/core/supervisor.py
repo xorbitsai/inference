@@ -5748,6 +5748,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         )
 
                         cache_actor_class = XavierReplicaCacheActor
+                    elif (
+                        vllm_cpu_prefix
+                        and not shared_cache_backend
+                        and not heterogeneous_cache
+                    ):
+                        from ..model.llm.xavier.backends.bytes.hybrid import (
+                            XavierHybridCacheActor,
+                        )
+
+                        cache_actor_class = XavierHybridCacheActor
                     if shared_cache_backend:
                         from ..model.llm.xavier.backends.bytes.history import (
                             XavierHistoryCacheActor,
