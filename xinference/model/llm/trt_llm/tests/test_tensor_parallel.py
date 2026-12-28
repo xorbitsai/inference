@@ -6,7 +6,9 @@ import importlib.util
 import json
 import os
 import sys
+import tempfile
 import time
+from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1157,8 +1159,6 @@ async def test_failed_engine_shutdown_keeps_admitted_pages_pinned(
 async def test_replica_handoff_restores_evicted_and_decoded_pages(
     monkeypatch, connector, tp, pp
 ):
-    import tempfile
-
     from xoscar.backends.allocate_strategy import ProcessIndex
 
     from ...xavier.contract import build_prefix_keys
@@ -1262,6 +1262,9 @@ async def test_replica_handoff_restores_evicted_and_decoded_pages(
                     torch.all(page.view(torch.bfloat16) == rank + 1) for page in pages
                 )
             await asyncio.to_thread(scheduler.client.release, ticket)
+            # Once both pins are gone, every preserved shard is evictable.
+            assert all(await actor.put(ns, list("wxyz"), [other] * 4))
+            assert not await actor.exists(ns, [connector.shard_key(keys[0], 0, 2)])
 
             # Reusing a slot even for a partial tail must invalidate the old page.
             ranks[0].bind_connector_meta(connector.XavierMetadata(allocated=[1]))
@@ -1273,3 +1276,40 @@ async def test_replica_handoff_restores_evicted_and_decoded_pages(
             assert not (await actor.get_stats())["active_handoffs"]
             with pytest.raises(FileNotFoundError):
                 await preserve(dict(config, scale_in_path=f"{root}/gone"), lease)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["capacity", "disagree"])
+async def test_replica_handoff_cancels_slow_rank_on_failure(monkeypatch, failure):
+    from ..scale_in import RankPages, preserve
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def export(self, lease):
+        if self.rank == 0:
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        await started.wait()
+        if failure == "capacity":
+            raise RuntimeError("insufficient capacity")
+        return str(self.rank) * 64
+
+    monkeypatch.setattr(RankPages, "export", export)
+    size = 2 if failure == "capacity" else 3
+    async with AsyncExitStack() as stack:
+        root = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
+        path = f"{root}/handoff"
+        for rank in range(size):
+            pages = RankPages.__new__(RankPages)
+            pages.rank = rank
+            server = await asyncio.start_unix_server(pages._serve, f"{path}.{rank}")
+            await stack.enter_async_context(server)
+        config = dict(scale_in_path=path, tensor_parallel_size=size)
+        with pytest.raises(RuntimeError, match=failure):
+            await asyncio.wait_for(preserve(config, "lease"), 5)
+        await asyncio.wait_for(cancelled.wait(), 5)

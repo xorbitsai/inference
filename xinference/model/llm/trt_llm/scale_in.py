@@ -99,6 +99,12 @@ class PageTracker:
         return allocated, complete
 
 
+async def _cancel_and_wait(tasks):
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 class RankPages:
     """One bounded index per rank. Only the Worker-owned launch directory is shared."""
 
@@ -129,9 +135,23 @@ class RankPages:
     async def _serve(self, reader, writer):
         try:
             lease = (await asyncio.wait_for(reader.readline(), 5)).strip().decode()
-            # Leave time for the model to collect all replies before its
-            # 110-second timeout and the Supervisor's 125-second deadline.
-            digest = await asyncio.wait_for(self.export(lease), 100)
+            # The model closes this socket when another rank fails. Stop
+            # uploading even if the Worker has not released the lease yet.
+            upload = asyncio.create_task(self.export(lease))
+            disconnected = asyncio.create_task(reader.read(1))
+            try:
+                done, _ = await asyncio.wait(
+                    (upload, disconnected),
+                    timeout=100,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if disconnected in done:
+                    return
+                if not done:
+                    raise asyncio.TimeoutError("TRT-LLM Xavier rank export timed out")
+                digest = upload.result()
+            finally:
+                await _cancel_and_wait((upload, disconnected))
             writer.write(f"{self.rank} {digest}\n".encode())
             await writer.drain()
         except Exception as exc:
@@ -206,12 +226,15 @@ async def preserve(config: dict, lease: str) -> None:
         finally:
             writer.close()
 
-    results = await asyncio.wait_for(
-        asyncio.gather(*(export(rank) for rank in range(size)), return_exceptions=True),
-        110,
-    )
-    for result in results:
-        if isinstance(result, BaseException):
-            raise result
-    if len(set(results)) != 1:
-        raise RuntimeError("TRT-LLM Xavier ranks disagree on the KV inventory")
+    # Observe replies in completion order so a slow peer cannot hide the
+    # first failure behind the overall deadline. Closing its writer signals EOF.
+    tasks = [asyncio.create_task(export(rank)) for rank in range(size)]
+    digest = None
+    try:
+        for reply in asyncio.as_completed(tasks, timeout=110):
+            current = await reply
+            if digest is not None and digest != current:
+                raise RuntimeError("TRT-LLM Xavier ranks disagree on the KV inventory")
+            digest = current
+    finally:
+        await _cancel_and_wait(tasks)
