@@ -628,6 +628,7 @@ async def test_private_preparation_never_stops_public_engine(
     monkeypatch, failure, reused, handoff
 ):
     from .. import model_generation as module
+    from ..worker import WorkerActor
 
     monkeypatch.setenv("INHERITED_TEST_VARIABLE", "inherited" * 1000)
     snapshot = {
@@ -725,7 +726,9 @@ async def test_private_preparation_never_stops_public_engine(
     if failure:
         if failure == "capacity":
             # Legacy Supervisors omit the target patch and only probe the environment.
-            await module.preflight_model_generation(worker, "model", None)
+            await WorkerActor.preflight_model_reload(worker, "model", None)
+            module.probe_environment.assert_awaited_once()
+            anchor.wait_for_generation_retirement.assert_not_awaited()
             anchor.check_generation_capacity.assert_not_awaited()
         expected = (
             asyncio.CancelledError
@@ -901,6 +904,7 @@ async def test_failed_candidate_cache_cleanup_survives_pool_and_status_errors(
 @pytest.mark.parametrize("failure", ["engine", "cache"])
 async def test_failed_retirement_retries_and_releases_only_unused_cache(failure):
     actor = ServingGeneration("current")
+    actor.address, actor.uid = "anchor", b"model"
     old = SimpleNamespace(
         uid=b"old",
         address="old-pool",
@@ -923,13 +927,22 @@ async def test_failed_retirement_retries_and_releases_only_unused_cache(failure)
     actor._retiring_generations = [old]
     actor._generation_caches = {"old-cache": cache}
     actor._generation_cache_leases = {b"old": "old-cache", b"new": "new-cache"}
-    await actor.retire_model_generation(old)
+    actor._start_generation_retirement(old)
+    await asyncio.gather(*actor._generation_retirement_tasks)
+    assert not actor._generation_retirement_tasks
     assert old in actor._retiring_generations
+    ready = await actor.wait_for_generation_retirement(
+        actor.address, actor.uid, check_only=True
+    )
+    assert ready is False
     if failure == "engine":
         cache.stop.assert_not_called()
     assert actor._generation_cache_leases[b"old"] == "old-cache"
     await actor.begin_generation_reload("retry", 1)
     assert not actor._retiring_generations
+    assert await actor.wait_for_generation_retirement(
+        actor.address, actor.uid, check_only=True
+    )
     assert actor._generation_cache_leases == {b"new": "new-cache"}
     assert cache.stop.call_count == (2 if failure == "cache" else 1)
 
