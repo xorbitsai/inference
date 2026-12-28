@@ -1031,10 +1031,21 @@ async def test_interleaved_custom_call_keeps_its_type_and_input():
         ],
         req,
     )
-    custom, function = events[-1]["response"]["output"]
-    assert custom["type"] == "custom_tool_call"
+    custom, function = _assert_output_item_history(
+        events, ["custom_tool_call", "function_call"]
+    )
     assert custom["call_id"] == "a"
     assert custom["input"] == "one\ntwo"
+    deltas = [e for e in events if e["type"] == "response.custom_tool_call_input.delta"]
+    done = [e for e in events if e["type"] == "response.custom_tool_call_input.done"]
+    assert "".join(e["delta"] for e in deltas) == custom["input"]
+    assert [e["input"] for e in done] == [custom["input"]]
+    for event in deltas + done:
+        assert event["item_id"] == custom["id"]
+        assert event["output_index"] == 0
+    closed = next(e for e in events if e["type"] == "response.output_item.done")
+    assert deltas[-1]["sequence_number"] < done[0]["sequence_number"]
+    assert done[0]["sequence_number"] < closed["sequence_number"]
     assert function["call_id"] == "b"
     assert function["arguments"] == '{"command":["ls"]}'
     assert [
@@ -1042,6 +1053,23 @@ async def test_interleaved_custom_call_keeps_its_type_and_input():
         for e in events
         if e["type"] == "response.function_call_arguments.delta"
     ] == ['{"command":[', '"ls"]}']
+
+
+@pytest.mark.asyncio
+async def test_empty_custom_input_still_emits_done():
+    req = parse_responses_request(
+        {"model": "m", "input": "x", "stream": True, "tools": CODEX_TOOLS}
+    )
+    events = await _collect(
+        [_tool_chunk(_call_fragment("a", '{"input":""}', "apply_patch"))], req
+    )
+    (custom,) = _assert_output_item_history(events, ["custom_tool_call"])
+    inputs = [
+        e for e in events if e["type"].startswith("response.custom_tool_call_input.")
+    ]
+    assert [e["type"] for e in inputs] == ["response.custom_tool_call_input.done"]
+    assert inputs[0]["input"] == custom["input"] == ""
+    assert inputs[0]["item_id"] == custom["id"]
 
 
 @pytest.mark.asyncio
