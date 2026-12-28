@@ -1074,16 +1074,13 @@ def model_launch(
             param_name = arg[2:]
             raw_value = ctx.args[i + 1]
             i += 2
-        param_value = handle_click_args_type(raw_value)
         if param_name == "model_path":
-            # fix for --model_path which is the old fashion to set model_path,
-            # now model_path is a builtin option, try to make it compatible
-            if model_path is None:
-                model_path = param_value
-                continue
-            else:
+            # Match the string-valued --model-path option for the legacy spelling.
+            if model_path is not None:
                 raise ValueError("Cannot set both for --model-path and --model_path")
-        kwargs[param_name] = param_value
+            model_path = raw_value
+            continue
+        kwargs[param_name] = handle_click_args_type(raw_value)
     if context_length is not None:
         if "context_length" in kwargs and kwargs["context_length"] != context_length:
             raise click.BadParameter(
