@@ -8101,6 +8101,10 @@ class RESTfulAPI(CancelMixin):
                 "guided_whitespace_pattern"
             )
         # Parse OpenAI extra_body
+        if raw_extra_body is not None and not isinstance(raw_extra_body, dict):
+            raise InferenceRequestRejected(
+                400, "extra_body must be an object", reason="extra_body"
+            )
         if raw_extra_body is not None:
             if raw_extra_body.get("guided_json"):
                 kwargs["guided_json"] = raw_extra_body.get("guided_json")
