@@ -37,6 +37,7 @@ from ..common import (
     convert_float_to_int_or_str,
     encode_world_reference,
     is_http_url,
+    iter_image_form_fields,
     mesh_output_file,
     normalize_endpoint,
     read_file_input,
@@ -472,8 +473,8 @@ class RESTfulImageModelHandle(RESTfulModelHandle):
     def image_to_image(
         self,
         image: Union[str, bytes, List[Union[str, bytes]]],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         size: Optional[str] = None,
         response_format: str = "url",
@@ -525,7 +526,7 @@ class RESTfulImageModelHandle(RESTfulModelHandle):
             "kwargs": json.dumps(kwargs),
         }
         files: List[Any] = []
-        for key, value in params.items():
+        for key, value in iter_image_form_fields(params):
             files.append((key, (None, value)))
 
         # Handle both single image and list of images
@@ -722,8 +723,8 @@ class RESTfulImageModelHandle(RESTfulModelHandle):
         self,
         image: Union[str, bytes],
         mask_image: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         size: Optional[str] = None,
         response_format: str = "url",
@@ -780,7 +781,7 @@ class RESTfulImageModelHandle(RESTfulModelHandle):
             "kwargs": json.dumps(kwargs),
         }
         files: List[Any] = []
-        for key, value in params.items():
+        for key, value in iter_image_form_fields(params):
             files.append((key, (None, value)))
         files.append(("image", ("image", image, "application/octet-stream")))
         files.append(

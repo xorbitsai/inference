@@ -80,6 +80,29 @@ async def test_async_inpainting_sends_multipart_form():
     assert fields["mask_image"] == ["mask"]
 
 
+@pytest.mark.parametrize("method", ["image_to_image", "inpainting"])
+@pytest.mark.parametrize("sync", [False, True])
+async def test_image_prompt_lists_use_repeated_form_fields(method, sync):
+    images = [b"image", b"mask"] if method == "inpainting" else [b"image"]
+    prompts = ["a cat", "a dog"]
+    negatives = ["blurry", "dark"]
+    async with _image_handle() as handle:
+        if sync:
+            client = RESTfulImageModelHandle("sd", handle._base_url, {})
+            try:
+                fields = await asyncio.to_thread(
+                    getattr(client, method), *images, prompts, negatives
+                )
+            finally:
+                client.close()
+        else:
+            fields = await getattr(handle, method)(*images, prompts, negatives)
+
+    assert fields["prompt"] == prompts
+    assert fields["negative_prompt"] == negatives
+    assert fields["image"] == ["image"]
+
+
 async def test_async_image_to_image_and_inpainting_read_paths(tmp_path):
     path = tmp_path / "local.png"
     path.write_bytes(b"from-disk")
