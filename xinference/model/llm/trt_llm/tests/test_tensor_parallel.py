@@ -1313,3 +1313,110 @@ async def test_replica_handoff_cancels_slow_rank_on_failure(monkeypatch, failure
         with pytest.raises(RuntimeError, match=failure):
             await asyncio.wait_for(preserve(config, "lease"), 5)
         await asyncio.wait_for(cancelled.wait(), 5)
+
+
+@pytest.mark.asyncio
+async def test_lmcache_replica_handoff_verifies_and_protects_rank_shards(monkeypatch):
+    from ...xavier.backends import lmcache
+    from ...xavier.tests.utils import mock_lmcache_backend
+    from ..scale_in import TRTLMCacheActor
+    from ..xavier import shard_key
+
+    backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=8192)
+    monkeypatch.setattr(lmcache, "check_lmcache_scale_in_available", lambda: None)
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 1, 1, 4, 4, "bfloat16"
+    )
+    layout = dict(
+        layout="layer_first", engine="trt-llm", shard="kv-heads", tensor_parallel_size=2
+    )
+    actor = TRTLMCacheActor(backend)
+    actor.enable_scale_in()
+    ns = actor.configure(contract.to_dict(), layout)
+    storage = storages[0]
+    held = set()
+
+    async def lock(keys, *, probe_only=False):
+        assert keys  # LMCache rejects empty filesystem lookups.
+        found = storage.pages.keys() & set(keys)
+        held.update(found)
+        return found, lmcache.ScaleInReservation(
+            lambda: None, lambda: held.difference_update(found)
+        )
+
+    storage.lock_scale_in_pages = lock
+    keys = [shard_key(k, r, 2) for k in ("a", "b") for r in range(2)]
+    pages = [
+        torch.full((contract.layer_nbytes,), i, dtype=torch.uint8) for i in range(4)
+    ]
+    try:
+        # A stale directory entry must not suppress the donor's rewrite.
+        assert all(actor.put(ns, keys[:2], pages[:2]))
+        storage.pages.pop(actor._keys(ns, keys[1:2])[0])
+        lease = actor.begin_scale_in()
+        assert await actor.reserve_scale_in(ns, [], lease)
+        assert await actor.prepare_scale_in(ns, keys, lease) == [
+            True,
+            False,
+            False,
+            False,
+        ]
+        assert not held
+        assert not await actor.reserve_scale_in(ns, keys, lease)
+        assert not held
+
+        # L1 can temporarily reject a shard while earlier writes drain to L2.
+        store = storage.store_pages
+        attempts = []
+
+        def busy_once(batch):
+            attempts.append(batch[0][0])
+            return [] if len(attempts) == 1 else store(batch)
+
+        storage.store_pages = busy_once
+        assert await actor.put_scale_in(ns, keys[1:], pages[1:], lease)
+        assert attempts == actor._keys(ns, keys[1:] + keys[1:2])
+        assert await actor.reserve_scale_in(ns, keys, lease)
+        assert held == set(actor._keys(ns, keys))
+        assert await actor.renew_scale_in(lease)
+        await actor.release_scale_in(lease)
+        assert not held
+        assert not await actor.reserve_scale_in(ns, [], lease)
+        assert not await actor.put_scale_in(ns, ["late"], pages[:1], lease)
+        assert not await actor.reserve_scale_in(ns, keys, lease)
+
+        # The inventory is twice the staging budget. Each rank group must
+        # remain readable through the ordinary TRT tensor interface.
+        for i in (0, 2):
+            group = keys[i : i + 2]
+            ticket = f"ticket-{i}"
+            assert (
+                await actor.reserve_backend_prefix(ns, group, ticket, "owner", 2) == 1
+            )
+            assert torch.equal(
+                torch.stack(actor.get_pinned(ns, group, ticket)),
+                torch.stack(pages[i : i + 2]),
+            )
+            actor.release_handoff(ticket)
+        assert actor.get_stats()["backend_stats"]["l2_hits"] == 4
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_replica_requires_capacity_for_one_rank_group(monkeypatch):
+    from ...xavier.tests.utils import mock_lmcache_backend
+    from ..scale_in import TRTLMCacheActor
+
+    backend, _ = mock_lmcache_backend(monkeypatch, cpu_bytes=4096)
+    actor = TRTLMCacheActor(backend)
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 1, 1, 4, 4, "bfloat16"
+    )
+    try:
+        with pytest.raises(ValueError, match="cpu_bytes"):
+            actor.configure(
+                contract.to_dict(), dict(layout="layer_first", tensor_parallel_size=2)
+            )
+    finally:
+        await actor.__pre_destroy__()

@@ -11,6 +11,7 @@ import uuid
 
 import torch
 
+from ..xavier.backends.torch.replica import LMCacheReplicaActor
 from ..xavier.backends.torch.storage import XavierCacheActor
 from ..xavier.contract import build_block_key
 from .xavier import shard_key
@@ -61,6 +62,48 @@ class TRTReplicaCacheActor(XavierCacheActor):
         storage_keys = self._keys(namespace, keys, limit=4096)
         assert self._store is not None
         return self.renew_scale_in(lease) and self._store.reserve(lease, storage_keys)
+
+
+class TRTLMCacheActor(LMCacheReplicaActor):
+    """Keep TRT's packed tensor pages and rank keys on the LMCache lease path."""
+
+    def configure(self, contract: dict, storage_format: dict) -> str:
+        namespace = super().configure(contract, storage_format)
+        # A read stages one complete group across all TP and PP ranks.
+        # The connector records the product of both dimensions here.
+        assert self._store is not None
+        if self._store.capacity < storage_format.get("tensor_parallel_size", 1):
+            raise ValueError("LMCache cpu_bytes cannot stage one TRT-LLM rank group")
+        return namespace
+
+    async def prepare_scale_in(self, namespace, keys, lease):
+        from ..xavier.backends.lmcache import LMCacheSnapshotBackend
+
+        if lease not in self._scale_in_leases:
+            raise RuntimeError("Expired TRT-LLM Xavier handoff")
+        storage_keys = self._keys(namespace, keys, limit=4096)
+        assert isinstance(self._store, LMCacheSnapshotBackend)
+        # The directory can outlive individual L2 files. Only skip pages
+        # confirmed by the storage manager, including in-flight L1 writes.
+        return await self._store.scale_in_presence(storage_keys)
+
+    async def put_scale_in(self, namespace, keys, pages, lease):
+        # LMCache can temporarily refuse staging while L1 drains to disk.
+        # Keep only the rejected pages and fence late writes after rollback.
+        deadline = time.monotonic() + self._backend_options["read_timeout"]
+        pending = list(zip(keys, pages, strict=True))
+        if not pending:
+            return lease in self._scale_in_leases
+        while lease in self._scale_in_leases and time.monotonic() < deadline:
+            batch_keys, batch_pages = zip(*pending)
+            accepted = self.put(namespace, batch_keys, batch_pages)
+            pending = [
+                pair for pair, ok in zip(pending, accepted, strict=True) if not ok
+            ]
+            if not pending:
+                return True
+            await asyncio.sleep(0.05)
+        return False
 
 
 class PageTracker:
@@ -196,6 +239,10 @@ class RankPages:
                     client.namespace, [group[i] for i in indices], pages, lease
                 ):
                     raise RuntimeError("Incomplete TRT-LLM Xavier handoff")
+        # Finish the uploads first. Pinning early L1 batches can leave
+        # later batches without staging space for their filesystem writes.
+        for start in range(0, len(keys) or 1, 4096):
+            group = keys[start : start + 4096]
             if not await cache.reserve_scale_in(client.namespace, group, lease):
                 raise RuntimeError("Could not verify TRT-LLM Xavier pages")
         if self.generation != generation:

@@ -41,10 +41,12 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
     supports_request_priority_fallback = False
 
     def set_xavier_config(self, config: dict) -> None:
-        if not config.get("native_scale_in") or self._model_config.get(
+        from ..xavier.backends.config import uses_replica_handoff
+
+        if not uses_replica_handoff(config) or self._model_config.get(
             "_xavier_cache_config"
         ):
-            raise ValueError("TRT-LLM replica handoff requires native Xavier storage")
+            raise ValueError("TRT-LLM replica handoff requires a shared Xavier cache")
         cache = dict(config["cpu_prefix_cache"])
         if isinstance(cache["uid"], bytes):
             cache["uid"] = cache["uid"].decode()

@@ -5179,10 +5179,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "vLLM, SGLang or TRT-LLM replicas"
             )
         if replica_handoff:
-            if trt_xavier and cache_backend != "native":
-                raise ValueError(
-                    "TRT-LLM replica handoff requires native Xavier storage"
-                )
             control = self._controller_control
             if control is not None and (
                 getattr(control.authority, "supports_model_service_recovery", False)
@@ -5461,17 +5457,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         else "autoscaling_lmcache"
                     )
                     xavier_config[flag] = True
+                    pool_config = xavier_config["cpu_prefix_cache"]
                     if sglang_xavier:
                         assert policy is not None
-                        pool_config = xavier_config["cpu_prefix_cache"]
                         # Scale-out reuses this budget. The initial placement
                         # count is not an upper bound for automatic sizing.
                         pool_config["replicas"] = policy.dict().get("max_replicas")
-                        if shared_cache_backend:
-                            pool_config.update(
-                                capacity_bytes=cache_backend_config["cpu_bytes"],
-                                read_timeout=cache_backend_config["read_timeout"],
-                            )
+                    if shared_cache_backend and (sglang_xavier or trt_xavier):
+                        pool_config.update(
+                            capacity_bytes=cache_backend_config["cpu_bytes"],
+                            read_timeout=cache_backend_config["read_timeout"],
+                        )
 
             if (
                 xavier_config is not None
@@ -5739,21 +5735,28 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
                     cache_actor_class = XavierBytesCacheActor
                     if replica_handoff and trt_xavier:
-                        from ..model.llm.trt_llm.scale_in import TRTReplicaCacheActor
-
-                        cache_actor_class = TRTReplicaCacheActor
-                    elif replica_handoff and not shared_cache_backend:
-                        from ..model.llm.xavier.backends.bytes.storage import (
-                            XavierReplicaCacheActor,
+                        from ..model.llm.trt_llm.scale_in import (
+                            TRTLMCacheActor,
+                            TRTReplicaCacheActor,
                         )
 
-                        cache_actor_class = XavierReplicaCacheActor
-                    if shared_cache_backend:
+                        cache_actor_class = (
+                            TRTLMCacheActor
+                            if shared_cache_backend
+                            else TRTReplicaCacheActor
+                        )
+                    elif shared_cache_backend:
                         from ..model.llm.xavier.backends.bytes.history import (
                             XavierHistoryCacheActor,
                         )
 
                         cache_actor_class = XavierHistoryCacheActor
+                    elif replica_handoff:
+                        from ..model.llm.xavier.backends.bytes.storage import (
+                            XavierReplicaCacheActor,
+                        )
+
+                        cache_actor_class = XavierReplicaCacheActor
 
                     cache_ref = await SupervisorActor._create_model_service_actor(
                         self,
