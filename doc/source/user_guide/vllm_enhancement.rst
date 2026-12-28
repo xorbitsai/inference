@@ -161,6 +161,8 @@ see :ref:`user_guide_pd_separation`.
 
    With TRT-LLM 1.4, the cache actor keeps pages in a file under ``/dev/shm`` when that tmpfs can hold ``xavier_cache_bytes``. Ranks on the same host as the actor copy pages directly between GPU memory and this file, and each rank uses up to 512 MiB of GPU memory to stage new pages. Otherwise, pages travel through the actor, with at most 2 GiB per rank being uploaded at a time; restoring them this way can be slower than recomputing them for models with large KV caches. Give containers enough shared memory, for example with ``--shm-size``.
 
+For replica policies with Xavier handoff, use TRT-LLM 1.4 with identical weights and TP/PP layouts. Each replica uses one Worker and exchanges pages with the native CPU cache actor over RPC. These transfers use neither the shared page file in ``/dev/shm`` nor the GPU staging buffer. LMCache is unsupported in this mode. Before scale-in, every rank must secure all complete prefix pages within ``xavier_cache_bytes``. If any rank fails, the replica keeps serving. Surviving and new replicas load matching pages on demand.
+
 MLX replicas
 ~~~~~~~~~~~~
 

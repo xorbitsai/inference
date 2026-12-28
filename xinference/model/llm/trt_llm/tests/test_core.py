@@ -6,7 +6,7 @@ import copy
 import json
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -155,6 +155,57 @@ def test_explicit_connector_cannot_replace_managed_transport(model, managed_conf
     )
     with pytest.raises(ValueError, match="manages kv_connector_config"):
         model.load()
+
+
+@pytest.mark.asyncio
+async def test_replica_handoff_config_and_idle_guard(model, monkeypatch):
+    from .....core.model import ModelActor
+    from .. import scale_in, xavier
+
+    model.stop()
+    model.model_family.to_description = dict
+    cache = {"address": "worker:123", "uid": b"cache"}
+    ModelActor(
+        "supervisor",
+        "worker",
+        model,
+        "tiny-rep0",
+        xavier_config=dict(
+            native_scale_in=True, cpu_prefix_cache=cache, scale_in_path="/tmp/launch"
+        ),
+        replica_admission=dict(
+            concurrency_per_replica=2, queue_capacity=4, queue_timeout_ms=1000
+        ),
+    )
+    expected = dict(cache, uid="cache", scale_in_path="/tmp/launch")
+    assert model._model_config["_xavier_cache_config"] == expected
+    assert cache == {"address": "worker:123", "uid": b"cache"}
+    preserve = AsyncMock()
+    monkeypatch.setattr(scale_in, "preserve", preserve)
+    with pytest.raises(RuntimeError, match="not idle"):
+        await model.preserve_replica_prefix_cache("lease")
+
+    monkeypatch.setattr(xavier, "configure_xavier", Mock())
+    model.load()
+    model._retiring_requests["cancelled"] = Request()
+    with pytest.raises(RuntimeError, match="not idle"):
+        await model.preserve_replica_prefix_cache("lease")
+    preserve.assert_not_awaited()
+    model._retiring_requests["cancelled"].finished = True
+    await model.preserve_replica_prefix_cache("lease")
+    preserve.assert_awaited_once_with(expected, "lease")
+
+
+@pytest.mark.parametrize("transport", ["_xavier_cache_config", "_nixl_config"])
+def test_replica_handoff_rejects_other_transports(model, transport):
+    with pytest.raises(ValueError, match="native Xavier"):
+        model.set_xavier_config({"autoscaling_lmcache": True})
+    model._model_config[transport] = {"uid": "existing"}
+    if transport == "_xavier_cache_config":
+        with pytest.raises(ValueError, match="native Xavier"):
+            model.set_xavier_config({"native_scale_in": True})
+    with pytest.raises(ValueError, match="ordinary replicas"):
+        model.enable_engine_load_reporting()
 
 
 @pytest.mark.asyncio
