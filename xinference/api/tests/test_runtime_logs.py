@@ -377,6 +377,22 @@ def test_runtime_log_resets_instead_of_reusing_cursor_after_repeated_path_change
     assert result["cursor"] == log_reader._cursor(real_stat(path), len(latest))
 
 
+@pytest.mark.parametrize("cursor", ["", "invalid"])
+def test_runtime_log_tail_keeps_a_line_that_exactly_fits(tmp_path, monkeypatch, cursor):
+    path = tmp_path / "xinference.log"
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    latest = b"model failed to load\n"
+    monkeypatch.setattr(log_reader, "MAX_RUNTIME_LOG_BYTES", len(latest))
+    path.write_bytes(b"loading\n" + latest)
+
+    result = log_reader.read_runtime_log(cursor)
+
+    assert result["text"] == latest.decode()
+    assert result["reset"] is bool(cursor)
+    assert not result["has_more"]
+    assert log_reader.read_runtime_log(result["cursor"])["text"] == ""
+
+
 def test_runtime_log_read_is_bounded(tmp_path, monkeypatch):
     path = tmp_path / "xinference.log"
     monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
@@ -384,7 +400,7 @@ def test_runtime_log_read_is_bounded(tmp_path, monkeypatch):
     path.write_bytes(b"old\n" * 20 + b"latest\n")
 
     result = log_reader.read_runtime_log()
-    assert result["text"].endswith("latest\n")
+    assert result["text"] == "old\nold\nlatest\n"
     assert len(result["text"].encode()) <= 16
 
 
