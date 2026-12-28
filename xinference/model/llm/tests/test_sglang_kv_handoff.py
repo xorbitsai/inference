@@ -15,7 +15,7 @@ import pytest
 
 from ....core import model_generation
 from ....core.model_reload import normalize_reload_config
-from ..sglang import kv_handoff, kv_rank
+from ..sglang import kv_handoff, kv_layout, kv_rank, kv_window
 from ..weight_cache import WeightCachedModel
 
 
@@ -281,6 +281,295 @@ def test_sglang_eligibility(tmp_path, monkeypatch):
         assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux CUDA IPC")
+@pytest.mark.parametrize(
+    "model_type,architecture,dtype",
+    [
+        ("deepseek_v2", "DeepseekV2ForCausalLM", "auto"),
+        ("deepseek_v3", "DeepseekV3ForCausalLM", "bfloat16"),
+        ("glm_moe_dsa", "GlmMoeDsaForCausalLM", "fp8_e4m3"),
+        ("deepseek_v41", "DeepseekV41ForCausalLM", "fp8_e4m3"),
+    ],
+)
+def test_stage_local_eligibility(
+    tmp_path, monkeypatch, model_type, architecture, dtype
+):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 4)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(
+        kv_handoff,
+        "entry_points",
+        lambda **kw: [SimpleNamespace(name=kv_handoff.PLUGIN)],
+    )
+    spec = dict(model_type=model_type, architectures=[architecture])
+    if model_type == "glm_moe_dsa":
+        spec.update(index_topk=2048, kv_lora_rank=512, index_head_dim=128)
+    elif model_type == "deepseek_v41":
+        spec["text_config"] = dict(
+            compress_ratios=[2, 1],
+            kv_source_layer_ids=[0, 1],
+            index_source_layer_ids=[0, 1],
+            index_topk=512,
+            sliding_window=128,
+        )
+    (tmp_path / "config.json").write_text(json.dumps(spec))
+    config = dict(tp_size=2, pp_size=2, kv_cache_dtype=dtype)
+    assert kv_handoff.supported(str(tmp_path), config, "0.5.23")
+    for key, value in (
+        ("pp_size", 3),
+        ("kv_cache_dtype", "int4"),
+        ("enable_hisparse", True),
+        ("enable_kv_cache_sharding", True),
+    ):
+        assert not kv_handoff.supported(str(tmp_path), {**config, key: value}, "0.5.23")
+
+
+@pytest.mark.parametrize(
+    "model_format,quantization", [("fp8", "FP8"), ("pytorch", "none")]
+)
+def test_glm53_handoff_engine(monkeypatch, model_format, quantization):
+    from packaging.version import Version
+
+    from ..llm_family import match_llm
+    from ..sglang import core
+
+    family = match_llm("glm-5.3", model_format=model_format, quantization=quantization)
+    assert family is not None
+    monkeypatch.setattr(core, "_virtual_env_allows_missing_sglang", lambda: False)
+    monkeypatch.setattr(core, "SGLANG_INSTALLED", True)
+    for version in ("0.5.22", "0.5.23"):
+        monkeypatch.setattr(core, "_get_sglang_version", lambda: Version(version))
+        result = core.SGLANGChatModel.match_json(
+            family, family.model_specs[0], quantization
+        )
+        assert (result is True) == (version == "0.5.23")
+
+
+@pytest.mark.parametrize("slot", [0, 1])
+@pytest.mark.parametrize("kind", ["mla", "dsa", "compressed"])
+def test_stage_local_kv_views(tmp_path, slot, kind):
+    torch = pytest.importorskip("torch")
+    page = 256
+    size = 16 * page
+
+    def buffers(n, rows=1):
+        return [
+            torch.empty(
+                ((size // page + 1) * rows, 8), device="meta", dtype=torch.uint8
+            )
+            for _ in range(n)
+        ]
+
+    def plan(path):
+        layout = kv_layout.Layout(kv_rank.Rank(path, size, page))
+        if kind == "compressed":
+            encoding = SimpleNamespace(name="v41")
+            main = SimpleNamespace(
+                kv_buffer=buffers(1), page_size=128, kv_layout=encoding
+            )
+            index = SimpleNamespace(
+                index_k_with_scale_buffer=buffers(1, 2),
+                page_size=64,
+                use_fp4_indexer=True,
+            )
+            window = SimpleNamespace(kv_buffer=buffers(2, 4), page_size=64)
+            private = SimpleNamespace(request_scoped=True)
+            pool = SimpleNamespace(
+                _unified_kv=False,
+                swa_req_ring_size=None,
+                needs_paged_swa_allocator=True,
+                swa_size=size,
+                swa_page_size=page,
+                swa_kv_pool=window,
+                kv_pools={2: main},
+                index_pools={2: index},
+                compression_ratios=[2, 2],
+                kv_source_layers=[0],
+                sliding_window=128,
+                kv_layout=encoding,
+                compress_state_pools=[private, None],
+                indexer_compress_state_pools=[],
+            )
+            kv_layout._v41(layout, pool)
+            assert [g[0] for g in layout.groups] == ["swa", "kv/2/v41", "index/2/fp4"]
+        else:
+            pool = SimpleNamespace(
+                kv_buffer=buffers(2, page),
+                page_size=page,
+                size=size,
+                kv_lora_rank=512,
+                qk_rope_head_dim=64,
+                dsa_kv_cache_store_fp8=False,
+                use_dsa=kind == "dsa",
+                index_buf_size=size,
+                index_page_size=page,
+                index_kpool=1,
+                index_kpool_compress=False,
+                index_head_dim=128,
+                index_key_cache=SimpleNamespace(buffer=buffers(1) + buffers(1, 0)),
+            )
+            kv_layout._mla(layout, pool)
+            if pool.use_dsa:
+                pool.index_buf_size //= 2
+                with pytest.raises(ValueError, match="sharded"):
+                    kv_layout._mla(kv_layout.Layout(layout.rank), pool)
+        return layout
+
+    source = plan(generation(tmp_path, slot))
+    target = plan(generation(tmp_path, 1 - slot))
+    assert source.groups == target.groups and source.size == target.size
+    raw = torch.zeros(source.size, dtype=torch.uint8)
+    for layout in (source, target):
+        layout.bind(raw)
+
+    def pages(layout):
+        views = iter(layout.views)
+        for name, rows, shapes in layout.groups:
+            owner = layout.rank.window if name == "swa" else layout.rank
+            for _ in shapes:
+                tensors, index, _ = next(views)
+                tensor = tensors[index]
+                if tensor.numel():
+                    data = tensor.reshape(-1, rows, 8)
+                    yield data[: owner.guard], data[
+                        owner.first : owner.first + owner.count
+                    ]
+
+    for i, (_, shared) in enumerate(pages(source), 1):
+        shared.fill_(i)
+    for i, (private, shared) in enumerate(pages(target), 1):
+        private.fill_(255)
+        assert (shared == i).all()
+    for i, (_, shared) in enumerate(pages(source), 1):
+        assert (shared == i).all()
+
+
+def test_dsa_tp2_pp2_stage_manifest(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    source, target = generation(tmp_path, 0), generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda _: SimpleNamespace(uuid="gpu")
+    )
+    allocations = {}
+
+    def map_pool(state, rank, manifest, size, device):
+        if not state.staging:
+            allocations[rank] = torch.zeros(size, dtype=torch.uint8)
+        return allocations[rank]
+
+    monkeypatch.setattr(kv_rank, "_map_pool", map_pool)
+
+    def build(stage):
+        # Same full KV shape on both stages. Only stage one reuses an index.
+        def tensor(rows):
+            return torch.empty((rows, 8), device="meta", dtype=torch.uint8)
+
+        return SimpleNamespace(
+            device="cpu",
+            dtype=torch.bfloat16,
+            start_layer=stage * 2,
+            layer_num=2,
+            size=4096,
+            page_size=64,
+            kv_buffer=[tensor(4160), tensor(4160)],
+            kv_lora_rank=512,
+            qk_rope_head_dim=64,
+            dsa_kv_cache_store_fp8=False,
+            use_dsa=True,
+            index_buf_size=4096,
+            index_page_size=64,
+            index_head_dim=128,
+            index_kpool=1,
+            index_kpool_compress=False,
+            index_key_cache=SimpleNamespace(
+                buffer=[tensor(65), tensor(0 if stage else 65)]
+            ),
+        )
+
+    for path in (source, target):
+        monkeypatch.setenv(kv_handoff.GENERATION, str(path))
+        for rank in range(4):
+            stage, shard = divmod(rank, 2)
+            monkeypatch.setattr(
+                kv_rank, "_rank", Mock(return_value=(stage, shard, rank))
+            )
+            pool = kv_layout._build(build, stage)
+            assert pool.data_ptrs.tolist() == [buf.data_ptr() for buf in pool.kv_buffer]
+            state = pool._xinference_rank
+            index = pool.index_key_cache.buffer[0][state.first]
+            if path == source:
+                index.fill_(rank + 1)
+            else:
+                assert (index == rank + 1).all()
+    assert allocations[0].numel() > allocations[2].numel()
+    kv_handoff.validate_ranks(source, target, 2, 2)
+    file = target / "3.ready"
+    manifest = json.loads(file.read_text())
+    manifest["groups"][1][2][1][0][0] = 65
+    kv_handoff.write_record(file, manifest)
+    with pytest.raises(ValueError, match="rank 3"):
+        kv_handoff.validate_ranks(source, target, 2, 2)
+
+
+def test_ipc_projection_rebuild_is_stage_local():
+    torch = pytest.importorskip("torch")
+    projection = SimpleNamespace(weight_scale_inv=torch.tensor([1.0]))
+    attention = SimpleNamespace(w_kc=None, w_vc=None, kv_b_proj=projection)
+    ready = SimpleNamespace(w_kc=object(), w_vc=object())
+    model = type("GlmMoeDsaForCausalLM", (), {})()
+    model.model = SimpleNamespace(
+        start_layer=1,
+        end_layer=3,
+        layers=[
+            None,
+            SimpleNamespace(self_attn=attention),
+            SimpleNamespace(self_attn=ready),
+        ],
+    )
+    model.post_load_weights = Mock()
+    load = Mock(return_value=model)
+    assert kv_layout._load_weights(load, None) is model
+    model.post_load_weights.assert_called_once_with(
+        weight_names=["model.layers.1.self_attn.kv_b_proj.weight"]
+    )
+    assert not projection.weight_scale_inv.format_ue8m0
+    attention.w_kc = object()
+    with pytest.raises(ValueError, match="Incomplete"):
+        kv_layout._load_weights(load, None)
+
+
+def test_window_agreement_rejects_tombstones_and_overlap(tmp_path):
+    import hashlib
+
+    window = SimpleNamespace(page=2, count=8)
+    nodes = [SimpleNamespace(key=[1, 2]), SimpleNamespace(key=[3, 4])]
+    offer = dict(
+        entries=[[-1, [1, 2], None, "salt", [0]], [0, [3, 4], None, "salt", [1]]],
+        page=2,
+        free=[3],
+    )
+
+    def layout(pages):
+        mapping = dict(count=8, free=[4], pages=pages)
+        kv_window._validate(window, mapping, nodes)
+        path = tmp_path / "offer"
+        data = json.dumps(dict(offer, window=mapping)).encode()
+        path.write_bytes(data)
+        return kv_rank.offer_layout(path, hashlib.sha256(data).hexdigest())
+
+    assert layout([[], [0]]) == layout([[], [3]])
+    assert layout([[0], []]) != layout([[], [0]])
+    with pytest.raises(ValueError, match="Overlapping"):
+        layout([[1], [1]])
+    with pytest.raises(ValueError, match="Overlapping"):
+        layout([[4], []])
+    with pytest.raises(ValueError, match="Incomplete"):
+        layout([[], [1, 3]])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("window", [None, 30])
 async def test_sglang_health_waits_for_scheduler(monkeypatch, window):
@@ -447,6 +736,58 @@ def test_lend_reserves_strict_prefill_budget_on_both_sides(tmp_path, rank_schedu
     assert not core.root_node.children and not rank.pins and rank.held is None
 
 
+@pytest.mark.parametrize("rollback", [False, True])
+def test_pressure_preserves_writable_prefixes(tmp_path, rank_scheduler, rollback):
+    scheduler, Key = rank_scheduler
+    source, target = generation(tmp_path, 0), generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+    (target / "writable_prefixes").touch()
+    page = 64
+    rank = kv_rank.Rank(source, 8960, page)
+    replacement = kv_rank.Rank(target, 8960, page)
+    src, dst = scheduler(rank, 4096), scheduler(replacement, 4096)
+    allocator = src.token_to_kv_pool_allocator
+    all_pages = set(allocator.free_pages.tolist())
+    tree = src.tree_cache
+    core = tree.tree_core
+    root = core._add_new_node(core.root_node, Key(range(page)), allocator.alloc(page))
+    tokens = allocator.alloc(80 * page)
+    core._add_new_node(root, Key(range(page, 81 * page)), tokens)
+    tree.evictable_size = lambda: len(tokens)
+
+    def evict(params):
+        root.children.clear()
+        core.nodes.pop()
+        allocator.free_page_ids(tokens[::page] // page)
+
+    tree.evict = evict
+    result = rank.lend(src, target.name)
+    # One shared page and 65 evictable pages on the target. The source
+    # keeps another 65 pages to admit a full context during the overlap.
+    assert result["blocks"] == 66
+    assert allocator.available_size() == 65 * page
+    assert set(rank.held.tolist()).isdisjoint(allocator.free_pages.tolist())
+    dst.tree_cache.protected_size = lambda: page
+    dst.tree_cache.evictable_size = lambda: 65 * page
+    assert replacement.accept(dst, source.name) == result
+    shared, writable = dst.tree_cache.tree_core.nodes
+    assert writable.parent is shared
+    assert writable.key == list(range(page, 66 * page))
+    assert replacement.pins == [shared.id]
+    assert dst.token_to_kv_pool_allocator.available_size() == 0
+    assert (
+        writable.component(1).value.tolist()
+        == (tokens[: 65 * page] + (replacement.first - rank.first) * page).tolist()
+    )
+    if rollback:
+        rank.reclaim(src, target.name)
+        assert set(allocator.free_pages.tolist()) == all_pages - {rank.first}
+    else:
+        replacement.reclaim(dst, source.name)
+        assert dst.token_to_kv_pool_allocator.available_size() == 65 * page
+        assert not replacement.pins
+
+
 @pytest.fixture
 def rank_scheduler(monkeypatch):
     torch = pytest.importorskip("torch")
@@ -524,6 +865,98 @@ def rank_scheduler(monkeypatch):
         )
 
     return scheduler, Key
+
+
+@pytest.mark.parametrize("larger_chunk", [False, True])
+def test_swa_handoff_admission_and_release(
+    tmp_path, rank_scheduler, monkeypatch, larger_chunk
+):
+    torch = pytest.importorskip("torch")
+    build, Key = rank_scheduler
+    modules = "sglang.srt.mem_cache."
+    monkeypatch.setattr(
+        sys.modules[modules + "unified_cache.component_type"].ComponentType,
+        "SWA",
+        2,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        sys.modules[modules + "base_prefix_cache"],
+        "IncLockRefResult",
+        Mock,
+        raising=False,
+    )
+
+    def estimate(length, output, *, allocation_limit, page_size, **kw):
+        return min(length, allocation_limit) + page_size
+
+    monkeypatch.setitem(
+        sys.modules,
+        modules + "prefill_budget",
+        SimpleNamespace(estimate_swa_kv_tokens=estimate),
+    )
+    page = 256
+    source, target = generation(tmp_path, 0), generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+
+    def make(path):
+        rank = kv_rank.Rank(path, 8192, page)
+        rank.window = kv_rank.Rank(path, 4096, page, paged_swa=True)
+        sched = build(rank)
+        full = sched.token_to_kv_pool_allocator
+        swa = build(rank.window).token_to_kv_pool_allocator
+        mapping = torch.zeros(8192 + page, dtype=torch.long)
+        sched.token_to_kv_pool_allocator = SimpleNamespace(
+            full_attn_allocator=full,
+            swa_attn_allocator=swa,
+            free_group=None,
+            translate_loc_from_full_to_swa=mapping.__getitem__,
+            set_full_to_swa_mapping=mapping.__setitem__,
+        )
+        sched.pool_stats_observer = SimpleNamespace()
+        sched.chunked_prefill_size = 512
+        tree = sched.tree_cache
+        tree.sliding_window_size = 128
+        tree.swa_protected_size = lambda: page
+        core = tree.tree_core
+        component = Mock()
+        core.components_by_type = {2: component}
+        core.set_component_device_value = Mock()
+        return rank, sched, full, swa, component
+
+    rank, src, full, swa, src_lock = make(source)
+    replacement, dst, _, dst_swa, dst_lock = make(target)
+    assert dst_swa.available_size() > 2 * page
+    slots = full.alloc(page)
+    window = swa.alloc(page)
+    src.token_to_kv_pool_allocator.set_full_to_swa_mapping(slots, window)
+    core = src.tree_cache.tree_core
+    node = core._add_new_node(core.root_node, Key(range(page)), slots)
+    node.component = lambda c: SimpleNamespace(value=slots if c == 1 else window)
+    before = swa.available_size()
+    result = rank.lend(src, target.name)
+    assert swa.available_size() == 4 * page
+    if larger_chunk:
+        dst.chunked_prefill_size = 768
+        with pytest.raises(ValueError, match="Insufficient SGLang SWA"):
+            replacement.accept(dst, source.name)
+        rank.reclaim(src, target.name)
+        assert swa.available_size() == before
+        src_lock.release_component_lock.assert_called_once()
+    else:
+        assert replacement.accept(dst, source.name) == result
+        slots = dst.tree_cache.tree_core.nodes[0].component(1).value
+        assert (
+            dst.token_to_kv_pool_allocator.translate_loc_from_full_to_swa(
+                slots
+            ).tolist()
+            == (window - page * rank.window.guard).tolist()
+        )
+        assert dst.invariant_checker.swa_tokens_per_layer == 5 * page
+        replacement.reclaim(dst, source.name)
+        assert dst_swa.available_size() == before
+        assert dst.pool_stats_observer.swa_tokens_per_layer == before + page
+        dst_lock.release_component_lock.assert_called_once()
 
 
 def test_snapshot_skips_host_only_hicache_subtree(tmp_path, rank_scheduler):

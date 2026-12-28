@@ -24,6 +24,8 @@ To test KV handoff, set XINFERENCE_TEST_KV_HANDOFF=1 and select
 test_gpu_kv_handoff. Run test_gpu_xavier_kv_handoff with TP or PP > 1
 to exercise Xavier with LMCache and verify a read after clearing the GPU cache.
 Run test_gpu_sglang_kv_handoff for SGLang with and without Xavier HiCache.
+Use the [False] case for SGLang MLA and GLM DSA without Xavier. SGLang
+0.5.23 rejects PP > 1 for DeepSeek-V4.1 before creating its KV pools.
 For mixed full and sliding attention, point the same
 model path at Gemma-3-1B-IT. For dense MLA use DeepSeek-V2-Lite-Chat, and
 for aligned Gated DeltaNet use Qwen3.5-0.8B in language-only mode.
@@ -502,9 +504,16 @@ async def _exercise_generation(
                     max_total_tokens=16384,
                     context_length=4096,
                     enable_cache_report=True,
-                    mem_fraction_static=0.55,
+                    mem_fraction_static=float(
+                        os.getenv("XINFERENCE_TEST_KV_UTILIZATION", "0.55")
+                    ),
                     **handoff_options,
                 )
+                if report["sparse"]:
+                    # SRT selects the indexer and compressed page sizes together
+                    # with the attention backend for the checkpoint and GPU.
+                    options.pop("page_size")
+                    options.pop("attention_backend")
                 if options["enable_xavier"]:
                     options.update(hicache_ratio=0.5)
             elif handoff:
@@ -616,9 +625,21 @@ async def _exercise_generation(
                     response.raise_for_status()
                     return response.json()
 
-                expected = await generate()
+                first = expected = await generate()
                 branch = "A different suffix. " * 48
                 other = await generate(branch)
+                if mla or report["sparse"]:
+                    # MLA can use different attention kernels for long prefill
+                    # and a one-token extension. Compare each path to itself.
+                    expected = await generate()
+                    other = await generate(branch)
+                    assert (
+                        expected["usage"]["prompt_tokens_details"]["cached_tokens"]
+                        >= 512
+                    )
+                    assert (
+                        other["usage"]["prompt_tokens_details"]["cached_tokens"] >= 768
+                    )
                 url = endpoint + f"/v1/models/{uid}/reload"
 
                 async def finish():
@@ -726,6 +747,7 @@ async def _exercise_generation(
                 assert replay["usage"]["prompt_tokens_details"]["cached_tokens"] >= 768
                 cold = await generate(salt="tenant-2")
                 assert cold["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
+                assert cold["choices"][0]["text"] == first["choices"][0]["text"]
                 latest = await model.export_model_generation({})
                 assert latest["kv_source"] != before["kv_source"]
                 assert latest["python_executable"] == serving["python_executable"]

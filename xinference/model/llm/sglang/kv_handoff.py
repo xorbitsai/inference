@@ -44,8 +44,9 @@ def guard_pages(page: int) -> int:
     return 1 + max(2, (256 + page - 1) // page)
 
 
-def usable_pages(size: int, page: int) -> int:
-    guard = guard_pages(page)
+def usable_pages(size: int, page: int, *, guard: Optional[int] = None) -> int:
+    if guard is None:
+        guard = guard_pages(page)
     count = size // page + 1 - 2 * guard
     # The initial engine warms up in the shared region. Give it at least
     # the same budget as a staging engine before opting into the layout.
@@ -89,8 +90,6 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
         for k in ("gpu_id_step", "dcp_size", "attn_cp_size", "dp_size", "nnodes")
     ) or config.get("disaggregation_mode") not in (None, "null"):
         return False
-    if config.get("kv_cache_dtype", "auto") not in ("auto", "bf16", "bfloat16"):
-        return False
     if os.environ.get("SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND", "python") != "python":
         return False
     if any(
@@ -123,13 +122,44 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
         spec = json.loads((Path(model_path) / "config.json").read_text())
     except (OSError, ValueError):
         return False
+    if not any(ep.name == PLUGIN for ep in entry_points(group="sglang.srt.plugins")):
+        return False
+    kind = spec.get("model_type")
+    arch = spec.get("architectures") or []
+    dtype = config.get("kv_cache_dtype", "auto")
+    if kind == "deepseek_v41" and "DeepseekV41ForCausalLM" in arch:
+        # SRT validates model-specific PP support before constructing pools.
+        # Bind only the layers owned by the local stage, as for DSA and MLA.
+        text = spec.get("text_config") or spec
+        return dtype in ("auto", "fp8_e4m3") and all(
+            text.get(key)
+            for key in (
+                "compress_ratios",
+                "kv_source_layer_ids",
+                "index_source_layer_ids",
+                "index_topk",
+                "sliding_window",
+            )
+        )
+    glm = (
+        kind == "glm_moe_dsa"
+        and "GlmMoeDsaForCausalLM" in arch
+        and bool(spec.get("kv_lora_rank"))
+        and spec.get("index_head_dim") == 128
+        and bool(spec.get("index_topk"))
+    )
+    if dtype not in ("auto", "bf16", "bfloat16") and not (glm and dtype == "fp8_e4m3"):
+        return False
+    mla = (
+        (kind == "deepseek_v2" and "DeepseekV2ForCausalLM" in arch)
+        or (kind == "deepseek_v3" and "DeepseekV3ForCausalLM" in arch)
+    ) and not spec.get("index_topk")
     return (
-        spec.get("model_type") in ("llama", "qwen2", "qwen3")
+        (kind in ("llama", "qwen2", "qwen3") or glm or mla)
         and not (spec.get("quantization_config") or {}).get("kv_cache_quant_algo")
         and not spec.get("vision_config")
         and not spec.get("use_sliding_window")
         and all(t == "full_attention" for t in spec.get("layer_types") or ())
-        and any(ep.name == PLUGIN for ep in entry_points(group="sglang.srt.plugins"))
     )
 
 
@@ -140,9 +170,9 @@ def register() -> None:
         return
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
-    from . import kv_rank
+    from . import kv_layout, kv_rank
 
-    for name, hook in kv_rank.HOOKS.items():
+    for name, hook in {**kv_rank.HOOKS, **kv_layout.HOOKS}.items():
         if ipc or hook is kv_rank._dispatch:
             HookRegistry.register("sglang.srt." + name, hook, HookType.AROUND)
 
@@ -252,6 +282,9 @@ def _launch(model, launch, path, slot, previous, tp, pp):
     (path / "slot").write_text(str(slot))
     if source:
         (path / "source").write_text(previous.name)
+        # Older schedulers pin every imported edge. Only give a capable
+        # successor cached pages from its own writable admission budget.
+        (path / "writable_prefixes").touch()
     result = []
     errors = []
 
