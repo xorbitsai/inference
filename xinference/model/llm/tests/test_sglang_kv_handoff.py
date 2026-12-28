@@ -8,6 +8,7 @@ import os
 import sys
 import uuid
 from contextlib import nullcontext
+from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -315,6 +316,9 @@ def test_stage_local_eligibility(
         )
     (tmp_path / "config.json").write_text(json.dumps(spec))
     config = dict(tp_size=2, pp_size=2, kv_cache_dtype=dtype)
+    if model_type == "deepseek_v41":
+        assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
+        config.update(tp_size=4, pp_size=1)
     assert kv_handoff.supported(str(tmp_path), config, "0.5.23")
     for key, value in (
         ("pp_size", 3),
@@ -445,6 +449,138 @@ def test_stage_local_kv_views(tmp_path, slot, kind):
         assert (shared == i).all()
 
 
+@pytest.fixture
+def pool_factory_torch(monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(kv_rank, "_rank", lambda: (0, 0, 0))
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.runtime_context",
+        SimpleNamespace(
+            get_exec=lambda: SimpleNamespace(
+                features=SimpleNamespace(enable_encoder_swa_bounded_replay=False)
+            )
+        ),
+    )
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda _: SimpleNamespace(uuid="gpu")
+    )
+    return torch
+
+
+@pytest.mark.parametrize("size,window", [(512, 0), (3072, 2304), (16384, 1536)])
+def test_small_pool_falls_back_only_on_first_launch(
+    tmp_path, monkeypatch, pool_factory_torch, size, window
+):
+    torch = pool_factory_torch
+    source, target = generation(tmp_path, 0), generation(tmp_path, 1)
+    (target / "source").write_text(source.name)
+    kwargs = (
+        {"full_max_total_num_tokens": size}
+        if window
+        else {"max_total_num_tokens": size}
+    )
+
+    def build(_, **options):
+        pool = SimpleNamespace(
+            size=size,
+            full_size=size,
+            page_size=256 if window else 1,
+            device="cpu",
+            needs_paged_swa_allocator=True,
+            swa_size=window,
+            swa_page_size=256,
+            swa_kv_pool=SimpleNamespace(page_size=256),
+            _unified_kv=False,
+            swa_req_ring_size=None,
+        )
+
+        def allocate(p):
+            p.buffer = torch.empty((1, 8), device=p.device)
+
+        # A native retry must also disable meta planning in nested pools.
+        if window:
+            kv_layout._compressed(lambda p: kv_layout._shapes(allocate, p), pool)
+        else:
+            kv_layout._shapes(allocate, pool)
+        return pool
+
+    monkeypatch.setenv(kv_handoff.GENERATION, str(source))
+    pool = kv_layout._build(build, None, **kwargs)
+    assert not pool.buffer.is_meta and not hasattr(pool, "_xinference_rank")
+    assert (source / "unsupported").exists() and not (source / "0.bytes").exists()
+    monkeypatch.setenv(kv_handoff.GENERATION, str(target))
+    with pytest.raises(kv_rank.UnsupportedLayout, match="warmup"):
+        kv_layout._build(build, None, **kwargs)
+    assert not (target / "unsupported").exists()
+
+
+def test_paged_compressor_sentinel_and_peer_fallback(
+    tmp_path, monkeypatch, pool_factory_torch
+):
+    torch = pool_factory_torch
+    source = generation(tmp_path, 0)
+    monkeypatch.setenv(kv_handoff.GENERATION, str(source))
+
+    class Scores:
+        def __getitem__(self, i):
+            return SimpleNamespace(clear=self.kv_score[i].zero_)
+
+    def build(_, *, full_max_total_num_tokens):
+        state = SimpleNamespace(
+            request_scoped=False,
+            swa_page_size=256,
+            ring_size=2,
+            kv_score_buffer=Scores(),
+        )
+
+        def allocate(s, device):
+            s.kv_score_buffer.kv_score = torch.empty(
+                (35, 8), device=device, dtype=torch.uint8
+            )
+
+        kv_layout._state_shapes(allocate, state, device="cpu")
+        return SimpleNamespace(
+            full_size=full_max_total_num_tokens,
+            page_size=256,
+            start_layer=0,
+            layer_num=1,
+            dtype=torch.uint8,
+            _unified_kv=False,
+            swa_req_ring_size=None,
+            needs_paged_swa_allocator=True,
+            swa_size=4096,
+            swa_page_size=256,
+            swa_kv_pool=SimpleNamespace(page_size=256, kv_buffer=[]),
+            kv_pools={},
+            index_pools={},
+            kv_layout=SimpleNamespace(name="v41"),
+            compression_ratios=[4],
+            kv_source_layers=[],
+            sliding_window=128,
+            compress_state_pools=[state],
+            indexer_compress_state_pools=[],
+        )
+
+    # A peer that rejected its geometry unblocks ranks waiting in _map_pool.
+    (source / "unsupported").touch()
+    native = kv_layout._build(build, None, full_max_total_num_tokens=4096)
+    assert not native.compress_state_pools[0].kv_score_buffer.kv_score.is_meta
+    assert not (source / "0.ready").exists()
+    (source / "unsupported").unlink()
+    # 17 two-row pages plus a sentinel and four private pages.
+    raw = torch.ones((35 + 4 * 2) * 8, dtype=torch.uint8)
+    monkeypatch.setattr(kv_rank, "_map_pool", lambda *_: raw)
+    pool = kv_layout._build(build, None, full_max_total_num_tokens=4096)
+    scores = pool.compress_state_pools[0].kv_score_buffer
+    assert scores.kv_score.data_ptr() == raw.data_ptr()
+    assert scores.kv_score[:-1].all() and not scores.kv_score[-1].any()
+    scores.kv_score = scores.kv_score[:-1]
+    with pytest.raises(kv_rank.UnsupportedLayout, match="sentinel"):
+        kv_layout._v41(kv_layout.Layout(pool._xinference_rank), pool)
+
+
 def test_dsa_tp2_pp2_stage_manifest(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     source, target = generation(tmp_path, 0), generation(tmp_path, 1)
@@ -536,8 +672,29 @@ def test_ipc_projection_rebuild_is_stage_local():
         weight_names=["model.layers.1.self_attn.kv_b_proj.weight"]
     )
     assert not projection.weight_scale_inv.format_ue8m0
+    projection.weight_scale = torch.tensor([1], dtype=torch.uint8)
+    with pytest.raises(ValueError, match="projection scale"):
+        kv_layout._load_weights(load, None)
+    model.post_load_weights.assert_called_once()
+    projection.weight_scale.format_ue8m0 = True
+    kv_layout._load_weights(load, None)
+    assert projection.weight_scale.format_ue8m0
     attention.w_kc = object()
     with pytest.raises(ValueError, match="Incomplete"):
+        kv_layout._load_weights(load, None)
+
+
+def test_v41_ipc_refreshes_only_private_weight_views():
+    layer = Mock()
+    layer.self_attn.use_mega_attention = False
+    model = type("DeepseekV4ForCausalLM", (), {})()
+    model.model = SimpleNamespace(start_layer=1, end_layer=2, layers=[None, layer])
+    load = Mock(return_value=model)
+    assert kv_layout._load_weights(load, None) is model
+    layer.self_attn.refresh_attn_sink_cache.assert_called_once_with()
+    layer.refresh_mhc_norm_weight_cache.assert_called_once_with()
+    layer.self_attn.use_mega_attention = True
+    with pytest.raises(ValueError, match="Mega Attention"):
         kv_layout._load_weights(load, None)
 
 
@@ -880,10 +1037,38 @@ def test_swa_handoff_admission_and_release(
         2,
         raising=False,
     )
+
+    @dataclass(frozen=True, slots=True)
+    class Observer:
+        full_tokens_per_layer: int
+        swa_tokens_per_layer: int
+
+    @dataclass(frozen=True, slots=True)
+    class Inquirer:
+        pool_stats_observer: Observer
+
+    class LockResult:
+        def to_dec_params(self):
+            return self.receipt
+
+    class Windows:
+        def __init__(self):
+            self.locks = {}
+
+        def acquire_component_lock(self, node, result):
+            assert node.component(2).value is not None
+            assert node.id not in self.locks
+            self.locks[node.id] = result.receipt = object()
+            return result
+
+        def release_component_lock(self, node, receipt):
+            expected = self.locks.pop(node.id)
+            assert expected is receipt
+
     monkeypatch.setattr(
         sys.modules[modules + "base_prefix_cache"],
         "IncLockRefResult",
-        Mock,
+        LockResult,
         raising=False,
     )
 
@@ -913,16 +1098,56 @@ def test_swa_handoff_admission_and_release(
             translate_loc_from_full_to_swa=mapping.__getitem__,
             set_full_to_swa_mapping=mapping.__setitem__,
         )
-        sched.pool_stats_observer = SimpleNamespace()
+        sched.pool_stats_observer = Observer(8192, 4096)
+        # The checker is initialized before the load inquirer in SRT.
+        rank.capacity(sched)
+        sched.load_inquirer = Inquirer(sched.pool_stats_observer)
         sched.chunked_prefill_size = 512
         tree = sched.tree_cache
         tree.sliding_window_size = 128
-        tree.swa_protected_size = lambda: page
         core = tree.tree_core
-        component = Mock()
-        core.components_by_type = {2: component}
-        core.set_component_device_value = Mock()
-        return rank, sched, full, swa, component
+        windows = Windows()
+        core.components_by_type = {2: windows}
+        add = core._add_new_node
+
+        def add_node(parent, key, value):
+            node = add(parent, key, value)
+            node.component = {
+                1: SimpleNamespace(value=value),
+                2: SimpleNamespace(value=None),
+            }.__getitem__
+            return node
+
+        def set_value(node_id, kind, value):
+            core.nodes[node_id].component(kind).value = value
+
+        core._add_new_node = add_node
+        core.set_component_device_value = set_value
+        tree.swa_protected_size = lambda: sum(
+            core.nodes[i].component(2).value.numel() for i in windows.locks
+        )
+        return rank, sched, full, swa, windows
+
+    def check_capacity(sched, rank):
+        observer = sched.pool_stats_observer
+        checker = sched.invariant_checker
+        assert (
+            checker.pool_stats_observer
+            is sched.load_inquirer.pool_stats_observer
+            is observer
+        )
+        assert (
+            sched.full_tokens_per_layer
+            == checker.full_tokens_per_layer
+            == observer.full_tokens_per_layer
+            == rank.tokens()
+        )
+        assert (
+            sched.swa_tokens_per_layer
+            == checker.swa_tokens_per_layer
+            == observer.swa_tokens_per_layer
+            == rank.window.tokens()
+        )
 
     rank, src, full, swa, src_lock = make(source)
     replacement, dst, _, dst_swa, dst_lock = make(target)
@@ -932,9 +1157,20 @@ def test_swa_handoff_admission_and_release(
     src.token_to_kv_pool_allocator.set_full_to_swa_mapping(slots, window)
     core = src.tree_cache.tree_core
     node = core._add_new_node(core.root_node, Key(range(page)), slots)
-    node.component = lambda c: SimpleNamespace(value=slots if c == 1 else window)
+    core.set_component_device_value(node.id, 2, window)
     before = swa.available_size()
+    # One more page in use forces prepare() to evict exactly one window.
+    evictable = swa.alloc(page)
+    src.tree_cache.swa_evictable_size = lambda: evictable.numel()
+
+    def evict(params):
+        assert params == {"swa_num_tokens": page}
+        swa.free_page_ids(evictable[::page] // page)
+
+    src.tree_cache.evict = evict
     result = rank.lend(src, target.name)
+    check_capacity(src, rank)
+    assert src.tree_cache.swa_protected_size() == page
     assert swa.available_size() == 4 * page
     if larger_chunk:
         dst.chunked_prefill_size = 768
@@ -942,7 +1178,8 @@ def test_swa_handoff_admission_and_release(
             replacement.accept(dst, source.name)
         rank.reclaim(src, target.name)
         assert swa.available_size() == before
-        src_lock.release_component_lock.assert_called_once()
+        assert not src_lock.locks
+        check_capacity(src, rank)
     else:
         assert replacement.accept(dst, source.name) == result
         slots = dst.tree_cache.tree_core.nodes[0].component(1).value
@@ -952,11 +1189,14 @@ def test_swa_handoff_admission_and_release(
             ).tolist()
             == (window - page * rank.window.guard).tolist()
         )
+        check_capacity(dst, replacement)
+        assert dst.tree_cache.swa_protected_size() == page
         assert dst.invariant_checker.swa_tokens_per_layer == 5 * page
         replacement.reclaim(dst, source.name)
         assert dst_swa.available_size() == before
         assert dst.pool_stats_observer.swa_tokens_per_layer == before + page
-        dst_lock.release_component_lock.assert_called_once()
+        assert not dst_lock.locks
+        check_capacity(dst, replacement)
 
 
 def test_snapshot_skips_host_only_hicache_subtree(tmp_path, rank_scheduler):

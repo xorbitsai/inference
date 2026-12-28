@@ -5,14 +5,18 @@
 import os
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Optional
 
 from ..vllm.kv_handoff import write_record
 from .kv_handoff import GENERATION
+from .kv_rank import Rank, UnsupportedLayout
 
 # SRT constructs nested pools before it knows the complete rank layout. Only
 # ask it for shapes inside a supported factory. Request-local buffers, model
 # weights and other threads always use the original allocator.
-_planning = ContextVar("sglang_kv_planning", default=False)
+# None denotes a native build. False plans only the compressed subpools
+# when SRT owns a private request window for bounded replay.
+_planning: ContextVar[Optional[bool]] = ContextVar("sglang_kv_planning", default=None)
 
 
 def _shapes(original, pool, *args, **kwargs):
@@ -33,8 +37,8 @@ def _state_shapes(original, pool, **kwargs):
 
 
 def _compressed(original, pool, *args, **kwargs):
-    # With bounded encoder replay SRT owns a private request window and only
-    # the compressed pools are page-addressable.
+    if _planning.get() is not False:
+        return original(pool, *args, **kwargs)
     token = _planning.set(True)
     try:
         return original(pool, *args, **kwargs)
@@ -101,11 +105,11 @@ class Layout:
     def add(self, name, tensors, rows_per_page, *, window=False):
         owner = self.rank.window if window else self.rank
         if rows_per_page <= 0 or owner is None:
-            raise ValueError(f"Invalid page geometry for {name}")
+            raise UnsupportedLayout(f"Invalid page geometry for {name}")
         shapes = []
         for index, tensor in enumerate(tensors):
             if not tensor.is_meta or tensor.ndim < 2 or not tensor.is_contiguous():
-                raise ValueError(f"Unexpected SGLang storage for {name}")
+                raise UnsupportedLayout(f"Unexpected SGLang storage for {name}")
             shape = list(tensor.shape)
             shapes.append([shape, str(tensor.dtype)])
             # Some DSA layers reuse the previous layer's top-k index.
@@ -116,7 +120,7 @@ class Layout:
                 owner.first + owner.count + owner.slot * owner.guard
             ) * rows_per_page
             if shape[0] < needed:
-                raise ValueError(f"Short SGLang KV buffer for {name}")
+                raise UnsupportedLayout(f"Short SGLang KV buffer for {name}")
             row_bytes = tensor[0].nbytes
             guard = owner.guard * rows_per_page * row_bytes
             self.size = (self.size + 255) // 256 * 256
@@ -146,7 +150,7 @@ def _mla(layout, pool):
             pool.index_buf_size != pool.size
             or pool.index_page_size * pool.index_kpool != pool.page_size
         ):
-            raise ValueError("Unsupported sharded SGLang indexer")
+            raise UnsupportedLayout("Unsupported sharded SGLang indexer")
         layout.add("index", pool.index_key_cache.buffer, 1)
         metadata.update(
             index=[pool.index_head_dim, pool.index_kpool, pool.index_kpool_compress]
@@ -155,15 +159,13 @@ def _mla(layout, pool):
 
 
 def _v41(layout, pool):
-    from .kv_rank import Rank
-
     rank = layout.rank
     if pool._unified_kv or pool.swa_req_ring_size is not None:
-        raise ValueError("Unsupported SGLang unified KV or draft SWA pool")
+        raise UnsupportedLayout("Unsupported SGLang unified KV or draft SWA pool")
     if pool.needs_paged_swa_allocator:
         window = pool.swa_kv_pool
         if pool.swa_page_size != rank.page or rank.page % window.page_size:
-            raise ValueError("Incompatible SGLang SWA page size")
+            raise UnsupportedLayout("Incompatible SGLang SWA page size")
         rank.window = Rank(rank.path, pool.swa_size, rank.page, paged_swa=True)
         layout.add("swa", window.kv_buffer, rank.page // window.page_size, window=True)
     for kind, groups in (("kv", pool.kv_pools), ("index", pool.index_pools)):
@@ -172,7 +174,9 @@ def _v41(layout, pool):
                 continue
             divisor = group.page_size * ratio
             if rank.page % divisor:
-                raise ValueError(f"Unaligned SGLang {kind} compression ratio {ratio}")
+                raise UnsupportedLayout(
+                    f"Unaligned SGLang {kind} compression ratio {ratio}"
+                )
             if kind == "kv":
                 tensors = group.kv_buffer
                 encoding = group.kv_layout.name
@@ -188,13 +192,13 @@ def _v41(layout, pool):
             if state is None or state.request_scoped:
                 continue
             if state.swa_page_size != rank.page:
-                raise ValueError("Incompatible SGLang compressor page size")
+                raise UnsupportedLayout("Incompatible SGLang compressor page size")
             # The sentinel is outside all usable pages, including the peer's.
             if (
                 state.kv_score_buffer.kv_score.shape[0]
                 <= (pool.swa_size // rank.page + 1) * state.ring_size
             ):
-                raise ValueError("Missing SGLang compressor sentinel")
+                raise UnsupportedLayout("Missing SGLang compressor sentinel")
             holder = [state.kv_score_buffer.kv_score]
             layout.add(f"{name}/{layer}", holder, state.ring_size, window=True)
             layout.states.append((state, holder))
@@ -208,9 +212,23 @@ def _v41(layout, pool):
 
 
 def _build(original, configurator, *args, **kwargs):
+    path = Path(os.environ[GENERATION])
+    try:
+        return _build_shared(path, original, configurator, *args, **kwargs)
+    except UnsupportedLayout:
+        if (path / "source").exists():
+            raise
+        # Geometry checks precede publication of this rank's byte count.
+        # Release waiting peers before rebuilding all pools natively.
+        (path / "unsupported").touch()
+    # Drop the plan and its private buffers before constructing a native pool.
+    return original(configurator, *args, **kwargs)
+
+
+def _build_shared(path, original, configurator, *args, **kwargs):
     import torch
 
-    from .kv_rank import Rank, _map_pool, _rank
+    from .kv_rank import _map_pool, _rank
 
     v41 = "full_max_total_num_tokens" in kwargs
     if v41:
@@ -224,7 +242,6 @@ def _build(original, configurator, *args, **kwargs):
         pool = original(configurator, *args, **kwargs)
     finally:
         _planning.reset(token)
-    path = Path(os.environ[GENERATION])
     stage, shard, rank = _rank()
     size = pool.full_size if v41 else pool.size
     state = Rank(path, size, pool.page_size)
@@ -242,7 +259,7 @@ def _build(original, configurator, *args, **kwargs):
     )
     raw = _map_pool(state, rank, manifest, layout.size, device)
     if raw is None:
-        raise ValueError("Partial SGLang KV handoff layout")
+        raise UnsupportedLayout("Another SGLang rank needs native KV buffers")
     layout.bind(raw)
     for compressor, holder in layout.states:
         compressor.kv_score_buffer.kv_score = holder[0]

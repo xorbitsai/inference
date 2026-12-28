@@ -14,6 +14,7 @@ import os
 import time
 import uuid
 from array import array
+from dataclasses import replace
 from pathlib import Path
 
 from ..vllm.kv_handoff import read_slot, write_record, writer_lease
@@ -83,14 +84,26 @@ class Rank:
 
     def capacity(self, scheduler):
         # Reserved pages are outside the set this scheduler must account for.
-        scheduler.invariant_checker.max_total_num_tokens = self.tokens()
-        if self.window is not None:
-            for observer in (
-                scheduler.pool_stats_observer,
-                scheduler.invariant_checker,
-            ):
-                observer.full_tokens_per_layer = self.tokens()
-                observer.swa_tokens_per_layer = self.window.tokens()
+        checker = scheduler.invariant_checker
+        full = self.tokens()
+        checker.max_total_num_tokens = full
+        if self.window is None:
+            return
+
+        # SRT freezes both the observer and its load inquirer. The latter
+        # is constructed after init_invariant_checker on the first call.
+        swa = self.window.tokens()
+        observer = replace(
+            scheduler.pool_stats_observer,
+            full_tokens_per_layer=full,
+            swa_tokens_per_layer=swa,
+        )
+        scheduler.full_tokens_per_layer = checker.full_tokens_per_layer = full
+        scheduler.swa_tokens_per_layer = checker.swa_tokens_per_layer = swa
+        scheduler.pool_stats_observer = checker.pool_stats_observer = observer
+        inquirer = getattr(scheduler, "load_inquirer", None)
+        if inquirer is not None:
+            scheduler.load_inquirer = replace(inquirer, pool_stats_observer=observer)
 
     def snapshot(self, core, *, pin=True, window_nodes=None):
         import torch

@@ -128,8 +128,10 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
     arch = spec.get("architectures") or []
     dtype = config.get("kv_cache_dtype", "auto")
     if kind == "deepseek_v41" and "DeepseekV41ForCausalLM" in arch:
-        # SRT validates model-specific PP support before constructing pools.
-        # Bind only the layers owned by the local stage, as for DSA and MLA.
+        # SRT 0.5.23 rejects V4.1 pipeline parallelism before pool creation.
+        # Avoid starting the weight daemon for an impossible launch.
+        if pp != 1:
+            return False
         text = spec.get("text_config") or spec
         return dtype in ("auto", "fp8_e4m3") and all(
             text.get(key)
