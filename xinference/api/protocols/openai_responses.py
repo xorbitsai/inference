@@ -893,6 +893,26 @@ async def responses_stream_events(
                         arguments=item["arguments"],
                     )
                 )
+            else:
+                # Custom input is wrapped in JSON. Only the assembled arguments
+                # give us the decoded input, including escapes split across chunks.
+                if item["input"]:
+                    events.append(
+                        event(
+                            "response.custom_tool_call_input.delta",
+                            item_id=item["id"],
+                            output_index=state["index"],
+                            delta=item["input"],
+                        )
+                    )
+                events.append(
+                    event(
+                        "response.custom_tool_call_input.done",
+                        item_id=item["id"],
+                        output_index=state["index"],
+                        input=item["input"],
+                    )
+                )
             output[state["index"]] = item
             events.extend(emit_ready_items())
         return events
