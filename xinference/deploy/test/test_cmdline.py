@@ -1819,6 +1819,16 @@ def test_launch_extra_kwargs_supports_equals_syntax(monkeypatch):
     assert launch_kwargs["model_path"] == "/data/qwen"
 
 
+def test_launch_extra_kwargs_accepts_values_starting_with_a_dash(monkeypatch):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, "--stop=--end", "--n_gpu_layers", "-1"
+    )
+
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    assert calls["launch_kwargs"]["n_gpu_layers"] == -1
+    assert calls["launch_kwargs"]["stop"] == "--end"
+
+
 @pytest.mark.parametrize(
     ("extra_args", "expected_msg"),
     [
@@ -1826,6 +1836,14 @@ def test_launch_extra_kwargs_supports_equals_syntax(monkeypatch):
         (
             ["--max_model_len=8192", "--gpu_memory_utilization"],
             "Missing value for extra parameter `--gpu_memory_utilization`.",
+        ),
+        (
+            ["--max_model_len", "--gpu_memory_utilization=0.9"],
+            "Missing value for extra parameter `--max_model_len`.",
+        ),
+        (
+            ["--max_model_len", "--gpu_memory_utilization", "0.9"],
+            "Missing value for extra parameter `--max_model_len`.",
         ),
         (["--=123"], "There is an error in parameter passing that is --=123."),
     ],

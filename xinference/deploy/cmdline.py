@@ -1069,7 +1069,7 @@ def model_launch(
                 )
             i += 1
         else:
-            if i + 1 >= len(ctx.args):
+            if i + 1 >= len(ctx.args) or ctx.args[i + 1].startswith("--"):
                 raise ValueError(f"Missing value for extra parameter `{arg}`.")
             param_name = arg[2:]
             raw_value = ctx.args[i + 1]
