@@ -290,24 +290,22 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 )
 
                 if output_value == "token_embeddings":
-                    embeddings = []
-                    for token_emb, attention in zip(
-                        out_features[output_value], out_features["attention_mask"]
-                    ):
-                        last_mask_id = len(attention) - 1
-                        while last_mask_id > 0 and attention[last_mask_id].item() == 0:
-                            last_mask_id -= 1
-
-                        # Left-padded batches (e.g. Qwen3-Embedding with FA2)
-                        # put the padding before the tokens.
-                        first_mask_id = 0
-                        while (
-                            first_mask_id < last_mask_id
-                            and attention[first_mask_id].item() == 0
-                        ):
-                            first_mask_id += 1
-
-                        embeddings.append(token_emb[first_mask_id : last_mask_id + 1])
+                    # Trim padding on either side; left-padded batches (e.g.
+                    # Qwen3-Embedding with FA2) put it before the tokens.
+                    # Find every row's bounds on the device and copy them to
+                    # the host in one transfer.
+                    valid = (out_features["attention_mask"] != 0).to(torch.uint8)
+                    first_ids = valid.argmax(dim=1)
+                    last_ids = valid.shape[1] - 1 - valid.flip(1).argmax(dim=1)
+                    # Keep the first position of a row with no valid tokens.
+                    last_ids = last_ids * valid.any(dim=1)
+                    bounds = torch.stack((first_ids, last_ids), dim=1).tolist()
+                    embeddings = [
+                        token_emb[first_id : last_id + 1]
+                        for token_emb, (first_id, last_id) in zip(
+                            out_features[output_value], bounds
+                        )
+                    ]
                 elif output_value is None:  # Return all outputs
                     embeddings = []
                     for sent_idx in range(len(out_features["sentence_embedding"])):
