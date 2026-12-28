@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils';
 
 interface MonitorConfigResponse {
   grafana_url: string;
+  grafana_bundled_url?: string;
   grafana_datasource: string;
   grafana_alert_datasource: string;
   cluster_name: string;
@@ -48,16 +49,14 @@ const EMPTY_FORM: FormState = {
   cluster_name: '',
 };
 
-export function MonitorConfigDialog({
-  open,
-  onOpenChange,
-  onSaved,
-}: MonitorConfigDialogProps) {
+export function MonitorConfigDialog({ open, onOpenChange, onSaved }: MonitorConfigDialogProps) {
   const { t } = useI18n();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [form, setForm] = useState<FormState>({ ...EMPTY_FORM });
+  const [bundledUrl, setBundledUrl] = useState('');
+  const bundled = !!bundledUrl && form.grafana_url.replace(/\/+$/, '') === bundledUrl;
   const [dashboards, setDashboards] = useState<Record<string, string>>({});
   const [sources, setSources] = useState<Record<string, string>>({});
   const [test, setTest] = useState<{ status: 'idle' | 'testing' | 'ok' | 'fail'; msg?: string }>({
@@ -76,6 +75,7 @@ export function MonitorConfigDialog({
     setLoading(true);
     try {
       const data = await request.get<MonitorConfigResponse>('/v1/cluster/monitor_config');
+      setBundledUrl(data.grafana_bundled_url ?? '');
       setForm({
         grafana_url: data.grafana_url ?? '',
         grafana_datasource: data.grafana_datasource ?? '',
@@ -90,7 +90,7 @@ export function MonitorConfigDialog({
       const nextDashboards: Record<string, string> = {};
       for (const tab of MONITOR_DASHBOARD_TABS) {
         nextDashboards[tab.key] = configured.has(tab.key)
-          ? data.grafana_dashboards?.[tab.key] ?? ''
+          ? (data.grafana_dashboards?.[tab.key] ?? '')
           : '';
       }
       setDashboards(nextDashboards);
@@ -114,8 +114,7 @@ export function MonitorConfigDialog({
         setTest({ status: 'fail', msg: res.error });
       }
     } catch (err: unknown) {
-      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data
-        ?.detail;
+      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
       setTest({ status: 'fail', msg: detail });
     }
   }
@@ -132,7 +131,7 @@ export function MonitorConfigDialog({
         payloadDashboards[tab.key] = dashboards[tab.key]?.trim() ?? '';
       }
       await request.put('/v1/cluster/monitor_config', {
-        ...form,
+        ...(bundled ? { grafana_url: bundledUrl } : form),
         grafana_dashboards: payloadDashboards,
       });
       onSaved?.();
@@ -236,20 +235,20 @@ export function MonitorConfigDialog({
               </p>
             )}
 
-            {renderField(
-              'monitorCenter.config.datasourceName',
-              'grafana_datasource',
-              'grafana_datasource'
-            )}
-            {renderField(
-              'monitorCenter.config.alertDatasourceName',
-              'grafana_alert_datasource',
-              'grafana_alert_datasource'
-            )}
-            {renderField(
-              'monitorCenter.config.clusterName',
-              'cluster_name',
-              'cluster_name'
+            {!bundled && (
+              <>
+                {renderField(
+                  'monitorCenter.config.datasourceName',
+                  'grafana_datasource',
+                  'grafana_datasource'
+                )}
+                {renderField(
+                  'monitorCenter.config.alertDatasourceName',
+                  'grafana_alert_datasource',
+                  'grafana_alert_datasource'
+                )}
+                {renderField('monitorCenter.config.clusterName', 'cluster_name', 'cluster_name')}
+              </>
             )}
 
             <div className="space-y-2">

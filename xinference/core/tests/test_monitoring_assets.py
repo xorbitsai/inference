@@ -225,6 +225,9 @@ def test_compose_provisions_all_dashboard_locales(tmp_path, monkeypatch):
         for suffix in ("", "-zh-CN", "-ja", "-ko"):
             item = by_uid[uid + suffix]
             assert not item["links"]
+            for variable in item["templating"]["list"]:
+                if variable.get("hide") == 2:
+                    assert variable["skipUrlSync"] is True
             assert _panel_signature(item) == _panel_signature(by_uid[uid])
             for panel in item["panels"]:
                 assert panel["gridPos"]["y"] >= 0

@@ -523,3 +523,15 @@ msgstr "Öffnen Sie nach der Anmeldung das **Monitoring Center**. Die ersten Mes
 #: ../../source/getting_started/using_docker_compose.rst:65
 msgid "Built-in dashboards follow the Web UI language and support English, Simplified Chinese, Japanese and Korean. They fall back to English for other languages. To choose the Prometheus alert language for all users, set ``XINFERENCE_ALERT_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
 msgstr "Die integrierten Dashboards folgen der Sprache der Web UI für Englisch, vereinfachtes Chinesisch, Japanisch und Koreanisch. Für andere Sprachen wird Englisch verwendet. Um die gemeinsame Sprache für Prometheus-Warnmeldungen festzulegen, setzen Sie ``XINFERENCE_ALERT_LANGUAGE`` in ``.env`` auf ``en`` (Standard), ``zh-CN``, ``ja`` oder ``ko``. Übertragen Sie für Offline-Installationen auch die unter ``docker compose config --images`` aufgeführten Images. Lokale Spiegelserver können Sie mit ``XINFERENCE_PROMETHEUS_IMAGE`` und ``XINFERENCE_GRAFANA_IMAGE`` auswählen."
+
+#: ../../source/getting_started/using_docker_compose.rst:67
+msgid "After changing the alert language or rules, run ``docker compose up -d --force-recreate prometheus`` to load the updated rules."
+msgstr "Führen Sie nach einer Änderung der Sprache oder der Regeln für Warnmeldungen ``docker compose up -d --force-recreate prometheus`` aus, um die aktualisierten Regeln zu laden."
+
+#: ../../source/getting_started/using_docker_compose.rst:143
+msgid "Pin Xinference and the PyPI mirror to the **same release tag** in ``.env`` so the wheels match the model and engine dependencies. Use the Prometheus and Grafana image tags from the Compose file or their local equivalents."
+msgstr "Verwenden Sie in ``.env`` für Xinference und den PyPI-Spiegel **dasselbe Release-Tag**, damit die Wheels zu den Modell- und Engine-Abhängigkeiten passen. Verwenden Sie für Prometheus und Grafana die Image-Tags der Compose-Datei oder die entsprechenden lokalen Images."
+
+#: ../../source/getting_started/using_docker_compose.rst:152
+msgid "Run ``docker compose --profile offline config --images`` with the same Compose overrides you plan to deploy. Transfer every listed image, including Prometheus and Grafana, to the offline host using ``docker save`` and ``docker load``."
+msgstr "Führen Sie ``docker compose --profile offline config --images`` mit den für die Bereitstellung vorgesehenen Compose-Overrides aus. Übertragen Sie alle aufgelisteten Images einschließlich Prometheus und Grafana mit ``docker save`` und ``docker load`` auf den Offline-Host."

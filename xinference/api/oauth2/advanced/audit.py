@@ -99,6 +99,8 @@ def should_skip_audit(endpoint: str) -> bool:
 
 def should_skip_completed_audit(method: str, endpoint: str, status_code: int) -> bool:
     """Return whether a completed request is routine audit noise."""
+    if method == "POST" and endpoint == "/v1/cluster/monitor_session":
+        return status_code == 204
     if method != "GET" or status_code >= 400:
         return False
     return endpoint in ("/metrics", "/v1/auth/me") or _is_generation_poll(endpoint)

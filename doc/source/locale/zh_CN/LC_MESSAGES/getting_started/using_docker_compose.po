@@ -393,9 +393,6 @@ msgstr "预构建镜像中的 GPU 软件栈面向 CUDA 13.0。这不会取消运
 msgid "Step 1: Transfer the Docker images"
 msgstr "第 1 步：传输 Docker 镜像"
 
-msgid "Transfer the Docker images to the offline host (``docker save`` / ``docker load``): the Xinference image and the mirror image. Pin both to the **same release tag** so the mirror contents match that release's model specs and engine dependency lists, and record the pins in ``.env``:"
-msgstr "将 Docker 镜像传输到离线主机（使用 ``docker save`` / ``docker load``）：包括 Xinference 镜像和镜像源镜像。请将两者固定为**同一个发布标签**，以保证镜像源内容与该版本的模型规格及引擎依赖列表匹配，并在 ``.env`` 中记录这些固定版本："
-
 msgid "All three pieces are required because they cover different code paths. ``pip.conf`` feeds Xinference's pip-config inheritance, which passes the private index explicitly to the per-model virtual-env installer; the ``UV_*`` variables in ``offline.env`` cover ``uv`` invocations that do not carry index flags (such as the dependency-resolution dry-run); ``XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL=1`` enables direct-wheel rewriting only for this self-contained mirror. A normal pip mirror configured by an online user does not enable that behavior."
 msgstr "这三项缺一不可，因为它们覆盖不同的代码路径。``pip.conf`` 用于 Xinference 的 pip 配置继承，从而将私有索引显式传给各模型虚拟环境的安装器；``offline.env`` 中的 ``UV_*`` 变量覆盖不携带索引参数的 ``uv`` 调用（例如依赖解析的试运行）；``XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL=1`` 则仅针对这个自包含镜像源启用直接 wheel 引用重写。在线用户配置普通 pip 镜像源时不会启用该行为。"
 
@@ -475,3 +472,15 @@ msgstr "登录后打开 **监控中心** 。首次采集可能需要一分钟。
 #: ../../source/getting_started/using_docker_compose.rst:65
 msgid "Built-in dashboards follow the Web UI language and support English, Simplified Chinese, Japanese and Korean. They fall back to English for other languages. To choose the Prometheus alert language for all users, set ``XINFERENCE_ALERT_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
 msgstr "内置面板随 Web UI 切换语言，支持英语、简体中文、日语和韩语，其他语言回退到英语。所有用户共用同一种 Prometheus 告警语言。请在 ``.env`` 中将 ``XINFERENCE_ALERT_LANGUAGE`` 设为 ``en`` （默认）、 ``zh-CN`` 、 ``ja`` 或 ``ko`` 。离线部署时，还需传输 ``docker compose config --images`` 列出的镜像。可用 ``XINFERENCE_PROMETHEUS_IMAGE`` 和 ``XINFERENCE_GRAFANA_IMAGE`` 指定本地镜像源。"
+
+#: ../../source/getting_started/using_docker_compose.rst:67
+msgid "After changing the alert language or rules, run ``docker compose up -d --force-recreate prometheus`` to load the updated rules."
+msgstr "更改告警语言或规则后，运行 ``docker compose up -d --force-recreate prometheus`` 加载更新后的规则。"
+
+#: ../../source/getting_started/using_docker_compose.rst:143
+msgid "Pin Xinference and the PyPI mirror to the **same release tag** in ``.env`` so the wheels match the model and engine dependencies. Use the Prometheus and Grafana image tags from the Compose file or their local equivalents."
+msgstr "在 ``.env`` 中为 Xinference 和 PyPI 镜像源指定 **相同的发布标签** ，确保 wheel 与模型和引擎依赖匹配。Prometheus 和 Grafana 请使用 Compose 文件指定的镜像版本或对应的本地镜像。"
+
+#: ../../source/getting_started/using_docker_compose.rst:152
+msgid "Run ``docker compose --profile offline config --images`` with the same Compose overrides you plan to deploy. Transfer every listed image, including Prometheus and Grafana, to the offline host using ``docker save`` and ``docker load``."
+msgstr "使用部署时相同的 Compose 覆盖文件运行 ``docker compose --profile offline config --images`` 。用 ``docker save`` 和 ``docker load`` 将列出的所有镜像（包括 Prometheus 和 Grafana）传输到离线主机。"

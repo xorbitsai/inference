@@ -16,8 +16,9 @@
 """Integration tests for monitor config API endpoints."""
 
 import json
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from xinference.api.routers import admin
@@ -52,6 +53,66 @@ async def test_get_ui_config_returns_defaults(mock_request):
     assert "grafana_dashboards" in data
     assert data["grafana_dashboards"]["overview"] == "xinference-overview"
     assert data["token_router_enabled"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env_url", ["/grafana", "/grafana/"])
+async def test_bundled_grafana_test_and_save_trailing_slash(
+    mock_request, store, monkeypatch, env_url
+):
+    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", env_url)
+    health = AsyncMock(return_value=MagicMock(json=lambda: {"database": "ok"}))
+    monkeypatch.setattr(httpx.AsyncClient, "get", health)
+    url = "/grafana/"
+    result = await admin.check_grafana(
+        mock_request, admin.CheckGrafanaRequest(grafana_url=url)
+    )
+    assert _json_body(result)["ok"]
+    health.assert_awaited_once_with("http://grafana:3000/grafana/api/health")
+
+    await admin.update_monitor_config(
+        mock_request, admin.MonitorConfigUpdate(grafana_url=url)
+    )
+    settings = _json_body(await admin.get_monitor_config(mock_request))
+    assert settings["grafana_url"] == settings["grafana_bundled_url"] == "/grafana"
+    data = _json_body(await admin.get_ui_config(mock_request))
+    assert data["grafana_bundled"]
+    assert data["grafana_url"] == "/grafana"
+    assert data["grafana_dashboard_locales"]["xinference-overview"]["zh"] == (
+        "xinference-overview-zh-CN"
+    )
+    assert set(data["grafana_dashboards_configured"]) == set(data["grafana_dashboards"])
+    assert set(store.get_configured_dashboard_keys()) == set(data["grafana_dashboards"])
+
+
+@pytest.mark.asyncio
+async def test_bundled_grafana_ignores_legacy_overrides(
+    mock_request, store, monkeypatch
+):
+    monkeypatch.delenv("XINFERENCE_GRAFANA_URL", raising=False)
+    monkeypatch.setenv("XINFERENCE_CLUSTER_NAME", "other-cluster")
+    store.update(
+        {
+            "grafana_url": "/grafana/",
+            "grafana_datasource": "other-source",
+            "grafana_alert_datasource": "other-alerts",
+        }
+    )
+    assert not _json_body(await admin.get_ui_config(mock_request))["grafana_bundled"]
+    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
+    data = _json_body(await admin.get_ui_config(mock_request))
+    assert data["grafana_bundled"]
+    assert data["grafana_url"] == "/grafana"
+    assert data["grafana_datasource"] == data["grafana_alert_datasource"] == ""
+    assert data["cluster_name"] == ""
+
+    store.update({"grafana_url": "https://external.example/grafana/"})
+    data = _json_body(await admin.get_ui_config(mock_request))
+    assert not data["grafana_bundled"]
+    assert data["grafana_url"] == "https://external.example/grafana/"
+    assert data["grafana_datasource"] == "other-source"
+    assert data["grafana_alert_datasource"] == "other-alerts"
+    assert data["cluster_name"] == "other-cluster"
 
 
 @pytest.mark.asyncio

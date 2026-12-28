@@ -64,6 +64,8 @@ After signing in, open **Monitoring Center**. Allow up to a minute for the first
 
 Built-in dashboards follow the Web UI language and support English, Simplified Chinese, Japanese and Korean. They fall back to English for other languages. To choose the Prometheus alert language for all users, set ``XINFERENCE_ALERT_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors.
 
+After changing the alert language or rules, run ``docker compose up -d --force-recreate prometheus`` to load the updated rules.
+
 .. note::
 
    Since v3.0, authentication is enabled by default: the first visit to the
@@ -138,15 +140,16 @@ at it.
 
 Step 1: Transfer the Docker images
 ----------------------------------
-Transfer the Docker images to the offline host (``docker save`` / ``docker load``): the
-Xinference image and the mirror image. Pin both to the **same release tag** so the mirror
-contents match that release's model specs and engine dependency lists, and record the pins
-in ``.env``:
+Pin Xinference and the PyPI mirror to the **same release tag** in ``.env`` so the wheels match the model and engine dependencies. Use the Prometheus and Grafana image tags from the Compose file or their local equivalents.
 
 .. code-block:: bash
 
    XINFERENCE_IMAGE=xprobe/xinference:v<version>
    XINFERENCE_PYPISERVER_IMAGE=xprobe/xinference-pypiserver:v<version>
+   XINFERENCE_PROMETHEUS_IMAGE=prom/prometheus:v3.13.7
+   XINFERENCE_GRAFANA_IMAGE=grafana/grafana:13.4.1
+
+Run ``docker compose --profile offline config --images`` with the same Compose overrides you plan to deploy. Transfer every listed image, including Prometheus and Grafana, to the offline host using ``docker save`` and ``docker load``.
 
 Step 2: Enable the offline configuration
 ----------------------------------------

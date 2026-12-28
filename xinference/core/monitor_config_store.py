@@ -24,8 +24,12 @@ logger = logging.getLogger(__name__)
 GRAFANA_PATH = "/grafana"
 
 
-def bundled_grafana_enabled() -> bool:
-    return os.environ.get("XINFERENCE_GRAFANA_URL") == GRAFANA_PATH
+def bundled_grafana_enabled(url: str = GRAFANA_PATH) -> bool:
+    """Only the deployment can enable the proxy. Settings can select it or opt out."""
+    return (
+        os.environ.get("XINFERENCE_GRAFANA_URL", "").rstrip("/") == GRAFANA_PATH
+        and url.rstrip("/") == GRAFANA_PATH
+    )
 
 
 SCHEMA_SQL = """
@@ -140,6 +144,10 @@ class MonitorConfigStore:
                 else:
                     result[key] = self._get_fallback(key)
 
+            # Also normalize URLs saved before the bundled proxy was introduced.
+            if bundled_grafana_enabled(result["grafana_url"]):
+                result["grafana_url"] = GRAFANA_PATH
+
             # Special fallback: grafana_alert_datasource → grafana_datasource
             if not result.get("grafana_alert_datasource"):
                 result["grafana_alert_datasource"] = result.get(
@@ -164,10 +172,8 @@ class MonitorConfigStore:
         single-dashboard deployments still work out of the box.
         """
         sources = self.get_sources()
-        if (
-            bundled_grafana_enabled()
-            and self.get_all()["grafana_url"] == GRAFANA_PATH
-            and not any(sources[key] == "db" for key in DEFAULT_UIDS)
+        if bundled_grafana_enabled(self.get_all()["grafana_url"]) and not any(
+            sources[key] == "db" for key in DEFAULT_UIDS
         ):
             # Compose provisions every built-in tab in all supported languages.
             return [key.removeprefix("dashboard_") for key in DEFAULT_UIDS]
@@ -199,6 +205,8 @@ class MonitorConfigStore:
         with self._lock:
             with self._get_conn() as conn:
                 for key, value in updates.items():
+                    if key == "grafana_url" and bundled_grafana_enabled(value):
+                        value = GRAFANA_PATH
                     conn.execute(
                         """INSERT INTO monitor_config (key, value, updated_by)
                            VALUES (?, ?, ?)

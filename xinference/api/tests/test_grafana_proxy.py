@@ -21,6 +21,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from xinference.api.oauth2.advanced.audit import should_skip_completed_audit
 from xinference.api.oauth2.advanced.auth_service import AdvancedAuthService
 from xinference.api.oauth2.advanced.routes import advanced_logout
 from xinference.api.routers import grafana
@@ -58,6 +59,13 @@ def monitor(tmp_path, monkeypatch):
     )
     with TestClient(app) as browser:
         yield browser, {"Authorization": f"Bearer {token}"}, auth, uid, requests
+
+
+def test_only_successful_monitor_session_renewals_skip_audit():
+    session = "/v1/cluster/monitor_session"
+    assert should_skip_completed_audit("POST", session, 204)
+    assert not should_skip_completed_audit("POST", session, 403)
+    assert not should_skip_completed_audit("PUT", "/v1/cluster/monitor_config", 200)
 
 
 def test_monitor_session_and_live_permissions(monitor):

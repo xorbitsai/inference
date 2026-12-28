@@ -782,19 +782,23 @@ async def get_ui_config(request: Request) -> JSONResponse:
     store = request.app.state.monitor_config_store
     mon = store.get_all()
     dashboards = store.get_dashboards()
-    bundled = bundled_grafana_enabled() and mon["grafana_url"] == GRAFANA_PATH
+    bundled = bundled_grafana_enabled(mon["grafana_url"])
 
     return JSONResponse(
         content={
             "grafana_url": mon["grafana_url"],
             "grafana_bundled": bundled,
             "grafana_dashboard_locales": BUNDLED_DASHBOARD_UIDS if bundled else {},
-            "grafana_datasource": mon["grafana_datasource"],
-            "grafana_alert_datasource": mon["grafana_alert_datasource"],
+            # Preserve external settings in the store, but never override the
+            # provisioned data source and cluster on the bundled dashboards.
+            "grafana_datasource": "" if bundled else mon["grafana_datasource"],
+            "grafana_alert_datasource": (
+                "" if bundled else mon["grafana_alert_datasource"]
+            ),
             "grafana_dashboard_uid": dashboards.get("overview", "xinference-overview"),
             "grafana_dashboards": dashboards,
             "grafana_dashboards_configured": store.get_configured_dashboard_keys(),
-            "cluster_name": mon["cluster_name"],
+            "cluster_name": "" if bundled else mon["cluster_name"],
             "es_enabled": bool(os.environ.get("XINFERENCE_ES_URL", "")),
             "auth_advanced": os.environ.get("XINFERENCE_AUTH_ADVANCED", "true").lower()
             not in ("0", "false", "no"),
@@ -826,6 +830,7 @@ async def get_monitor_config(request: Request) -> JSONResponse:
     return JSONResponse(
         content={
             "grafana_url": all_cfg["grafana_url"],
+            "grafana_bundled_url": GRAFANA_PATH if bundled_grafana_enabled() else "",
             "grafana_datasource": all_cfg["grafana_datasource"],
             "grafana_alert_datasource": all_cfg["grafana_alert_datasource"],
             "cluster_name": all_cfg["cluster_name"],
@@ -877,9 +882,10 @@ async def check_grafana(
 ) -> JSONResponse:
     from .grafana import GRAFANA_ORIGIN
 
-    grafana_url = body.grafana_url.rstrip("/")
-    if bundled_grafana_enabled() and grafana_url == GRAFANA_PATH:
+    if bundled_grafana_enabled(body.grafana_url):
         grafana_url = GRAFANA_ORIGIN + GRAFANA_PATH
+    else:
+        grafana_url = body.grafana_url.rstrip("/")
     if not grafana_url:
         return JSONResponse(
             content={"ok": False, "error": "Grafana URL is empty"},

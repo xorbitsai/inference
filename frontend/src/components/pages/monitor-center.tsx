@@ -195,7 +195,10 @@ const MonitorCenter = () => {
   const bundled = clusterUIConfig.grafana_bundled;
   const [sessionReady, setSessionReady] = useState<boolean | null>(null);
   useEffect(() => {
-    if (!globalReady || !bundled) return;
+    if (!globalReady || !bundled) {
+      setSessionReady(null);
+      return;
+    }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     const renew = async () => {
@@ -273,15 +276,15 @@ const MonitorCenter = () => {
       queryParams.push(buildQueryParam('lang', lang));
     }
 
-    if (grafana_datasource) {
+    if (!bundled && grafana_datasource) {
       queryParams.push(buildQueryParam('var-datasource', grafana_datasource));
     }
 
-    if (grafana_alert_datasource) {
+    if (!bundled && grafana_alert_datasource) {
       queryParams.push(buildQueryParam('var-alert_datasource', grafana_alert_datasource));
     }
 
-    if (cluster_name) {
+    if (!bundled && cluster_name) {
       queryParams.push(buildQueryParam('var-cluster', cluster_name));
     }
 
@@ -292,7 +295,7 @@ const MonitorCenter = () => {
     queryParams.push(buildQueryParam('_t', String(refreshKey)));
 
     return `${url}?${queryParams.join('&')}`;
-  }, [clusterUIConfig, theme, timeRange, grafanaRefresh, refreshKey, currentUid, lang]);
+  }, [clusterUIConfig, bundled, theme, timeRange, grafanaRefresh, refreshKey, currentUid, lang]);
 
   const handleTimeRange = (value: TimeRangeValue) => {
     setTimeRange(value);

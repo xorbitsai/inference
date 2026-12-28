@@ -51,6 +51,7 @@ def _write_dashboards(source: Path, dashboards: Path, locale: str) -> None:
                 "gpu_exporter_instance",
             }:
                 variable["hide"] = 2
+                variable["skipUrlSync"] = True
         # Skip entire rows that require node_exporter or DCGM. Keep the native
         # CPU, memory and GPU panels without granting host mounts or privileges.
         panels = []
