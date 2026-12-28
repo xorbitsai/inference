@@ -60,7 +60,6 @@ _AUDIT_SKIP_ENDPOINTS = (
     "/v1/audit/",
     "/v1/cluster/auth",
     "/v1/cluster/ui_config",
-    "/grafana/",
     "/status",
     "/v1/address",
     "/v1/internal/token-router/",
@@ -99,6 +98,8 @@ def should_skip_audit(endpoint: str) -> bool:
 
 def should_skip_completed_audit(method: str, endpoint: str, status_code: int) -> bool:
     """Return whether a completed request is routine audit noise."""
+    if endpoint.startswith("/grafana/"):
+        return status_code < 400
     if method == "POST" and endpoint == "/v1/cluster/monitor_session":
         return status_code == 204
     if method != "GET" or status_code >= 400:

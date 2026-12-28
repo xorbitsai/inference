@@ -199,6 +199,7 @@ def test_compose_provisions_all_dashboard_locales(tmp_path, monkeypatch):
     from xinference.core.monitor_config_store import MonitorConfigStore
     from xinference.deploy.docker.monitoring.provision import provision
 
+    monkeypatch.setenv("XINFERENCE_GRAFANA_BUNDLED", "1")
     monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
     store = MonitorConfigStore(str(tmp_path / "monitor.db"))
     dashboards = store.get_dashboards()
@@ -225,6 +226,14 @@ def test_compose_provisions_all_dashboard_locales(tmp_path, monkeypatch):
         for suffix in ("", "-zh-CN", "-ja", "-ko"):
             item = by_uid[uid + suffix]
             assert not item["links"]
+            assert item["timepicker"]["hidden"] is True
+            assert item["refresh"] == ""
+            if uid == "xinference-overview":
+                panels = {p["id"]: p for p in item["panels"]}
+                for panel_id in (3, 122, 123, 401):
+                    assert panels[panel_id]["targets"][0]["expr"].endswith(
+                        'or on() (0 * max(xinference:workers_total{cluster=~"$cluster"}))'
+                    )
             for variable in item["templating"]["list"]:
                 if variable.get("hide") == 2:
                     assert variable["skipUrlSync"] is True
@@ -264,6 +273,7 @@ def test_compose_monitoring_targets_are_private_and_match_launch_commands():
     xinference = services["xinference"]
     assert "monitoring" in xinference["networks"]
     assert xinference["environment"]["XINFERENCE_GRAFANA_URL"] == "/grafana"
+    assert xinference["environment"]["XINFERENCE_GRAFANA_BUNDLED"] == "1"
     assert "--metrics-exporter-port 9977" in xinference["command"]
     assert (
         "--metrics-exporter-port=9977" in assistant["services"]["xinference"]["command"]
@@ -277,3 +287,23 @@ def test_compose_monitoring_targets_are_private_and_match_launch_commands():
         "xinference:9977",
     }
     assert {target["labels"]["cluster"] for target in targets} == {"default"}
+
+
+def test_compose_monitoring_overrides():
+    root = _REPO_ROOT / "xinference/deploy/docker"
+    # Keep the values of the Compose-specific !reset and !override tags.
+    cpu = yaml.load(
+        (root / "docker-compose.cpu.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    services = cpu["services"]
+    assert services["monitor-init"]["image"] == services["xinference"]["image"]
+    assert "latest-cpu" in services["monitor-init"]["image"]
+    airgap = yaml.load(
+        (root / "docker-compose.airgap.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    assert set(airgap["services"]["xinference"]["networks"]) == {
+        "isolated",
+        "monitoring",
+    }

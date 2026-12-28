@@ -22,12 +22,13 @@ from typing import Dict, List
 logger = logging.getLogger(__name__)
 
 GRAFANA_PATH = "/grafana"
+_HIDDEN_TABS = "bundled_hidden_tabs"
 
 
 def bundled_grafana_enabled(url: str = GRAFANA_PATH) -> bool:
     """Only the deployment can enable the proxy. Settings can select it or opt out."""
     return (
-        os.environ.get("XINFERENCE_GRAFANA_URL", "").rstrip("/") == GRAFANA_PATH
+        os.environ.get("XINFERENCE_GRAFANA_BUNDLED") == "1"
         and url.rstrip("/") == GRAFANA_PATH
     )
 
@@ -165,24 +166,30 @@ class MonitorConfigStore:
             dashboards[dashboard_name] = all_cfg.get(key, "")
         return dashboards
 
-    def get_configured_dashboard_keys(self) -> List[str]:
-        """Dashboard keys that are explicitly configured (DB or env), not code defaults.
+    def _visible_dashboards(self, values: Dict[str, str]) -> List[str]:
+        url = values.get("grafana_url") or self._get_fallback("grafana_url")
+        if bundled_grafana_enabled(url):
+            # An older UI saved the default overview UID even on an unchanged
+            # form. Only a custom UID indicates a legacy selection of tabs.
+            if _HIDDEN_TABS in values or not any(
+                values.get(key) and values[key] != uid
+                for key, uid in DEFAULT_UIDS.items()
+            ):
+                hidden = values.get(_HIDDEN_TABS, "").split(",")
+                return [key for key in DEFAULT_UIDS if key not in hidden]
+        return [
+            key
+            for key in DEFAULT_UIDS
+            if key == "dashboard_overview" or values.get(key)
+        ]
 
-        The ``overview`` dashboard is always included so that backward-compatible
-        single-dashboard deployments still work out of the box.
-        """
-        sources = self.get_sources()
-        if bundled_grafana_enabled(self.get_all()["grafana_url"]) and not any(
-            sources[key] == "db" for key in DEFAULT_UIDS
-        ):
-            # Compose provisions every built-in tab in all supported languages.
-            return [key.removeprefix("dashboard_") for key in DEFAULT_UIDS]
-        configured: list[str] = []
-        for key in DEFAULT_UIDS.keys():
-            name = key.replace("dashboard_", "")
-            if name == "overview" or sources.get(key, "default") in ("db", "env"):
-                configured.append(name)
-        return configured
+    def get_configured_dashboard_keys(self) -> List[str]:
+        """Return the visible tabs, always including overview."""
+        with self._get_conn() as conn:
+            values = dict(conn.execute("SELECT key, value FROM monitor_config"))
+        return [
+            key.removeprefix("dashboard_") for key in self._visible_dashboards(values)
+        ]
 
     def get_sources(self) -> Dict[str, str]:
         """Return value source for each key: 'db', 'env', or 'default'."""
@@ -200,10 +207,37 @@ class MonitorConfigStore:
                     sources[key] = "default"
             return sources
 
+    def _dashboard_updates(
+        self, conn: sqlite3.Connection, updates: Dict[str, str]
+    ) -> Dict[str, str]:
+        changed = DEFAULT_UIDS.keys() & updates.keys()
+        if not changed or not bundled_grafana_enabled():
+            return updates
+
+        values = dict(conn.execute("SELECT key, value FROM monitor_config"))
+        url = updates.get("grafana_url", values.get("grafana_url", ""))
+        if not bundled_grafana_enabled(url or self._get_fallback("grafana_url")):
+            return updates
+
+        # Persist explicit clears separately so enabled defaults follow future
+        # provisioning changes. Partial saves leave other tabs untouched.
+        hidden = DEFAULT_UIDS.keys() - set(self._visible_dashboards(values))
+        updates = updates.copy()
+        for key in changed:
+            if updates[key] or key == "dashboard_overview":
+                hidden.discard(key)
+            else:
+                hidden.add(key)
+            if updates[key] == DEFAULT_UIDS[key]:
+                updates[key] = ""
+        updates[_HIDDEN_TABS] = ",".join(sorted(hidden))
+        return updates
+
     def update(self, updates: Dict[str, str], username: str = "") -> None:
         """Batch update config values."""
         with self._lock:
             with self._get_conn() as conn:
+                updates = self._dashboard_updates(conn, updates)
                 for key, value in updates.items():
                     if key == "grafana_url" and bundled_grafana_enabled(value):
                         value = GRAFANA_PATH

@@ -200,13 +200,27 @@ const MonitorCenter = () => {
       return;
     }
     let cancelled = false;
+    let hasSession = false;
     let timer: ReturnType<typeof setTimeout>;
     const renew = async () => {
       let next = 60000;
       try {
+        // Check the iframe's cookie before replacing it. The bearer-authenticated
+        // POST can succeed even when the dashboard has already received a 401.
+        const previous = hasSession
+          ? await fetch('/grafana/api/health', {
+              cache: 'no-store',
+              signal: AbortSignal.timeout(5000),
+            })
+          : null;
+        if (cancelled) return;
         await request.post('/v1/cluster/monitor_session', undefined, { suppressGlobalError: true });
-        if (!cancelled) setSessionReady(true);
+        if (cancelled) return;
+        hasSession = true;
+        setSessionReady(true);
+        if (previous && !previous.ok) setRefreshKey((key) => key + 1);
       } catch {
+        hasSession = false;
         next = 5000;
         if (!cancelled) setSessionReady(false);
       } finally {
@@ -276,15 +290,15 @@ const MonitorCenter = () => {
       queryParams.push(buildQueryParam('lang', lang));
     }
 
-    if (!bundled && grafana_datasource) {
+    if (grafana_datasource) {
       queryParams.push(buildQueryParam('var-datasource', grafana_datasource));
     }
 
-    if (!bundled && grafana_alert_datasource) {
+    if (grafana_alert_datasource) {
       queryParams.push(buildQueryParam('var-alert_datasource', grafana_alert_datasource));
     }
 
-    if (!bundled && cluster_name) {
+    if (cluster_name) {
       queryParams.push(buildQueryParam('var-cluster', cluster_name));
     }
 
@@ -295,7 +309,7 @@ const MonitorCenter = () => {
     queryParams.push(buildQueryParam('_t', String(refreshKey)));
 
     return `${url}?${queryParams.join('&')}`;
-  }, [clusterUIConfig, bundled, theme, timeRange, grafanaRefresh, refreshKey, currentUid, lang]);
+  }, [clusterUIConfig, theme, timeRange, grafanaRefresh, refreshKey, currentUid, lang]);
 
   const handleTimeRange = (value: TimeRangeValue) => {
     setTimeRange(value);

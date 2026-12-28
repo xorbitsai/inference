@@ -32,6 +32,7 @@ services:
     command: xinference-local -H 0.0.0.0 --port 9997 --metrics-exporter-port 9977 --log-level ${XINFERENCE_LOG_LEVEL:-info}
     environment:
       # Only Xinference is published. The Web UI uses the authenticated proxy.
+      XINFERENCE_GRAFANA_BUNDLED: "1"
       XINFERENCE_GRAFANA_URL: /grafana
       # Model download source: auto (default, probes Hugging Face reachability
       # and falls back to modelscope), huggingface, or modelscope.
@@ -71,7 +72,7 @@ services:
   monitor-init:
     image: ${XINFERENCE_IMAGE:-xprobe/xinference:latest}
     network_mode: none
-    command: ["python3", "/provision.py", "${XINFERENCE_ALERT_LANGUAGE:-${XINFERENCE_DASHBOARD_LANGUAGE:-en}}"]
+    command: ["python3", "/provision.py", "${XINFERENCE_ALERT_LANGUAGE:-en}"]
     volumes:
       - ./monitoring/provision.py:/provision.py:ro
       - monitoring_config:/etc/xinference

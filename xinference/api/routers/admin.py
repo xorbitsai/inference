@@ -783,6 +783,9 @@ async def get_ui_config(request: Request) -> JSONResponse:
     mon = store.get_all()
     dashboards = store.get_dashboards()
     bundled = bundled_grafana_enabled(mon["grafana_url"])
+    tabs = store.get_configured_dashboard_keys()
+    if bundled and not XINFERENCE_TOKEN_ROUTER_ENABLED:
+        tabs = [key for key in tabs if key != "token_router"]
 
     return JSONResponse(
         content={
@@ -797,7 +800,7 @@ async def get_ui_config(request: Request) -> JSONResponse:
             ),
             "grafana_dashboard_uid": dashboards.get("overview", "xinference-overview"),
             "grafana_dashboards": dashboards,
-            "grafana_dashboards_configured": store.get_configured_dashboard_keys(),
+            "grafana_dashboards_configured": tabs,
             "cluster_name": "" if bundled else mon["cluster_name"],
             "es_enabled": bool(os.environ.get("XINFERENCE_ES_URL", "")),
             "auth_advanced": os.environ.get("XINFERENCE_AUTH_ADVANCED", "true").lower()

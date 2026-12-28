@@ -21,7 +21,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from xinference.api.oauth2.advanced.audit import should_skip_completed_audit
+from xinference.api.oauth2.advanced.audit import (
+    should_skip_audit,
+    should_skip_completed_audit,
+)
 from xinference.api.oauth2.advanced.auth_service import AdvancedAuthService
 from xinference.api.oauth2.advanced.routes import advanced_logout
 from xinference.api.routers import grafana
@@ -29,6 +32,7 @@ from xinference.api.routers import grafana
 
 @pytest.fixture
 def monitor(tmp_path, monkeypatch):
+    monkeypatch.setenv("XINFERENCE_GRAFANA_BUNDLED", "1")
     monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
     auth = AdvancedAuthService(
         db_path=str(tmp_path / "auth.db"),
@@ -66,6 +70,14 @@ def test_only_successful_monitor_session_renewals_skip_audit():
     assert should_skip_completed_audit("POST", session, 204)
     assert not should_skip_completed_audit("POST", session, 403)
     assert not should_skip_completed_audit("PUT", "/v1/cluster/monitor_config", 200)
+
+
+def test_failed_grafana_proxy_requests_stay_auditable():
+    path = "/grafana/api/ds/query"
+    assert not should_skip_audit(path)
+    assert should_skip_completed_audit("POST", path, 200)
+    for status in (401, 403, 404, 502):
+        assert not should_skip_completed_audit("GET", path, status)
 
 
 def test_monitor_session_and_live_permissions(monitor):
@@ -121,8 +133,10 @@ def test_monitor_session_logout(monitor):
     assert browser.get("/grafana/api/search").status_code == 401
 
 
-def test_no_proxy_for_external_grafana(monkeypatch):
-    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "https://example.org")
+@pytest.mark.parametrize("url", ["https://example.org", "/grafana", "/grafana/"])
+def test_no_proxy_for_external_grafana(monkeypatch, url):
+    monkeypatch.delenv("XINFERENCE_GRAFANA_BUNDLED", raising=False)
+    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", url)
     app = FastAPI()
     grafana.register_routes(SimpleNamespace(_router=app))
     with TestClient(app) as browser:

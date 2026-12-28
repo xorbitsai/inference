@@ -42,6 +42,7 @@ def _write_dashboards(source: Path, dashboards: Path, locale: str) -> None:
         # dashboard links start at /d/ and would leave the proxy subpath.
         dashboard["links"] = []
         dashboard["timepicker"] = {"hidden": True}
+        dashboard["refresh"] = ""
         for variable in dashboard["templating"]["list"]:
             if variable["type"] == "datasource" or variable["name"] in {
                 "cluster",

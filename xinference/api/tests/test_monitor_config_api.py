@@ -56,10 +56,29 @@ async def test_get_ui_config_returns_defaults(mock_request):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["/grafana", "/grafana/"])
+async def test_same_origin_grafana_does_not_enable_compose(
+    mock_request, monkeypatch, url
+):
+    monkeypatch.delenv("XINFERENCE_GRAFANA_BUNDLED", raising=False)
+    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", url)
+    monkeypatch.setenv("XINFERENCE_GRAFANA_DATASOURCE", "legacy")
+    data = _json_body(await admin.get_ui_config(mock_request))
+    assert not data["grafana_bundled"]
+    assert data["grafana_url"] == url
+    assert data["grafana_datasource"] == "legacy"
+    assert data["grafana_dashboards_configured"] == ["overview"]
+    assert not _json_body(await admin.get_monitor_config(mock_request))[
+        "grafana_bundled_url"
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("env_url", ["/grafana", "/grafana/"])
 async def test_bundled_grafana_test_and_save_trailing_slash(
     mock_request, store, monkeypatch, env_url
 ):
+    monkeypatch.setenv("XINFERENCE_GRAFANA_BUNDLED", "1")
     monkeypatch.setenv("XINFERENCE_GRAFANA_URL", env_url)
     health = AsyncMock(return_value=MagicMock(json=lambda: {"database": "ok"}))
     monkeypatch.setattr(httpx.AsyncClient, "get", health)
@@ -89,7 +108,7 @@ async def test_bundled_grafana_test_and_save_trailing_slash(
 async def test_bundled_grafana_ignores_legacy_overrides(
     mock_request, store, monkeypatch
 ):
-    monkeypatch.delenv("XINFERENCE_GRAFANA_URL", raising=False)
+    monkeypatch.delenv("XINFERENCE_GRAFANA_BUNDLED", raising=False)
     monkeypatch.setenv("XINFERENCE_CLUSTER_NAME", "other-cluster")
     store.update(
         {
@@ -99,6 +118,7 @@ async def test_bundled_grafana_ignores_legacy_overrides(
         }
     )
     assert not _json_body(await admin.get_ui_config(mock_request))["grafana_bundled"]
+    monkeypatch.setenv("XINFERENCE_GRAFANA_BUNDLED", "1")
     monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
     data = _json_body(await admin.get_ui_config(mock_request))
     assert data["grafana_bundled"]
@@ -119,6 +139,7 @@ async def test_bundled_grafana_ignores_legacy_overrides(
 async def test_dashboard_translations_only_for_bundled_uids(
     mock_request, store, monkeypatch
 ):
+    monkeypatch.setenv("XINFERENCE_GRAFANA_BUNDLED", "1")
     monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
     store.update({"dashboard_gpu": "custom-gpu"})
     data = _json_body(await admin.get_ui_config(request=mock_request))
@@ -310,9 +331,47 @@ async def test_enable_then_disable_dashboard_via_empty_string(mock_request, stor
 
 
 @pytest.mark.asyncio
+async def test_bundled_dashboard_defaults_and_explicit_clears(
+    mock_request, store, monkeypatch
+):
+    # A save in an older deployment persisted the default overview UID.
+    defaults = store.get_dashboards()
+    store.update({"dashboard_overview": defaults["overview"]})
+    monkeypatch.setenv("XINFERENCE_GRAFANA_BUNDLED", "1")
+    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
+    assert set(store.get_configured_dashboard_keys()) == set(defaults)
+
+    async def save(dashboards):
+        await admin.update_monitor_config(
+            mock_request, admin.MonitorConfigUpdate(grafana_dashboards=dashboards)
+        )
+        return _json_body(await admin.get_monitor_config(mock_request))
+
+    unchanged = await save(defaults)
+    assert set(unchanged["grafana_dashboards_configured"]) == set(defaults)
+    assert all(
+        unchanged["sources"]["dashboard_" + key] == "default" for key in defaults
+    )
+    partial = await save({"gpu": "", "model_load": "custom"})
+    assert set(partial["grafana_dashboards_configured"]) == set(defaults) - {"gpu"}
+    assert partial["grafana_dashboards"]["model_load"] == "custom"
+    cleared = await save(dict.fromkeys(defaults, ""))
+    assert cleared["grafana_dashboards_configured"] == ["overview"]
+    restored = await save({"gpu": defaults["gpu"]})
+    assert restored["grafana_dashboards_configured"] == ["overview", "gpu"]
+    assert restored["sources"]["dashboard_gpu"] == "default"
+    store.reset()
+    assert set(store.get_configured_dashboard_keys()) == set(defaults)
+
+
+@pytest.mark.asyncio
 async def test_get_ui_config_reports_disabled_token_router(mock_request, monkeypatch):
     monkeypatch.setattr(admin, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+    monkeypatch.setenv("XINFERENCE_GRAFANA_BUNDLED", "1")
+    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
 
     response = await admin.get_ui_config(request=mock_request)
 
     assert _json_body(response)["token_router_enabled"] is False
+    tabs = _json_body(response)["grafana_dashboards_configured"]
+    assert "token_router" not in tabs and "gpu" in tabs
