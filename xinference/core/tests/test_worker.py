@@ -1728,6 +1728,173 @@ async def test_launch_wemm_omni_installs_default_engine_requirements(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type,model_name",
+    [("embedding", "bge-m3"), ("rerank", "bge-reranker-v2-m3")],
+)
+@pytest.mark.parametrize(
+    "model_format,quantization,model_engine,expected_engine,expected_package",
+    [
+        (None, None, None, "sentence_transformers", "sentence_transformers"),
+        ("ggufv2", None, None, "llama.cpp", "xllamacpp"),
+        (None, "Q4_K_M", None, "llama.cpp", "xllamacpp"),
+        (
+            None,
+            None,
+            "sentence_transformers",
+            "sentence_transformers",
+            "sentence_transformers",
+        ),
+    ],
+)
+async def test_launch_embedding_rerank_installs_default_engine_requirements(
+    tmp_path,
+    monkeypatch,
+    model_type,
+    model_name,
+    model_format,
+    quantization,
+    model_engine,
+    expected_engine,
+    expected_package,
+):
+    from ...model.core import create_model_instance
+
+    if model_type == "embedding":
+        from ...model.embedding import generate_engine_config_by_model_name
+        from ...model.embedding.embed_family import BUILTIN_EMBEDDING_MODELS as BUILTIN
+        from ...model.embedding.embed_family import EMBEDDING_ENGINES as ENGINES
+    else:
+        from ...model.rerank import generate_engine_config_by_model_name
+        from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS as BUILTIN
+        from ...model.rerank.rerank_family import RERANK_ENGINES as ENGINES
+
+    manager = DummyVirtualEnvManager()
+    manager.get_python_path = lambda: None
+    launch_args = {}
+    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    engines = {}
+    generate_engine_config_by_model_name(BUILTIN[model_name][0], engines)
+    monkeypatch.setitem(ENGINES, model_name, engines[model_name])
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_DIR", str(tmp_path))
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False)
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: {})
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: None)
+
+    def create_venv(enabled, name, path, cancel_event):
+        manager.env_path = path
+        Path(path).mkdir(parents=True)
+        return manager
+
+    async def download_model(**kwargs):
+        launch_args.update(kwargs["download_info"].payload)
+        model = create_model_instance(
+            kwargs["operation_uid"],
+            kwargs["model_type"],
+            kwargs["model_name"],
+            kwargs["model_engine"],
+            kwargs["model_format"],
+            quantization=kwargs["quantization"],
+            download_hub=kwargs["download_hub"],
+            model_path=kwargs["model_path"],
+            **kwargs["model_kwargs"],
+        )
+        return model, SimpleNamespace(cancelled=False)
+
+    class StopBeforeSubpool(Exception):
+        pass
+
+    worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    worker.address = "127.0.0.1:0"
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
+    monkeypatch.setattr(worker, "_create_virtual_env_manager", create_venv)
+    monkeypatch.setattr(worker, "_get_progressor", AsyncMock(return_value=Mock()))
+    monkeypatch.setattr(worker, "_download_model_files", download_model)
+    monkeypatch.setattr(
+        worker, "_spawn_subpool", AsyncMock(side_effect=StopBeforeSubpool)
+    )
+
+    with pytest.raises(StopBeforeSubpool):
+        await worker.launch_builtin_model(
+            model_uid=f"{model_type}-0",
+            model_name=model_name,
+            model_size_in_billions=None,
+            model_format=model_format,
+            quantization=quantization,
+            model_engine=model_engine,
+            model_type=model_type,
+            n_gpu=None,
+            download_hub="huggingface",
+            model_path=str(tmp_path),
+            enable_virtual_env=True,
+        )
+
+    [(packages, variables)] = manager.calls
+    assert any(package.startswith(expected_package) for package in packages)
+    assert variables["engine"] == variables["model_engine"] == expected_engine
+    assert launch_args["model_engine"] == expected_engine
+    assert Path(manager.env_path).parent == (
+        tmp_path / "v4" / model_name / expected_engine
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type,model_name",
+    [("embedding", "bge-m3"), ("rerank", "bge-reranker-v2-m3")],
+)
+async def test_launch_embedding_rerank_probes_hub_off_event_loop(
+    tmp_path, monkeypatch, model_type, model_name
+):
+    import inspect
+    import threading
+
+    from ...model import utils as model_utils
+
+    monkeypatch.setenv(model_utils.XINFERENCE_ENV_MODEL_SRC, "auto")
+    monkeypatch.setattr(model_utils, "_auto_detected_hub", None)
+    monkeypatch.setattr(model_utils, "_hf_offline_mode_enabled", lambda: False)
+    monkeypatch.setattr(model_utils, "_uses_environment_proxy", lambda url: False)
+    probe_threads = []
+
+    def probe(url, timeout):
+        probe_threads.append(threading.get_ident())
+        return True
+
+    monkeypatch.setattr(model_utils, "_is_hub_endpoint_reachable", probe)
+    captured = {}
+
+    class EarlyLaunchStop(Exception):
+        pass
+
+    def capture_launch_args(model_type, model_name, envs, launch_args):
+        captured["model_engine"] = launch_args["model_engine"]
+        raise EarlyLaunchStop
+
+    monkeypatch.setattr(
+        worker_module, "_inject_jina_v3_allocator_env", capture_launch_args
+    )
+    launch_builtin_model = inspect.unwrap(WorkerActor.launch_builtin_model)
+
+    with pytest.raises(EarlyLaunchStop):
+        await launch_builtin_model(
+            SimpleNamespace(),
+            model_uid=f"{model_type}-0",
+            model_name=model_name,
+            model_size_in_billions=None,
+            model_format=None,
+            quantization=None,
+            model_engine=None,
+            model_type=model_type,
+            model_path=str(tmp_path),
+        )
+
+    assert captured["model_engine"] == "sentence_transformers"
+    assert probe_threads
+    assert threading.get_ident() not in probe_threads
+
+
+@pytest.mark.asyncio
 async def test_launch_image_resolves_default_engine_before_virtualenv(monkeypatch):
     import inspect
 
