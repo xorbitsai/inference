@@ -36,11 +36,7 @@ from ..schemas.router import (
     TokenRouterUpdate,
     normalize_token_router_backend_url,
 )
-from .providers import (
-    check_gateway_uid_available,
-    commit_gateway_claim,
-    commit_local_claim,
-)
+from .providers import commit_local_claim
 
 if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
@@ -422,22 +418,28 @@ async def delete_router(router_uid: str, api: "RESTfulAPI") -> JSONResponse:
 async def set_router_enabled(
     router_uid: str, enabled: bool, api: "RESTfulAPI", user: Optional[dict]
 ) -> JSONResponse:
-    async def toggle() -> dict:
+    try:
         supervisor = await _supervisor(api)
+        uid = None
         if enabled and (api._gateway_models or api._provider_store):
             current = await supervisor.get_token_router(router_uid)
-            if current:
-                await check_gateway_uid_available(api, current["virtual_model_uid"])
-        return await supervisor.set_token_router_enabled(
-            router_uid, enabled, _username(user)
-        )
+            if current is None:
+                raise HTTPException(404, "Token Router not found")
+            uid = current["virtual_model_uid"]
 
-    try:
-        # Resolve the current UID under the lock so an edit cannot change it
-        # between the lookup and enable. Disabling must remain possible.
-        result = await commit_gateway_claim(
-            api._provider_store if enabled else None, toggle
-        )
+        async def toggle() -> dict:
+            if uid and uid.startswith("external:") and api._provider_store:
+                # The router may have been edited while waiting for its UID.
+                latest = await supervisor.get_token_router(router_uid)
+                if latest is None:
+                    raise HTTPException(404, "Token Router not found")
+                if latest["virtual_model_uid"] != uid:
+                    raise HTTPException(409, "Token Router model UID changed")
+            return await supervisor.set_token_router_enabled(
+                router_uid, enabled, _username(user)
+            )
+
+        result = await commit_local_claim(api, uid, toggle)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Token Router not found") from exc
     except ValueError as exc:

@@ -8,6 +8,8 @@ import { JSDOM } from 'jsdom';
 import { I18nProvider } from '@/contexts/i18n-context';
 
 const dom = new JSDOM('', { url: 'http://localhost', pretendToBeVisual: true });
+dom.window.localStorage.setItem('app_locale', 'en');
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
@@ -22,10 +24,11 @@ for (const key of Reflect.ownKeys(dom.window)) {
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
 const ProviderEditor = require('./provider-editor')
   .default as typeof import('./provider-editor').default;
-let root: Root;
+let root: Root | undefined;
 
 afterEach(async () => {
-  await act(async () => root.unmount());
+  await act(async () => root?.unmount());
+  root = undefined;
 });
 
 async function edit(enabled = true) {
@@ -39,9 +42,10 @@ async function edit(enabled = true) {
       { model: 'b', alias: 'other', enabled: true },
     ],
   };
-  root = createRoot(document.createElement('div'));
+  const editor = createRoot(document.createElement('div'));
+  root = editor;
   await act(async () => {
-    root.render(
+    editor.render(
       <I18nProvider initialLocale="en">
         <ProviderEditor
           provider={provider}

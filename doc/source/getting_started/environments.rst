@@ -503,6 +503,11 @@ At startup, Xinference logs any conflict with a file alias. It hides the
 conflicting ID from the model list and returns HTTP 409 for requests to that ID
 until you resolve the conflict.
 
+Each API process shares a pool of 100 connections across external chat
+providers and keeps up to 20 idle connections. Requests wait up to 5 seconds
+for a connection from the pool before returning HTTP 504. Non-streaming
+responses larger than 8 MiB return HTTP 502.
+
 For external chat requests, the connection timeout is 10 seconds. The read
 timeout is 300 seconds of inactivity, including gaps between chunks. A timeout
 before the response starts returns HTTP 504. If streaming has already started,

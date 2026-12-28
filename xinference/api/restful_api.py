@@ -2651,7 +2651,8 @@ class RESTfulAPI(CancelMixin):
         await self._check_gateway_alias(model_uid)
         if self._gateway_client is None:
             self._gateway_client = httpx.AsyncClient(
-                timeout=httpx.Timeout(300, connect=10),
+                limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+                timeout=httpx.Timeout(300, connect=10, pool=5),
                 follow_redirects=False,
                 trust_env=False,
             )
@@ -2676,6 +2677,7 @@ class RESTfulAPI(CancelMixin):
                     relay_headers,
                     streaming,
                     {"virtual_model_uid": model_uid},
+                    max_body_bytes=8 * 1024 * 1024,
                 )
             # Provider errors may echo credentials or prompts. Never relay their
             # body, cookies, auth challenges or redirects to the calling client.
@@ -2710,6 +2712,8 @@ class RESTfulAPI(CancelMixin):
         response_headers: dict[str, str],
         is_stream: bool,
         runtime: dict,
+        *,
+        max_body_bytes: Optional[int] = None,
     ) -> Response:
         if is_stream and upstream_response.status_code < 400:
             cleanup_task: asyncio.Task[None] | None = None
@@ -2757,13 +2761,20 @@ class RESTfulAPI(CancelMixin):
             )
 
         try:
-            response_body = b"".join(
-                [chunk async for chunk in upstream_response.aiter_raw()]
-            )
+            response_body = bytearray()
+            async for chunk in upstream_response.aiter_raw():
+                if (
+                    max_body_bytes is not None
+                    and len(response_body) + len(chunk) > max_body_bytes
+                ):
+                    raise httpx.RemoteProtocolError(
+                        "External chat response is too large"
+                    )
+                response_body.extend(chunk)
         finally:
             await upstream_response.aclose()
         return Response(
-            content=response_body,
+            content=bytes(response_body),
             status_code=upstream_response.status_code,
             headers=response_headers,
         )
@@ -3255,7 +3266,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
-        model_uid = payload.get("model_uid")
+        requested_uid = payload.get("model_uid")
         model_name = payload.get("model_name")
         model_engine = payload.get("model_engine")
         model_size_in_billions = payload.get("model_size_in_billions")
@@ -3334,7 +3345,7 @@ class RESTfulAPI(CancelMixin):
 
         async def launch() -> str:
             return await (await self._get_supervisor_ref()).launch_builtin_model(
-                model_uid=model_uid,
+                model_uid=requested_uid,
                 model_name=model_name,
                 model_engine=model_engine,
                 model_size_in_billions=model_size_in_billions,
@@ -3362,7 +3373,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             model_uid = await commit_local_claim(
-                self, model_uid if model_uid is not None else model_name, launch
+                self, requested_uid if requested_uid is not None else model_name, launch
             )
         except HTTPException:
             raise
@@ -3375,7 +3386,7 @@ class RESTfulAPI(CancelMixin):
         except asyncio.CancelledError:
             # Cancelled by the user. str() on a CancelledError is empty, so
             # reporting it verbatim surfaces a blank error in the UI.
-            logger.info("Launch of %s was cancelled", model_uid)
+            logger.info("Launch of %s was cancelled", requested_uid)
             raise HTTPException(status_code=499, detail="Launch cancelled")
         except Exception as e:
             logger.error(str(e), exc_info=True)
@@ -3678,7 +3689,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
-        model_uid = payload.get("model_uid")
+        requested_uid = payload.get("model_uid")
         model_engine = payload.get("model_engine")
         model_type = payload.get("model_type")
         model_version = payload.get("model_version")
@@ -3700,7 +3711,7 @@ class RESTfulAPI(CancelMixin):
 
         async def launch() -> str:
             return await (await self._get_supervisor_ref()).launch_model_by_version(
-                model_uid=model_uid,
+                model_uid=requested_uid,
                 model_engine=model_engine,
                 model_type=model_type,
                 model_version=model_version,
@@ -3711,7 +3722,11 @@ class RESTfulAPI(CancelMixin):
                 **({"autoscaling": autoscaling} if autoscaling is not None else {}),
             )
 
-        uid = model_uid if model_uid is not None else model_version.partition("--")[0]
+        uid = (
+            requested_uid
+            if requested_uid is not None
+            else model_version.partition("--")[0]
+        )
         try:
             model_uid = await commit_local_claim(self, uid, launch)
         except HTTPException:
@@ -7375,6 +7390,8 @@ class RESTfulAPI(CancelMixin):
         if admission_response is not None:
             return admission_response
         if provider is not None:
+            if "stream" in raw_body:
+                raw_body["stream"] = bool(body.stream)
             return await self._proxy_gateway_chat(
                 request, model_uid, raw_body, provider
             )

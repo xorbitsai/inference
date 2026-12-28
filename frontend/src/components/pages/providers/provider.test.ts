@@ -29,6 +29,11 @@ it('tests an existing connection by reference and omits the key when unchanged',
     '/v1/providers/discover',
     { id: provider.id, revision: provider.revision, base_url: provider.base_url },
   ]);
+  await discover(provider.base_url, 'replacement', provider);
+  assert.deepEqual(post.mock.calls[1].arguments.slice(0, 2), [
+    '/v1/providers/discover',
+    { base_url: provider.base_url, api_key: 'replacement' },
+  ]);
   await saveProvider(provider, provider.name, provider.base_url, '', provider.models);
   assert.deepEqual(put.mock.calls[0].arguments.slice(0, 2), [
     '/v1/providers/stored',

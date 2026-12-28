@@ -107,6 +107,10 @@ async def test_chat_gateway(gateway):
         assert "cookie" not in request.headers
         assert "test-internal" not in str(request.headers)
         body = json.loads(request.content)
+        assert isinstance(body["stream"], bool)
+        assert request.headers["accept"] == (
+            "text/event-stream" if body["stream"] else "application/json"
+        )
         calls.append(body)
         return httpx.Response(
             200,
@@ -124,10 +128,16 @@ async def test_chat_gateway(gateway):
         assert details["model_ability"] == ["chat"]
         for secret in ("provider.example", "test-provider-key", "TEST_GATEWAY_KEY"):
             assert secret not in str([models, details])
-        for stream in (False, True):
+        for raw_stream, stream in (
+            (False, False),
+            (True, True),
+            ("false", False),
+            ("0", False),
+            ("1", True),
+        ):
             payload = {
                 **BODY,
-                "stream": stream,
+                "stream": raw_stream,
                 "max_completion_tokens": 20,
                 "logit_bias": {"10": 1},
                 "thinking": {"type": "disabled"},
@@ -150,12 +160,47 @@ async def test_chat_gateway(gateway):
             )
             assert "set-cookie" not in response.headers
             assert "x-secret" not in response.headers
-            assert calls[-1] == {**payload, "model": CONFIG["model"]}
+            assert calls[-1] == {**payload, "model": CONFIG["model"], "stream": stream}
             api._advanced_auth_service.validate_model_access.assert_called_with(
                 "client-key", UID, "LLM"
             )
-    assert len(calls) == 2
+    assert len(calls) == 5
     assert pool.is_closed
+
+
+@pytest.mark.asyncio
+async def test_external_chat_pool_timeout(gateway, monkeypatch):
+    api, app = gateway
+    transport = AsyncMock(side_effect=httpx.PoolTimeout("no slots"))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", transport)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        factory = Mock(wraps=httpx.AsyncClient)
+        monkeypatch.setattr(httpx, "AsyncClient", factory)
+        res = await client.post("/v1/chat/completions", json=BODY)
+        assert res.status_code == 504
+        assert "no slots" not in res.text
+        limits = factory.call_args.kwargs["limits"]
+        assert (limits.max_connections, limits.max_keepalive_connections) == (100, 20)
+        assert transport.await_args.args[0].extensions["timeout"]["pool"] == 5
+
+
+@pytest.mark.asyncio
+async def test_external_chat_rejects_oversized_body(gateway):
+    class OversizedBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b" " * (8 * 1024 * 1024)
+            yield b"private"
+            pytest.fail("read past the size limit")
+
+    api, app = gateway
+    api._gateway_client = AsyncMock()
+    upstream = httpx.Response(200, stream=OversizedBody())
+    api._gateway_client.send.return_value = upstream
+    async with client_for(app) as client:
+        res = await client.post("/v1/chat/completions", json=BODY)
+        assert res.status_code == 502
+        assert "private" not in res.text
+        assert upstream.is_closed
 
 
 @pytest.mark.asyncio
@@ -445,7 +490,10 @@ async def test_provider_discovery_failure(
             if failure == "read":
                 raise httpx.ReadTimeout("upstream read failed")
             if failure == "deadline":
-                raise TimeoutError()
+                # A stalled stream must be interrupted by the overall deadline.
+                await asyncio.sleep(0.2)
+                yield b'{"data": []}'
+                return
             yield b" " * (8 * 1024 * 1024)
             yield b" "
 
@@ -456,11 +504,33 @@ async def test_provider_discovery_failure(
         data = {k: saved[k] for k in ("id", "base_url", "revision")}
         if failure == "stale":
             data["revision"] = "old"
+        if failure == "deadline":
+            monkeypatch.setattr(
+                "xinference.api.routers.providers._DISCOVERY_TIMEOUT", 0.01
+            )
         res = await client.post("/v1/providers/discover", json=data)
         assert res.status_code == status
         assert detail in res.json()["detail"]
         assert MANAGED["api_key"] not in res.text
         assert upstream.await_count == (0 if failure == "stale" else 1)
+
+
+@pytest.mark.asyncio
+async def test_discover_with_fresh_key_ignores_missing_provider(
+    management, monkeypatch
+):
+    _, app = management
+    catalog = [{"id": name} for name in ("", " ", " bad", "bad ", "valid")]
+    upstream = AsyncMock(return_value=httpx.Response(200, json={"data": catalog}))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", upstream)
+    async with client_for(app) as client:
+        data = {**MANAGED, "id": "deleted", "revision": "old"}
+        res = await client.post("/v1/providers/discover", json=data)
+        assert res.json() == {"models": ["valid"]}
+        assert (
+            upstream.await_args.args[0].headers["authorization"]
+            == "Bearer " + MANAGED["api_key"]
+        )
 
 
 @pytest.mark.asyncio
@@ -740,6 +810,7 @@ async def test_startup_alias_blocked_by_pending_autostart(gateway, caplog):
         "launch_model_by_version",
         "create_token_router",
         "update_token_router",
+        "set_token_router_enabled",
     ],
 )
 async def test_concurrent_gateway_claims(management, provider_first, mutation):
@@ -761,6 +832,7 @@ async def test_concurrent_gateway_claims(management, provider_first, mutation):
     uid = "external:managed"
     model = {"model_name": "local", "model_uid": uid}
     router = {**router_payload(), "virtual_model_uid": uid}
+    supervisor.get_token_router.return_value = router
     update = {**router, "revision": 1}
     update.pop("router_uid")
     method, path, body = {
@@ -777,6 +849,7 @@ async def test_concurrent_gateway_claims(management, provider_first, mutation):
         ),
         "create_token_router": ("POST", "/v1/token_routers", router),
         "update_token_router": ("PUT", "/v1/token_routers/router-a", update),
+        "set_token_router_enabled": ("POST", "/v1/token_routers/router-a/enable", None),
     }[mutation]
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -836,7 +909,76 @@ async def test_concurrent_gateway_claims(management, provider_first, mutation):
 
 
 @pytest.mark.asyncio
-async def test_gateway_lock_timeout_precedes_router_lookup(
+async def test_pending_launch_does_not_block_other_aliases(management):
+    api, app = management
+    entered, ready = asyncio.Event(), asyncio.Event()
+
+    async def launch(model_uid, wait_ready, **kwargs):
+        assert wait_ready is True
+        entered.set()
+        await ready.wait()
+        return model_uid
+
+    api._supervisor_ref.launch_builtin_model.side_effect = launch
+    app.post("/v1/models")(api.launch_model)
+    async with client_for(app) as client:
+        model = {
+            "model_uid": "external:slow",
+            "model_engine": "vLLM",
+            "model_name": "slow",
+        }
+        pending = asyncio.create_task(client.post("/v1/models", json=model))
+        try:
+            async with asyncio.timeout(2):
+                await entered.wait()
+                res = await client.post("/v1/providers", json=MANAGED)
+                assert res.status_code == 201
+                assert not pending.done()
+        finally:
+            ready.set()
+            await pending
+
+
+@pytest.mark.asyncio
+async def test_gateway_claim_survives_repeated_cancellation(management):
+    from xinference.api.routers.providers import commit_gateway_claim
+
+    api, _ = management
+    store = api._provider_store
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def commit():
+        entered.set()
+        await release.wait()
+        finished.set()
+
+    contender = AsyncMock()
+    async with asyncio.timeout(5):
+        owner = asyncio.create_task(
+            commit_gateway_claim(store, {"external:a", "external:b"}, commit)
+        )
+        await entered.wait()
+        for _ in range(3):
+            owner.cancel()
+            await asyncio.sleep(0)
+        waiting = asyncio.create_task(
+            commit_gateway_claim(store, {"external:b"}, contender)
+        )
+        try:
+            done, _ = await asyncio.wait([owner, waiting], timeout=0.1)
+            assert not done
+            contender.assert_not_awaited()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await owner
+        assert finished.is_set()
+        await waiting
+        contender.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_gateway_lock_only_for_external_router_enable(
     management, monkeypatch, caplog
 ):
     from filelock import AsyncFileLock, Timeout
@@ -847,6 +989,7 @@ async def test_gateway_lock_timeout_precedes_router_lookup(
     supervisor = api._supervisor_ref
     routers = create_app(supervisor)
     routers.state.api = api
+    supervisor.get_token_router.return_value = {"virtual_model_uid": "external:managed"}
     lock = AsyncMock(side_effect=Timeout("busy.claims.lock"))
     monkeypatch.setattr(AsyncFileLock, "acquire", lock)
     async with client_for(app) as client, client_for(routers) as control:
@@ -858,17 +1001,38 @@ async def test_gateway_lock_timeout_precedes_router_lookup(
             assert res.status_code == 503
             assert "busy.claims.lock" not in res.text
         assert "busy.claims.lock" in caplog.text
-        supervisor.get_token_router.assert_not_awaited()
+        supervisor.get_token_router.assert_awaited_once()
         supervisor.set_token_router_enabled.assert_not_awaited()
 
         # Releasing a UID and launching an unrelated model do not need this lock.
         supervisor.set_token_router_enabled.return_value = {"enabled": False}
         assert (await control.post(path + "/disable")).status_code == 200
+        supervisor.get_token_router.return_value = {"virtual_model_uid": "local"}
+        supervisor.set_token_router_enabled.return_value = {"enabled": True}
+        assert (await control.post(path + "/enable")).status_code == 200
         app.post("/v1/models")(api.launch_model)
         supervisor.launch_builtin_model.return_value = "local"
         model = {"model_name": "local", "model_engine": "vLLM"}
         assert (await client.post("/v1/models", json=model)).status_code == 200
         assert lock.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_router_enable_rechecks_uid_after_lock(management):
+    from xinference.api.tests.test_token_router_api import create_app
+
+    api, _ = management
+    supervisor = api._supervisor_ref
+    routers = create_app(supervisor)
+    routers.state.api = api
+    supervisor.get_token_router.side_effect = [
+        {"virtual_model_uid": "external:old"},
+        {"virtual_model_uid": "external:new"},
+    ]
+    async with client_for(routers) as control:
+        res = await control.post("/v1/token_routers/router-a/enable")
+        assert res.status_code == 409
+        supervisor.set_token_router_enabled.assert_not_awaited()
 
 
 @pytest.mark.asyncio

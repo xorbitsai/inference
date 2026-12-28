@@ -42,6 +42,10 @@ def _text(value: Any, size: int) -> bool:
     )
 
 
+def valid_model_id(value: Any) -> bool:
+    return _text(value, 512)
+
+
 def connection(data: dict, current: Provider | None) -> tuple[str, str]:
     url = normalize_base_url(data.get("base_url"))
     if "api_key" in data:
@@ -86,7 +90,7 @@ class Provider:
             if (
                 not isinstance(row, dict)
                 or row.keys() != {"model", "alias", "enabled"}
-                or not _text(row["model"], 512)
+                or not valid_model_id(row["model"])
                 or not valid_alias(row["alias"])
                 or not isinstance(row["enabled"], bool)
             ):

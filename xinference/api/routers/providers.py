@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 from collections.abc import Callable, Coroutine
+from contextlib import AsyncExitStack
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -16,12 +18,14 @@ from fastapi import HTTPException, Request, Security
 from filelock import AsyncFileLock
 
 from ..._model_catalog import MODEL_KINDS, model_package_name
+from ...core.lifecycle import finish_before_cancelling
 from ..provider_store import (
     Provider,
     ProviderConflict,
     ProviderStore,
     ProviderUnavailable,
     connection,
+    valid_model_id,
 )
 from ..responses import JSONResponse
 
@@ -31,42 +35,36 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
+_DISCOVERY_TIMEOUT = 20
 
 
 async def commit_gateway_claim(
-    store: ProviderStore | None, commit: Callable[[], Coroutine[Any, Any, _T]]
+    store: ProviderStore | None,
+    uids: set[str],
+    commit: Callable[[], Coroutine[Any, Any, _T]],
 ) -> _T:
-    """Serialize alias checks and writes across API processes on this host."""
-    if store is None:
+    """Serialize competing claims for the same UID across API processes."""
+    if store is None or not uids:
         return await commit()
-    # The store's own lock only covers the encrypted file, not supervisor RPCs.
-    lock = AsyncFileLock(
-        store.path.with_suffix(".claims.lock"), timeout=5, preserve_lock_file=True
-    )
+    locks = AsyncExitStack()
     try:
-        await lock.acquire()
-    except OSError:
-        logger.exception("Cannot lock gateway model ownership")
-        raise HTTPException(503, "Cannot lock gateway model ownership") from None
-    try:
-        # A disconnected caller must not release the lock while a worker
-        # thread or the supervisor is still committing the change.
-        task = asyncio.create_task(commit())
+        # A launch can wait for model downloads. Only contend on overlapping
+        # UIDs, in a stable order and with one timeout for a multi-alias save.
         try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await task
-            raise
+            async with asyncio.timeout(5):
+                for uid in sorted(uids):
+                    # UIDs can contain path separators and differ only by case.
+                    name = hashlib.sha256(uid.encode()).hexdigest()
+                    path = store.path.with_suffix(".claims") / f"{name}.lock"
+                    await locks.enter_async_context(
+                        AsyncFileLock(path, preserve_lock_file=True)
+                    )
+        except OSError:
+            logger.exception("Cannot lock gateway model ownership")
+            raise HTTPException(503, "Cannot lock gateway model ownership") from None
+        return await finish_before_cancelling(commit())
     finally:
-        await lock.release()
-
-
-async def check_gateway_uid_available(api: RESTfulAPI, model_uid: str | None) -> None:
-    """Keep local launches and Token Router edits off active gateway aliases."""
-    if not isinstance(model_uid, str) or not model_uid.startswith("external:"):
-        return
-    if model_uid in await api._gateway_targets(model_uid):
-        raise HTTPException(409, "Model UID already in use by the gateway")
+        await finish_before_cancelling(locks.aclose())
 
 
 async def commit_local_claim(
@@ -79,10 +77,11 @@ async def commit_local_claim(
         return await commit()
 
     async def checked() -> _T:
-        await check_gateway_uid_available(api, model_uid)
+        if model_uid in await api._gateway_targets(model_uid):
+            raise HTTPException(409, "Model UID already in use by the gateway")
         return await commit()
 
-    return await commit_gateway_claim(api._provider_store, checked)
+    return await commit_gateway_claim(api._provider_store, {model_uid}, checked)
 
 
 async def _payload(request: Request) -> dict:
@@ -165,7 +164,7 @@ async def _save(request: Request, provider_id: str | None = None) -> JSONRespons
             )
         await _write(store, provider, previous)
 
-    await commit_gateway_claim(store if active else None, save)
+    await commit_gateway_claim(store, active, save)
     return JSONResponse(content=provider.public(), status_code=200 if previous else 201)
 
 
@@ -228,7 +227,7 @@ def _is_chat_candidate(row: dict) -> bool:
 async def discover_models(request: Request) -> JSONResponse:
     data = await _payload(request)
     current = None
-    if "id" in data:
+    if "api_key" not in data and "id" in data:
         if not isinstance(data["id"], str):
             raise HTTPException(422, "Invalid provider ID")
         current = await _current(_store(request), data["id"], data.get("revision", ""))
@@ -240,7 +239,7 @@ async def discover_models(request: Request) -> JSONResponse:
     # redirects, or expose the upstream response body to the management UI.
     try:
         async with (
-            asyncio.timeout(20),
+            asyncio.timeout(_DISCOVERY_TIMEOUT),
             httpx.AsyncClient(
                 trust_env=False, follow_redirects=False, timeout=15
             ) as client,
@@ -271,9 +270,7 @@ async def discover_models(request: Request) -> JSONResponse:
             row
             for row in catalog["data"]
             if isinstance(row, dict)
-            and isinstance(row.get("id"), str)
-            and 0 < len(row["id"]) <= 512
-            and row["id"].isprintable()
+            and valid_model_id(row.get("id"))
             and row["id"] != key
         ]
         if catalog["data"] and not rows:

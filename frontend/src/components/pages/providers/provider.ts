@@ -43,7 +43,7 @@ export function discover(base_url: string, key: string, provider?: Provider) {
     '/v1/providers/discover',
     {
       base_url,
-      ...(provider && { id: provider.id, revision: provider.revision }),
+      ...(provider && !key && { id: provider.id, revision: provider.revision }),
       ...(key && { api_key: key }),
     },
     { timeout: 25000, suppressGlobalError: true }
