@@ -513,7 +513,9 @@ class ReasoningParser:
         opening tag."""
         prepared: List[Any] = []
         choices = cast(List[Dict[str, Any]], chunk.get("choices") or [])
-        if not choices and chunk.get("usage") is not None:
+        # Empty chunks can finalize the chat before the iterator ends.
+        # A top-level content field, even an empty string, is still a delta.
+        if not choices and chunk.get("content") is None:
             prepared.extend(self._flush_partial_starts(states))
         for choice in choices:
             if not choice:

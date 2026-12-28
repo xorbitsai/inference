@@ -1197,6 +1197,56 @@ def test_to_chat_completion_chunks_start_tag_after_leading_whitespace(
         assert "".join(d.get("content") or "" for d in deltas) == content
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream_mode", ["sync", "async"])
+async def test_chat_stream_flushes_partial_start_before_stop(stream_mode):
+    parser = ReasoningParser(True, "<think>", "</think>")
+    ctx = {"enable_thinking": True, "reasoning_content": True}
+    chunks = [
+        {
+            "id": "cmpl-test",
+            "model": "test-model",
+            "created": 123,
+            "object": "text_completion",
+            "choices": [{"index": 0, "text": "<th", "finish_reason": None}],
+        },
+        {"choices": []},
+    ]
+
+    async def _source():
+        for chunk in chunks:
+            yield chunk
+
+    if stream_mode == "async":
+        stream = ChatModelMixin._async_to_chat_completion_chunks(_source(), parser, ctx)
+        results = [chunk async for chunk in stream]
+    else:
+        results = list(
+            ChatModelMixin._to_chat_completion_chunks(iter(chunks), parser, ctx)
+        )
+
+    choices = [choice for chunk in results for choice in chunk["choices"]]
+    assert choices[-1]["finish_reason"] == "stop"
+    assert all(choice.get("finish_reason") is None for choice in choices[:-1])
+    deltas = [choice["delta"] for choice in choices[:-1]]
+    assert "".join(d.get("reasoning_content") or "" for d in deltas) == "\n<th"
+    assert not any(d.get("content") for d in deltas)
+
+
+@pytest.mark.parametrize("content", ["", "text"])
+def test_top_level_content_does_not_flush_incomplete_start(content):
+    parser = ReasoningParser(True, "<think>", "</think>")
+    base = {"id": "cmpl-test", "model": "test-model", "created": 123}
+    chunks = [
+        {**base, "choices": [{"index": 0, "text": "<th"}]},
+        {"choices": [], "content": content},
+        {**base, "choices": [{"index": 0, "text": "ink>ok"}]},
+    ]
+    results = list(parser.prepare_reasoning_content_sync(iter(chunks)))
+    assert results[1] == {"choices": [], "content": content}
+    assert results[-1]["choices"][0]["text"] == "<think>ok"
+
+
 @pytest.mark.parametrize("end", ["finish", "usage", "eof"])
 def test_prepare_reasoning_preserves_incomplete_start_per_choice(end):
     parser = ReasoningParser(True, "<think>", "</think>")
