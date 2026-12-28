@@ -27,6 +27,7 @@ from ..common import (
     convert_float_to_int_or_str,
     encode_world_reference,
     is_http_url,
+    iter_image_form_fields,
     mesh_output_file,
     normalize_endpoint,
     read_file_input,
@@ -380,8 +381,8 @@ class AsyncRESTfulImageModelHandle(AsyncRESTfulModelHandle):
     async def image_to_image(
         self,
         image: Union[str, bytes, List[Union[str, bytes]]],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         size: Optional[str] = None,
         response_format: str = "url",
@@ -432,10 +433,9 @@ class AsyncRESTfulImageModelHandle(AsyncRESTfulModelHandle):
             "response_format": response_format,
             "kwargs": json.dumps(kwargs),
         }
-        params = _filter_params(params)
         data = aiohttp.FormData()
-        for key, value in params.items():
-            data.add_field(key, str(value))
+        for key, value in iter_image_form_fields(params):
+            data.add_field(key, value)
 
         # Handle both single image and list of images
         if isinstance(image, list):
@@ -669,8 +669,8 @@ class AsyncRESTfulImageModelHandle(AsyncRESTfulModelHandle):
         self,
         image: Union[str, bytes],
         mask_image: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         size: Optional[str] = None,
         response_format: str = "url",
@@ -726,10 +726,9 @@ class AsyncRESTfulImageModelHandle(AsyncRESTfulModelHandle):
             "response_format": response_format,
             "kwargs": json.dumps(kwargs),
         }
-        params = _filter_params(params)
         data = aiohttp.FormData()
-        for key, value in params.items():
-            data.add_field(key, str(value))
+        for key, value in iter_image_form_fields(params):
+            data.add_field(key, value)
         data.add_field(
             "image", image, filename="image", content_type="application/octet-stream"
         )
