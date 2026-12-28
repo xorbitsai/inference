@@ -1797,3 +1797,65 @@ def test_launch_gpu_idx_rejects_invalid_value(monkeypatch, gpu_idx):
     assert result.exit_code == 2, result.output
     assert "--gpu-idx" in result.output
     assert "launch_kwargs" not in calls
+
+
+def test_launch_extra_kwargs_supports_equals_syntax(monkeypatch):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch,
+        "--download_hub=modelscope",
+        "--max_model_len=8192",
+        "--gpu_memory_utilization=0.9",
+        "--compilation_config",
+        '{"mode": 3}',
+        "--model_path=/data/qwen",
+    )
+
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    launch_kwargs = calls["launch_kwargs"]
+    assert launch_kwargs["download_hub"] == "modelscope"
+    assert launch_kwargs["max_model_len"] == 8192
+    assert launch_kwargs["gpu_memory_utilization"] == 0.9
+    assert launch_kwargs["compilation_config"] == {"mode": 3}
+    assert launch_kwargs["model_path"] == "/data/qwen"
+
+
+def test_launch_extra_kwargs_accepts_values_starting_with_a_dash(monkeypatch):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, "--stop=--end", "--n_gpu_layers", "-1"
+    )
+
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    assert calls["launch_kwargs"]["n_gpu_layers"] == -1
+    assert calls["launch_kwargs"]["stop"] == "--end"
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_msg"),
+    [
+        (["--max_model_len"], "Missing value for extra parameter `--max_model_len`."),
+        (
+            ["--max_model_len=8192", "--gpu_memory_utilization"],
+            "Missing value for extra parameter `--gpu_memory_utilization`.",
+        ),
+        (
+            ["--max_model_len", "--gpu_memory_utilization=0.9"],
+            "Missing value for extra parameter `--max_model_len`.",
+        ),
+        (
+            ["--max_model_len", "--gpu_memory_utilization", "0.9"],
+            "Missing value for extra parameter `--max_model_len`.",
+        ),
+        (["--=123"], "There is an error in parameter passing that is --=123."),
+    ],
+)
+def test_launch_extra_kwargs_rejects_missing_value_or_empty_name(
+    monkeypatch, extra_args, expected_msg
+):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, extra_args[-1], *extra_args[:-1]
+    )
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, ValueError)
+    assert expected_msg in str(result.exception)
+    assert "launch_kwargs" not in calls
