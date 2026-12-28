@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import Callable, Coroutine
 from functools import cache
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
 
 
+logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
@@ -44,6 +46,7 @@ async def commit_gateway_claim(
     try:
         await lock.acquire()
     except OSError:
+        logger.exception("Cannot lock gateway model ownership")
         raise HTTPException(503, "Cannot lock gateway model ownership") from None
     try:
         # A disconnected caller must not release the lock while a worker
@@ -66,6 +69,22 @@ async def check_gateway_uid_available(api: RESTfulAPI, model_uid: str | None) ->
         raise HTTPException(409, "Model UID already in use by the gateway")
 
 
+async def commit_local_claim(
+    api: RESTfulAPI,
+    model_uid: str | None,
+    commit: Callable[[], Coroutine[Any, Any, _T]],
+) -> _T:
+    """Check and claim a local or virtual UID without racing a provider save."""
+    if not isinstance(model_uid, str) or not model_uid.startswith("external:"):
+        return await commit()
+
+    async def checked() -> _T:
+        await check_gateway_uid_available(api, model_uid)
+        return await commit()
+
+    return await commit_gateway_claim(api._provider_store, checked)
+
+
 async def _payload(request: Request) -> dict:
     # Parse after authorization. FastAPI validation errors can include the
     # complete input, which in this case can contain a credential.
@@ -85,6 +104,13 @@ def _store(request: Request) -> ProviderStore:
     return store
 
 
+def _store_error(exc: OSError | ProviderUnavailable, detail: str) -> HTTPException:
+    # The store already reports a corrupt file once per version.
+    if isinstance(exc, OSError):
+        logger.exception(detail)
+    return HTTPException(503, detail)
+
+
 async def _write(
     store: ProviderStore, provider: Provider | None, previous: Provider | None
 ) -> None:
@@ -92,8 +118,8 @@ async def _write(
         await asyncio.to_thread(store.write, provider, previous)
     except ProviderConflict as exc:
         raise HTTPException(409, str(exc)) from None
-    except (OSError, ProviderUnavailable):
-        raise HTTPException(503, "Cannot update the provider configuration") from None
+    except (OSError, ProviderUnavailable) as exc:
+        raise _store_error(exc, "Cannot update the provider configuration") from None
 
 
 async def _current(store: ProviderStore, provider_id: str, revision: str) -> Provider:
@@ -101,15 +127,15 @@ async def _current(store: ProviderStore, provider_id: str, revision: str) -> Pro
         return await asyncio.to_thread(store.get, provider_id, revision)
     except ProviderConflict as exc:
         raise HTTPException(409, str(exc)) from None
-    except (OSError, ProviderUnavailable):
-        raise HTTPException(503, "Cannot load the provider configuration") from None
+    except (OSError, ProviderUnavailable) as exc:
+        raise _store_error(exc, "Cannot load the provider configuration") from None
 
 
 async def list_providers(request: Request) -> JSONResponse:
     try:
         providers = await asyncio.to_thread(_store(request).providers)
-    except (OSError, ProviderUnavailable):
-        raise HTTPException(503, "Cannot load the provider configuration") from None
+    except (OSError, ProviderUnavailable) as exc:
+        raise _store_error(exc, "Cannot load the provider configuration") from None
     return JSONResponse(
         content={
             "data": providers,

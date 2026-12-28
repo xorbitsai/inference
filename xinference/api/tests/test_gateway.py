@@ -427,6 +427,44 @@ async def test_provider_discovery_isolated(management, monkeypatch, status):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "failure, status, detail",
+    [
+        ("read", 504, "timed out"),
+        ("deadline", 504, "timed out"),
+        ("oversized", 502, "too large"),
+        ("stale", 409, "changed"),
+    ],
+)
+async def test_provider_discovery_failure(
+    management, monkeypatch, failure, status, detail
+):
+    _, app = management
+
+    class Catalog(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            if failure == "read":
+                raise httpx.ReadTimeout("upstream read failed")
+            if failure == "deadline":
+                raise TimeoutError()
+            yield b" " * (8 * 1024 * 1024)
+            yield b" "
+
+    upstream = AsyncMock(return_value=httpx.Response(200, stream=Catalog()))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", upstream)
+    async with client_for(app) as client:
+        saved = (await client.post("/v1/providers", json=MANAGED)).json()
+        data = {k: saved[k] for k in ("id", "base_url", "revision")}
+        if failure == "stale":
+            data["revision"] = "old"
+        res = await client.post("/v1/providers/discover", json=data)
+        assert res.status_code == status
+        assert detail in res.json()["detail"]
+        assert MANAGED["api_key"] not in res.text
+        assert upstream.await_count == (0 if failure == "stale" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "rows, expected",
     [
         (
@@ -485,6 +523,34 @@ async def test_provider_discovery_chat_models(management, monkeypatch, rows, exp
     else:
         assert res.status_code == 200
         assert res.json() == {"models": expected}
+
+
+@pytest.mark.asyncio
+async def test_provider_store_os_error_is_logged(management, monkeypatch, caplog):
+    api, app = management
+    store = api._provider_store
+    async with client_for(app) as client:
+        saved = (await client.post("/v1/providers", json=MANAGED)).json()
+        monkeypatch.setattr(
+            store, "_refresh", Mock(side_effect=OSError("disk offline"))
+        )
+        for method, path, body in (
+            ("GET", "/v1/providers", None),
+            ("POST", "/v1/providers", MANAGED),
+            ("POST", "/v1/providers/discover", saved),
+            ("GET", f"/v1/models/{UID}", None),
+            ("GET", "/v1/models", None),
+        ):
+            caplog.clear()
+            res = await client.request(method, path, json=body)
+            if path == "/v1/models":
+                assert res.status_code == 200
+                assert [row["id"] for row in res.json()["data"]] == ["local"]
+            else:
+                assert res.status_code == 503
+            assert "disk offline" in caplog.text
+            assert "disk offline" not in res.text
+            assert MANAGED["api_key"] not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -666,55 +732,143 @@ async def test_startup_alias_blocked_by_pending_autostart(gateway, caplog):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider_first", [True, False])
-async def test_concurrent_provider_and_autostart_claims(management, provider_first):
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "upsert_autostart_model",
+        "launch_builtin_model",
+        "launch_model_by_version",
+        "create_token_router",
+        "update_token_router",
+    ],
+)
+async def test_concurrent_gateway_claims(management, provider_first, mutation):
     from xinference.api.provider_store import ProviderStore
+    from xinference.api.tests.test_token_router_api import create_app, router_payload
 
     api, app = management
     supervisor = api._supervisor_ref
     # Use independent store objects as in two API processes on the same host.
     other = RESTfulAPI.__new__(RESTfulAPI)
     other._supervisor_ref = supervisor
+    other._uid_to_model_name = {}
     other._provider_store = ProviderStore(api._provider_store.path, "unit-test", set())
-    app.post("/v1/autostart/models")(other.upsert_autostart_model)
+    local = create_app(supervisor)
+    local.state.api = other
+    local.post("/v1/autostart/models")(other.upsert_autostart_model)
+    local.post("/v1/models")(other.launch_model)
+    local.post("/v1/models/instance")(other.launch_model_by_version)
     uid = "external:managed"
+    model = {"model_name": "local", "model_uid": uid}
+    router = {**router_payload(), "virtual_model_uid": uid}
+    update = {**router, "revision": 1}
+    update.pop("router_uid")
+    method, path, body = {
+        "upsert_autostart_model": ("POST", "/v1/autostart/models", model),
+        "launch_builtin_model": (
+            "POST",
+            "/v1/models",
+            {**model, "model_engine": "vLLM"},
+        ),
+        "launch_model_by_version": (
+            "POST",
+            "/v1/models/instance",
+            {"model_uid": uid, "model_version": "local--7B--pytorch--none"},
+        ),
+        "create_token_router": ("POST", "/v1/token_routers", router),
+        "update_token_router": ("PUT", "/v1/token_routers/router-a", update),
+    }[mutation]
     entered = asyncio.Event()
     release = asyncio.Event()
-    entries = []
+    conflicts = api._gateway_conflicts
 
-    async def summary():
-        snapshot = list(entries)
+    # Hold the winner between its ownership check and its write.
+    async def check(aliases):
+        snapshot = await conflicts(aliases)
         if provider_first:
             entered.set()
             await release.wait()
-        return {"models": snapshot}
+        return snapshot
 
-    async def upsert(entry, username):
+    async def commit(*args, **kwargs):
         if not provider_first:
             entered.set()
             await release.wait()
-        entries.append({"model_uid": uid, "enabled": True})
-        return {"models": entries}
+        if mutation.startswith("launch"):
+            supervisor.get_instance_info.return_value = [
+                {"model_uid": uid, "status": "CREATING"}
+            ]
+            return uid
+        if mutation == "upsert_autostart_model":
+            supervisor.get_autostart_model_summary.return_value = {
+                "models": [{**model, "enabled": True}]
+            }
+            return supervisor.get_autostart_model_summary.return_value
+        supervisor.list_token_routers.return_value = [router]
+        return router
 
-    supervisor.get_autostart_model_summary.side_effect = summary
-    supervisor.upsert_autostart_model.side_effect = upsert
-    async with client_for(app) as client, asyncio.timeout(10):
-        provider = ("/v1/providers", MANAGED)
-        autostart = ("/v1/autostart/models", {"model_name": "local", "model_uid": uid})
-        first, second = (
-            (provider, autostart) if provider_first else (autostart, provider)
-        )
-        winner = asyncio.create_task(client.post(first[0], json=first[1]))
+    api._gateway_conflicts = check
+    rpc = getattr(supervisor, mutation)
+    rpc.side_effect = commit
+    async with (
+        client_for(app) as client,
+        client_for(local) as control,
+        asyncio.timeout(10),
+    ):
+        provider = client.post("/v1/providers", json=MANAGED)
+        claim = control.request(method, path, json=body)
+        first, second = (provider, claim) if provider_first else (claim, provider)
+        winner = asyncio.create_task(first)
         await entered.wait()
-        contender = asyncio.create_task(client.post(second[0], json=second[1]))
+        contender = asyncio.create_task(second)
         try:
             done, _ = await asyncio.wait([contender], timeout=0.1)
-            assert not done
         finally:
             release.set()
-        assert (await winner).status_code == (201 if provider_first else 200)
-        assert (await contender).status_code == 409
+        success, conflict = await asyncio.gather(winner, contender)
+        assert not done
+        assert success.status_code == (
+            201 if provider_first or mutation == "create_token_router" else 200
+        )
+        assert conflict.status_code == 409
         assert (uid in api._provider_store.models()) == provider_first
-        assert bool(entries) != provider_first
+        assert rpc.await_count == (0 if provider_first else 1)
+
+
+@pytest.mark.asyncio
+async def test_gateway_lock_timeout_precedes_router_lookup(
+    management, monkeypatch, caplog
+):
+    from filelock import AsyncFileLock, Timeout
+
+    from xinference.api.tests.test_token_router_api import create_app
+
+    api, app = management
+    supervisor = api._supervisor_ref
+    routers = create_app(supervisor)
+    routers.state.api = api
+    lock = AsyncMock(side_effect=Timeout("busy.claims.lock"))
+    monkeypatch.setattr(AsyncFileLock, "acquire", lock)
+    async with client_for(app) as client, client_for(routers) as control:
+        path = "/v1/token_routers/router-a"
+        for res in (
+            await client.post("/v1/providers", json=MANAGED),
+            await control.post(path + "/enable"),
+        ):
+            assert res.status_code == 503
+            assert "busy.claims.lock" not in res.text
+        assert "busy.claims.lock" in caplog.text
+        supervisor.get_token_router.assert_not_awaited()
+        supervisor.set_token_router_enabled.assert_not_awaited()
+
+        # Releasing a UID and launching an unrelated model do not need this lock.
+        supervisor.set_token_router_enabled.return_value = {"enabled": False}
+        assert (await control.post(path + "/disable")).status_code == 200
+        app.post("/v1/models")(api.launch_model)
+        supervisor.launch_builtin_model.return_value = "local"
+        model = {"model_name": "local", "model_engine": "vLLM"}
+        assert (await client.post("/v1/models", json=model)).status_code == 200
+        assert lock.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -751,15 +905,22 @@ async def test_disabled_router_owns_uid_even_if_feature_is_off(management, monke
 @pytest.mark.parametrize(
     "method", ["resolve_token_router_runtime", "get_autostart_model_summary"]
 )
-async def test_gateway_supervisor_unavailable(gateway, method):
+async def test_gateway_supervisor_unavailable(gateway, method, caplog):
     api, app = gateway
     api._gateway_client = AsyncMock()
-    getattr(api._supervisor_ref, method).side_effect = TimeoutError()
+    getattr(api._supervisor_ref, method).side_effect = TimeoutError(
+        "supervisor offline"
+    )
     async with client_for(app) as client:
         if method == "get_autostart_model_summary":
             models = (await client.get("/v1/models")).json()["data"]
             assert [row["id"] for row in models] == ["local"]
-        assert (await client.get(f"/v1/models/{UID}")).status_code == 503
+            assert "supervisor offline" in caplog.text
+            caplog.clear()
+        res = await client.get(f"/v1/models/{UID}")
+        assert res.status_code == 503
+        assert "supervisor offline" not in res.text
+        assert "supervisor offline" in caplog.text
         assert (await client.post("/v1/chat/completions", json=BODY)).status_code == 503
         api._gateway_client.send.assert_not_awaited()
 

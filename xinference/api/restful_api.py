@@ -1753,7 +1753,8 @@ class RESTfulAPI(CancelMixin):
                         )
                 except Exception:
                     logger.warning(
-                        "Cannot verify startup gateway aliases against autostart"
+                        "Cannot verify startup gateway aliases against autostart",
+                        exc_info=True,
                     )
             if jobs is not None and (jobs.root / "tasks.db").is_file():
                 try:
@@ -2565,7 +2566,9 @@ class RESTfulAPI(CancelMixin):
             return configured
         try:
             managed = await asyncio.to_thread(self._provider_store.models)
-        except (ProviderUnavailable, ValueError, OSError):
+        except (ProviderUnavailable, ValueError, OSError) as exc:
+            if not isinstance(exc, ProviderUnavailable):
+                logger.exception("Cannot load gateway models")
             if uid is None:
                 # Local model discovery must survive an unreadable provider store.
                 return {}
@@ -2611,6 +2614,9 @@ class RESTfulAPI(CancelMixin):
                 )
                 return aliases & claimed
         except Exception:
+            logger.exception(
+                "Cannot check gateway aliases against local models and routers"
+            )
             raise HTTPException(503, "Cannot verify gateway model ownership") from None
 
     async def _check_gateway_alias(self, model_uid: str) -> None:
@@ -2625,6 +2631,7 @@ class RESTfulAPI(CancelMixin):
                     supervisor.can_launch_model_uid(model_uid),
                 )
         except Exception:
+            logger.exception("Cannot verify gateway model ownership for %s", model_uid)
             raise HTTPException(503, "Cannot verify gateway model ownership") from None
         if model_uid in autostart or runtime is not None or not available:
             raise HTTPException(
@@ -3065,7 +3072,8 @@ class RESTfulAPI(CancelMixin):
                         set(targets), physical_models
                     )
                 except HTTPException:
-                    logger.warning("Omitting gateway aliases with unknown ownership")
+                    # The failed check was logged. Keep local models visible.
+                    pass
                 else:
                     # A startup change or concurrent registration can cause an
                     # ambiguous UID. Do not advertise a model that returns 409.
@@ -3322,13 +3330,10 @@ class RESTfulAPI(CancelMixin):
         else:
             peft_model_config = None
 
-        from .routers.providers import check_gateway_uid_available
+        from .routers.providers import commit_local_claim
 
-        await check_gateway_uid_available(
-            self, model_uid if model_uid is not None else model_name
-        )
-        try:
-            model_uid = await (await self._get_supervisor_ref()).launch_builtin_model(
+        async def launch() -> str:
+            return await (await self._get_supervisor_ref()).launch_builtin_model(
                 model_uid=model_uid,
                 model_name=model_name,
                 model_engine=model_engine,
@@ -3353,6 +3358,11 @@ class RESTfulAPI(CancelMixin):
                 envs=envs,
                 replica_config=replica_config,
                 **kwargs,
+            )
+
+        try:
+            model_uid = await commit_local_claim(
+                self, model_uid if model_uid is not None else model_name, launch
             )
         except HTTPException:
             raise
@@ -3597,7 +3607,7 @@ class RESTfulAPI(CancelMixin):
     ) -> JSONResponse:
         from ..core.autostart import normalize_autostart_model_entry
         from ..core.launch_history_store import AssistantAutostartConflict
-        from .routers.providers import check_gateway_uid_available, commit_gateway_claim
+        from .routers.providers import commit_local_claim
 
         try:
             if isinstance(user, dict):
@@ -3616,19 +3626,14 @@ class RESTfulAPI(CancelMixin):
                 else:
                     entry.pop("_assistant_setup_id", None)
             normalized = normalize_autostart_model_entry(entry)
-            uid = normalized["launch"]["model_uid"]
-            claims_alias = normalized["enabled"] and uid.startswith("external:")
+            uid = normalized["launch"]["model_uid"] if normalized["enabled"] else None
 
             async def save() -> dict:
-                if claims_alias:
-                    await check_gateway_uid_available(self, uid)
                 return await (await self._get_supervisor_ref()).upsert_autostart_model(
                     entry, username=username
                 )
 
-            config = await commit_gateway_claim(
-                self._provider_store if claims_alias else None, save
-            )
+            config = await commit_local_claim(self, uid, save)
             return JSONResponse(content=config)
         except HTTPException:
             raise
@@ -3691,16 +3696,10 @@ class RESTfulAPI(CancelMixin):
         replica_config = _parse_replica_config(payload)
         autoscaling = payload.get("autoscaling")
 
-        from .routers.providers import check_gateway_uid_available
+        from .routers.providers import commit_local_claim
 
-        await check_gateway_uid_available(
-            self,
-            model_uid if model_uid is not None else model_version.partition("--")[0],
-        )
-        try:
-            model_uid = await (
-                await self._get_supervisor_ref()
-            ).launch_model_by_version(
+        async def launch() -> str:
+            return await (await self._get_supervisor_ref()).launch_model_by_version(
                 model_uid=model_uid,
                 model_engine=model_engine,
                 model_type=model_type,
@@ -3711,6 +3710,12 @@ class RESTfulAPI(CancelMixin):
                 replica_config=replica_config,
                 **({"autoscaling": autoscaling} if autoscaling is not None else {}),
             )
+
+        uid = model_uid if model_uid is not None else model_version.partition("--")[0]
+        try:
+            model_uid = await commit_local_claim(self, uid, launch)
+        except HTTPException:
+            raise
         except ValueError as ve:
             logger.error(str(ve), exc_info=True)
             raise HTTPException(status_code=400, detail=str(ve))

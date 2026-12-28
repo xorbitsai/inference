@@ -36,7 +36,11 @@ from ..schemas.router import (
     TokenRouterUpdate,
     normalize_token_router_backend_url,
 )
-from .providers import check_gateway_uid_available
+from .providers import (
+    check_gateway_uid_available,
+    commit_gateway_claim,
+    commit_local_claim,
+)
 
 if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
@@ -352,11 +356,14 @@ async def create_router(
 ) -> JSONResponse:
     data = payload.dict()
     router_uid = data.pop("router_uid")
-    await check_gateway_uid_available(api, payload.virtual_model_uid)
-    try:
-        result = await (await _supervisor(api)).create_token_router(
+
+    async def create() -> dict:
+        return await (await _supervisor(api)).create_token_router(
             router_uid, data, _username(user)
         )
+
+    try:
+        result = await commit_local_claim(api, payload.virtual_model_uid, create)
     except KeyError as exc:
         raise HTTPException(
             status_code=404, detail="Tokenizer asset not found"
@@ -381,11 +388,13 @@ async def update_router(
     api: "RESTfulAPI",
     user: Optional[dict],
 ) -> JSONResponse:
-    await check_gateway_uid_available(api, payload.virtual_model_uid)
-    try:
-        result = await (await _supervisor(api)).update_token_router(
+    async def update() -> dict:
+        return await (await _supervisor(api)).update_token_router(
             router_uid, payload.dict(), _username(user)
         )
+
+    try:
+        result = await commit_local_claim(api, payload.virtual_model_uid, update)
     except KeyError as exc:
         detail = (
             "Token Router not found"
@@ -413,14 +422,21 @@ async def delete_router(router_uid: str, api: "RESTfulAPI") -> JSONResponse:
 async def set_router_enabled(
     router_uid: str, enabled: bool, api: "RESTfulAPI", user: Optional[dict]
 ) -> JSONResponse:
-    try:
+    async def toggle() -> dict:
         supervisor = await _supervisor(api)
         if enabled and (api._gateway_models or api._provider_store):
             current = await supervisor.get_token_router(router_uid)
             if current:
                 await check_gateway_uid_available(api, current["virtual_model_uid"])
-        result = await supervisor.set_token_router_enabled(
+        return await supervisor.set_token_router_enabled(
             router_uid, enabled, _username(user)
+        )
+
+    try:
+        # Resolve the current UID under the lock so an edit cannot change it
+        # between the lookup and enable. Disabling must remain possible.
+        result = await commit_gateway_claim(
+            api._provider_store if enabled else None, toggle
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Token Router not found") from exc
