@@ -66,6 +66,20 @@ msgstr "大規模言語モデルを初期化し、それと対話する："
 msgid "Xinference Client"
 msgstr "Xinference Client"
 
+#: ../../source/user_guide/client_api.rst:81
+msgid ""
+"On HTTP failures, synchronous and asynchronous ``chat`` (before streaming "
+"begins), ``list_models``, ``get_model``, and ``describe_model`` raise "
+"``xinference.client.restful.XinferenceAPIError``, a ``RuntimeError`` "
+"subclass. Read ``status_code``, ``code``, and "
+"``headers.get(\"Retry-After\")`` to handle throttling."
+msgstr ""
+"HTTP エラー時には、同期および非同期の ``chat`` 呼び出し（ストリーミング開始"
+"前）、``list_models``、``get_model``、``describe_model`` が "
+"``xinference.client.restful.XinferenceAPIError`` （``RuntimeError`` のサブクラス）"
+"を送出します。スロットリングに対処するには ``status_code``、``code``、"
+"``headers.get(\"Retry-After\")`` を参照してください。"
+
 #: ../../source/user_guide/client_api.rst:65
 #: ../../source/user_guide/client_api.rst:215
 #: ../../source/user_guide/client_api.rst:278
