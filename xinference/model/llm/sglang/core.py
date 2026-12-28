@@ -26,6 +26,7 @@ from importlib.metadata import version as package_version
 from typing import (
     Any,
     AsyncGenerator,
+    Callable,
     Dict,
     List,
     Optional,
@@ -1333,6 +1334,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         request_id: Optional[str] = None,
         *,
         _coalesce_text: bool = False,
+        _on_empty_usage: Optional[Callable[[Dict], None]] = None,
         **sampling_params,
     ):
         import aiohttp
@@ -1415,6 +1417,14 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                             meta_info["output_top_logprobs"] = pending_top
                             pending_tokens, pending_top = [], []
                     if not cur and not terminal:
+                        # Detokenization can delay text even as usage advances.
+                        # Keep scores buffered until the next visible delta.
+                        if (
+                            _on_empty_usage is not None
+                            and meta_info.get("prompt_tokens") is not None
+                            and meta_info.get("completion_tokens") is not None
+                        ):
+                            _on_empty_usage(meta_info)
                         continue
                     if not incremental_logprobs:
                         (
@@ -2144,7 +2154,6 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             diagnostics = inference_diagnostics.current_chat.get()
 
             async def stream_results(observe) -> AsyncGenerator[CompletionChunk, None]:
-                prompt_tokens, completion_tokens, total_tokens = 0, 0, 0
                 usage = CompletionUsage(
                     prompt_tokens=0, completion_tokens=0, total_tokens=0
                 )
@@ -2164,6 +2173,14 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 terminal_ids = None
                 handoff_checked = False
                 saw_usage = False
+
+                def record_empty_usage(meta: Dict) -> None:
+                    nonlocal usage, saw_usage
+                    if not saw_usage:
+                        observe(meta["prompt_tokens"], meta.get("cached_tokens"))
+                    usage = self._get_completion_usage(meta)
+                    saw_usage = True
+
                 muse = is_muse_family(getattr(self, "model_family", None))
                 scores = MuseSGLangStream() if muse else None
                 async for meta_info, out in self._stream_generate(
@@ -2171,9 +2188,10 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                     image_data,
                     request_id=request_id,
                     _coalesce_text=not tools and not thinking,
+                    _on_empty_usage=record_empty_usage,
                     **sanitized_generate_config,
                 ):
-                    if is_abort_notification(meta_info, completion_tokens):
+                    if is_abort_notification(meta_info, usage["completion_tokens"]):
                         # Preserve the last observed counters (zero before
                         # prefill). The abort echo is not a new text delta.
                         finish_reason = "abort"
@@ -2207,9 +2225,6 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                             new_chunk["choices"][0], meta_info, self._get_tokenizer
                         )
                     output_chars += len(out)
-                    prompt_tokens = meta_info["prompt_tokens"]
-                    completion_tokens = meta_info["completion_tokens"]
-                    total_tokens = prompt_tokens + completion_tokens
                     usage = new_chunk["usage"]
                     saw_usage = True
                     if not out:
@@ -2274,9 +2289,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                     finish_reason=finish_reason,
                     chunk_id=request_id,
                     model_uid=self.model_uid,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    total_tokens=total_tokens,
+                    prompt_tokens=usage["prompt_tokens"],
+                    completion_tokens=usage["completion_tokens"],
+                    total_tokens=usage["total_tokens"],
                 )
                 if diagnostics is not None and saw_usage:
                     diagnostics.usage(usage)

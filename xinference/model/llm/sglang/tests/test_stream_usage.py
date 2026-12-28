@@ -188,6 +188,55 @@ async def test_queued_abort_preserves_only_observed_usage(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chat", [False, True])
+@pytest.mark.parametrize("sparse", [False, True])
+@pytest.mark.parametrize("incremental", [False, True])
+async def test_abort_after_empty_delta_keeps_usage_without_echo(
+    stream_model, chat, sparse, incremental
+):
+    model, events = stream_model
+    model._model_config = {"incremental_streaming_output": incremental}
+    held = event("" if incremental else "a", 2)
+    held["meta_info"]["cached_tokens"] = 5
+    abort = event("a", 2, "abort")
+    if sparse:
+        del abort["meta_info"]["prompt_tokens"]
+    events.extend([event("a", 1), held, abort])
+
+    result = await chunks(model, chat)
+    choices = [choice for chunk in result for choice in chunk["choices"]]
+    assert [choice["finish_reason"] for choice in choices] == [None, "abort"]
+    assert (
+        "".join(
+            (c["delta"].get("content") or "") if chat else c["text"] for c in choices
+        )
+        == "a"
+    )
+    assert result[-1]["usage"] == {
+        "prompt_tokens": 19,
+        "completion_tokens": 2,
+        "total_tokens": 21,
+        "prompt_tokens_details": {"cached_tokens": 5},
+    }
+
+
+@pytest.mark.asyncio
+async def test_advancing_abort_flushes_pending_scores(stream_model):
+    model, events = stream_model
+    model._model_config = {"incremental_streaming_output": True}
+    events.extend([event("a", 1), event("", 2), event("bc", 3, "abort")])
+    for i, item in enumerate(events):
+        item["meta_info"]["output_token_logprobs"] = [[-0.1, i, "abc"[i]]]
+    stream = await model.async_generate("prompt", {"stream": True, "logprobs": 1})
+    output = [chunk async for chunk in stream]
+    choices = [chunk["choices"][0] for chunk in output]
+    assert [c["text"] for c in choices] == ["a", "bc", ""]
+    assert choices[1]["logprobs"]["tokens"] == ["b", "c"]
+    assert choices[2]["finish_reason"] == "abort"
+    assert output[-1]["usage"]["completion_tokens"] == 3
+
+
+@pytest.mark.asyncio
 async def test_running_abort_keeps_new_text_and_error_abort_is_not_success(
     stream_model,
 ):
