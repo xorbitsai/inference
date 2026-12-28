@@ -5148,7 +5148,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
         if trt_nixl and requested_xavier:
             raise ValueError("TRT-LLM native NIXL cannot also enable Xavier")
-        if trt_xavier:
+        if trt_xavier and policy is None:
             kwargs["_xavier_cache_config"] = {
                 "address": (service_address or model_service_address(self)),
                 "uid": f"xavier-cache-{model_uid}",
@@ -5165,14 +5165,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not heterogeneous_pd
             and not heterogeneous_cache
         )
-        policy_xavier = policy is not None and (enable_xavier or sglang_xavier)
+        policy_xavier = policy is not None and (
+            enable_xavier or sglang_xavier or trt_xavier
+        )
         replica_handoff = policy_xavier and not pd_enabled and n_worker == 1
         if policy_xavier and not replica_handoff:
             raise ValueError(
                 "Xavier with replica autoscaling requires ordinary single-worker "
-                "vLLM or SGLang replicas"
+                "vLLM, SGLang or TRT-LLM replicas"
             )
         if replica_handoff:
+            if trt_xavier and cache_backend != "native":
+                raise ValueError(
+                    "TRT-LLM replica handoff requires native Xavier storage"
+                )
             control = self._controller_control
             if control is not None and (
                 getattr(control.authority, "supports_model_service_recovery", False)
@@ -5728,7 +5734,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     )
 
                     cache_actor_class = XavierBytesCacheActor
-                    if replica_handoff and not shared_cache_backend:
+                    if replica_handoff and trt_xavier:
+                        from ..model.llm.trt_llm.scale_in import TRTReplicaCacheActor
+
+                        cache_actor_class = TRTReplicaCacheActor
+                    elif replica_handoff and not shared_cache_backend:
                         from ..model.llm.xavier.backends.bytes.storage import (
                             XavierReplicaCacheActor,
                         )
@@ -8003,8 +8013,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "Adding replicas to Xavier-distributed models is not supported."
                 )
             engine = launch_args.get("model_engine") or ""
-            if engine.lower() not in ("vllm", "sglang"):
-                raise ValueError("Xavier scale-out requires a vLLM or SGLang source")
+            if engine.lower() not in ("vllm", "sglang", "trt-llm"):
+                raise ValueError(
+                    "Xavier scale-out requires a vLLM, SGLang or TRT-LLM source"
+                )
             if model_engine and model_engine.lower() != engine.lower():
                 raise ValueError(f"Xavier scale-out requires the same {engine} engine")
             cache_ref = self._xavier_cache_mapping.get(model_uid)

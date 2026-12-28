@@ -40,8 +40,29 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
     support_draft_model = True
     supports_request_priority_fallback = False
 
+    def set_xavier_config(self, config: dict) -> None:
+        if not config.get("native_scale_in") or self._model_config.get(
+            "_xavier_cache_config"
+        ):
+            raise ValueError("TRT-LLM replica handoff requires native Xavier storage")
+        cache = dict(config["cpu_prefix_cache"])
+        if isinstance(cache["uid"], bytes):
+            cache["uid"] = cache["uid"].decode()
+        cache["scale_in_path"] = config["scale_in_path"]
+        self._model_config["_xavier_cache_config"] = cache
+
+    async def preserve_replica_prefix_cache(self, lease: str) -> None:
+        from ....core.lifecycle import finish_before_cancelling
+        from .scale_in import preserve
+
+        load = self.get_engine_load()
+        if load is None or load.running:
+            raise RuntimeError("TRT-LLM replica is not idle")
+        await finish_before_cancelling(preserve(self._xavier_cache_config, lease))
+
     def enable_engine_load_reporting(self) -> None:
-        if self._model_config.get("_xavier_cache_config") or self._model_config.get(
+        cache = self._model_config.get("_xavier_cache_config")
+        if (cache and not cache.get("scale_in_path")) or self._model_config.get(
             "_nixl_config"
         ):
             raise ValueError("TRT-LLM replica autoscaling requires ordinary replicas")

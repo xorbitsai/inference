@@ -147,6 +147,7 @@ def test_ordinary_xavier_shards_the_contract_per_rank(monkeypatch, checkpoint):
     "options, cache, version, match",
     [
         ({"tensor_parallel_size": 2}, {}, "1.2.1", "TP>1"),
+        ({}, {"scale_in_path": "/tmp/handoff"}, "1.2.1", "replica handoff"),
         ({"tensor_parallel_size": 3}, {}, NEW, "divisible"),
         ({"context_parallel_size": 2}, {}, NEW, "CP=1"),
         ({"kv_cache_config": {"host_cache_size": 1}}, {}, NEW, "offload"),
@@ -1149,3 +1150,126 @@ async def test_failed_engine_shutdown_keeps_admitted_pages_pinned(
         for worker in ranks:
             assert worker.pool[1].view(torch.uint8).unique().tolist() == [7]
         ranks[1].client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2)])
+async def test_replica_handoff_restores_evicted_and_decoded_pages(
+    monkeypatch, connector, tp, pp
+):
+    import tempfile
+
+    from xoscar.backends.allocate_strategy import ProcessIndex
+
+    from ...xavier.contract import build_prefix_keys
+    from ..scale_in import TRTReplicaCacheActor, preserve
+
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 2, 1, 4, 4, "bfloat16"
+    )
+    page_bytes = contract.layer_nbytes * contract.num_layers
+    # Run all store operations on the cache actor's own loop, as in a
+    # deployment with separate model processes for the MPI ranks.
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=1)
+    async with pool:
+        actor = await xo.create_actor(
+            TRTReplicaCacheActor,
+            4 * page_bytes,
+            address=pool.external_address,
+            uid="retire",
+            allocate_strategy=ProcessIndex(1),
+        )
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            config = dict(
+                address=actor.address,
+                uid="retire",
+                engine_version=NEW,
+                tensor_parallel_size=tp,
+                pipeline_parallel_size=pp,
+                contract=contract.to_dict(),
+                global_contract=dict(
+                    contract.to_dict(), num_kv_heads=tp, num_layers=2 * pp
+                ),
+                scale_in_path=f"{root}/handoff",
+            )
+            monkeypatch.setenv(WORKER_CONFIG_ENV, json.dumps(config))
+            scheduler = await asyncio.to_thread(
+                connector.XavierConnectorScheduler, None
+            )
+            ranks = []
+            for rank in range(2):
+                monkeypatch.setattr(connector, "_local_rank", lambda rank=rank: rank)
+                worker = await asyncio.to_thread(connector.XavierConnectorWorker, None)
+                worker.register_kv_caches(
+                    torch.full((3, 2, 2, 16), rank + 1, dtype=torch.bfloat16)
+                )
+                ranks.append(worker)
+
+            # The second page completes in decode and has never been published.
+            scheduler.update_state_after_alloc(
+                SimpleNamespace(request_id=1, get_tokens=lambda _: list(range(7))),
+                [0, 1],
+            )
+            prompt = _meta(1, [0, 1], 0, 7)
+            prompt.cached_requests = []
+            prompt.new_requests[0].new_tokens = list(range(7))
+            prompt.new_requests[0].cache_salt = None
+            decode = SimpleNamespace(
+                new_requests=[],
+                cached_requests=[
+                    SimpleNamespace(
+                        request_id=1, new_tokens=[7], new_block_ids=[], cache_salt=None
+                    )
+                ],
+            )
+            for step in (prompt, decode):
+                meta = scheduler.build_connector_meta(step)
+                for worker in ranks:
+                    worker.bind_connector_meta(meta)
+                    worker.start_load_kv(None)
+                    await asyncio.to_thread(
+                        worker.wait_for_save, SimpleNamespace(synchronize=lambda: None)
+                    )
+            ns = scheduler.client.namespace
+            keys = [k.digest for k in build_prefix_keys(contract, list(range(8)))]
+            for worker in ranks:
+                assert await asyncio.to_thread(_flushed, worker)
+            assert (await actor.get_stats())["pages"] == 2
+            # Evict the best-effort publications. None of the four shards
+            # needed for the handoff can come from the shared cache.
+            other = torch.zeros(page_bytes, dtype=torch.uint8)
+            assert all(await actor.put(ns, list("abcd"), [other] * 4))
+            assert not await actor.exists(ns, [connector.shard_key(keys[0], 0, 2)])
+            lease = await actor.begin_scale_in()
+            await preserve(config, lease)
+            assert (await actor.get_stats())["pages"] == 4
+            with pytest.raises(RuntimeError, match="capacity"):
+                await actor.prepare_scale_in(ns, ["extra"], lease)
+            assert await actor.put(ns, ["extra"], [other]) == [False]
+            await actor.release_scale_in(lease)
+            assert not await actor.renew_scale_in(lease)
+            assert not await actor.put_scale_in(ns, ["late"], [other], lease)
+            count, ticket, _ = await asyncio.to_thread(
+                scheduler.client.pin_sharded_prefix, keys
+            )
+            assert count == 2
+            for rank, worker in enumerate(ranks):
+                shards = [connector.shard_key(k, rank, 2) for k in keys]
+                pages = await asyncio.to_thread(
+                    worker.client.read_pinned, shards, ticket
+                )
+                assert all(
+                    torch.all(page.view(torch.bfloat16) == rank + 1) for page in pages
+                )
+            await asyncio.to_thread(scheduler.client.release, ticket)
+
+            # Reusing a slot even for a partial tail must invalidate the old page.
+            ranks[0].bind_connector_meta(connector.XavierMetadata(allocated=[1]))
+            ranks[0].start_load_kv(None)
+            lease = await actor.begin_scale_in()
+            with pytest.raises(RuntimeError, match="disagree"):
+                await preserve(config, lease)
+            await actor.release_scale_in(lease)
+            assert not (await actor.get_stats())["active_handoffs"]
+            with pytest.raises(FileNotFoundError):
+                await preserve(dict(config, scale_in_path=f"{root}/gone"), lease)

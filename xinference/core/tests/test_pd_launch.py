@@ -2322,6 +2322,7 @@ async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
         ("vLLM", 1, {}),
         ("vLLM", 2, {"xavier_cache_backend": "native", "xavier_cache_bytes": 8192}),
         ("SGLang", 1, {}),
+        ("TRT-LLM", 2, {"xavier_cache_bytes": 16384}),
         (
             "SGLang",
             2,
@@ -2360,6 +2361,18 @@ async def test_xavier_replica_handoff(
         await supervisor.launch_builtin_model(**kwargs)
     assert not actors
     provider.SUPPORTS_XAVIER_SCALE_IN = True
+    if engine == "TRT-LLM":
+        invalid = dict(kwargs)
+        invalid.pop("xavier_cache_bytes")
+        invalid.update(
+            xavier_cache_backend="lmcache",
+            xavier_cache_backend_config=dict(
+                cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+            ),
+        )
+        with pytest.raises(ValueError, match="requires native Xavier"):
+            await supervisor.launch_builtin_model(**invalid)
+        assert not actors
     await supervisor.launch_builtin_model(**kwargs)
     lmcache = options.get("xavier_cache_backend") == "lmcache"
     assert "XavierCacheActor" not in actors
@@ -2368,7 +2381,9 @@ async def test_xavier_replica_handoff(
         cache.enable_scale_in.assert_awaited_once()
         expected = options["xavier_cache_backend_config"]["cpu_bytes"]
     else:
-        cache = actors["XavierReplicaCacheActor"]
+        cache = actors[
+            "TRTReplicaCacheActor" if engine == "TRT-LLM" else "XavierReplicaCacheActor"
+        ]
         assert "XavierHistoryCacheActor" not in actors
         expected = options.get("xavier_cache_bytes", 512 * 1024**2)
         assert cache.constructor_kwargs["capacity_bytes"] == expected
