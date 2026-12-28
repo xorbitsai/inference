@@ -1198,11 +1198,17 @@ def test_to_chat_completion_chunks_start_tag_after_leading_whitespace(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stream_mode", ["sync", "async"])
-@pytest.mark.parametrize("explicit_stop", [False, True])
-async def test_chat_stream_flushes_partial_start_before_stop(
-    stream_mode, explicit_stop
-):
+@pytest.mark.parametrize(
+    ("stream_mode", "terminal"),
+    [
+        ("sync", {"choices": []}),
+        ("async", {"choices": []}),
+        ("sync", {"choices": [], "content": "", "finish_reason": "stop"}),
+        ("async", {"choices": [], "content": "", "finish_reason": "stop"}),
+        ("async", {"choices": [], "content": ""}),
+    ],
+)
+async def test_chat_stream_flushes_partial_start_before_stop(stream_mode, terminal):
     parser = ReasoningParser(True, "<think>", "</think>")
     ctx = {"enable_thinking": True, "reasoning_content": True}
     base = {
@@ -1211,15 +1217,12 @@ async def test_chat_stream_flushes_partial_start_before_stop(
         "created": 123,
         "object": "text_completion",
     }
-    terminal = {"choices": []}
-    if explicit_stop:
-        terminal = {**base, "choices": [], "content": "", "finish_reason": "stop"}
     chunks = [
         {
             **base,
             "choices": [{"index": 0, "text": "<th", "finish_reason": None}],
         },
-        terminal,
+        {**base, **terminal} if terminal.get("finish_reason") else terminal,
     ]
 
     async def _source():
@@ -1238,7 +1241,7 @@ async def test_chat_stream_flushes_partial_start_before_stop(
     assert choices[-1]["finish_reason"] == "stop"
     assert all(choice.get("finish_reason") is None for choice in choices[:-1])
     # The sync converter can return the last fragment on the explicit stop itself.
-    if not explicit_stop:
+    if not terminal.get("finish_reason"):
         assert choices[-1]["delta"] == {}
     deltas = [choice["delta"] for choice in choices]
     assert "".join(d.get("reasoning_content") or "" for d in deltas) == "\n<th"
@@ -1246,7 +1249,7 @@ async def test_chat_stream_flushes_partial_start_before_stop(
 
 
 @pytest.mark.parametrize("content", ["", "text"])
-def test_top_level_content_does_not_flush_incomplete_start(content):
+def test_sync_top_level_content_does_not_flush_incomplete_start(content):
     parser = ReasoningParser(True, "<think>", "</think>")
     base = {"id": "cmpl-test", "model": "test-model", "created": 123}
     chunks = [

@@ -483,6 +483,15 @@ class ReasoningParser:
 
         states: Dict[int, Dict[str, Any]] = {}
         for chunk in chunks:
+            # Only the sync converter treats top-level content as a delta.
+            # The async converter treats choice-less chunks as usage or stop.
+            if (
+                not chunk.get("choices")
+                and chunk.get("content") is not None
+                and chunk.get("finish_reason") is None
+            ):
+                yield chunk
+                continue
             yield from self._insert_start_tag(chunk, states)
         yield from self._flush_partial_starts(states)
 
@@ -513,11 +522,7 @@ class ReasoningParser:
         opening tag."""
         prepared: List[Any] = []
         choices = cast(List[Dict[str, Any]], chunk.get("choices") or [])
-        # Top-level content is a delta until it carries a finish reason.
-        # Flush before forwarding the terminal chunk, even for content="".
-        if not choices and (
-            chunk.get("content") is None or chunk.get("finish_reason") is not None
-        ):
+        if not choices:
             prepared.extend(self._flush_partial_starts(states))
         for choice in choices:
             if not choice:
