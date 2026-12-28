@@ -228,6 +228,7 @@ async def test_api_forwards_inference_execution_handle_from_state_only(
         uid=b"priority-model-0",
         chat=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
         generate=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
+        supports_execution_handle=AsyncMock(return_value=True),
         is_vllm_backend=AsyncMock(return_value=False),
         is_transformers_batching_enabled=AsyncMock(return_value=False),
     )

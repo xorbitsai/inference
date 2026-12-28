@@ -1518,6 +1518,45 @@ async def test_abort_request_routes_execution_handle_across_replicas(monkeypatch
     assert result == {"msg": "NO_OP"}
     assert no_handle_calls == [model0, model1]
 
+    class OldActor:
+        async def abort_request(
+            self, request_id, block_duration, _rpc_operation_request_id=None
+        ):
+            return "DONE"
+
+    async def fake_old_actor_call(actor, method, *args, **kwargs):
+        if method == "get_model_for_abort":
+            return OldActor()
+        return await getattr(actor, method)(*args, **kwargs)
+
+    monkeypatch.setattr(supervisor_module, "actor_call", fake_old_actor_call)
+    result = await abort_request(
+        receiver, "model", "req-old", execution_handle="live-handle"
+    )
+    assert result == {"msg": "NO_OP"}
+
+    class InternalActor:
+        async def abort_request(
+            self,
+            request_id,
+            block_duration,
+            _rpc_operation_request_id=None,
+            execution_handle=None,
+            **kwargs,
+        ):
+            raise TypeError("internal failure")
+
+    async def fake_internal_actor_call(actor, method, *args, **kwargs):
+        if method == "get_model_for_abort":
+            return InternalActor()
+        return await getattr(actor, method)(*args, **kwargs)
+
+    monkeypatch.setattr(supervisor_module, "actor_call", fake_internal_actor_call)
+    with pytest.raises(TypeError, match="internal failure"):
+        await abort_request(
+            receiver, "model", "req-internal", execution_handle="live-handle"
+        )
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["get_chat_model", "abort_request"])

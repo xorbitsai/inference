@@ -196,6 +196,20 @@ from .utils import get_request_route_path, require_chat_model, require_model
 
 logger = logging.getLogger(__name__)
 
+
+async def _supports_execution_handle(model) -> bool:
+    try:
+        supports = getattr(model, "supports_execution_handle", None)
+        if not callable(supports):
+            return False
+        result = await asyncio.wait_for(supports(), timeout=1.0)
+        return result is True
+    except asyncio.TimeoutError:
+        return False
+    except Exception:
+        return False
+
+
 INFERENCE_ADMISSION_VERSION = 1
 
 
@@ -3995,7 +4009,7 @@ class RESTfulAPI(CancelMixin):
             raw_kwargs.pop("request_id", None)
 
         execution_handle = getattr(request.state, "inference_execution_handle", None)
-        if execution_handle is not None:
+        if execution_handle is not None and await _supports_execution_handle(model):
             model_call_kwargs["inference_execution_handle"] = execution_handle
 
         if body.stream:
@@ -7338,7 +7352,7 @@ class RESTfulAPI(CancelMixin):
                 expected_assistant_setup_id
             )
         execution_handle = getattr(request.state, "inference_execution_handle", None)
-        if execution_handle is not None:
+        if execution_handle is not None and await _supports_execution_handle(model):
             model_call_kwargs["inference_execution_handle"] = execution_handle
         if is_vllm_backend:
             kwargs.pop("request_id", None)

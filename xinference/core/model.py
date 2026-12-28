@@ -212,9 +212,15 @@ async def _await_owned_task(
 
 
 class _RealtimeFileStream:
-    def __init__(self, raw, request_id: Optional[str]):
+    def __init__(
+        self,
+        raw,
+        request_id: Optional[str],
+        execution_handle: Optional[str] = None,
+    ):
         self.raw = raw
         self.request_id = request_id
+        self.execution_handle = execution_handle
         self.entry_task = asyncio.current_task()
         self.finish: Optional[Callable[[bool, float], None]] = None
         self.cancelled = threading.Event()
@@ -1992,7 +1998,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     def _queue_realtime_file_stream(self, output_type: str, raw, request_id):
         diagnostics = inference_diagnostics.current_chat.get()
-        lease = _RealtimeFileStream(raw, request_id)
+        lease = _RealtimeFileStream(
+            raw, request_id, self._request_handles.get(request_id)
+        )
         stop = object()
         stream_out: Union[queue.Queue, asyncio.Queue]
         if _is_sync_stream(raw):
@@ -2664,23 +2672,39 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         from ..model.scheduler.core import AbortRequestMessage
 
         request = self.__dict__.get("_kv_requests", {}).get(request_id)
+        if execution_handle is not None and (
+            not isinstance(execution_handle, str) or not execution_handle
+        ):
+            return AbortRequestMessage.NO_OP.name
         if execution_handle is not None:
-            stream = self.__dict__.get("_request_streams", {}).get(request_id)
-            if stream is not None:
-                stream_handle_valid = (
-                    getattr(stream, "execution_handle", None) == execution_handle
-                    and not stream.done.is_set()
-                )
-                if not stream_handle_valid:
+            realtime_stream = next(
+                (
+                    stream
+                    for stream in self.__dict__.get("_realtime_file_streams", ())
+                    if stream.request_id == request_id
+                ),
+                None,
+            )
+            if realtime_stream is not None:
+                if realtime_stream.execution_handle != execution_handle:
                     return AbortRequestMessage.NO_OP.name
-            elif request is None:
-                ordinary_handle_valid = self._is_execution_handle_valid(
-                    request_id, execution_handle
-                )
-                if not ordinary_handle_valid:
+            else:
+                stream = self.__dict__.get("_request_streams", {}).get(request_id)
+                if stream is not None:
+                    stream_handle_valid = (
+                        getattr(stream, "execution_handle", None) == execution_handle
+                        and not stream.done.is_set()
+                    )
+                    if not stream_handle_valid:
+                        return AbortRequestMessage.NO_OP.name
+                elif request is None:
+                    ordinary_handle_valid = self._is_execution_handle_valid(
+                        request_id, execution_handle
+                    )
+                    if not ordinary_handle_valid:
+                        return AbortRequestMessage.NO_OP.name
+                elif getattr(request, "execution_handle", None) != execution_handle:
                     return AbortRequestMessage.NO_OP.name
-            elif getattr(request, "execution_handle", None) != execution_handle:
-                return AbortRequestMessage.NO_OP.name
 
         def remember_abort():
             # Retain only the exact iterator UID until REST cleanup. Bound
@@ -2766,7 +2790,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
         for ref in generations:
             try:
-                value = await ref.abort_request(request_id, block_duration)
+                if execution_handle is not None:
+                    value = await ref.abort_request(
+                        request_id, block_duration, execution_handle=execution_handle
+                    )
+                else:
+                    value = await ref.abort_request(request_id, block_duration)
                 if (
                     value == AbortRequestMessage.DONE.name
                     or generation_result == AbortRequestMessage.NO_OP.name
@@ -2924,6 +2953,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._require_ready()
         supports = getattr(self._model, "supports_agent_cache_lifecycle", None)
         return supports is not None and supports() is True
+
+    @rpc_context
+    def supports_execution_handle(self) -> bool:
+        self._require_ready()
+        return True
 
     @rpc_context
     def supports_chat_priority(self) -> bool:

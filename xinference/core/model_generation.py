@@ -68,6 +68,7 @@ class _KVRequest:
     target: Any
     cancelled: bool = False
     lease: Optional[str] = None
+    execution_handle: Optional[str] = None
 
 
 def _check_generation_capacity(model, caches, config, reused):
@@ -328,7 +329,12 @@ class ModelGenerationMixin:
                     raise RequestIdConflictError(f"Duplicate request id: {request_id}")
                 raw = kwargs.get("raw_params")
                 token = raw.get("_pending_stream_id") if isinstance(raw, dict) else None
-                request = requests[request_id] = _KVRequest(request_id, token, target)
+                request = requests[request_id] = _KVRequest(
+                    request_id,
+                    token,
+                    target,
+                    execution_handle=kwargs.get("inference_execution_handle"),
+                )
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
             try:

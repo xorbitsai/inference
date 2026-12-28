@@ -11488,18 +11488,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 model_uid=rep_mid,
                 _rpc_operation_request_id=request_id,
             )
-            result_info = await actor_call(
-                model_ref,
-                "abort_request",
-                request_id,
-                block_duration,
-                _rpc_operation_request_id=request_id,
-                **(
-                    {"execution_handle": execution_handle}
-                    if execution_handle is not None
-                    else {}
-                ),
-            )
+            try:
+                result_info = await actor_call(
+                    model_ref,
+                    "abort_request",
+                    request_id,
+                    block_duration,
+                    _rpc_operation_request_id=request_id,
+                    **(
+                        {"execution_handle": execution_handle}
+                        if execution_handle is not None
+                        else {}
+                    ),
+                )
+            except TypeError as exc:
+                if (
+                    execution_handle is None
+                    or "got an unexpected keyword argument 'execution_handle'"
+                    not in str(exc)
+                ):
+                    raise
+                result_info = AbortRequestMessage.NO_OP.name
             res["msg"] = result_info
             if result_info == AbortRequestMessage.DONE.name:
                 break

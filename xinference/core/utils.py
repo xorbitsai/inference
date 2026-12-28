@@ -191,7 +191,12 @@ def log_async(
                 [
                     "%s=%s" % (key, truncate_log_arg(value))
                     for key, value in kwargs.items()
-                    if ignore_kwargs is None or key not in ignore_kwargs
+                    if (ignore_kwargs is None or key not in ignore_kwargs)
+                    and key
+                    not in (
+                        "execution_handle",
+                        "inference_execution_handle",
+                    )
                 ]
             )
             fields = {
@@ -1056,16 +1061,19 @@ class CancelMixin:
             import uuid
 
             execution_handle = uuid.uuid4().hex
-        elif execution_handle:
-            bound = self._execution_handles.get(execution_handle)
+        elif not isinstance(execution_handle, str) or not execution_handle:
+            raise RequestIdConflictError("Invalid execution handle")
+        else:
+            try:
+                bound = self._execution_handles.get(execution_handle)
+            except TypeError as exc:
+                raise RequestIdConflictError("Invalid execution handle") from exc
             if bound is not None:
                 bound_request_id, bound_task = bound
                 if bound_request_id != request_id and not bound_task.done():
                     raise RequestIdConflictError(
                         "Execution handle is already bound to a live request"
                     )
-        else:
-            raise RequestIdConflictError("Invalid execution handle")
         self._invalidate_execution_handle(request_id)
         current_task = asyncio.current_task()
         assert current_task is not None
@@ -1079,18 +1087,30 @@ class CancelMixin:
         current_task.add_done_callback(_cleanup_callback)
         return execution_handle
 
-    def _invalidate_execution_handle(self, request_id: Optional[str]):
+    def _invalidate_execution_handle(
+        self, request_id: Optional[str], execution_handle: Optional[str] = None
+    ):
         if request_id is None:
             return
-        execution_handle = self._request_handles.pop(request_id, None)
-        if execution_handle is not None:
-            self._execution_handles.pop(execution_handle, None)
+        current_handle = self._request_handles.get(request_id)
+        if current_handle is None:
+            return
+        if execution_handle is not None and current_handle != execution_handle:
+            return
+        record = self._execution_handles.get(current_handle)
+        if record is None or record[0] != request_id:
+            return
+        self._request_handles.pop(request_id, None)
+        self._execution_handles.pop(current_handle, None)
 
     def _cleanup_execution_handle(
         self, request_id: str, execution_handle: str, task: asyncio.Task
     ):
-        record = self._execution_handles.get(execution_handle)
-        if record is None or record[1] is not task:
+        try:
+            record = self._execution_handles.get(execution_handle)
+        except TypeError:
+            return False
+        if record is None or record[0] != request_id or record[1] is not task:
             return
         self._execution_handles.pop(execution_handle, None)
         if self._request_handles.get(request_id) == execution_handle:

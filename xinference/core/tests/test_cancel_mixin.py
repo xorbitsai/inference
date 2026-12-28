@@ -9,6 +9,58 @@ import pytest
 from ..utils import CancelMixin, RequestIdConflictError
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["", 1, [], {}, object()])
+async def test_add_running_task_rejects_bad_handle(bad):
+    mixin = CancelMixin()
+    request_id = f"bad-{id(mixin)}"
+    with pytest.raises(RequestIdConflictError):
+        mixin._add_running_task(request_id, bad)
+
+
+def test_log_async_redacts_execution_handles(caplog):
+    import logging
+
+    from ..utils import log_async
+
+    logger = logging.getLogger("test_cancel_mixin.log_async_redaction")
+    caplog.set_level(logging.DEBUG, logger=logger.name)
+
+    handle1 = "execution-handle-secret-9f1c"
+    handle2 = "inference-execution-handle-secret-2b7e"
+    business_value = "business-kwarg-visible-4d2a"
+    received = {}
+
+    @log_async(logger=logger)
+    async def decorated(**kwargs):
+        received.update(kwargs)
+        return "ok"
+
+    loop = asyncio.new_event_loop()
+    try:
+        asyncio.set_event_loop(loop)
+        result = loop.run_until_complete(
+            decorated(
+                execution_handle=handle1,
+                inference_execution_handle=handle2,
+                business_kwarg=business_value,
+            )
+        )
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()
+
+    assert result == "ok"
+    assert received == {
+        "execution_handle": handle1,
+        "inference_execution_handle": handle2,
+        "business_kwarg": business_value,
+    }
+    assert handle1 not in caplog.text
+    assert handle2 not in caplog.text
+    assert business_value in caplog.text
+
+
 async def _registered_task(mixin, request_id, registered, finish):
     registered.set_result(mixin._add_running_task(request_id))
     await finish.wait()
