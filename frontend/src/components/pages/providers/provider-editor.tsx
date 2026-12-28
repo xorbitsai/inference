@@ -175,7 +175,7 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
               />
             </label>
             <label className="space-y-1.5">
-              <span>Base URL</span>
+              <span>{t('providers.baseUrl')}</span>
               <Input
                 type="url"
                 value={url}
@@ -190,7 +190,7 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
           <div className="flex flex-wrap items-end gap-2">
             <div className="min-w-40 flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-x-2">
-                <label htmlFor="provider-api-key">API Key</label>
+                <label htmlFor="provider-api-key">{t('providers.apiKey')}</label>
                 {isCloud && (
                   <a
                     href={XINFERENCE_CLOUD_KEYS_URL}
@@ -300,7 +300,7 @@ export default function ProviderEditor({ provider, preset, reserved, onClose, on
                             maxLength={91}
                             aria-label={t('providers.alias') + ' ' + row.model}
                             className="h-8 border-none px-0.5 text-xs focus-visible:ring-0"
-                            placeholder="alias"
+                            placeholder={t('providers.aliasPlaceholder')}
                             onChange={(e) => update(index, { alias: e.target.value })}
                           />
                         </div>

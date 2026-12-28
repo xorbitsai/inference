@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Callable, Coroutine
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import httpx
 from fastapi import HTTPException, Request, Security
+from filelock import AsyncFileLock
 
 from ..._model_catalog import MODEL_KINDS, model_package_name
 from ..provider_store import (
@@ -24,6 +26,36 @@ from ..responses import JSONResponse
 
 if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
+
+
+_T = TypeVar("_T")
+
+
+async def commit_gateway_claim(
+    store: ProviderStore | None, commit: Callable[[], Coroutine[Any, Any, _T]]
+) -> _T:
+    """Serialize alias checks and writes across API processes on this host."""
+    if store is None:
+        return await commit()
+    # The store's own lock only covers the encrypted file, not supervisor RPCs.
+    lock = AsyncFileLock(
+        store.path.with_suffix(".claims.lock"), timeout=5, preserve_lock_file=True
+    )
+    try:
+        await lock.acquire()
+    except OSError:
+        raise HTTPException(503, "Cannot lock gateway model ownership") from None
+    try:
+        # A disconnected caller must not release the lock while a worker
+        # thread or the supervisor is still committing the change.
+        task = asyncio.create_task(commit())
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+    finally:
+        await lock.release()
 
 
 async def check_gateway_uid_available(api: RESTfulAPI, model_uid: str | None) -> None:
@@ -99,11 +131,15 @@ async def _save(request: Request, provider_id: str | None = None) -> JSONRespons
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     active = {"external:" + row.alias for row in provider.models if row.enabled}
-    if active and await request.app.state.api._gateway_conflicts(active):
-        raise HTTPException(
-            409, "Gateway alias conflicts with a local or virtual model"
-        )
-    await _write(store, provider, previous)
+
+    async def save() -> None:
+        if active and await request.app.state.api._gateway_conflicts(active):
+            raise HTTPException(
+                409, "Gateway alias conflicts with a local or virtual model"
+            )
+        await _write(store, provider, previous)
+
+    await commit_gateway_claim(store if active else None, save)
     return JSONResponse(content=provider.public(), status_code=200 if previous else 201)
 
 

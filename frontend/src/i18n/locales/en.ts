@@ -243,6 +243,9 @@ const en = {
     models: 'Add chat models',
     search: 'Search the catalog or enter a model ID',
     upstream: 'Upstream model ID',
+    baseUrl: 'Base URL',
+    apiKey: 'API Key',
+    aliasPlaceholder: 'alias',
     alias: 'Xinference alias',
     format:
       'Start with a letter or digit. Use only letters, digits, dots, hyphens and underscores.',

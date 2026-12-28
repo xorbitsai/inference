@@ -152,3 +152,11 @@ msgstr "プロバイダーの保存先にアクセスできない、またはモ
 #: ../../source/getting_started/environments.rst:559
 msgid "Provider discovery timed out"
 msgstr "モデル検索がタイムアウト"
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "自動起動を有効にすると、モデルの起動前でもそのモデル ID が予約されます。Xinference は起動時に設定ファイルのエイリアスとの競合をログに記録します。競合が解消されるまで、該当する ID はモデル一覧に表示されず、その ID へのリクエストには HTTP 409 が返されます。"
+
+#: ../../source/getting_started/environments.rst:506
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "外部チャットリクエストの接続タイムアウトは 10 秒です。チャンク間の待ち時間も含め、300 秒間データを受信しないと読み取りがタイムアウトします。応答開始前にタイムアウトした場合は HTTP 504 が返されます。ストリーミングがすでに始まっている場合は、途中で終了します。"

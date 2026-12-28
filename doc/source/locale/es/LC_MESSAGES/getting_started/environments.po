@@ -817,3 +817,11 @@ msgstr "Almacenamiento de proveedores o comprobación del ID de modelo no dispon
 #: ../../source/getting_started/environments.rst:559
 msgid "Provider discovery timed out"
 msgstr "Se agotó el tiempo de consulta de modelos"
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "Una entrada de inicio automático habilitada reserva el ID del modelo incluso antes de que se inicie. Al arrancar, Xinference registra cualquier conflicto con un alias del archivo de configuración. Hasta que resuelva el conflicto, Xinference oculta el ID afectado en la lista de modelos y devuelve HTTP 409 para las solicitudes dirigidas a ese ID."
+
+#: ../../source/getting_started/environments.rst:506
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "En las solicitudes de chat externas, el tiempo de espera de conexión es de 10 segundos. La lectura caduca tras 300 segundos de inactividad, incluso entre bloques de datos. Si el tiempo se agota antes de que comience la respuesta, Xinference devuelve HTTP 504. Si la transmisión ya ha comenzado, finaliza antes de tiempo."

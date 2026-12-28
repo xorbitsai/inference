@@ -244,6 +244,9 @@ const ja = {
     models: 'チャットモデルを追加',
     search: 'カタログを検索またはモデル ID を入力',
     upstream: '提供元のモデル ID',
+    baseUrl: 'ベース URL',
+    apiKey: 'API キー',
+    aliasPlaceholder: 'エイリアス',
     alias: 'Xinference エイリアス',
     format: '英数字で始め、英数字、ピリオド、ハイフン、アンダースコアのみを使用してください。',
     fileConflict:

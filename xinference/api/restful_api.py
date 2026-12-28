@@ -1739,6 +1739,22 @@ class RESTfulAPI(CancelMixin):
         gc.freeze()
         jobs = getattr(getattr(_app, "state", None), "generation_tasks", None)
         try:
+            if self._gateway_models:
+                # Keep the API available to resolve a conflict. Discovery and
+                # inference recheck ownership, including after an admin edit.
+                try:
+                    async with asyncio.timeout(5):
+                        autostart = await self._gateway_autostart_uids()
+                    conflicts = self._gateway_models.keys() & autostart
+                    if conflicts:
+                        logger.warning(
+                            "Startup gateway aliases blocked by enabled autostart models: %s",
+                            sorted(conflicts),
+                        )
+                except Exception:
+                    logger.warning(
+                        "Cannot verify startup gateway aliases against autostart"
+                    )
             if jobs is not None and (jobs.root / "tasks.db").is_file():
                 try:
                     await jobs.start()
@@ -2552,9 +2568,6 @@ class RESTfulAPI(CancelMixin):
         except (ProviderUnavailable, ValueError, OSError):
             if uid is None:
                 # Local model discovery must survive an unreadable provider store.
-                logger.warning(
-                    "Omitting unavailable gateway models from the model list"
-                )
                 return {}
             raise HTTPException(503, "Cannot load the provider configuration") from None
         if not configured or not managed:
@@ -2569,6 +2582,12 @@ class RESTfulAPI(CancelMixin):
             k: v for k, v in {**configured, **managed}.items() if k not in conflicts
         }
 
+    async def _gateway_autostart_uids(self) -> set[str]:
+        # Waiting for a worker or retrying a launch still reserves the UID.
+        supervisor = await self._get_supervisor_ref()
+        summary = await supervisor.get_autostart_model_summary()
+        return {row["model_uid"] for row in summary["models"] if row["enabled"]}
+
     async def _gateway_conflicts(
         self, aliases: set[str], physical: Optional[dict] = None
     ) -> set[str]:
@@ -2577,26 +2596,15 @@ class RESTfulAPI(CancelMixin):
             async with asyncio.timeout(5):
                 supervisor = await self._get_supervisor_ref()
                 if physical is None:
-                    # On provider save, include enabled autostart entries that
-                    # haven't published an instance yet.
-                    running, autostart = await asyncio.gather(
-                        supervisor.list_models(),
-                        supervisor.get_autostart_model_summary(),
-                    )
-                    claimed = {
-                        row["model_uid"]
-                        for row in autostart["models"]
-                        if row["enabled"]
-                    }
-                    claimed.update(running)
-                else:
-                    claimed = set(physical)
+                    physical = await supervisor.list_models()
                 # Loading models can already own a UID before list_models
                 # advertises it. Query in bulk, not once per provider binding.
-                routers, instances = await asyncio.gather(
+                claimed, routers, instances = await asyncio.gather(
+                    self._gateway_autostart_uids(),
                     supervisor.list_token_routers(),
                     supervisor.get_instance_info(None, None),
                 )
+                claimed.update(physical)
                 claimed.update(row["virtual_model_uid"] for row in routers)
                 claimed.update(
                     row["model_uid"] for row in instances if row["status"] != "ERROR"
@@ -2611,13 +2619,14 @@ class RESTfulAPI(CancelMixin):
         try:
             async with asyncio.timeout(5):
                 supervisor = await self._get_supervisor_ref()
-                runtime, available = await asyncio.gather(
+                autostart, runtime, available = await asyncio.gather(
+                    self._gateway_autostart_uids(),
                     supervisor.resolve_token_router_runtime(model_uid),
                     supervisor.can_launch_model_uid(model_uid),
                 )
         except Exception:
             raise HTTPException(503, "Cannot verify gateway model ownership") from None
-        if runtime is not None or not available:
+        if model_uid in autostart or runtime is not None or not available:
             raise HTTPException(
                 409, "Gateway alias conflicts with a local or virtual model"
             )
@@ -2646,15 +2655,18 @@ class RESTfulAPI(CancelMixin):
             )
             if upstream.is_success:
                 streaming = bool(payload.get("stream"))
-                headers["content-type"] = (
+                relay_headers = headers.copy()
+                relay_headers["content-type"] = (
                     "text/event-stream" if streaming else "application/json"
                 )
                 if "content-encoding" in upstream.headers:
-                    headers["content-encoding"] = upstream.headers["content-encoding"]
+                    relay_headers["content-encoding"] = upstream.headers[
+                        "content-encoding"
+                    ]
                 return await self._relay_chat_response(
                     request,
                     upstream,
-                    headers,
+                    relay_headers,
                     streaming,
                     {"virtual_model_uid": model_uid},
                 )
@@ -3585,7 +3597,7 @@ class RESTfulAPI(CancelMixin):
     ) -> JSONResponse:
         from ..core.autostart import normalize_autostart_model_entry
         from ..core.launch_history_store import AssistantAutostartConflict
-        from .routers.providers import check_gateway_uid_available
+        from .routers.providers import check_gateway_uid_available, commit_gateway_claim
 
         try:
             if isinstance(user, dict):
@@ -3604,12 +3616,18 @@ class RESTfulAPI(CancelMixin):
                 else:
                     entry.pop("_assistant_setup_id", None)
             normalized = normalize_autostart_model_entry(entry)
-            if normalized["enabled"]:
-                await check_gateway_uid_available(
-                    self, normalized["launch"]["model_uid"]
+            uid = normalized["launch"]["model_uid"]
+            claims_alias = normalized["enabled"] and uid.startswith("external:")
+
+            async def save() -> dict:
+                if claims_alias:
+                    await check_gateway_uid_available(self, uid)
+                return await (await self._get_supervisor_ref()).upsert_autostart_model(
+                    entry, username=username
                 )
-            config = await (await self._get_supervisor_ref()).upsert_autostart_model(
-                entry, username=username
+
+            config = await commit_gateway_claim(
+                self._provider_store if claims_alias else None, save
             )
             return JSONResponse(content=config)
         except HTTPException:

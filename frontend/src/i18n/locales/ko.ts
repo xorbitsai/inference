@@ -243,6 +243,9 @@ const ko = {
     models: '채팅 모델 추가',
     search: '카탈로그 검색 또는 모델 ID 직접 입력',
     upstream: '공급자 모델 ID',
+    baseUrl: '기본 URL',
+    apiKey: 'API 키',
+    aliasPlaceholder: '별칭',
     alias: 'Xinference 별칭',
     format: '영문자나 숫자로 시작하고 영문자, 숫자, 마침표, 하이픈, 밑줄만 사용하세요.',
     fileConflict:

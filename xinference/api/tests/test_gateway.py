@@ -1,6 +1,7 @@
 # CI: linux
 """Exercise the gateway through the public Xinference routes."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, Mock
 
@@ -487,7 +488,8 @@ async def test_provider_discovery_chat_models(management, monkeypatch, rows, exp
 
 
 @pytest.mark.asyncio
-async def test_provider_store_fails_closed_on_wrong_key(management):
+async def test_provider_store_fails_closed_on_wrong_key(management, monkeypatch):
+    from xinference.api import provider_store
     from xinference.api.provider_store import ProviderStore
 
     api, app = management
@@ -496,6 +498,8 @@ async def test_provider_store_fails_closed_on_wrong_key(management):
         path = api._provider_store.path
         encrypted = path.read_bytes()
         api._provider_store = ProviderStore(path, "wrong", set())
+        decrypt = Mock(wraps=provider_store.aes_decrypt)
+        monkeypatch.setattr(provider_store, "aes_decrypt", decrypt)
         assert (await client.get("/v1/providers")).status_code == 503
         assert (await client.post("/v1/providers", json=MANAGED)).status_code == 503
         assert (
@@ -507,6 +511,12 @@ async def test_provider_store_fails_closed_on_wrong_key(management):
         api._advanced_auth_service.validate_model_access.return_value = False
         assert (await client.post("/v1/chat/completions", json=BODY)).status_code == 403
         assert path.read_bytes() == encrypted
+        decrypt.assert_called_once()
+        path.unlink()
+        assert (await client.get("/v1/providers")).json()["data"] == []
+        assert (await client.post("/v1/providers", json=MANAGED)).status_code == 201
+        assert len((await client.get("/v1/providers")).json()["data"]) == 1
+        assert decrypt.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -631,6 +641,83 @@ async def test_provider_checks_pending_autostart_uid(management):
 
 
 @pytest.mark.asyncio
+async def test_startup_alias_blocked_by_pending_autostart(gateway, caplog):
+    api, app = gateway
+    api._gateway_client = AsyncMock()
+    entry = {"model_uid": UID, "enabled": True}
+    summary = api._supervisor_ref.get_autostart_model_summary
+    summary.return_value = {"models": [entry]}
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        summary.assert_awaited_once()
+        assert "Startup gateway aliases blocked" in caplog.text
+        models = (await client.get("/v1/models")).json()["data"]
+        assert [row["id"] for row in models] == ["local"]
+        assert (await client.get(f"/v1/models/{UID}")).status_code == 409
+        for stream in (False, True):
+            res = await client.post(
+                "/v1/chat/completions", json={**BODY, "stream": stream}
+            )
+            assert res.status_code == 409
+        api._gateway_client.send.assert_not_awaited()
+        entry["enabled"] = False
+        assert UID in (await client.get("/v1/models")).text
+        assert (await client.get(f"/v1/models/{UID}")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_first", [True, False])
+async def test_concurrent_provider_and_autostart_claims(management, provider_first):
+    from xinference.api.provider_store import ProviderStore
+
+    api, app = management
+    supervisor = api._supervisor_ref
+    # Use independent store objects as in two API processes on the same host.
+    other = RESTfulAPI.__new__(RESTfulAPI)
+    other._supervisor_ref = supervisor
+    other._provider_store = ProviderStore(api._provider_store.path, "unit-test", set())
+    app.post("/v1/autostart/models")(other.upsert_autostart_model)
+    uid = "external:managed"
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    entries = []
+
+    async def summary():
+        snapshot = list(entries)
+        if provider_first:
+            entered.set()
+            await release.wait()
+        return {"models": snapshot}
+
+    async def upsert(entry, username):
+        if not provider_first:
+            entered.set()
+            await release.wait()
+        entries.append({"model_uid": uid, "enabled": True})
+        return {"models": entries}
+
+    supervisor.get_autostart_model_summary.side_effect = summary
+    supervisor.upsert_autostart_model.side_effect = upsert
+    async with client_for(app) as client, asyncio.timeout(10):
+        provider = ("/v1/providers", MANAGED)
+        autostart = ("/v1/autostart/models", {"model_name": "local", "model_uid": uid})
+        first, second = (
+            (provider, autostart) if provider_first else (autostart, provider)
+        )
+        winner = asyncio.create_task(client.post(first[0], json=first[1]))
+        await entered.wait()
+        contender = asyncio.create_task(client.post(second[0], json=second[1]))
+        try:
+            done, _ = await asyncio.wait([contender], timeout=0.1)
+            assert not done
+        finally:
+            release.set()
+        assert (await winner).status_code == (201 if provider_first else 200)
+        assert (await contender).status_code == 409
+        assert (uid in api._provider_store.models()) == provider_first
+        assert bool(entries) != provider_first
+
+
+@pytest.mark.asyncio
 async def test_loading_local_model_owns_gateway_uid(management):
     api, app = management
     api._supervisor_ref.get_instance_info.return_value = [
@@ -661,18 +748,24 @@ async def test_disabled_router_owns_uid_even_if_feature_is_off(management, monke
 
 
 @pytest.mark.asyncio
-async def test_gateway_supervisor_unavailable(gateway):
+@pytest.mark.parametrize(
+    "method", ["resolve_token_router_runtime", "get_autostart_model_summary"]
+)
+async def test_gateway_supervisor_unavailable(gateway, method):
     api, app = gateway
     api._gateway_client = AsyncMock()
-    api._supervisor_ref.resolve_token_router_runtime.side_effect = TimeoutError()
+    getattr(api._supervisor_ref, method).side_effect = TimeoutError()
     async with client_for(app) as client:
+        if method == "get_autostart_model_summary":
+            models = (await client.get("/v1/models")).json()["data"]
+            assert [row["id"] for row in models] == ["local"]
         assert (await client.get(f"/v1/models/{UID}")).status_code == 503
         assert (await client.post("/v1/chat/completions", json=BODY)).status_code == 503
         api._gateway_client.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_malformed_provider_file_keeps_local_models_visible(management):
+async def test_malformed_provider_file_keeps_local_models_visible(management, caplog):
     from xinference.api.oauth2.advanced.crypto import aes_encrypt
 
     api, app = management
@@ -686,6 +779,11 @@ async def test_malformed_provider_file_keeps_local_models_visible(management):
         assert (await client.post("/v1/chat/completions", json=BODY)).status_code == 503
         assert "local" in (await client.get("/v1/models")).text
         assert store.path.read_bytes() == malformed
+        assert caplog.messages.count("Invalid provider configuration") == 1
+        replacement = store.path.with_suffix(".new")
+        replacement.write_bytes(aes_encrypt("[]", store._key))
+        replacement.replace(store.path)
+        assert (await client.get("/v1/providers")).json()["data"] == []
 
 
 @pytest.mark.asyncio
@@ -700,10 +798,14 @@ async def test_gateway_non_stream_body_failure(gateway, error, status):
 
     api, app = gateway
     api._gateway_client = AsyncMock()
-    upstream = httpx.Response(200, stream=FailedBody())
+    upstream = httpx.Response(
+        200, stream=FailedBody(), headers={"content-encoding": "gzip"}
+    )
     api._gateway_client.send.return_value = upstream
     async with client_for(app) as client:
         res = await client.post("/v1/chat/completions", json=BODY)
     assert res.status_code == status
+    assert "content-encoding" not in res.headers
+    assert res.json()["error"]["type"] == "upstream_error"
     assert "private" not in res.text and "secret" not in res.text
     assert upstream.is_closed

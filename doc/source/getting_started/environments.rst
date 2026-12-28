@@ -498,6 +498,16 @@ conflicts with an enabled alias in **Providers**, Xinference omits it from the
 model list and returns HTTP 409 for that ID. Disable or rename the stored alias
 to resolve the conflict.
 
+An enabled autostart entry reserves its model ID even before the model starts.
+At startup, Xinference logs any conflict with a file alias. It hides the
+conflicting ID from the model list and returns HTTP 409 for requests to that ID
+until you resolve the conflict.
+
+For external chat requests, the connection timeout is 10 seconds. The read
+timeout is 300 seconds of inactivity, including gaps between chunks. A timeout
+before the response starts returns HTTP 504. If streaming has already started,
+the stream ends early.
+
 Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable
 (HTTP 503). Restore the original key or move the file aside and reconfigure the
 providers.

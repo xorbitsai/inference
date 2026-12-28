@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -20,6 +21,8 @@ from ..router.gateway import (
     valid_api_key,
 )
 from .oauth2.advanced.crypto import aes_decrypt, aes_encrypt, derive_encryption_key
+
+logger = logging.getLogger(__name__)
 
 
 class ProviderConflict(ValueError):
@@ -115,6 +118,7 @@ class ProviderStore:
         self._reserved = reserved
         self._lock = threading.RLock()
         self._version: tuple[int, int, int] | None = None
+        self._invalid = False
         self._providers: dict[str, Provider] = {}
         self._models: dict[str, GatewayModel] = {}
 
@@ -144,14 +148,24 @@ class ProviderStore:
             stat = self.path.stat()
         except FileNotFoundError:
             self._version = None
+            self._invalid = False
             self._providers = {}
             self._models = {}
             return
         version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
         if version == self._version:
+            if self._invalid:
+                raise ProviderUnavailable("Invalid provider configuration")
             return
         raw = aes_decrypt(self.path.read_bytes(), self._key)
+        # Cache a failed decrypt or parse until this file is replaced. Never
+        # fall back to the previous version's credentials on a failed refresh.
+        self._version = version
+        self._invalid = True
+        self._providers = {}
+        self._models = {}
         if raw is None:
+            # aes_decrypt already logged the failure.
             raise ProviderUnavailable("Cannot decrypt the provider configuration")
         try:
             items = json.loads(raw)
@@ -169,9 +183,10 @@ class ProviderStore:
                 )
             self._models = self._index(providers)
         except (KeyError, TypeError, ValueError, RecursionError):
+            logger.warning("Invalid provider configuration")
             raise ProviderUnavailable("Invalid provider configuration") from None
         self._providers = providers
-        self._version = version
+        self._invalid = False
 
     def models(self) -> dict[str, GatewayModel]:
         with self._lock:

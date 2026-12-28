@@ -722,3 +722,11 @@ msgstr "供應商儲存空間無法使用或無法檢查模型 ID 歸屬"
 #: ../../source/getting_started/environments.rst:559
 msgid "Provider discovery timed out"
 msgstr "查詢供應商模型清單逾時"
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "啟用自動啟動後，即使模型尚未啟動，其模型 ID 也已保留。Xinference 啟動時會在日誌中記錄與設定檔中別名的衝突。解決衝突前，模型清單會隱藏該 ID，對該 ID 的請求會收到 HTTP 409。"
+
+#: ../../source/getting_started/environments.rst:506
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "外部聊天請求的連線逾時時間為 10 秒。連續 300 秒未收到資料就會觸發讀取逾時，此限制也適用於相鄰資料區塊之間的等待時間。如果在回應開始前逾時，Xinference 會傳回 HTTP 504。如果串流回應已經開始，串流會提早結束。"

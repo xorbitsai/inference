@@ -812,3 +812,11 @@ msgstr "Anbieterspeicher oder Prüfung der Modell-ID nicht verfügbar"
 #: ../../source/getting_started/environments.rst:559
 msgid "Provider discovery timed out"
 msgstr "Zeitüberschreitung bei der Modellsuche"
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "Ein aktivierter Autostart-Eintrag reserviert die Modell-ID bereits vor dem Start des Modells. Beim Start protokolliert Xinference Konflikte mit Aliasen aus der Konfigurationsdatei. Bis Sie den Konflikt beheben, blendet Xinference die betroffene ID in der Modellliste aus und gibt bei Anfragen an diese ID HTTP 409 zurück."
+
+#: ../../source/getting_started/environments.rst:506
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "Bei externen Chat-Anfragen beträgt das Zeitlimit für den Verbindungsaufbau 10 Sekunden. Das Zeitlimit beim Lesen beträgt 300 Sekunden ohne Datenempfang, auch zwischen Datenblöcken. Läuft das Zeitlimit vor Beginn der Antwort ab, gibt Xinference HTTP 504 zurück. Ein bereits gestarteter Stream endet vorzeitig."
