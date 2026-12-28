@@ -475,6 +475,9 @@ async def test_cutover_keeps_stream_on_old_generation_and_new_calls_on_ready_gen
                 assert await target.generation_serve_count() == 0
                 assert await source.generation_serve_count() == 1
                 assert not retirement.done()
+                assert not await source.wait_for_generation_retirement(
+                    source.address, source.uid, check_only=True
+                )
                 assert not (await source.get_reload_status())["engine_stopped"]
                 with pytest.raises(asyncio.TimeoutError):
                     await source.begin_generation_reload("waiting", 0.01)
@@ -485,6 +488,9 @@ async def test_cutover_keeps_stream_on_old_generation_and_new_calls_on_ready_gen
                 await stream.destroy()
                 stream._gc_destroy = False
                 await asyncio.wait_for(retirement, 1)
+                assert await source.wait_for_generation_retirement(
+                    source.address, source.uid, check_only=True
+                )
                 assert (await source.get_reload_status())["engine_stopped"]
                 assert await source.chat() == "new"
                 await source.begin_generation_reload("second-upgrade", 1)
@@ -622,6 +628,7 @@ async def test_private_preparation_never_stops_public_engine(
     monkeypatch, failure, reused, handoff
 ):
     from .. import model_generation as module
+    from ..worker import WorkerActor
 
     monkeypatch.setenv("INHERITED_TEST_VARIABLE", "inherited" * 1000)
     snapshot = {
@@ -655,6 +662,9 @@ async def test_private_preparation_never_stops_public_engine(
             rollbacks.append((candidate, worker._main_pool.remove_sub_pool.await_count))
 
     anchor = SimpleNamespace(
+        address="anchor",
+        uid=b"model",
+        wait_for_generation_retirement=AsyncMock(return_value=True),
         model_generation_protocol=AsyncMock(return_value=1),
         export_model_generation=AsyncMock(return_value=snapshot),
         begin_generation_reload=AsyncMock(),
@@ -714,6 +724,12 @@ async def test_private_preparation_never_stops_public_engine(
     )
     monkeypatch.setattr(xo, "create_actor", AsyncMock(return_value=candidate))
     if failure:
+        if failure == "capacity":
+            # Legacy Supervisors omit the target patch and only probe the environment.
+            await WorkerActor.preflight_model_reload(worker, "model", None)
+            module.probe_environment.assert_awaited_once()
+            anchor.wait_for_generation_retirement.assert_not_awaited()
+            anchor.check_generation_capacity.assert_not_awaited()
         expected = (
             asyncio.CancelledError
             if failure == "cancel"
@@ -737,9 +753,10 @@ async def test_private_preparation_never_stops_public_engine(
         else:
             worker._append_sub_pool_protected.assert_not_called()
     else:
-        await module.preflight_model_generation(worker, "model", None)
+        await module.preflight_model_generation(worker, "model", None, patch={})
         anchor.begin_generation_reload.assert_not_awaited()
-        anchor.check_generation_capacity.assert_not_awaited()
+        anchor.check_generation_capacity.assert_awaited_once_with({}, reused)
+        anchor.check_generation_capacity.reset_mock()
         anchor.create_generation_cache.assert_not_awaited()
         anchor.kv_overlap_operation.assert_not_awaited()
         worker._append_sub_pool_protected.assert_not_awaited()
@@ -749,6 +766,7 @@ async def test_private_preparation_never_stops_public_engine(
         )
         assert module.probe_environment.await_count == 2
         assert anchor.export_model_generation.await_count == 2
+        anchor.check_generation_capacity.assert_awaited_once_with({}, reused)
         worker._main_pool.remove_sub_pool.assert_not_called()
         anchor.fail_generation_reload.assert_not_called()
         # After a prior upgrade, the active model's interpreter can differ
@@ -886,6 +904,7 @@ async def test_failed_candidate_cache_cleanup_survives_pool_and_status_errors(
 @pytest.mark.parametrize("failure", ["engine", "cache"])
 async def test_failed_retirement_retries_and_releases_only_unused_cache(failure):
     actor = ServingGeneration("current")
+    actor.address, actor.uid = "anchor", b"model"
     old = SimpleNamespace(
         uid=b"old",
         address="old-pool",
@@ -908,13 +927,22 @@ async def test_failed_retirement_retries_and_releases_only_unused_cache(failure)
     actor._retiring_generations = [old]
     actor._generation_caches = {"old-cache": cache}
     actor._generation_cache_leases = {b"old": "old-cache", b"new": "new-cache"}
-    await actor.retire_model_generation(old)
+    actor._start_generation_retirement(old)
+    await asyncio.gather(*actor._generation_retirement_tasks)
+    assert not actor._generation_retirement_tasks
     assert old in actor._retiring_generations
+    ready = await actor.wait_for_generation_retirement(
+        actor.address, actor.uid, check_only=True
+    )
+    assert ready is False
     if failure == "engine":
         cache.stop.assert_not_called()
     assert actor._generation_cache_leases[b"old"] == "old-cache"
     await actor.begin_generation_reload("retry", 1)
     assert not actor._retiring_generations
+    assert await actor.wait_for_generation_retirement(
+        actor.address, actor.uid, check_only=True
+    )
     assert actor._generation_cache_leases == {b"new": "new-cache"}
     assert cache.stop.call_count == (2 if failure == "cache" else 1)
 

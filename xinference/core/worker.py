@@ -10133,13 +10133,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @management_operation
     async def preflight_model_reload(
-        self, model_uid: str, python_executable: Optional[str]
+        self,
+        model_uid: str,
+        python_executable: Optional[str],
+        *,
+        patch: Optional[Dict[str, Any]] = None,
     ) -> None:
         from .model_generation import preflight_model_generation
 
         if model_uid in self.__dict__.get("_model_reload_active", set()):
             raise ModelReloadInProgress("This model already has a reload in progress")
-        await preflight_model_generation(self, model_uid, python_executable)
+        await preflight_model_generation(
+            self, model_uid, python_executable, patch=patch
+        )
 
     async def _replace_model_generation(
         self,

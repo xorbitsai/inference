@@ -27,6 +27,11 @@ from .exceptions import RequestIdConflictError
 
 logger = logging.getLogger(__name__)
 
+_FORWARDED_RETIREMENT_ERROR = (
+    "Retirement wait did not reach the original model actor; "
+    "restart the model with a supporting Xinference version"
+)
+
 # These messages operate on the stable address, rather than on the serving
 # generation. In particular, iterator messages and serving-slot releases from
 # streams accepted before cutover must still reach their original actor.
@@ -1021,18 +1026,16 @@ class ModelGenerationMixin:
 
     async def wait_for_generation_retirement(
         self, expected_address: str, expected_uid: bytes, check_only: bool = False
-    ) -> None:
-        """Keep later replicas from preparing until this replacement frees memory."""
+    ) -> Optional[bool]:
+        """Report readiness for a probe, or wait for retirement before launch."""
         # Older anchors may forward this new RPC to their serving generation.
         # Only the original actor owns the retirement tasks we must wait for.
         if (self.address, self.uid) != (expected_address, expected_uid):
-            raise RuntimeError(
-                "Retirement wait did not reach the original model actor; "
-                "restart the model with a supporting Xinference version"
-            )
-        if check_only:
-            return
+            raise RuntimeError(_FORWARDED_RETIREMENT_ERROR)
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
+        if check_only:
+            # Failed cleanup is retried by begin_generation_reload, not by preflight.
+            return not tasks and not self.__dict__.get("_retiring_generations")
         if tasks:
             # Replacement requests may finish without a deadline. Cancelling
             # the rollout must not cancel their generation's cleanup.
@@ -1041,6 +1044,7 @@ class ModelGenerationMixin:
             raise RuntimeError(
                 "Previous engine cleanup failed; the current engine is still serving"
             )
+        return None
 
     async def handle_generation_pool_exit(self, address):
         """A failed candidate must not trigger recovery of a healthy engine."""
@@ -1446,7 +1450,11 @@ async def _prepare_generation_environment(
 
 
 async def preflight_model_generation(
-    worker: Any, model_uid: str, python_executable: Optional[str]
+    worker: Any,
+    model_uid: str,
+    python_executable: Optional[str],
+    *,
+    patch: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Check the serving generation without reserving any replacement resources."""
     from .worker_relaunch import validate_relaunch_options
@@ -1455,9 +1463,32 @@ async def preflight_model_generation(
     anchor = worker._model_uid_to_model[model_uid]
     await _require_generation_protocol(anchor)
     snapshot = await anchor.export_model_generation({})
-    await _prepare_generation_environment(
+    _, _, reused = await _prepare_generation_environment(
         worker, model_uid, snapshot, python_executable
     )
+    if patch is None:
+        return
+    # Only the anchor knows if an earlier generation is still draining. Older
+    # anchors may lack the probe, forward it or return None. Launch still
+    # checks capacity after draining.
+    try:
+        retired = await anchor.wait_for_generation_retirement(
+            anchor.address, anchor.uid, check_only=True
+        )
+    except AttributeError as exc:
+        if "wait_for_generation_retirement" not in str(exc):
+            raise
+        return
+    except TypeError as exc:
+        if "unexpected keyword argument 'check_only'" not in str(exc):
+            raise
+        return
+    except RuntimeError as exc:
+        if _FORWARDED_RETIREMENT_ERROR not in str(exc):
+            raise
+        return
+    if retired is True:
+        await anchor.check_generation_capacity({**snapshot["config"], **patch}, reused)
 
 
 async def replace_model_generation(
