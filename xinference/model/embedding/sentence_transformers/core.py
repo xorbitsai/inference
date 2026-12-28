@@ -298,7 +298,16 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                         while last_mask_id > 0 and attention[last_mask_id].item() == 0:
                             last_mask_id -= 1
 
-                        embeddings.append(token_emb[0 : last_mask_id + 1])
+                        # Left-padded batches (e.g. Qwen3-Embedding with FA2)
+                        # put the padding before the tokens.
+                        first_mask_id = 0
+                        while (
+                            first_mask_id < last_mask_id
+                            and attention[first_mask_id].item() == 0
+                        ):
+                            first_mask_id += 1
+
+                        embeddings.append(token_emb[first_mask_id : last_mask_id + 1])
                 elif output_value is None:  # Return all outputs
                     embeddings = []
                     for sent_idx in range(len(out_features["sentence_embedding"])):

@@ -33,6 +33,9 @@ class _Encoder(torch.nn.Module):
             self.supports_unpadding, model_kwargs["attn_implementation"]
         )
         self.truncate_dim = truncate_dim
+        self.padding_side = kwargs.get("tokenizer_kwargs", {}).get(
+            "padding_side", "right"
+        )
 
     def get_embedding_dimension(self):
         return 2
@@ -47,7 +50,10 @@ class _Encoder(torch.nn.Module):
             }
         mask = torch.zeros((len(sentences), max(lengths)), dtype=torch.long)
         for row, length in enumerate(lengths):
-            mask[row, :length] = 1
+            if self.padding_side == "left":
+                mask[row, -length:] = 1
+            else:
+                mask[row, :length] = 1
         return {"attention_mask": mask, "input_ids": mask.clone()}
 
     def forward(self, features, **kwargs):
@@ -87,6 +93,7 @@ def model(monkeypatch, request):
     monkeypatch.setattr(result, "_clean_cache_if_needed", lambda _: None)
     result.load()
     assert result._model.input_module.attention == "flash_attention_2"
+    assert result._model.padding_side == "left"
     return result
 
 
@@ -106,6 +113,9 @@ def test_fa2_padding_preserves_usage_order_and_output_modes(
     assert [item["index"] for item in result["data"]] == [0, 1, 2]
     if token_embeddings:
         assert [len(item["embedding"]) for item in result["data"]] == [7, 24, 2]
+        assert all(
+            token == [1.0] for item in result["data"] for token in item["embedding"]
+        )
     else:
         assert [item["embedding"] for item in result["data"]] == [[1.0]] * 3
 
