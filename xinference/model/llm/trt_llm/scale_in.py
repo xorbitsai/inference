@@ -19,6 +19,7 @@ from .xavier import shard_key
 logger = logging.getLogger(__name__)
 
 _RANK_EXPORT_TIMEOUT = 100
+_RESERVATION_GRACE = 10
 _KEY_BATCH = 4096
 
 
@@ -100,11 +101,10 @@ class TRTLMCacheActor(LMCacheReplicaActor):
         # confirmed by the storage manager, including in-flight L1 writes.
         return await self._store.scale_in_presence(storage_keys)
 
-    async def put_scale_in(self, namespace, keys, pages, lease):
+    async def put_scale_in(self, namespace, keys, pages, lease, *, timeout: float):
         # LMCache can temporarily refuse staging while L1 drains to disk.
         # Keep only the rejected pages and fence late writes after rollback.
-        # The rank bounds the entire export, independently of lookup timeouts.
-        deadline = time.monotonic() + _RANK_EXPORT_TIMEOUT
+        deadline = time.monotonic() + timeout
         pending = list(zip(keys, pages, strict=True))
         if not pending:
             return lease in self._scale_in_leases
@@ -116,7 +116,7 @@ class TRTLMCacheActor(LMCacheReplicaActor):
             ]
             if not pending:
                 return True
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(min(0.05, deadline - time.monotonic()))
         return False
 
 
@@ -213,6 +213,14 @@ class RankPages:
                     timeout=_RANK_EXPORT_TIMEOUT,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
+                # Only ranks released by the upload barrier may use the
+                # remaining handoff time for serialized LMCache reservations.
+                if not done and proceed.is_set():
+                    done, _ = await asyncio.wait(
+                        (upload, disconnected),
+                        timeout=_RESERVATION_GRACE,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
                 if disconnected in done:
                     return
                 if not done:
@@ -229,7 +237,9 @@ class RankPages:
             writer.close()
 
     async def export(self, lease: str, wait_for_peers) -> str:
+        deadline = time.monotonic() + _RANK_EXPORT_TIMEOUT
         client = self.client
+        lmcache = client.config.get("read_timeout") is not None
         cache = await client.directory()
         with self.lock:
             generation = self.generation
@@ -260,16 +270,19 @@ class RankPages:
                         .to("cpu", copy=True)
                         for i in indices
                     ]
+                # Send a duration since the cache actor may run on another host.
+                options = {"timeout": deadline - time.monotonic()} if lmcache else {}
                 if not await cache.put_scale_in(
-                    client.namespace, [group[i] for i in indices], pages, lease
+                    client.namespace,
+                    [group[i] for i in indices],
+                    pages,
+                    lease,
+                    **options,
                 ):
                     raise RuntimeError("Incomplete TRT-LLM Xavier handoff")
         # LMCache may lock the entire L1 budget on behalf of one rank.
         # Leave it evictable until the last sibling finishes uploading.
-        if (
-            client.tensor_parallel_size > 1
-            and client.config.get("read_timeout") is not None
-        ):
+        if client.tensor_parallel_size > 1 and lmcache:
             await wait_for_peers()
         for start in range(0, len(keys) or 1, _KEY_BATCH):
             group = keys[start : start + _KEY_BATCH]
@@ -315,7 +328,8 @@ async def preserve(config: dict, lease: str) -> None:
     tasks = [asyncio.create_task(export(rank)) for rank in range(size)]
     digest = None
     try:
-        for reply in asyncio.as_completed(tasks, timeout=110):
+        timeout = _RANK_EXPORT_TIMEOUT + _RESERVATION_GRACE
+        for reply in asyncio.as_completed(tasks, timeout=timeout):
             current = await reply
             if digest is not None and digest != current:
                 raise RuntimeError("TRT-LLM Xavier ranks disagree on the KV inventory")

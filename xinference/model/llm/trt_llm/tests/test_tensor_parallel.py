@@ -1337,6 +1337,7 @@ async def test_lmcache_replica_handoff_verifies_and_protects_rank_shards(monkeyp
     actor = TRTLMCacheActor(backend)
     actor.enable_scale_in()
     ns = actor.configure(contract.to_dict(), layout)
+    assert actor._store._config["_protect_scale_in"] is True
     storage = storages[0]
     held = set()
 
@@ -1380,7 +1381,7 @@ async def test_lmcache_replica_handoff_verifies_and_protects_rank_shards(monkeyp
         storage.store_pages = busy_once
         with monkeypatch.context() as patch:
             patch.setitem(actor._backend_options, "read_timeout", 0.001)
-            assert await actor.put_scale_in(ns, keys[1:], pages[1:], lease)
+            assert await actor.put_scale_in(ns, keys[1:], pages[1:], lease, timeout=1)
         assert attempts == actor._keys(ns, keys[1:] + keys[1:2])
         assert await actor.reserve_scale_in(ns, keys, lease)
         assert held == set(actor._keys(ns, keys))
@@ -1390,7 +1391,7 @@ async def test_lmcache_replica_handoff_verifies_and_protects_rank_shards(monkeyp
         assert not await actor.reserve_scale_in(ns, [], lease)
         with pytest.raises(RuntimeError, match="Expired"):
             await actor.prepare_scale_in(ns, [], lease)
-        assert not await actor.put_scale_in(ns, ["late"], pages[:1], lease)
+        assert not await actor.put_scale_in(ns, ["late"], pages[:1], lease, timeout=1)
         assert not await actor.reserve_scale_in(ns, keys, lease)
 
         # The inventory is twice the staging budget. Each rank group must
@@ -1438,10 +1439,12 @@ async def test_lmcache_replica_handoff_waits_for_all_rank_uploads(
 ):
     from ...xavier.backends import lmcache
     from ...xavier.tests.utils import mock_lmcache_backend
+    from .. import scale_in
     from ..scale_in import RankPages, TRTLMCacheActor, preserve
 
     # Exercise the 4096-key loops with two batches per rank.
-    monkeypatch.setattr("xinference.model.llm.trt_llm.scale_in._KEY_BATCH", 1)
+    monkeypatch.setattr(scale_in, "_KEY_BATCH", 1)
+    monkeypatch.setattr(scale_in, "_RANK_EXPORT_TIMEOUT", 1)
     # Enough L1 for one group. Force rank 0 to fill it before rank 1 writes.
     backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=8192)
     monkeypatch.setattr(lmcache, "check_lmcache_scale_in_available", lambda: None)
@@ -1450,18 +1453,32 @@ async def test_lmcache_replica_handoff_waits_for_all_rank_uploads(
     )
 
     uploaded = threading.Event()
+    budgets = {}
     calls = []
     put = TRTLMCacheActor.put_scale_in
 
-    async def stagger(self, namespace, keys, pages, lease):
+    async def stagger(self, namespace, keys, pages, lease, *, timeout):
+        budgets[keys[0]] = timeout
         if keys == ["a@tp1"]:
             assert await asyncio.to_thread(uploaded.wait, 3)
             await asyncio.sleep(0.05)
-        result = await put(self, namespace, keys, pages, lease)
+        result = await put(self, namespace, keys, pages, lease, timeout=timeout)
         calls.append("put")
         if keys == ["b@tp0"]:
             uploaded.set()
         return result
+
+    reserve = TRTLMCacheActor.reserve_scale_in
+    reject = False
+
+    async def slow_reserve(self, namespace, keys, lease):
+        if keys == ["b@tp1"]:
+            if reject:
+                return False
+            # All uploads finished in time, but the last reservation
+            # completes after the upload deadline.
+            await asyncio.sleep(scale_in._RANK_EXPORT_TIMEOUT + 0.05)
+        return await reserve(self, namespace, keys, lease)
 
     async def lock(keys, *, probe_only=False):
         if not probe_only:
@@ -1471,6 +1488,7 @@ async def test_lmcache_replica_handoff_waits_for_all_rank_uploads(
         )
 
     monkeypatch.setattr(TRTLMCacheActor, "put_scale_in", stagger)
+    monkeypatch.setattr(TRTLMCacheActor, "reserve_scale_in", slow_reserve)
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     with tempfile.TemporaryDirectory(dir="/tmp") as root:
         async with pool:
@@ -1504,22 +1522,17 @@ async def test_lmcache_replica_handoff_waits_for_all_rank_uploads(
                 # The second handoff sees stale directory entries.
                 storages[0].pages.clear()
                 calls.clear()
+                budgets.clear()
                 uploaded.clear()
                 lease = await cache.begin_scale_in()
                 await asyncio.wait_for(preserve(config, lease), 5)
                 assert calls == ["put"] * 4 + ["reserve"] * 4
+                assert 0 < budgets["b@tp1"] < budgets["a@tp1"] <= 1
                 assert len(storages[0].pages) == 4
                 await cache.release_scale_in(lease)
 
             # Losing even one reservation must fail the entire handoff.
-            reserve = TRTLMCacheActor.reserve_scale_in
-
-            async def reject(self, namespace, keys, lease):
-                if keys == ["b@tp1"]:
-                    return False
-                return await reserve(self, namespace, keys, lease)
-
-            monkeypatch.setattr(TRTLMCacheActor, "reserve_scale_in", reject)
+            reject = True
             lease = await cache.begin_scale_in()
             with pytest.raises(RuntimeError, match="Could not verify"):
                 await asyncio.wait_for(preserve(config, lease), 5)
@@ -1544,11 +1557,10 @@ async def test_lmcache_replica_stops_retrying_rejected_writes(monkeypatch, stop)
         return [False]
 
     monkeypatch.setattr(actor, "put", busy)
-    if stop == "timeout":
-        monkeypatch.setattr(scale_in, "_RANK_EXPORT_TIMEOUT", 0.01)
+    timeout = 0.01 if stop == "timeout" else 10
     try:
         assert not await asyncio.wait_for(
-            actor.put_scale_in("ns", ["k"], [None], lease), 1
+            actor.put_scale_in("ns", ["k"], [None], lease, timeout=timeout), 1
         )
         assert len(attempts) == 1
     finally:
