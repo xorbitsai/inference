@@ -78,7 +78,7 @@ async def _reload_gpu_indices(worker: Any, replica_uid: str) -> Optional[Set[int
 
 async def _preflight_replica_replacements(
     targets: List[Tuple[str, Any]],
-    patches: List[Dict[str, Any]],
+    capacity_patches: List[Optional[Dict[str, Any]]],
     replacing: List[bool],
     replicas: List[Dict[str, Any]],
     python_executable: Optional[str],
@@ -91,9 +91,10 @@ async def _preflight_replica_replacements(
         uid, worker = targets[index]
         async with locks[worker.address]:
             try:
-                # Even an interpreter-only replacement needs a capacity check.
+                # None requests only the environment probe. An empty patch still
+                # checks memory for an interpreter-only replacement.
                 await worker.preflight_model_reload(
-                    uid, python_executable, patch=patches[index]
+                    uid, python_executable, patch=capacity_patches[index]
                 )
             except asyncio.TimeoutError:
                 return "Replica reload preflight timed out"
@@ -546,9 +547,15 @@ class ModelReloadMixin:
                     if len(targets) > 1 and any(replacing):
                         if self._get_reload_targets(model_uid) != targets:
                             raise ValueError("Model placement changed during reload")
+                        # Dependent replicas get their capacity check at launch,
+                        # after their predecessors release the shared resources.
+                        capacity_patches = [
+                            None if waits else patch
+                            for patch, waits in zip(patches, retirement_waits)
+                        ]
                         await _preflight_replica_replacements(
                             targets,
-                            patches,
+                            capacity_patches,
                             replacing,
                             status["replicas"],
                             python_executable,

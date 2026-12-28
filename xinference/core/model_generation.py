@@ -1021,8 +1021,8 @@ class ModelGenerationMixin:
 
     async def wait_for_generation_retirement(
         self, expected_address: str, expected_uid: bytes, check_only: bool = False
-    ) -> None:
-        """Keep later replicas from preparing until this replacement frees memory."""
+    ) -> Optional[bool]:
+        """Report readiness for a probe, or wait for retirement before launch."""
         # Older anchors may forward this new RPC to their serving generation.
         # Only the original actor owns the retirement tasks we must wait for.
         if (self.address, self.uid) != (expected_address, expected_uid):
@@ -1030,9 +1030,10 @@ class ModelGenerationMixin:
                 "Retirement wait did not reach the original model actor; "
                 "restart the model with a supporting Xinference version"
             )
-        if check_only:
-            return
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
+        if check_only:
+            # Failed cleanup is retried by begin_generation_reload, not by preflight.
+            return not tasks and not self.__dict__.get("_retiring_generations")
         if tasks:
             # Replacement requests may finish without a deadline. Cancelling
             # the rollout must not cancel their generation's cleanup.
@@ -1041,6 +1042,7 @@ class ModelGenerationMixin:
             raise RuntimeError(
                 "Previous engine cleanup failed; the current engine is still serving"
             )
+        return None
 
     async def handle_generation_pool_exit(self, address):
         """A failed candidate must not trigger recovery of a healthy engine."""
@@ -1462,9 +1464,23 @@ async def preflight_model_generation(
     _, _, reused = await _prepare_generation_environment(
         worker, model_uid, snapshot, python_executable
     )
-    # Older Supervisors request only an environment probe and omit the patch.
-    # Use the per-replica values already normalized by validate_model_reload.
-    if patch is not None:
+    if patch is None:
+        return
+    # Only the anchor knows if an earlier generation is still draining. Older
+    # anchors lack this probe or return None. Launch still checks after draining.
+    try:
+        retired = await anchor.wait_for_generation_retirement(
+            anchor.address, anchor.uid, check_only=True
+        )
+    except AttributeError as exc:
+        if "wait_for_generation_retirement" not in str(exc):
+            raise
+        return
+    except TypeError as exc:
+        if "unexpected keyword argument 'check_only'" not in str(exc):
+            raise
+        return
+    if retired is True:
         await anchor.check_generation_capacity({**snapshot["config"], **patch}, reused)
 
 

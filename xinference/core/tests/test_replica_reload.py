@@ -39,7 +39,7 @@ def make_replicas(count=2):
         worker._get_allowed_gpu_devices = AsyncMock(return_value=None)
         ref = worker.get_model(uid)
         ref.address, ref.uid = actor.address, actor.uid
-        ref.wait_for_generation_retirement = AsyncMock()
+        ref.wait_for_generation_retirement = actor.wait_for_generation_retirement
         worker.get_model = AsyncMock(return_value=ref)
         worker.preflight_model_reload = AsyncMock(return_value=None)
         actors.append(actor)
@@ -174,12 +174,14 @@ def retiring_replicas(monkeypatch):
     import psutil
 
     from ...model.llm import weight_cache
+    from .. import model_generation
     from ..model_generation import _check_generation_capacity
 
     owner, workers, actors, uids = make_replicas()
     state = SimpleNamespace(
         entered=asyncio.Event(),
         release=asyncio.Event(),
+        launching=asyncio.Event(),
         capacity_checked=asyncio.Event(),
         freed=False,
         fail=False,
@@ -193,6 +195,7 @@ def retiring_replicas(monkeypatch):
         state.freed = True
 
     anchor = actors[0]
+    actors[1].retire_generation_engine = stop_old_engine
     anchor._replica_model_uid = uids[0]
     anchor._serving_generation = SimpleNamespace(
         uid=b"old",
@@ -204,13 +207,6 @@ def retiring_replicas(monkeypatch):
     anchor._get_worker_ref = AsyncMock(
         return_value=SimpleNamespace(retire_model_generation_pool=AsyncMock())
     )
-
-    async def wait_for_retirement(address, uid, **kwargs):
-        await anchor.wait_for_generation_retirement(address, uid, **kwargs)
-
-    workers[0]._model_uid_to_model[
-        uids[0]
-    ].wait_for_generation_retirement = wait_for_retirement
 
     async def replace_first(
         uid, config, python_executable, operation_id, drain_timeout
@@ -235,12 +231,31 @@ def retiring_replicas(monkeypatch):
         return {0: (30 * gib, 30 * gib - sum(processes.values()), processes)}
 
     monkeypatch.setattr(weight_cache, "_gpu_memory_snapshot", snapshot)
+    # Exercise the real Worker preflight as well as the launch-time check.
+    del workers[1].preflight_model_reload
+    ref = workers[1]._model_uid_to_model[uids[1]]
+    ref.model_generation_protocol = AsyncMock(return_value=1)
+    ref.export_model_generation = AsyncMock(
+        return_value={"config": model._reload_config}
+    )
+    ref.check_generation_capacity = AsyncMock(wraps=actors[1].check_generation_capacity)
+    state.environment = AsyncMock(return_value=("/model/python", {}, True))
+    monkeypatch.setattr(
+        model_generation, "_prepare_generation_environment", state.environment
+    )
+    state.preflight = ref
     replace_second = workers[1]._replace_model_generation
 
-    async def check_then_replace(*args, **kwargs):
+    async def check_then_replace(
+        uid, config, python_executable, operation_id, drain_timeout
+    ):
+        state.launching.set()
+        await actors[1].begin_generation_reload(operation_id, drain_timeout)
         state.capacity_checked.set()
         _check_generation_capacity(model, [], model._reload_config, True)
-        return await replace_second(*args, **kwargs)
+        return await replace_second(
+            uid, config, python_executable, operation_id, drain_timeout
+        )
 
     workers[1]._replace_model_generation = check_then_replace
     assert all(
@@ -312,6 +327,7 @@ async def test_independent_replicas_cut_over_while_old_request_runs(
             await asyncio.wait_for(asyncio.shield(task), 1)
             status = await owner.get_model_reload_status("test")
             assert status["status"] == "ready" and status["completed_replicas"] == 2
+            state.preflight.check_generation_capacity.assert_awaited_once()
             assert state.capacity_checked.is_set()
             assert not request.done() and old._serve_count == 1
             assert not state.entered.is_set() and not state.freed
@@ -499,6 +515,8 @@ async def test_rolling_reload_waits_for_retirement_before_next_capacity_check(
         await asyncio.sleep(0)
         assert not state.capacity_checked.is_set()
         assert not task.done()
+        state.environment.assert_awaited_once()
+        state.preflight.check_generation_capacity.assert_not_awaited()
         assert actors[0]._serving_generation.uid == b"new"
         assert actors[1]._model.stops == 0
         status = await owner.get_model_reload_status("test")
@@ -540,6 +558,45 @@ async def test_rolling_reload_waits_for_retirement_before_next_capacity_check(
         await asyncio.wait_for(
             asyncio.gather(*actors[0]._generation_retirement_tasks), 1
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("anchor", ["current", "legacy", "missing", "old_signature"])
+async def test_preflight_defers_capacity_while_own_previous_engine_drains(
+    retiring_replicas, anchor
+):
+    owner, actors, state = retiring_replicas
+    first, second = owner._replica_model_uid_to_worker.values()
+    second.address = "other-worker"
+    first._replace_model_generation = AsyncMock(return_value=True)
+    if anchor == "legacy":
+        state.preflight.wait_for_generation_retirement = AsyncMock(return_value=None)
+    elif anchor == "missing":
+        del state.preflight.wait_for_generation_retirement
+    elif anchor == "old_signature":
+
+        async def wait_without_check_only(address, uid):
+            pytest.fail("Preflight must not start a blocking retirement wait")
+
+        state.preflight.wait_for_generation_retirement = wait_without_check_only
+    actor = actors[1]
+    actor._retiring_generations = [None]
+    actor._start_generation_retirement(None)
+    await asyncio.wait_for(state.entered.wait(), 1)
+    try:
+        await owner.reload_model("test", {"max_num_seqs": 32})
+        task = owner._model_reload_tasks["test"]
+        await asyncio.wait_for(state.launching.wait(), 1)
+        state.environment.assert_awaited_once()
+        state.preflight.check_generation_capacity.assert_not_awaited()
+        assert not state.capacity_checked.is_set()
+        state.release.set()
+        await asyncio.wait_for(task, 1)
+        assert state.freed and state.capacity_checked.is_set()
+        assert (await owner.get_model_reload_status("test"))["status"] == "ready"
+    finally:
+        state.release.set()
+        await asyncio.gather(*actor._generation_retirement_tasks)
 
 
 @pytest.mark.asyncio
@@ -898,7 +955,7 @@ async def test_reload_probes_one_interpreter_per_worker_before_first_replacement
         await task
     for worker, uid in zip(workers, uids):
         worker.preflight_model_reload.assert_awaited_once_with(
-            uid, None, patch={"max_num_seqs": 32}
+            uid, None, patch=None if uid == uids[1] else {"max_num_seqs": 32}
         )
     assert (await owner.get_model_reload_status("test"))["completed_replicas"] == 3
 
@@ -940,6 +997,7 @@ async def test_normalized_replica_limits_and_model_autostart_preserve_other_moda
     )
     owner._launch_history_store = store
     for index, worker in enumerate(workers):
+        worker.address = f"worker-{index}"
         worker.validate_model_reload = AsyncMock(
             return_value={field: {"image": 8, "video": index}}
         )

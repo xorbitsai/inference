@@ -475,6 +475,9 @@ async def test_cutover_keeps_stream_on_old_generation_and_new_calls_on_ready_gen
                 assert await target.generation_serve_count() == 0
                 assert await source.generation_serve_count() == 1
                 assert not retirement.done()
+                assert not await source.wait_for_generation_retirement(
+                    source.address, source.uid, check_only=True
+                )
                 assert not (await source.get_reload_status())["engine_stopped"]
                 with pytest.raises(asyncio.TimeoutError):
                     await source.begin_generation_reload("waiting", 0.01)
@@ -485,6 +488,9 @@ async def test_cutover_keeps_stream_on_old_generation_and_new_calls_on_ready_gen
                 await stream.destroy()
                 stream._gc_destroy = False
                 await asyncio.wait_for(retirement, 1)
+                assert await source.wait_for_generation_retirement(
+                    source.address, source.uid, check_only=True
+                )
                 assert (await source.get_reload_status())["engine_stopped"]
                 assert await source.chat() == "new"
                 await source.begin_generation_reload("second-upgrade", 1)
@@ -655,6 +661,9 @@ async def test_private_preparation_never_stops_public_engine(
             rollbacks.append((candidate, worker._main_pool.remove_sub_pool.await_count))
 
     anchor = SimpleNamespace(
+        address="anchor",
+        uid=b"model",
+        wait_for_generation_retirement=AsyncMock(return_value=True),
         model_generation_protocol=AsyncMock(return_value=1),
         export_model_generation=AsyncMock(return_value=snapshot),
         begin_generation_reload=AsyncMock(),
