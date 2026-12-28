@@ -1199,18 +1199,27 @@ def test_to_chat_completion_chunks_start_tag_after_leading_whitespace(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream_mode", ["sync", "async"])
-async def test_chat_stream_flushes_partial_start_before_stop(stream_mode):
+@pytest.mark.parametrize("explicit_stop", [False, True])
+async def test_chat_stream_flushes_partial_start_before_stop(
+    stream_mode, explicit_stop
+):
     parser = ReasoningParser(True, "<think>", "</think>")
     ctx = {"enable_thinking": True, "reasoning_content": True}
+    base = {
+        "id": "cmpl-test",
+        "model": "test-model",
+        "created": 123,
+        "object": "text_completion",
+    }
+    terminal = {"choices": []}
+    if explicit_stop:
+        terminal = {**base, "choices": [], "content": "", "finish_reason": "stop"}
     chunks = [
         {
-            "id": "cmpl-test",
-            "model": "test-model",
-            "created": 123,
-            "object": "text_completion",
+            **base,
             "choices": [{"index": 0, "text": "<th", "finish_reason": None}],
         },
-        {"choices": []},
+        terminal,
     ]
 
     async def _source():
@@ -1228,7 +1237,10 @@ async def test_chat_stream_flushes_partial_start_before_stop(stream_mode):
     choices = [choice for chunk in results for choice in chunk["choices"]]
     assert choices[-1]["finish_reason"] == "stop"
     assert all(choice.get("finish_reason") is None for choice in choices[:-1])
-    deltas = [choice["delta"] for choice in choices[:-1]]
+    # The sync converter can return the last fragment on the explicit stop itself.
+    if not explicit_stop:
+        assert choices[-1]["delta"] == {}
+    deltas = [choice["delta"] for choice in choices]
     assert "".join(d.get("reasoning_content") or "" for d in deltas) == "\n<th"
     assert not any(d.get("content") for d in deltas)
 
