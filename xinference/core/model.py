@@ -486,7 +486,9 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                     ret = await fn(self, *args, **kwargs)
                 else:
                     request_id = kwargs.get("request_id")
-                    self._add_running_task(request_id)
+                    self._add_running_task(
+                        request_id, kwargs.get("inference_execution_handle")
+                    )
                     try:
                         async with serial:
                             ret = await fn(self, *args, **kwargs)
