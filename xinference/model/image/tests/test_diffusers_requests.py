@@ -105,6 +105,26 @@ def test_inpainting_applies_default_generate_config():
     )
 
 
+@pytest.mark.parametrize("mode", ["RGBA", "LA", "L", "P"])
+def test_inpainting_converts_image_to_rgb(mode):
+    spec = SimpleNamespace(model_ability=["inpainting"], default_generate_config={})
+    model = DiffusionModel("test", model_spec=spec)
+    model._model = SimpleNamespace(
+        vae=SimpleNamespace(config=SimpleNamespace(input_channels=3))
+    )
+    model._patch_prepare_latents = Mock(return_value=contextlib.nullcontext())
+    model._call_model = Mock(return_value={"data": ["image"]})
+    image = Image.new(mode, (64, 48))
+    mask = Image.new("L", (64, 48))
+
+    model.inpainting(image, mask, prompt="a cat", size="64*48")
+
+    kwargs = model._call_model.call_args.kwargs
+    assert kwargs["image"].mode == "RGB"
+    assert kwargs["image"].size == (64, 48)
+    assert kwargs["mask_image"] is mask
+
+
 @pytest.mark.parametrize(
     "name",
     [
