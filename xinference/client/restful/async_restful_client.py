@@ -31,7 +31,12 @@ from ..common import (
     normalize_endpoint,
     read_file_input,
 )
-from .restful_client import _duplex_start, _model_instance_path
+from .restful_client import (
+    XinferenceAPIError,
+    _build_http_error,
+    _duplex_start,
+    _model_instance_path,
+)
 
 if TYPE_CHECKING:
     from ...types import (
@@ -77,6 +82,21 @@ async def _get_error_string(response: aiohttp.ClientResponse) -> str:
         result = "Unknown error"
     await _release_response(response)
     return result
+
+
+async def _async_http_error(
+    prefix: str, response: aiohttp.ClientResponse
+) -> XinferenceAPIError:
+    status_code = int(response.status)
+    reason = response.reason
+    headers = dict(response.headers)
+    try:
+        payload = await response.json(content_type=None)
+    except (ValueError, TypeError, RecursionError, aiohttp.ClientError):
+        payload = None
+    finally:
+        await _release_response(response)
+    return _build_http_error(prefix, status_code, reason, headers, payload)
 
 
 async def _release_response(response: aiohttp.ClientResponse):
@@ -1188,8 +1208,8 @@ class AsyncRESTfulChatModelHandle(AsyncRESTfulGenerateModelHandle):
         )
 
         if response.status != 200:
-            raise RuntimeError(
-                f"Failed to generate chat completion, detail: {await _get_error_string(response)}"
+            raise await _async_http_error(
+                "Failed to generate chat completion", response
             )
 
         if stream:
@@ -1640,9 +1660,7 @@ class AsyncClient:
 
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
-            raise RuntimeError(
-                f"Failed to list model, detail: {await _get_error_string(response)}"
-            )
+            raise await _async_http_error("Failed to list model", response)
 
         response_data = await response.json()
         await _release_response(response)
@@ -2119,8 +2137,8 @@ class AsyncClient:
         url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
-            raise RuntimeError(
-                f"Failed to get the model description, detail: {await _get_error_string(response)}"
+            raise await _async_http_error(
+                "Failed to get the model description", response
             )
         desc = await response.json()
         await _release_response(response)
@@ -2226,8 +2244,8 @@ class AsyncClient:
         url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
-            raise RuntimeError(
-                f"Failed to get the model description, detail: {await _get_error_string(response)}"
+            raise await _async_http_error(
+                "Failed to get the model description", response
             )
         response_data = await response.json()
         await _release_response(response)
