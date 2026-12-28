@@ -1248,18 +1248,37 @@ async def test_chat_stream_flushes_partial_start_before_stop(stream_mode, termin
     assert not any(d.get("content") for d in deltas)
 
 
-@pytest.mark.parametrize("content", ["", "text"])
-def test_sync_top_level_content_does_not_flush_incomplete_start(content):
+@pytest.mark.parametrize(
+    ("first", "middle", "last", "reasoning"),
+    [
+        ("<th", ["XYZ"], "more</think>end", "\n<thXYZmore"),
+        ("<th", [""], "ink>ok</think>end", "ok"),
+        ("<th", ["ink>ok"], "more</think>end", "okmore"),
+        ("<th", ["i"], "nk>ok</think>end", "ok"),
+        ("<th", ["i", "nk>ok"], "more</think>end", "okmore"),
+        ("", ["ok</think>end"], "", "ok"),
+    ],
+)
+def test_sync_top_level_content_continues_choice_zero(first, middle, last, reasoning):
     parser = ReasoningParser(True, "<think>", "</think>")
-    base = {"id": "cmpl-test", "model": "test-model", "created": 123}
+    ctx = {"enable_thinking": True, "reasoning_content": True}
+    base = {
+        "id": "cmpl-test",
+        "model": "test-model",
+        "created": 123,
+        "object": "text_completion",
+    }
     chunks = [
-        {**base, "choices": [{"index": 0, "text": "<th"}]},
-        {"choices": [], "content": content},
-        {**base, "choices": [{"index": 0, "text": "ink>ok"}]},
+        {**base, "choices": [{"index": 0, "text": first, "finish_reason": None}]},
+        *({**base, "choices": [], "content": text} for text in middle),
+        {**base, "choices": [{"index": 0, "text": last, "finish_reason": "stop"}]},
     ]
-    results = list(parser.prepare_reasoning_content_sync(iter(chunks)))
-    assert results[1] == {"choices": [], "content": content}
-    assert results[-1]["choices"][0]["text"] == "<think>ok"
+    results = ChatModelMixin._to_chat_completion_chunks(iter(chunks), parser, ctx)
+    choices = [choice for chunk in results for choice in chunk["choices"]]
+    deltas = [choice["delta"] for choice in choices]
+    assert "".join(d.get("reasoning_content") or "" for d in deltas) == reasoning
+    assert "".join(d.get("content") or "" for d in deltas) == "end"
+    assert choices[-1]["finish_reason"] == "stop"
 
 
 @pytest.mark.parametrize("end", ["finish", "usage", "eof"])

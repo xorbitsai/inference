@@ -483,15 +483,24 @@ class ReasoningParser:
 
         states: Dict[int, Dict[str, Any]] = {}
         for chunk in chunks:
-            # Only the sync converter treats top-level content as a delta.
-            # The async converter treats choice-less chunks as usage or stop.
-            if (
-                not chunk.get("choices")
-                and chunk.get("content") is not None
-                and chunk.get("finish_reason") is None
-            ):
-                yield chunk
-                continue
+            # The sync converter treats top-level content as choice zero.
+            # Only fold it into the parser when a prefix is waiting for it.
+            content = cast(Optional[str], chunk.get("content"))
+            if not chunk.get("choices") and content is not None:
+                finish_reason = cast(Optional[str], chunk.get("finish_reason"))
+                if content and "pending" in states.get(0, {}):
+                    chunk = chunk.copy()
+                    chunk["choices"] = [
+                        CompletionChoice(
+                            index=0,
+                            text=content,
+                            logprobs=None,
+                            finish_reason=finish_reason,
+                        )
+                    ]
+                elif finish_reason is None:
+                    yield chunk
+                    continue
             yield from self._insert_start_tag(chunk, states)
         yield from self._flush_partial_starts(states)
 
