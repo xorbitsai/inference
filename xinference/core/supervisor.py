@@ -339,7 +339,7 @@ class _CacheLifecycleProbe:
 
 
 @dataclass
-class _ThinkingBudgetProbe:
+class _ReplicaCapabilityProbe:
     reload_id: Optional[str]
     pending: Optional[asyncio.Task[None]] = None
     supported: bool = False
@@ -366,7 +366,10 @@ class ReplicaInfo:
     cache_lifecycle: Optional[_CacheLifecycleProbe] = field(
         default=None, repr=False, compare=False
     )
-    thinking_budget: Optional[_ThinkingBudgetProbe] = field(
+    thinking_budget: Optional[_ReplicaCapabilityProbe] = field(
+        default=None, repr=False, compare=False
+    )
+    chat_priority: Optional[_ReplicaCapabilityProbe] = field(
         default=None, repr=False, compare=False
     )
     pending_xavier_ready: bool = False
@@ -379,6 +382,7 @@ class ReplicaInfo:
 def _invalidate_replica_capabilities(info: ReplicaInfo) -> None:
     info.cache_lifecycle = None
     info.thinking_budget = None
+    info.chat_priority = None
 
 
 @dataclass(eq=False)
@@ -458,10 +462,10 @@ _MAX_CHAT_PREFIX_PROBES = 128
 _AFFINITY_CAPACITY_TIMEOUT = 1
 _CHAT_ROUTING_PROBE_TIMEOUT = 0.1
 # A cold optional probe may take longer than the whole model discovery request.
-_THINKING_DISCOVERY_WAIT = 0.25
-_THINKING_REFRESH_INTERVAL = 60.0
-_THINKING_RETRY_INTERVAL = 5.0
-_THINKING_MAX_AGE = 120.0
+_CAPABILITY_DISCOVERY_WAIT = 0.25
+_CAPABILITY_REFRESH_INTERVAL = 60.0
+_CAPABILITY_RETRY_INTERVAL = 5.0
+_CAPABILITY_MAX_AGE = 120.0
 _CACHE_LIFECYCLE_REFRESH_INTERVAL = 60.0
 _CACHE_LIFECYCLE_RETRY_INTERVAL = 5.0
 # Bound staleness if a worker recovers a model locally without replaying routes.
@@ -12488,9 +12492,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return False
 
         async def probe(model: Any) -> bool:
-            return await actor_call(model, "supports_chat_priority") is True
+            try:
+                return await actor_call(model, "supports_chat_priority") is True
+            except AttributeError:
+                return False  # Legacy model without the capability hook.
 
-        return (await self._all_replicas_support(model_uid, probe, timeout=1)) is True
+        return await self._cached_replica_capability(
+            model_uid, "chat_priority", probe, timeout=1
+        )
 
     async def _supports_agent_cache_lifecycle(self, model_uid: str) -> bool:
         storage = getattr(self, "_xavier_cache_mapping", {}).get(model_uid)
@@ -12622,19 +12631,28 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return any(results)
 
     async def _supports_thinking_budget(self, model_uid: str) -> bool:
-        replies = 0
-
         async def probe(model: Any) -> bool:
-            nonlocal replies
             result = await actor_call(model, "get_reasoning_capabilities")
             if isinstance(result, (str, bytes)):
                 result = json.loads(result)
-            replies += 1
             return (
                 isinstance(result, dict)
                 and result.get("supports_thinking_budget") is True
             )
 
+        return await self._cached_replica_capability(
+            model_uid, "thinking_budget", probe, timeout=3
+        )
+
+    async def _cached_replica_capability(
+        self,
+        model_uid: str,
+        capability: Literal["thinking_budget", "chat_priority"],
+        probe: Callable[[Any], Coroutine[Any, Any, bool]],
+        *,
+        timeout: float,
+    ) -> bool:
+        """Share one bounded probe per capability and stable replica group."""
         # Launch publishes routes incrementally. Like P/D and rolling reload,
         # probe it directly without caching or detaching work.
         info = getattr(self, "_model_uid_to_replica_info", {}).get(model_uid)
@@ -12648,7 +12666,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             or model_uid in reload_tasks
         ):
             if info is not None:
-                info.thinking_budget = None
+                setattr(info, capability, None)
             # Match the deadline of the other uncached capability checks.
             return (
                 await self._all_replicas_support(model_uid, probe, timeout=1)
@@ -12657,14 +12675,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         def reload_id() -> Optional[str]:
             return self._model_reload_status.get(model_uid, {}).get("operation_id")
 
-        state = info.thinking_budget
+        state = getattr(info, capability)
         if state is None or state.reload_id != reload_id():
-            state = info.thinking_budget = _ThinkingBudgetProbe(reload_id())
+            state = _ReplicaCapabilityProbe(reload_id())
+            setattr(info, capability, state)
 
         def current() -> bool:
             return (
                 self._model_uid_to_replica_info.get(model_uid) is info
-                and info.thinking_budget is state
+                and getattr(info, capability) is state
                 and model_uid not in launches
                 and model_uid not in self._pd_model_mapping
                 and model_uid not in reload_tasks
@@ -12672,14 +12691,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         async def refresh() -> None:
+            replies = 0
+
+            async def counted_probe(model: Any) -> bool:
+                nonlocal replies
+                supported = await probe(model)
+                replies += 1
+                return supported
+
             try:
-                result = await self._all_replicas_support(model_uid, probe, timeout=3)
+                result = await self._all_replicas_support(
+                    model_uid, counted_probe, timeout=timeout
+                )
                 if not current():
                     return
                 now = time.monotonic()
                 if result is None:
                     # Never prolong a previous answer after a transient failure.
-                    state.refresh_at = now + _THINKING_RETRY_INTERVAL
+                    state.refresh_at = now + _CAPABILITY_RETRY_INTERVAL
                     return
                 # The shared probe also returns False for a missing route.
                 # Drop any previous support but only cache a negative when
@@ -12690,8 +12719,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     state.valid_until = 0.0
                     return
                 state.supported = result
-                state.refresh_at = now + _THINKING_REFRESH_INTERVAL
-                state.valid_until = now + _THINKING_MAX_AGE
+                state.refresh_at = now + _CAPABILITY_REFRESH_INTERVAL
+                state.valid_until = now + _CAPABILITY_MAX_AGE
             finally:
                 state.pending = None
 
@@ -12704,7 +12733,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # A slow replica must not hold up the independent agent hints.
                 # Leave the shared probe running for later callers, with its
                 # original RPC deadline, even if this caller is cancelled.
-                await asyncio.wait({state.pending}, timeout=_THINKING_DISCOVERY_WAIT)
+                await asyncio.wait({state.pending}, timeout=_CAPABILITY_DISCOVERY_WAIT)
         return current() and time.monotonic() < state.valid_until and state.supported
 
     async def _all_replicas_support(

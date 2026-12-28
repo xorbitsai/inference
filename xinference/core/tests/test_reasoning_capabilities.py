@@ -2,6 +2,7 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 import asyncio
 import json
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -134,6 +135,66 @@ def discovery(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replicas", [2, 3])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_one_busy_replica_does_not_drop_confirmed_priority(
+    discovery, monkeypatch, replicas, legacy
+):
+    del discovery._supports_chat_priority
+    del discovery._all_replicas_support
+    info = discovery._build_replica_info(replicas)
+    discovery._model_uid_to_replica_info["model"] = info
+    routes = discovery._iter_active_replica_model_uids("model")
+    discovery._replica_model_uid_to_worker = {uid: object() for uid in routes}
+    models = {
+        uid: SimpleNamespace(
+            supports_chat_priority=AsyncMock(return_value=True),
+            get_reasoning_capabilities=AsyncMock(return_value={}),
+        )
+        for uid in routes
+    }
+
+    async def get_model(owner, uid, worker, operation, **kwargs):
+        return models[uid]
+
+    monkeypatch.setattr(supervisor_module, "call_worker_route", get_model)
+    describe = discovery.describe_running_model
+    assert (await describe("model"))["supports_chat_priority"]
+    hook = models[routes[-1]].supports_chat_priority
+    hook.side_effect = TimeoutError("busy")
+    assert (await describe("model"))["supports_chat_priority"]
+    hook.assert_awaited_once()
+
+    priority = partial(
+        discovery._supports_chat_priority, "model", {"model_ability": ["chat"]}
+    )
+    state = info.chat_priority
+    expiry = state.valid_until
+    state.refresh_at = 0
+    assert await priority()
+    await state.pending
+    assert state.valid_until == expiry
+    assert (await describe("model"))["supports_chat_priority"]
+    assert hook.await_count == 2
+    state.valid_until = 0
+    assert "supports_chat_priority" not in await describe("model")
+    hook.side_effect = None
+    assert (await describe("model"))["supports_chat_priority"]
+
+    # A definite refusal by one replica overrides the previous success.
+    if legacy:
+        del models[routes[-1]].supports_chat_priority
+    else:
+        hook.return_value = False
+    state.refresh_at = 0
+    assert await priority()
+    await state.pending
+    assert "supports_chat_priority" not in await describe("model")
+    for model in models.values():
+        model.get_reasoning_capabilities.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("launching", [True, False])
 async def test_missing_replica_route_does_not_cache_rejection(
     discovery, monkeypatch, launching
@@ -141,13 +202,17 @@ async def test_missing_replica_route_does_not_cache_rejection(
     # Exercise the actual route lookup and per-replica probe.
     del discovery._all_replicas_support
     del discovery.describe_model
+    del discovery._supports_chat_priority
     worker = SimpleNamespace(
-        describe_model=AsyncMock(return_value={"model_type": "LLM"})
+        describe_model=AsyncMock(
+            side_effect=lambda **_: {"model_type": "LLM", "model_ability": ["chat"]}
+        )
     )
     model = SimpleNamespace(
         get_reasoning_capabilities=AsyncMock(
             return_value={"supports_thinking_budget": True}
-        )
+        ),
+        supports_chat_priority=AsyncMock(return_value=True),
     )
     monkeypatch.setattr(
         supervisor_module, "call_worker_route", AsyncMock(return_value=model)
@@ -157,34 +222,54 @@ async def test_missing_replica_route_does_not_cache_rejection(
     discovery._replica_model_uid_to_worker = {"model-rep0": worker}
     partial = await discovery.describe_running_model("model")
     assert not partial["supports_thinking_budget"]
+    assert "supports_chat_priority" not in partial
     discovery._replica_model_uid_to_worker["model-rep1"] = [worker]
     discovery._initial_model_launches.clear()
     ready = await discovery.describe_running_model("model")
     assert ready["supports_thinking_budget"]
+    assert ready["supports_chat_priority"]
     assert model.get_reasoning_capabilities.await_count == 3
+    assert model.supports_chat_priority.await_count == 3
+
+
+@pytest.fixture(params=["thinking_budget", "chat_priority"])
+def capability_probe(request, discovery):
+    if request.param == "chat_priority":
+        del discovery._supports_chat_priority
+        return request.param, partial(
+            discovery._supports_chat_priority, description={"model_ability": ["chat"]}
+        )
+    return request.param, discovery._supports_thinking_budget
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "mapping", ["_model_reload_tasks", "_pd_model_mapping", "_initial_model_launches"]
 )
-async def test_changing_routes_bypass_and_clear_cached_reasoning(discovery, mapping):
+async def test_changing_routes_bypass_and_clear_cached_capability(
+    discovery, mapping, capability_probe
+):
     info = discovery._model_uid_to_replica_info["model"]
-    probe = discovery._supports_thinking_budget
+    capability, probe = capability_probe
     assert await probe("model")
-    assert info.thinking_budget is not None
+    assert getattr(info, capability) is not None
     getattr(discovery, mapping)["model"] = object()
     discovery._all_replicas_support.side_effect = [False, True]
     assert not await probe("model")
-    assert info.thinking_budget is None
+    assert getattr(info, capability) is None
     assert await probe("model")
-    assert info.thinking_budget is None
+    assert getattr(info, capability) is None
     assert discovery._all_replicas_support.await_count == 3
 
 
 @pytest.mark.asyncio
-async def test_slow_reasoning_does_not_block_agent_discovery(discovery, monkeypatch):
-    monkeypatch.setattr(supervisor_module, "_THINKING_DISCOVERY_WAIT", 0.02)
+async def test_slow_capability_does_not_block_agent_discovery(
+    discovery, monkeypatch, capability_probe
+):
+    capability, _ = capability_probe
+    if capability == "chat_priority":
+        discovery._supports_thinking_budget = AsyncMock(return_value=True)
+    monkeypatch.setattr(supervisor_module, "_CAPABILITY_DISCOVERY_WAIT", 0.02)
     release = asyncio.Event()
 
     async def slow(*args, **kwargs):
@@ -201,23 +286,28 @@ async def test_slow_reasoning_does_not_block_agent_discovery(discovery, monkeypa
         )
         for result in results:
             assert result["supports_chat_session_affinity"]
-            assert result["supports_chat_priority"]
             assert result["supports_agent_cache_lifecycle"]
-            assert not result["supports_thinking_budget"]
-        pending = discovery._model_uid_to_replica_info["model"].thinking_budget.pending
+            assert result.get("supports_chat_priority", False) is (
+                capability != "chat_priority"
+            )
+            assert result["supports_thinking_budget"] is (
+                capability != "thinking_budget"
+            )
+        info = discovery._model_uid_to_replica_info["model"]
+        pending = getattr(info, capability).pending
         assert pending is not None
     finally:
         release.set()
     await pending
-    assert (await discovery.describe_running_model("model"))["supports_thinking_budget"]
+    assert (await discovery.describe_running_model("model"))[f"supports_{capability}"]
     discovery._all_replicas_support.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_cancelled_caller_leaves_shared_reasoning_probe_running(
-    discovery, monkeypatch
+async def test_cancelled_caller_leaves_shared_capability_probe_running(
+    discovery, monkeypatch, capability_probe
 ):
-    monkeypatch.setattr(supervisor_module, "_THINKING_DISCOVERY_WAIT", 5)
+    monkeypatch.setattr(supervisor_module, "_CAPABILITY_DISCOVERY_WAIT", 5)
     started, release = asyncio.Event(), asyncio.Event()
 
     async def slow(*args, **kwargs):
@@ -226,7 +316,7 @@ async def test_cancelled_caller_leaves_shared_reasoning_probe_running(
         return True
 
     discovery._all_replicas_support.side_effect = slow
-    probe = discovery._supports_thinking_budget
+    _, probe = capability_probe
     first = asyncio.create_task(probe("model"))
     second = asyncio.create_task(probe("model"))
     try:
@@ -253,10 +343,13 @@ async def test_cancelled_caller_leaves_shared_reasoning_probe_running(
         "unregister_rank",
     ],
 )
-async def test_route_changes_clear_cached_reasoning_support(discovery, change):
+async def test_route_changes_clear_cached_capability(
+    discovery, change, capability_probe
+):
+    capability, probe = capability_probe
     info = discovery._model_uid_to_replica_info["model"]
-    assert await discovery._supports_thinking_budget("model")
-    assert info.thinking_budget is not None
+    assert await probe("model")
+    assert getattr(info, capability) is not None
 
     if change == "scale":
         info.active_replica_ids.pop()
@@ -286,9 +379,9 @@ async def test_route_changes_clear_cached_reasoning_support(discovery, change):
         await discovery.call_collective_manager("model", change, 1)
 
     assert discovery._model_uid_to_replica_info["model"] is info
-    assert info.thinking_budget is None
+    assert getattr(info, capability) is None
     discovery._all_replicas_support.return_value = False
-    assert not await discovery._supports_thinking_budget("model")
+    assert not await probe("model")
     assert discovery._all_replicas_support.await_count == 2
 
 
@@ -342,7 +435,10 @@ async def test_refresh_is_bounded_and_honors_explicit_rejection(discovery, monke
         "_initial_model_launches",
     ],
 )
-async def test_obsolete_probe_cannot_publish_reasoning_support(discovery, change):
+async def test_obsolete_probe_cannot_publish_capability(
+    discovery, change, capability_probe
+):
+    _, probe = capability_probe
     info = discovery._model_uid_to_replica_info["model"]
 
     async def obsolete(*args, **kwargs):
@@ -359,13 +455,13 @@ async def test_obsolete_probe_cannot_publish_reasoning_support(discovery, change
         return True
 
     discovery._all_replicas_support.side_effect = obsolete
-    assert not await discovery._supports_thinking_budget("model")
+    assert not await probe("model")
     discovery._model_reload_tasks.clear()
     discovery._pd_model_mapping.clear()
     discovery._initial_model_launches.clear()
     discovery._all_replicas_support.side_effect = None
     discovery._all_replicas_support.return_value = False
-    assert not await discovery._supports_thinking_budget("model")
+    assert not await probe("model")
     assert discovery._all_replicas_support.await_count == 2
 
 
