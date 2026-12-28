@@ -446,11 +446,17 @@ msgstr ""
 "로그인 정보를 로컬에서 확인하세요::"
 
 #: ../../source/getting_started/using_docker_compose.rst:46
-msgid "Start Xinference Only (GPU)"
-msgstr "Xinference만 시작하기(GPU)"
+msgid "Start Xinference with monitoring (GPU)"
+msgstr "모니터링과 함께 Xinference 시작하기(GPU)"
 
 #: ../../source/getting_started/using_docker_compose.rst:48
-msgid ""
-"Use the base Compose file to start just Xinference with all GPUs of the "
-"host."
-msgstr "기본 Compose 파일을 사용하면 호스트의 모든 GPU로 Xinference만 시작합니다."
+msgid "The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release."
+msgstr "기본 Compose 파일은 호스트의 모든 GPU를 사용하는 Xinference와 Prometheus, Grafana를 시작합니다. 이 Compose 릴리스에 맞는 Xinference 이미지를 사용하세요."
+
+#: ../../source/getting_started/using_docker_compose.rst:63
+msgid "After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic."
+msgstr "로그인한 후 **모니터링 센터** 를 엽니다. 첫 데이터 수집에는 최대 1분이 걸릴 수 있습니다. ``monitor:view`` 권한이 있는 사용자는 Xinference에서 대시보드를 볼 수 있습니다. Xinference 포트만 외부에 공개됩니다. 모델 및 라우터 차트에는 해당 요청 트래픽이 필요합니다."
+
+#: ../../source/getting_started/using_docker_compose.rst:65
+msgid "Set ``XINFERENCE_DASHBOARD_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
+msgstr "``.env`` 에서 ``XINFERENCE_DASHBOARD_LANGUAGE`` 를 ``en`` (기본값), ``zh-CN`` , ``ja`` 또는 ``ko`` 로 설정하세요. 오프라인 배포 시 ``docker compose config --images`` 에 표시되는 이미지도 전송하세요. ``XINFERENCE_PROMETHEUS_IMAGE`` 및 ``XINFERENCE_GRAFANA_IMAGE`` 로 로컬 미러를 지정할 수 있습니다."

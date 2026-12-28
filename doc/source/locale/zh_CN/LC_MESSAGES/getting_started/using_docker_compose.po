@@ -461,11 +461,17 @@ msgstr ""
 "Xagent 都通过持久卷保存数据。首次启动后，在本机查看生成的 Xinference 登录凭据::"
 
 #: ../../source/getting_started/using_docker_compose.rst:46
-msgid "Start Xinference Only (GPU)"
-msgstr "仅启动 Xinference（GPU）"
+msgid "Start Xinference with monitoring (GPU)"
+msgstr "启动 Xinference 和监控服务（GPU）"
 
 #: ../../source/getting_started/using_docker_compose.rst:48
-msgid ""
-"Use the base Compose file to start just Xinference with all GPUs of the "
-"host."
-msgstr "使用基础 Compose 文件启动独立的 Xinference 服务，使用主机上的全部 GPU。"
+msgid "The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release."
+msgstr "基础 Compose 文件会启动使用主机全部 GPU 的 Xinference，并同时启动 Prometheus 和 Grafana。请使用与此 Compose 文件版本匹配的 Xinference 镜像。"
+
+#: ../../source/getting_started/using_docker_compose.rst:63
+msgid "After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic."
+msgstr "登录后打开 **监控中心** 。首次采集可能需要一分钟。拥有 ``monitor:view`` 权限的用户可以通过 Xinference 查看面板。默认仅发布 Xinference 端口。模型和路由图表需要相应的请求流量。"
+
+#: ../../source/getting_started/using_docker_compose.rst:65
+msgid "Set ``XINFERENCE_DASHBOARD_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
+msgstr "在 ``.env`` 中将 ``XINFERENCE_DASHBOARD_LANGUAGE`` 设为 ``en`` （默认）、 ``zh-CN`` 、 ``ja`` 或 ``ko`` 。离线部署时，还需传输 ``docker compose config --images`` 列出的镜像。可用 ``XINFERENCE_PROMETHEUS_IMAGE`` 和 ``XINFERENCE_GRAFANA_IMAGE`` 指定本地镜像源。"

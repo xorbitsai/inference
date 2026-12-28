@@ -42,10 +42,10 @@ For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-compose.assistant.
 Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1.
 
 
-Start Xinference Only (GPU)
-===========================
+Start Xinference with monitoring (GPU)
+======================================
 
-Use the base Compose file to start just Xinference with all GPUs of the host.
+The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release.
 
 .. code-block:: bash
 
@@ -59,6 +59,10 @@ Wait until the service is healthy, then verify:
    curl http://localhost:9997/status
 
 The Web UI is served at ``http://localhost:9997``.
+
+After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic.
+
+Set ``XINFERENCE_DASHBOARD_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors.
 
 .. note::
 
@@ -141,8 +145,8 @@ in ``.env``:
 
 .. code-block:: bash
 
-   XINFERENCE_IMAGE=xprobe/xinference:v2.9.0
-   XINFERENCE_PYPISERVER_IMAGE=xprobe/xinference-pypiserver:v2.9.0
+   XINFERENCE_IMAGE=xprobe/xinference:v<version>
+   XINFERENCE_PYPISERVER_IMAGE=xprobe/xinference-pypiserver:v<version>
 
 Step 2: Enable the offline configuration
 ----------------------------------------

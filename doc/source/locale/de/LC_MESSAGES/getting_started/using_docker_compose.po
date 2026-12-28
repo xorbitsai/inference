@@ -509,13 +509,17 @@ msgstr ""
 "lokal aus::"
 
 #: ../../source/getting_started/using_docker_compose.rst:46
-msgid "Start Xinference Only (GPU)"
-msgstr "Nur Xinference starten (GPU)"
+msgid "Start Xinference with monitoring (GPU)"
+msgstr "Xinference mit Monitoring starten (GPU)"
 
 #: ../../source/getting_started/using_docker_compose.rst:48
-msgid ""
-"Use the base Compose file to start just Xinference with all GPUs of the "
-"host."
-msgstr ""
-"Mit der Basisdatei für Compose starten Sie ausschließlich Xinference und "
-"stellen ihm alle GPUs des Hosts zur Verfügung."
+msgid "The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release."
+msgstr "Die Compose-Basisdatei startet Xinference mit allen GPUs des Hosts sowie Prometheus und Grafana. Verwenden Sie das Xinference-Image der passenden Compose-Version."
+
+#: ../../source/getting_started/using_docker_compose.rst:63
+msgid "After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic."
+msgstr "Öffnen Sie nach der Anmeldung das **Monitoring Center**. Die ersten Messwerte können bis zu einer Minute auf sich warten lassen. Benutzer mit ``monitor:view`` können die Dashboards über Xinference aufrufen. Nur der Xinference-Port wird veröffentlicht. Die Diagramme für Modelle und Router benötigen entsprechende Anfragen."
+
+#: ../../source/getting_started/using_docker_compose.rst:65
+msgid "Set ``XINFERENCE_DASHBOARD_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
+msgstr "Setzen Sie ``XINFERENCE_DASHBOARD_LANGUAGE`` in ``.env`` auf ``en`` (Standard), ``zh-CN``, ``ja`` oder ``ko``. Übertragen Sie für Offline-Installationen auch die unter ``docker compose config --images`` aufgeführten Images. Lokale Spiegelserver können Sie mit ``XINFERENCE_PROMETHEUS_IMAGE`` und ``XINFERENCE_GRAFANA_IMAGE`` auswählen."

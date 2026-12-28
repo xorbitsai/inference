@@ -213,7 +213,13 @@ async def advanced_logout(request: Request) -> JSONResponse:
     body = await request.json()
     refresh_token = body.get("refresh_token", "")
     auth.logout(refresh_token)
-    return JSONResponse(content={"ok": True})
+    response = JSONResponse(content={"ok": True})
+    from ....core.monitor_config_store import GRAFANA_PATH, bundled_grafana_enabled
+    from ...routers.grafana import SESSION_COOKIE
+
+    if bundled_grafana_enabled():
+        response.delete_cookie(SESSION_COOKIE, path=f"{GRAFANA_PATH}/")
+    return response
 
 
 # --- Initial setup ---

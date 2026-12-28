@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from ... import __version__
 from ...constants import XINFERENCE_TOKEN_ROUTER_ENABLED
+from ...core.monitor_config_store import GRAFANA_PATH, bundled_grafana_enabled
 from ...core.rpc_context import actor_call
 from ...core.virtual_env_manager import VirtualEnvConflictError
 from ...core.worker_relaunch import validate_relaunch_options
@@ -781,6 +782,8 @@ async def get_ui_config(request: Request) -> JSONResponse:
     return JSONResponse(
         content={
             "grafana_url": mon["grafana_url"],
+            "grafana_bundled": bundled_grafana_enabled()
+            and mon["grafana_url"] == GRAFANA_PATH,
             "grafana_datasource": mon["grafana_datasource"],
             "grafana_alert_datasource": mon["grafana_alert_datasource"],
             "grafana_dashboard_uid": dashboards.get("overview", "xinference-overview"),
@@ -867,7 +870,11 @@ async def check_grafana(
     request: Request,
     body: CheckGrafanaRequest = Body(...),
 ) -> JSONResponse:
+    from .grafana import GRAFANA_ORIGIN
+
     grafana_url = body.grafana_url.rstrip("/")
+    if bundled_grafana_enabled() and grafana_url == GRAFANA_PATH:
+        grafana_url = GRAFANA_ORIGIN + GRAFANA_PATH
     if not grafana_url:
         return JSONResponse(
             content={"ok": False, "error": "Grafana URL is empty"},

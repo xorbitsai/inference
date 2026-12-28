@@ -495,13 +495,17 @@ msgstr ""
 "Xinference::"
 
 #: ../../source/getting_started/using_docker_compose.rst:46
-msgid "Start Xinference Only (GPU)"
-msgstr "Iniciar apenas o Xinference (GPU)"
+msgid "Start Xinference with monitoring (GPU)"
+msgstr "Iniciar o Xinference com monitoramento (GPU)"
 
 #: ../../source/getting_started/using_docker_compose.rst:48
-msgid ""
-"Use the base Compose file to start just Xinference with all GPUs of the "
-"host."
-msgstr ""
-"Use o arquivo Compose base para iniciar apenas o Xinference com todas as "
-"GPUs do host."
+msgid "The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release."
+msgstr "O arquivo Compose básico inicia o Xinference com todas as GPUs do host, além do Prometheus e do Grafana. Use a imagem do Xinference correspondente a esta versão do arquivo Compose."
+
+#: ../../source/getting_started/using_docker_compose.rst:63
+msgid "After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic."
+msgstr "Após entrar, abra o **Monitoring Center**. As primeiras amostras podem levar até um minuto. Usuários com ``monitor:view`` podem acessar os painéis pelo Xinference. Somente a porta do Xinference é publicada. Os gráficos de modelos e roteadores exigem tráfego de solicitações correspondente."
+
+#: ../../source/getting_started/using_docker_compose.rst:65
+msgid "Set ``XINFERENCE_DASHBOARD_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
+msgstr "Defina ``XINFERENCE_DASHBOARD_LANGUAGE`` em ``.env`` como ``en`` (padrão), ``zh-CN``, ``ja`` ou ``ko``. Para implantações offline, transfira também as imagens listadas por ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` e ``XINFERENCE_GRAFANA_IMAGE`` para selecionar espelhos locais."

@@ -193,3 +193,70 @@ def test_alertmanager_inhibition_preserves_router_unavailable() -> None:
         if 'alertname="TokenRouterAgentOffline"' in rule.get("source_matchers", [])
     )
     assert agent_rule["equal"] == ["node_id"]
+
+
+def test_compose_provisions_one_localized_dashboard_per_tab(tmp_path, monkeypatch):
+    from xinference.core.monitor_config_store import MonitorConfigStore
+    from xinference.deploy.docker.monitoring.provision import provision
+
+    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
+    store = MonitorConfigStore(str(tmp_path / "monitor.db"))
+    dashboards = store.get_dashboards()
+    assert set(store.get_configured_dashboard_keys()) == set(dashboards)
+
+    destination = tmp_path / "config"
+    for language in ("en", "zh-CN", "ja", "ko"):
+        provision(_REPO_ROOT / "monitor", destination, language)
+        files = list((destination / "dashboards").glob("*.json"))
+        assert len(files) == len(dashboards)
+        rendered = [_load_json(path) for path in files]
+        assert {item["uid"] for item in rendered} == set(dashboards.values())
+        for item in rendered:
+            assert not item["links"]
+            for panel in item["panels"]:
+                assert panel["gridPos"]["y"] >= 0
+                if panel["type"] != "row":
+                    assert panel["targets"]
+                    for target in panel["targets"]:
+                        assert "DCGM_FI_" not in target["expr"]
+                        assert "node_cpu_seconds_total" not in target["expr"]
+        assert yaml.safe_load((destination / "rules.yml").read_text(encoding="utf-8"))[
+            "groups"
+        ]
+
+    store.update({"grafana_url": "https://external.example"})
+    assert store.get_configured_dashboard_keys() == ["overview"]
+    store.update({"grafana_url": "/grafana", "dashboard_overview": "custom"})
+    assert store.get_configured_dashboard_keys() == ["overview"]
+    store.reset()
+    assert set(store.get_configured_dashboard_keys()) == set(dashboards)
+
+
+def test_compose_monitoring_targets_are_private_and_match_launch_commands():
+    root = _REPO_ROOT / "xinference/deploy/docker"
+    base = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))
+    assistant = yaml.safe_load(
+        (root / "docker-compose.assistant.yml").read_text(encoding="utf-8")
+    )
+    services = base["services"]
+    assert base["networks"]["monitoring"]["internal"]
+    for name in ("prometheus", "grafana"):
+        assert services[name]["networks"] == ["monitoring"]
+        assert "ports" not in services[name]
+        assert "profiles" not in services[name]
+    xinference = services["xinference"]
+    assert "monitoring" in xinference["networks"]
+    assert xinference["environment"]["XINFERENCE_GRAFANA_URL"] == "/grafana"
+    assert "--metrics-exporter-port 9977" in xinference["command"]
+    assert (
+        "--metrics-exporter-port=9977" in assistant["services"]["xinference"]["command"]
+    )
+    config = yaml.safe_load(
+        (root / "monitoring/prometheus.yml").read_text(encoding="utf-8")
+    )
+    targets = [job["static_configs"][0] for job in config["scrape_configs"]]
+    assert {target["targets"][0] for target in targets} == {
+        "xinference:9997",
+        "xinference:9977",
+    }
+    assert {target["labels"]["cluster"] for target in targets} == {"default"}

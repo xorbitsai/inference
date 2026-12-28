@@ -16,6 +16,7 @@ import { useI18n } from '@/contexts/i18n-context';
 import { MONITOR_DASHBOARD_TABS, REFRESH, TIME_RANGES } from '@/constants/monitor';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { cn } from '@/lib/utils';
+import request from '@/lib/request';
 import { MonitorConfigDialog } from './monitor-config-dialog';
 
 type TimeRangeValue = {
@@ -188,6 +189,33 @@ const MonitorCenter = () => {
   const [configOpen, setConfigOpen] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // An iframe cannot send the Web UI's Authorization header. Only the bundled
+  // same-origin proxy needs a temporary, path-scoped browser session.
+  const bundled = clusterUIConfig.grafana_bundled;
+  const [sessionReady, setSessionReady] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!globalReady || !bundled) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const renew = async () => {
+      let next = 60000;
+      try {
+        await request.post('/v1/cluster/monitor_session', undefined, { suppressGlobalError: true });
+        if (!cancelled) setSessionReady(true);
+      } catch {
+        next = 5000;
+        if (!cancelled) setSessionReady(false);
+      } finally {
+        if (!cancelled) timer = setTimeout(renew, next);
+      }
+    };
+    void renew();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [globalReady, bundled]);
+
   const TIME_RANGES_OPTIONS = useMemo(
     () => TIME_RANGES.map((item) => ({ label: t(item.labelKey), value: item.value })),
     [t]
@@ -222,10 +250,7 @@ const MonitorCenter = () => {
     }
   }, [visibleTabs, activeTab]);
   const currentUid =
-    dashboards[activeTab] ||
-    dashboards['overview'] ||
-    clusterUIConfig.grafana_dashboard_uid ||
-    '';
+    dashboards[activeTab] || dashboards['overview'] || clusterUIConfig.grafana_dashboard_uid || '';
   const dashboardUrl = useMemo(() => {
     const { grafana_url, grafana_datasource, grafana_alert_datasource, cluster_name } =
       clusterUIConfig;
@@ -377,12 +402,22 @@ const MonitorCenter = () => {
             </Tabs>
           )}
           <div className="h-[calc(100vh-8rem)] min-h-[30rem]">
-            <iframe
-              key={`${activeTab}-${refreshKey}`}
-              src={dashboardUrl}
-              className="h-full w-full rounded-md border"
-              title="Grafana Monitoring"
-            />
+            {bundled && !sessionReady ? (
+              <div className="flex h-full items-center justify-center text-muted-foreground">
+                {sessionReady === null ? (
+                  <RotateCw className="size-5 animate-spin" />
+                ) : (
+                  t('monitorCenter.config.connectionFailed')
+                )}
+              </div>
+            ) : (
+              <iframe
+                key={`${activeTab}-${refreshKey}`}
+                src={dashboardUrl}
+                className="h-full w-full rounded-md border"
+                title="Grafana Monitoring"
+              />
+            )}
           </div>
         </>
       ) : (
@@ -390,10 +425,7 @@ const MonitorCenter = () => {
           <div className="flex flex-col items-center gap-4">
             <span>{t('monitorCenter.notConfigured')}</span>
             {showSettings && (
-              <Button
-                variant="outline"
-                onClick={() => setConfigOpen(true)}
-              >
+              <Button variant="outline" onClick={() => setConfigOpen(true)}>
                 <Settings className="size-4" />
                 {t('monitorCenter.config.button')}
               </Button>

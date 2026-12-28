@@ -503,13 +503,17 @@ msgstr ""
 "connexion générés pour Xinference::"
 
 #: ../../source/getting_started/using_docker_compose.rst:46
-msgid "Start Xinference Only (GPU)"
-msgstr "Démarrer uniquement Xinference (GPU)"
+msgid "Start Xinference with monitoring (GPU)"
+msgstr "Démarrer Xinference avec la supervision (GPU)"
 
 #: ../../source/getting_started/using_docker_compose.rst:48
-msgid ""
-"Use the base Compose file to start just Xinference with all GPUs of the "
-"host."
-msgstr ""
-"Le fichier Compose de base démarre uniquement Xinference et lui donne accès "
-"à tous les GPU de l’hôte."
+msgid "The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release."
+msgstr "Le fichier Compose de base démarre Xinference avec tous les GPU de l’hôte, ainsi que Prometheus et Grafana. Utilisez l’image Xinference correspondant à cette version du fichier Compose."
+
+#: ../../source/getting_started/using_docker_compose.rst:63
+msgid "After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic."
+msgstr "Après la connexion, ouvrez **Monitoring Center**. Les premières mesures peuvent prendre jusqu’à une minute. Les utilisateurs disposant de ``monitor:view`` peuvent consulter les tableaux de bord via Xinference. Seul le port de Xinference est publié. Les graphiques des modèles et des routeurs nécessitent des requêtes correspondantes."
+
+#: ../../source/getting_started/using_docker_compose.rst:65
+msgid "Set ``XINFERENCE_DASHBOARD_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
+msgstr "Dans ``.env``, définissez ``XINFERENCE_DASHBOARD_LANGUAGE`` sur ``en`` (par défaut), ``zh-CN``, ``ja`` ou ``ko``. Pour un déploiement hors ligne, transférez aussi les images indiquées par ``docker compose config --images``. Utilisez ``XINFERENCE_PROMETHEUS_IMAGE`` et ``XINFERENCE_GRAFANA_IMAGE`` pour sélectionner des miroirs locaux."

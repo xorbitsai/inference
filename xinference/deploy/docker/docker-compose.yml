@@ -28,8 +28,11 @@ services:
     shm_size: ${XINFERENCE_SHM_SIZE:-8gb}
     ports:
       - "${XINFERENCE_PORT:-9997}:9997"
-    command: xinference-local -H 0.0.0.0 --port 9997 --log-level ${XINFERENCE_LOG_LEVEL:-info}
+    networks: [default, monitoring]
+    command: xinference-local -H 0.0.0.0 --port 9997 --metrics-exporter-port 9977 --log-level ${XINFERENCE_LOG_LEVEL:-info}
     environment:
+      # Only Xinference is published. The Web UI uses the authenticated proxy.
+      XINFERENCE_GRAFANA_URL: /grafana
       # Model download source: auto (default, probes Hugging Face reachability
       # and falls back to modelscope), huggingface, or modelscope.
       XINFERENCE_MODEL_SRC: ${XINFERENCE_MODEL_SRC:-auto}
@@ -64,6 +67,59 @@ services:
               driver: nvidia
               count: all
 
+  # Pick one translation per dashboard UID from the same image as the API.
+  monitor-init:
+    image: ${XINFERENCE_IMAGE:-xprobe/xinference:latest}
+    network_mode: none
+    command: ["python3", "/provision.py", "${XINFERENCE_DASHBOARD_LANGUAGE:-en}"]
+    volumes:
+      - ./monitoring/provision.py:/provision.py:ro
+      - monitoring_config:/etc/xinference
+
+  prometheus:
+    image: ${XINFERENCE_PROMETHEUS_IMAGE:-prom/prometheus:v3.13.7}
+    restart: unless-stopped
+    networks: [monitoring]
+    depends_on:
+      monitor-init:
+        condition: service_completed_successfully
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - monitoring_config:/etc/xinference:ro
+      - prometheus_data:/prometheus
+
+  grafana:
+    image: ${XINFERENCE_GRAFANA_IMAGE:-grafana/grafana:13.4.1}
+    restart: unless-stopped
+    networks: [monitoring]
+    depends_on:
+      prometheus:
+        condition: service_started
+    environment:
+      GF_SERVER_ROOT_URL: http://localhost:3000/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_LIVE_MAX_CONNECTIONS: "0"
+    volumes:
+      - ./monitoring/datasources.yml:/etc/grafana/provisioning/datasources/xinference.yml:ro
+      - ./monitoring/dashboards.yml:/etc/grafana/provisioning/dashboards/xinference.yml:ro
+      - monitoring_config:/etc/xinference:ro
+      - grafana_data:/var/lib/grafana
+
   # Private PyPI server for offline / air-gapped deployments. The default
   # image ships the index-compatible wheels used by per-model virtual
   # environments; pin it to the same release tag as
@@ -88,3 +144,10 @@ volumes:
   xinference_home:
   huggingface_cache:
   modelscope_cache:
+  prometheus_data:
+  grafana_data:
+  monitoring_config:
+
+networks:
+  monitoring:
+    internal: true

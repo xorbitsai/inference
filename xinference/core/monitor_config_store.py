@@ -21,6 +21,13 @@ from typing import Dict, List
 
 logger = logging.getLogger(__name__)
 
+GRAFANA_PATH = "/grafana"
+
+
+def bundled_grafana_enabled() -> bool:
+    return os.environ.get("XINFERENCE_GRAFANA_URL") == GRAFANA_PATH
+
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS monitor_config (
     key           TEXT PRIMARY KEY,
@@ -146,6 +153,13 @@ class MonitorConfigStore:
         single-dashboard deployments still work out of the box.
         """
         sources = self.get_sources()
+        if (
+            bundled_grafana_enabled()
+            and self.get_all()["grafana_url"] == GRAFANA_PATH
+            and not any(sources[key] == "db" for key in DEFAULT_UIDS)
+        ):
+            # The Compose provider loads one dashboard per built-in UID.
+            return [key.removeprefix("dashboard_") for key in DEFAULT_UIDS]
         configured: list[str] = []
         for key in DEFAULT_UIDS.keys():
             name = key.replace("dashboard_", "")
