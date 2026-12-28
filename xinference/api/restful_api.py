@@ -168,7 +168,7 @@ from .protocols.openai_responses import (
 from .provider_store import ProviderStore, ProviderUnavailable
 from .replica_drain import ReplicaDrainMiddleware, ReplicaDrainRequests
 from .responses import JSONResponse
-from .routed_model_store import RoutedModel
+from .routed_model_store import RoutedModel, RoutedModelStore
 from .routers import routed_models
 from .schemas import (
     AutoConfigLLMRequest,
@@ -1725,6 +1725,7 @@ class RESTfulAPI(CancelMixin):
     _gateway_models: Optional[dict[str, GatewayModel]] = None
     _gateway_client: Optional[httpx.AsyncClient] = None
     _provider_store: Optional[ProviderStore] = None
+    _routed_model_store: Optional[RoutedModelStore] = None
     _allowed_ip_list: Optional[List[ipaddress.IPv4Network]] = None
     _cluster_metrics_task: Optional[asyncio.Task[None]] = None
 
@@ -7445,7 +7446,7 @@ class RESTfulAPI(CancelMixin):
             await self._check_gateway_alias(model_uid)
             model_uid = route.primary
             self._check_route_target(request, route, model_uid)
-            allow_fallback = route.allow_external and not self._local_only(request)
+            allow_fallback = not self._local_only(request)
             check_capacity = allow_fallback and route.fallback_on_overload
         try:
             expanded_messages = await expand_chat_pdfs(messages)
@@ -7533,7 +7534,7 @@ class RESTfulAPI(CancelMixin):
         if not interactive and kwargs.get("priority") is None:
             prefix = _chat_prefix_hint(request, messages, kwargs)
 
-        async def release_prefill(key: str) -> None:
+        async def release_prefill(key: str, reservation_id: str) -> None:
             try:
                 await xo.wait_for(
                     supervisor_ref.finish_chat_prefill.tell(
@@ -7549,14 +7550,14 @@ class RESTfulAPI(CancelMixin):
             if prefix is None:
                 return
             # Keep the bounded notification off the first chunk's critical path.
-            task = asyncio.create_task(release_prefill(prefix))
+            task = asyncio.create_task(release_prefill(prefix, reservation_id))
             prefix = None
             _PREFILL_CLEANUPS.add(task)
             task.add_done_callback(_PREFILL_CLEANUPS.discard)
 
         placement = routing_key is not None or interactive or prefix is not None
+        routed_metadata = None
         if placement or route is not None:
-            reservation_id = uuid.uuid4().hex
             routing_request: Dict[str, Any] = {"interactive": interactive}
             if inference_diagnostics.ENABLED:
                 routing_request["diagnostic_id"] = (
@@ -7569,69 +7570,116 @@ class RESTfulAPI(CancelMixin):
                 if prefix is not None:
                     routing_request["prefix_hint"] = prefix
                     routing_request["return_prefill_status"] = True
+            if allow_fallback:
+                routing_request["allow_missing"] = True
             if check_capacity:
                 routing_request["check_capacity"] = True
-            try:
-                model, reserved, owns_prefill = await require_chat_model(
-                    self._get_supervisor_ref,
-                    model_uid,
-                    self._report_error_event,
-                    routing_key=routing_key,
-                    reservation_id=reservation_id,
-                    routing_request=(
-                        routing_request
-                        if interactive
-                        or check_capacity
-                        or "messages" in routing_request
-                        else None
-                    ),
-                )
-            except HTTPException as exc:
-                # Only a missing or not-yet-ready primary permits egress.
-                # Never replay a dispatch, even if no output has arrived yet.
-                if not allow_fallback or route is None:
-                    raise
-                missing = (
-                    isinstance(exc, InferenceRequestRejected)
-                    and exc.reason == "model_not_found"
-                )
-                if missing:
-                    # Negative cache hits and other lookup ValueErrors also
-                    # map to 404. Confirm absence before sending data off host.
-                    if model_uid in await supervisor_ref.list_models():
-                        raise
-                elif not isinstance(exc.__cause__, ModelNotReadyError):
-                    raise
-                return await self._fallback_chat(request, route, gateway_payload)
-            if check_capacity and route is not None and not reserved:
+            for attempt in range(2):
+                reservation_id = uuid.uuid4().hex
                 try:
-                    async with asyncio.timeout(1):
-                        available = await model.can_accept_chat_request()
-                except (AttributeError, TimeoutError):
-                    # Older or slow actors can still handle local inference.
-                    # Only an explicit capacity refusal permits egress.
-                    available = None
-                if available is False:
+                    model, reserved, owns_prefill = await require_chat_model(
+                        self._get_supervisor_ref,
+                        model_uid,
+                        self._report_error_event,
+                        routing_key=routing_key,
+                        reservation_id=reservation_id,
+                        routing_request=(
+                            routing_request
+                            if interactive
+                            or allow_fallback
+                            or "messages" in routing_request
+                            else None
+                        ),
+                    )
+                except HTTPException as exc:
+                    # Only a missing or not-yet-ready primary permits egress.
+                    # Never replay a dispatch, even if no output has arrived yet.
+                    if not allow_fallback or route is None:
+                        raise
+                    missing = (
+                        isinstance(exc, InferenceRequestRejected)
+                        and exc.reason == "model_not_found"
+                    )
+                    if missing:
+                        # Negative cache hits and other lookup ValueErrors also
+                        # map to 404. Confirm absence before sending data off host.
+                        if model_uid in await supervisor_ref.list_models():
+                            if isinstance(exc.__cause__, ValueError):
+                                logger.error(str(exc.__cause__), exc_info=True)
+                                await self._report_error_event(
+                                    model_uid, str(exc.__cause__)
+                                )
+                            raise
+                    elif not isinstance(exc.__cause__, ModelNotReadyError):
+                        raise
                     return await self._fallback_chat(request, route, gateway_payload)
-            if not owns_prefill:
-                prefix = None
-            if reserved:
+                if check_capacity and route is not None and not reserved:
+                    try:
+                        async with asyncio.timeout(1):
+                            available = await model.can_accept_chat_request()
+                    except (AttributeError, TimeoutError):
+                        # Older or slow actors can still handle local inference.
+                        # Only an explicit capacity refusal permits egress.
+                        available = None
+                    if available is False:
+                        return await self._fallback_chat(
+                            request, route, gateway_payload
+                        )
+                if not owns_prefill:
+                    prefix = None
+                if reserved:
 
-                async def release_reservation() -> None:
-                    with anyio.CancelScope(shield=True):
-                        try:
-                            await xo.wait_for(
-                                model.release_chat_reservation(reservation_id),
-                                timeout=1,
-                            )
-                        except Exception:
-                            logger.debug(
-                                "Chat reservation cleanup failed", exc_info=True
-                            )
+                    async def release_reservation() -> None:
+                        with anyio.CancelScope(shield=True):
+                            try:
+                                await xo.wait_for(
+                                    model.release_chat_reservation(reservation_id),
+                                    timeout=1,
+                                )
+                            except Exception:
+                                logger.debug(
+                                    "Chat reservation cleanup failed", exc_info=True
+                                )
 
-                reservations.push_async_callback(release_reservation)
-                if prefix is not None:
-                    reservations.callback(finish_prefill)
+                    reservations.push_async_callback(release_reservation)
+                    if prefix is not None:
+                        reservations.callback(finish_prefill)
+
+                if not allow_fallback or route is None:
+                    break
+                try:
+                    # Check the actual actor before dispatch. A description
+                    # from a sibling cannot make a departed actor usable.
+                    routed_metadata = (
+                        await model.is_vllm_backend(),
+                        await supervisor_ref.describe_model(
+                            model_uid, selected_replica_uid=model.uid.decode()
+                        ),
+                    )
+                    break
+                except ModelNotReadyError:
+                    await reservations.aclose()
+                    if attempt == 0:
+                        # Give a live sibling one chance, without reusing
+                        # the first selection's prefill ownership.
+                        routing_request.pop("prefix_hint", None)
+                        routing_request.pop("return_prefill_status", None)
+                        continue
+                except ValueError as exc:
+                    if model_uid in await supervisor_ref.list_models():
+                        logger.error(str(exc), exc_info=True)
+                        await self._report_error_event(model_uid, str(exc))
+                        raise InferenceRequestRejected(
+                            400, str(exc), reason="describe_model"
+                        ) from exc
+                    await reservations.aclose()
+                except Exception as exc:
+                    logger.error(str(exc), exc_info=True)
+                    await self._report_error_event(model_uid, str(exc))
+                    raise HTTPException(
+                        500, "Cannot read local model metadata"
+                    ) from exc
+                return await self._fallback_chat(request, route, gateway_payload)
         else:
             model = await require_model(
                 self._get_supervisor_ref, model_uid, self._report_error_event
@@ -7653,7 +7701,11 @@ class RESTfulAPI(CancelMixin):
                 raise HTTPException(
                     503, "The selected assistant model is not ready."
                 ) from admission_error
-        is_vllm_backend = await model.is_vllm_backend()
+        is_vllm_backend = (
+            routed_metadata[0]
+            if routed_metadata is not None
+            else await model.is_vllm_backend()
+        )
         if cache_session is not None:
             tag = self._cache_session_tag(request, cache_session)
             try:
@@ -7688,9 +7740,12 @@ class RESTfulAPI(CancelMixin):
 
         try:
             try:
-                desc = await supervisor_ref.describe_model(
-                    model_uid, selected_replica_uid=model.uid.decode()
-                )
+                if routed_metadata is not None:
+                    desc = routed_metadata[1]
+                else:
+                    desc = await supervisor_ref.describe_model(
+                        model_uid, selected_replica_uid=model.uid.decode()
+                    )
             except ModelNotReadyError:
                 if (
                     has_tools

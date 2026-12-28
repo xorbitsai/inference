@@ -141,7 +141,7 @@ async def test_local_preferred_and_authorized(routing):
 
 @pytest.mark.parametrize("reason", ["missing", "loading", "busy"])
 @pytest.mark.parametrize("stream", [False, True])
-async def test_pre_dispatch_fallback(routing, reason, stream):
+async def test_pre_dispatch_fallback(routing, reason, stream, caplog):
     api, app, supervisor, local = routing
     expected = b"data: [DONE]\n\n" if stream else b'{"choices":[]}'
     api._gateway_client.send.return_value = httpx.Response(
@@ -168,6 +168,8 @@ async def test_pre_dispatch_fallback(routing, reason, stream):
         )
         assert res.status_code == 200, res.text
         assert res.content == expected
+        api._report_error_event.assert_not_awaited()
+        assert not any(record.levelname == "ERROR" for record in caplog.records)
         if reason == "busy":
             assert supervisor.get_chat_model.await_args.kwargs["routing_request"][
                 "check_capacity"
@@ -297,3 +299,110 @@ async def test_unknown_capacity_keeps_request_local(routing, failure):
         local.can_accept_chat_request.assert_awaited_once()
         local.chat.assert_awaited_once()
     api._gateway_client.send.assert_not_awaited()
+
+
+async def test_corrupt_route_is_isolated_until_file_changes(routing, caplog):
+    api, app, _, _ = routing
+    async with client_for(app) as client:
+        saved = await create(client)
+        healthy = await create(client, id="healthy")
+        assert (await client.get("/v1/models/" + PUBLIC)).status_code == 200
+        path = api._routed_model_store._path(PUBLIC)
+        for count, content in enumerate(("{", json.dumps(healthy)), 1):
+            path.write_text(content, encoding="utf-8")
+            for _ in range(2):
+                assert (await client.get(ROUTES)).json()["data"] == [healthy]
+                listing = (await client.get("/v1/models")).json()["data"]
+                ids = {model["id"] for model in listing}
+                assert "routed:healthy" in ids and PUBLIC not in ids
+                assert (await client.post(CHAT, json=PAYLOAD)).status_code == 503
+                assert (await client.post(ROUTES, json=ROUTE)).status_code == 503
+            assert caplog.text.count("Cannot read routed model configuration") == count
+        path.write_text(json.dumps(saved), encoding="utf-8")
+        assert (await client.post(CHAT, json=PAYLOAD)).status_code == 200
+    api._gateway_client.send.assert_not_awaited()
+
+
+async def test_full_replacement_requires_consent_and_applies_defaults(routing):
+    _, app, _, _ = routing
+    async with client_for(app) as client:
+        for field in ("allow_external", "fallback"):
+            incomplete = {k: v for k, v in ROUTE.items() if k != field}
+            assert (await client.post(ROUTES, json=incomplete)).status_code == 422
+        saved = await create(client, enabled=False, fallback_on_overload=True)
+        payload = {**ROUTE, "revision": saved["revision"]}
+        path = ROUTES + "/smart-chat"
+        assert (
+            await client.put(path, json={**payload, "allow_external": False})
+        ).status_code == 422
+        updated = (await client.put(path, json=payload)).json()
+        assert updated["enabled"] is True
+        assert updated["fallback_on_overload"] is False
+
+
+@pytest.mark.parametrize("stage", ["is_vllm_backend", "describe_model"])
+@pytest.mark.parametrize("failure", ["missing", "loading", "invalid", "unknown"])
+async def test_metadata_failure_before_dispatch(routing, stage, failure):
+    api, app, supervisor, local = routing
+    supervisor.get_chat_model.return_value = (local, True)
+    probe = (
+        local.is_vllm_backend
+        if stage == "is_vllm_backend"
+        else supervisor.describe_model
+    )
+    async with client_for(app) as client:
+        await create(client)
+        probe.side_effect = (
+            ModelNotReadyError("loading")
+            if failure == "loading"
+            else ValueError("missing")
+        )
+        if failure == "missing":
+            supervisor.list_models.return_value = {}
+        if failure == "unknown":
+            probe.side_effect = RuntimeError("metadata lookup failed")
+
+        async def send(*args, **kwargs):
+            assert (
+                local.release_chat_reservation.await_count
+                == supervisor.get_chat_model.await_count
+            )
+            return httpx.Response(200, stream=httpx.ByteStream(b'{"choices":[]}'))
+
+        api._gateway_client.send.side_effect = send
+        response = await client.post(CHAT, json=PAYLOAD)
+        local.chat.assert_not_awaited()
+        if failure in ("invalid", "unknown"):
+            assert response.status_code == (400 if failure == "invalid" else 500)
+            api._report_error_event.assert_awaited_once()
+            api._gateway_client.send.assert_not_awaited()
+        else:
+            api._report_error_event.assert_not_awaited()
+            assert response.status_code == 200
+            api._gateway_client.send.assert_awaited_once()
+        assert local.release_chat_reservation.await_count == (
+            2 if failure == "loading" else 1
+        )
+
+
+async def test_reselect_local_sibling_before_external_fallback(routing):
+    api, app, supervisor, first = routing
+    sibling = AsyncMock(uid=b"local-1")
+    sibling.is_vllm_backend.return_value = False
+    sibling.chat.return_value = b'{"choices":[]}'
+    supervisor.get_chat_model.side_effect = [(first, True), (sibling, True)]
+    supervisor.describe_model.side_effect = [
+        ModelNotReadyError("stopped"),
+        {"model_family": "llama-3"},
+    ]
+    async with client_for(app) as client:
+        await create(client)
+        response = await client.post(CHAT, json={**PAYLOAD, "routing_key": "abc"})
+        assert response.status_code == 200
+        initial, retry = supervisor.get_chat_model.await_args_list
+        assert initial.args[1] == retry.args[1]
+        assert initial.args[2] != retry.args[2]
+        first.release_chat_reservation.assert_awaited_once_with(initial.args[2])
+        first.chat.assert_not_awaited()
+        assert sibling.chat.await_args.kwargs["_chat_reservation_id"] == retry.args[2]
+        api._gateway_client.send.assert_not_awaited()

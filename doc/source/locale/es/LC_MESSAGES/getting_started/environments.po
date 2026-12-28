@@ -803,6 +803,7 @@ msgid "Create and update return the saved provider with ``id`` and ``revision``,
 msgstr "La creación y la actualización devuelven el proveedor guardado con ``id`` y ``revision``, sin ``api_key``. Al actualizar, envíe la lista ``models`` completa. Para reutilizar una clave guardada, mantenga ``base_url`` sin cambios y omita ``api_key``. Para consultar modelos con esa clave, incluya también ``id`` y ``revision``."
 
 #: ../../source/getting_started/environments.rst:567
+#: ../../source/getting_started/environments.rst:617
 msgid "Cause"
 msgstr "Causa"
 
@@ -835,8 +836,8 @@ msgid "Local-first chat routing"
 msgstr "Enrutamiento de chat con prioridad local"
 
 #: ../../source/getting_started/environments.rst:580
-msgid "With advanced authentication, administrators can create a route on each API host. Use a local chat model UID and an enabled external alias. Setting ``allow_external`` to ``true`` permits sending conversations to the provider and may incur charges."
-msgstr "Con la autenticación avanzada, los administradores pueden crear una ruta en cada servidor de API. Indique el UID de un modelo de chat local y un alias externo activo. Establecer ``allow_external`` en ``true`` permite enviar conversaciones al proveedor y puede generar cargos."
+msgid "With advanced authentication, administrators configure routes separately on each API host. Routes do not sync across hosts. Each route requires a local chat model UID, an enabled external alias in ``fallback`` and explicit consent (``allow_external`` must be ``true``). Sending conversations may incur charges."
+msgstr "Con la autenticación avanzada, los administradores configuran las rutas por separado en cada servidor de API. Las rutas no se sincronizan entre servidores. Cada ruta requiere el UID de un modelo de chat local, un alias externo activo en ``fallback`` y el consentimiento explícito mediante ``allow_external`` con el valor ``true``. Enviar conversaciones puede generar cargos."
 
 #: ../../source/getting_started/environments.rst:595
 msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
@@ -849,3 +850,27 @@ msgstr "Xinference usa el modelo de respaldo cuando el principal no existe o se 
 #: ../../source/getting_started/environments.rst:604
 msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
 msgstr "Use ``GET /v1/routed_models`` para listar las configuraciones. Incluya el valor actual de ``revision`` en la configuración completa para ``PUT`` o en los parámetros de consulta para ``DELETE``. Ambos usan ``/v1/routed_models/smart-chat`` en este ejemplo. Las revisiones obsoletas devuelven HTTP 409."
+
+#: ../../source/getting_started/environments.rst:609
+msgid "``PUT`` replaces the entire route. Omitting ``enabled`` resets it to ``true``. Omitting ``fallback_on_overload`` resets it to ``false``."
+msgstr "``PUT`` reemplaza toda la ruta. Si se omite ``enabled``, se restablece en ``true``. Si se omite ``fallback_on_overload``, se restablece en ``false``."
+
+#: ../../source/getting_started/environments.rst:612
+msgid "Requests with ``cache_salt`` can only run locally. An attempted fallback returns HTTP 400. With ``XINFERENCE_REQUIRE_CACHE_SALT=1``, external fallback is unavailable."
+msgstr "Las solicitudes con ``cache_salt`` solo pueden ejecutarse localmente. El intento de usar el modelo de respaldo devuelve HTTP 400. Con ``XINFERENCE_REQUIRE_CACHE_SALT=1`` no se puede usar el respaldo externo."
+
+#: ../../source/getting_started/environments.rst:619
+msgid "Invalid JSON or attempted fallback with cache isolation"
+msgstr "JSON no válido o intento de usar el respaldo con aislamiento de caché"
+
+#: ../../source/getting_started/environments.rst:620
+msgid "Model ID conflict or stale revision"
+msgstr "Conflicto de ID de modelo o revisión obsoleta"
+
+#: ../../source/getting_started/environments.rst:621
+msgid "Invalid route, missing consent or unknown fallback alias"
+msgstr "Ruta no válida, falta de consentimiento o alias de respaldo desconocido"
+
+#: ../../source/getting_started/environments.rst:622
+msgid "Route storage, ownership check or fallback unavailable"
+msgstr "Almacenamiento de rutas, comprobación de propiedad o respaldo no disponible"

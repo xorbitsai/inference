@@ -721,6 +721,7 @@ msgid "Create and update return the saved provider with ``id`` and ``revision``,
 msgstr "作成と更新では、保存したプロバイダーの情報が ``id`` と ``revision`` を含み、 ``api_key`` を除いた形で返ります。更新時は ``models`` の一覧全体を送信します。保存済みのキーを再利用するには ``base_url`` を変えずに ``api_key`` を省略します。保存済みのキーでモデルを検索する場合は ``id`` と ``revision`` も指定してください。"
 
 #: ../../source/getting_started/environments.rst:567
+#: ../../source/getting_started/environments.rst:617
 msgid "Cause"
 msgstr "原因"
 
@@ -753,8 +754,8 @@ msgid "Local-first chat routing"
 msgstr "ローカル優先のチャットルーティング"
 
 #: ../../source/getting_started/environments.rst:580
-msgid "With advanced authentication, administrators can create a route on each API host. Use a local chat model UID and an enabled external alias. Setting ``allow_external`` to ``true`` permits sending conversations to the provider and may incur charges."
-msgstr "高度な認証が有効な場合、管理者は各 API ホストでルートを作成できます。ローカルチャットモデルの UID と有効な外部エイリアスを指定します。``allow_external`` を ``true`` にすると、会話がプロバイダーに送信されることがあり、料金が発生する場合があります。"
+msgid "With advanced authentication, administrators configure routes separately on each API host. Routes do not sync across hosts. Each route requires a local chat model UID, an enabled external alias in ``fallback`` and explicit consent (``allow_external`` must be ``true``). Sending conversations may incur charges."
+msgstr "高度な認証が有効な場合、管理者は API ホストごとにルートを設定します。ホスト間でルートは同期されません。各ルートにはローカルチャットモデルの UID と ``fallback`` に指定する有効な外部エイリアスが必要です。外部送信への同意を示すため、``allow_external`` には必ず ``true`` を指定します。会話の送信には料金が発生する場合があります。"
 
 #: ../../source/getting_started/environments.rst:595
 msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
@@ -767,3 +768,27 @@ msgstr "プライマリモデルが存在しない場合や読み込み中の場
 #: ../../source/getting_started/environments.rst:604
 msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
 msgstr "設定の一覧は ``GET /v1/routed_models`` で取得します。現在の ``revision`` を、``PUT`` では設定全体に含め、``DELETE`` ではクエリに指定します。この例ではどちらも ``/v1/routed_models/smart-chat`` を使用します。リビジョンが古い場合は HTTP 409 が返ります。"
+
+#: ../../source/getting_started/environments.rst:609
+msgid "``PUT`` replaces the entire route. Omitting ``enabled`` resets it to ``true``. Omitting ``fallback_on_overload`` resets it to ``false``."
+msgstr "``PUT`` はルート全体を置き換えます。``enabled`` を省略すると ``true`` に、``fallback_on_overload`` を省略すると ``false`` に戻ります。"
+
+#: ../../source/getting_started/environments.rst:612
+msgid "Requests with ``cache_salt`` can only run locally. An attempted fallback returns HTTP 400. With ``XINFERENCE_REQUIRE_CACHE_SALT=1``, external fallback is unavailable."
+msgstr "``cache_salt`` を含むリクエストはローカルでのみ実行できます。外部モデルへの切り替えを試みると HTTP 400 が返ります。``XINFERENCE_REQUIRE_CACHE_SALT=1`` の場合、外部モデルには切り替えられません。"
+
+#: ../../source/getting_started/environments.rst:619
+msgid "Invalid JSON or attempted fallback with cache isolation"
+msgstr "JSON が無効、またはキャッシュ分離中に外部モデルへの切り替えを試行"
+
+#: ../../source/getting_started/environments.rst:620
+msgid "Model ID conflict or stale revision"
+msgstr "モデル ID の競合または古いリビジョン"
+
+#: ../../source/getting_started/environments.rst:621
+msgid "Invalid route, missing consent or unknown fallback alias"
+msgstr "ルートが無効、外部送信への同意がない、または代替モデルのエイリアスが不明"
+
+#: ../../source/getting_started/environments.rst:622
+msgid "Route storage, ownership check or fallback unavailable"
+msgstr "ルートの保存先、所有権の確認、または代替モデルが利用不可"

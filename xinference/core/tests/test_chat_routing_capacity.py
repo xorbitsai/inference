@@ -791,3 +791,16 @@ async def test_capacity_check_tries_other_replicas_without_creating_affinity():
         assert info.routing_keys == {"task": 0}
     finally:
         selected.release_chat_reservation("chat")
+
+
+@pytest.mark.asyncio
+async def test_only_expected_chat_lookup_misses_are_quiet(caplog):
+    supervisor, _ = _reservation_supervisor(_chat_actor(1))
+    with pytest.raises(ValueError):
+        await supervisor.get_chat_model(
+            "offline", None, "first", routing_request={"allow_missing": True}
+        )
+    assert not any(record.levelname == "ERROR" for record in caplog.records)
+    with pytest.raises(ValueError):
+        await supervisor.get_chat_model("offline", None, "second")
+    assert any(record.levelname == "ERROR" for record in caplog.records)

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Callable, TypeVar
 from fastapi import HTTPException, Request, Security
 
 from ..responses import JSONResponse
-from ..routed_model_store import RoutedModel, RoutedModelStore
+from ..routed_model_store import RoutedModel, RoutedModelStore, RoutedModelUnavailable
 from .providers import _payload, commit_gateway_claim
 
 if TYPE_CHECKING:
@@ -24,14 +24,19 @@ _T = TypeVar("_T")
 def _store(api: RESTfulAPI) -> RoutedModelStore:
     if api._provider_store is None:
         raise HTTPException(503, "Routed model management is unavailable")
-    return RoutedModelStore(api._provider_store.path.parent / "routes")
+    if api._routed_model_store is None:
+        api._routed_model_store = RoutedModelStore(
+            api._provider_store.path.parent / "routes"
+        )
+    return api._routed_model_store
 
 
 async def _storage(operation: Callable[[], _T]) -> _T:
     try:
         return await asyncio.to_thread(operation)
-    except (OSError, TypeError, ValueError, RecursionError):
-        logger.exception("Cannot access the routed model configuration")
+    except (OSError, RoutedModelUnavailable) as exc:
+        if isinstance(exc, OSError):
+            logger.exception("Cannot access the routed model configuration")
         raise HTTPException(
             503, "Cannot access the routed model configuration"
         ) from None
@@ -40,7 +45,8 @@ async def _storage(operation: Callable[[], _T]) -> _T:
 async def lookup(api: RESTfulAPI, uid: str) -> RoutedModel | None:
     if api._provider_store is None or not uid.startswith("routed:"):
         return None
-    route = await _storage(lambda: _store(api).get(uid))
+    store = _store(api)
+    route = await _storage(lambda: store.get(uid))
     return route if route is not None and route.enabled else None
 
 

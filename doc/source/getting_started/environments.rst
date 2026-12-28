@@ -577,10 +577,10 @@ HTTP   Cause
 Local-first chat routing
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
-With advanced authentication, administrators can create a route on each API
-host. Use a local chat model UID and an enabled external alias. Setting
-``allow_external`` to ``true`` permits sending conversations to the provider
-and may incur charges.
+With advanced authentication, administrators configure routes separately on
+each API host. Routes do not sync across hosts. Each route requires a local
+chat model UID, an enabled external alias in ``fallback`` and explicit consent
+(``allow_external`` must be ``true``). Sending conversations may incur charges.
 
 .. code-block:: text
 
@@ -605,3 +605,19 @@ Use ``GET /v1/routed_models`` to list configurations. Include the current
 ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``.
 Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions
 return HTTP 409.
+
+``PUT`` replaces the entire route. Omitting ``enabled`` resets it to ``true``.
+Omitting ``fallback_on_overload`` resets it to ``false``.
+
+Requests with ``cache_salt`` can only run locally. An attempted fallback
+returns HTTP 400. With ``XINFERENCE_REQUIRE_CACHE_SALT=1``, external fallback
+is unavailable.
+
+=====  ======================================================================
+HTTP   Cause
+=====  ======================================================================
+400    Invalid JSON or attempted fallback with cache isolation
+409    Model ID conflict or stale revision
+422    Invalid route, missing consent or unknown fallback alias
+503    Route storage, ownership check or fallback unavailable
+=====  ======================================================================
