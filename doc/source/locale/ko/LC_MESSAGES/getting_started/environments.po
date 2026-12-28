@@ -752,3 +752,23 @@ msgstr "공급자 저장소에 접근할 수 없거나 모델 ID 소유권 확�
 #: ../../source/getting_started/environments.rst:574
 msgid "Provider discovery timed out"
 msgstr "공급자 모델 목록 조회 시간 초과"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "로컬 우선 채팅 라우팅"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators can create a route on each API host. Use a local chat model UID and an enabled external alias. Setting ``allow_external`` to ``true`` permits sending conversations to the provider and may incur charges."
+msgstr "고급 인증을 사용하면 관리자가 각 API 호스트에 경로를 만들 수 있습니다. 로컬 채팅 모델 UID와 활성화된 외부 별칭을 지정하세요. ``allow_external`` 값을 ``true`` 로 설정하면 대화가 공급자에게 전송될 수 있으며 요금이 발생할 수 있습니다."
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "경로는 ``/v1/models`` 에 표시됩니다. 호출자는 경로와 로컬 모델에 대한 접근 권한이 필요하며 대체 모델을 사용할 때는 외부 별칭에 대한 권한도 필요합니다. 외부 호출을 차단하려면 ``X-Xinference-Local-Only: true`` 헤더를 보내세요."
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "기본 모델이 없거나 로딩 중이면 Xinference는 대체 모델을 사용합니다. 로컬 처리 용량이 소진된 경우에도 전환하려면 ``fallback_on_overload`` 값을 ``true`` 로 설정하세요. 권한 확인이나 요청 승인에 실패하면 전환하지 않습니다. 로컬 추론이 시작되면 스트림이 중단되어도 요청을 다시 보내지 않습니다."
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "``GET /v1/routed_models`` 로 설정 목록을 조회하세요. 현재 ``revision`` 값을 ``PUT`` 요청의 전체 설정이나 ``DELETE`` 요청의 쿼리에 포함하세요. 이 예에서는 두 작업 모두 ``/v1/routed_models/smart-chat`` 을 사용합니다. 이전 버전을 보내면 HTTP 409를 반환합니다."

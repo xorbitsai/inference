@@ -10328,6 +10328,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if (
                 routing_key is not None
                 or (multi and interactive)
+                # Local-first overflow must try the other replicas before
+                # treating a busy round-robin choice as a full deployment.
+                or (multi and routing_request and routing_request.get("check_capacity"))
                 or prefix
                 or route_prefill
             ):

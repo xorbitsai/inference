@@ -810,3 +810,23 @@ msgstr "供应商存储不可用或无法检查模型 ID 归属"
 #: ../../source/getting_started/environments.rst:574
 msgid "Provider discovery timed out"
 msgstr "查询供应商模型列表超时"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "本地优先的对话路由"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators can create a route on each API host. Use a local chat model UID and an enabled external alias. Setting ``allow_external`` to ``true`` permits sending conversations to the provider and may incur charges."
+msgstr "开启高级认证后，管理员可以在每台 API 主机上创建路由。请指定本地对话模型的 UID 和已启用的外部模型别名。将 ``allow_external`` 设为 ``true`` 即允许将对话发送给供应商，可能产生费用。"
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "路由会出现在 ``/v1/models`` 中。调用者需要有权访问路由和本地模型，使用备用模型时还需有权访问外部别名。发送请求头 ``X-Xinference-Local-Only: true`` 可禁止外部调用。"
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "主模型不存在或正在加载时，Xinference 会使用备用模型。将 ``fallback_on_overload`` 设为 ``true`` 后，本地容量耗尽时也会切换到备用模型。权限检查或请求准入失败不会触发切换。本地推理一旦开始，即使流式响应中断，Xinference 也不会重新发送请求。"
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "使用 ``GET /v1/routed_models`` 查看配置列表。使用 ``PUT`` 更新时，在完整配置中传入当前的 ``revision``，使用 ``DELETE`` 删除时则通过查询参数传入。本例中两个操作的路径均为 ``/v1/routed_models/smart-chat``。版本过期时返回 HTTP 409。"

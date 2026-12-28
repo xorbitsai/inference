@@ -777,3 +777,17 @@ async def test_rank_uses_observed_time_only_with_complete_timings(
         assert event["estimated_ttft_ms"] == estimates
     for replica in models:
         replica.get_chat_routing_cost.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_capacity_check_tries_other_replicas_without_creating_affinity():
+    busy, available = _chat_actor(1, active=1), _chat_actor(1)
+    supervisor, info = _reservation_supervisor(busy, available)
+    selected, reserved = await supervisor.get_chat_model(
+        "demo", None, "chat", {"check_capacity": True}
+    )
+    try:
+        assert selected is available and reserved
+        assert info.routing_keys == {"task": 0}
+    finally:
+        selected.release_chat_reservation("chat")

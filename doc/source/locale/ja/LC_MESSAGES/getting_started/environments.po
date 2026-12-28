@@ -747,3 +747,23 @@ msgstr "プロバイダーの保存先にアクセスできない、またはモ
 #: ../../source/getting_started/environments.rst:574
 msgid "Provider discovery timed out"
 msgstr "モデル検索がタイムアウト"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "ローカル優先のチャットルーティング"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators can create a route on each API host. Use a local chat model UID and an enabled external alias. Setting ``allow_external`` to ``true`` permits sending conversations to the provider and may incur charges."
+msgstr "高度な認証が有効な場合、管理者は各 API ホストでルートを作成できます。ローカルチャットモデルの UID と有効な外部エイリアスを指定します。``allow_external`` を ``true`` にすると、会話がプロバイダーに送信されることがあり、料金が発生する場合があります。"
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "ルートは ``/v1/models`` に表示されます。呼び出し元にはルートとローカルモデルへのアクセス権が必要です。フォールバックには外部エイリアスへのアクセス権も必要です。外部呼び出しを禁止するには ``X-Xinference-Local-Only: true`` ヘッダーを送信します。"
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "プライマリモデルが存在しない場合や読み込み中の場合、Xinference は代替モデルを使用します。``fallback_on_overload`` を ``true`` にすると、ローカルの処理能力が上限に達した場合も切り替わります。認可やリクエストの受付に失敗した場合は切り替わりません。ローカル推論の開始後はストリームが中断してもリクエストを再送しません。"
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "設定の一覧は ``GET /v1/routed_models`` で取得します。現在の ``revision`` を、``PUT`` では設定全体に含め、``DELETE`` ではクエリに指定します。この例ではどちらも ``/v1/routed_models/smart-chat`` を使用します。リビジョンが古い場合は HTTP 409 が返ります。"

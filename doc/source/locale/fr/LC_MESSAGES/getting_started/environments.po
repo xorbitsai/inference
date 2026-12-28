@@ -833,3 +833,23 @@ msgstr "Stockage des fournisseurs ou vérification de l’identifiant de modèle
 #: ../../source/getting_started/environments.rst:574
 msgid "Provider discovery timed out"
 msgstr "Délai de recherche des modèles dépassé"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "Routage des conversations avec priorité au modèle local"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators can create a route on each API host. Use a local chat model UID and an enabled external alias. Setting ``allow_external`` to ``true`` permits sending conversations to the provider and may incur charges."
+msgstr "Avec l’authentification avancée, les administrateurs peuvent créer une route sur chaque hôte d’API. Indiquez l’UID du modèle de conversation local et un alias externe actif. Définir ``allow_external`` sur ``true`` autorise l’envoi des conversations au fournisseur et peut entraîner des frais."
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "La route figure dans ``/v1/models``. L’appelant doit avoir accès à la route et au modèle local, ainsi qu’à l’alias externe en cas de basculement. Envoyez l’en-tête ``X-Xinference-Local-Only: true`` pour empêcher les appels externes."
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "Xinference utilise le modèle de secours si le modèle principal est absent ou en cours de chargement. Définissez ``fallback_on_overload`` sur ``true`` pour inclure les cas de saturation locale. Un refus d’autorisation ou d’admission ne déclenche jamais de basculement. Une fois l’inférence locale lancée, Xinference ne renvoie jamais la requête, même si le flux est interrompu."
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "Utilisez ``GET /v1/routed_models`` pour lister les configurations. Indiquez la valeur actuelle de ``revision`` dans la configuration complète pour ``PUT`` ou dans les paramètres de requête pour ``DELETE``. Dans cet exemple, les deux opérations utilisent ``/v1/routed_models/smart-chat``. Une révision obsolète entraîne une réponse HTTP 409."

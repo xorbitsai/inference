@@ -823,3 +823,23 @@ msgstr "Armazenamento de provedores ou verificação da propriedade do modelo in
 #: ../../source/getting_started/environments.rst:574
 msgid "Provider discovery timed out"
 msgstr "Tempo esgotado na consulta de modelos"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "Roteamento de chat com prioridade local"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators can create a route on each API host. Use a local chat model UID and an enabled external alias. Setting ``allow_external`` to ``true`` permits sending conversations to the provider and may incur charges."
+msgstr "Com a autenticação avançada, os administradores podem criar uma rota em cada servidor da API. Informe o UID de um modelo de chat local e um alias externo ativo. Definir ``allow_external`` como ``true`` permite enviar conversas ao provedor e pode gerar cobranças."
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "A rota aparece em ``/v1/models``. Quem faz a solicitação precisa de acesso à rota e ao modelo local e, em caso de contingência, ao alias externo. Envie o cabeçalho ``X-Xinference-Local-Only: true`` para impedir chamadas externas."
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "O Xinference usa o modelo de reserva quando o principal está ausente ou em carregamento. Defina ``fallback_on_overload`` como ``true`` para incluir os casos em que a capacidade local se esgota. Falhas de autorização ou admissão nunca acionam o modelo de reserva. Após o início da inferência local, o Xinference não repete a solicitação, mesmo que o fluxo seja interrompido."
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "Use ``GET /v1/routed_models`` para listar as configurações. Inclua o valor atual de ``revision`` na configuração completa para ``PUT`` ou nos parâmetros de consulta para ``DELETE``. Ambos usam ``/v1/routed_models/smart-chat`` neste exemplo. Revisões desatualizadas retornam HTTP 409."

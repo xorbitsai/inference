@@ -222,7 +222,7 @@ async def _model_lookup(get_supervisor_ref, model_uid, report_error_event):
             status_code=503,
             detail=f"Model is loading, please retry later: {e}",
             headers={"Retry-After": "30"},
-        )
+        ) from e
     except ValueError as ve:
         logger.error(str(ve), exc_info=True)
         if report_error_event:
