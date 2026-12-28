@@ -113,26 +113,20 @@ async def test_reload_is_sequential_and_fences_scale():
     owner._launch_history_store.update_autostart_launch_config.assert_called_once()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("older_index", [0, 1])
-@pytest.mark.parametrize("support", ["missing", "forwarded", "old_signature"])
-async def test_rolling_reload_stops_if_anchor_lacks_retirement_wait(
-    monkeypatch, older_index, support
-):
+def _simulate_older_anchor(monkeypatch, ref, support):
     from .. import model_generation
     from .test_model_generation import ServingGeneration
 
-    owner, workers, actors, uids = make_replicas(older_index + 2)
-    ref = await workers[older_index].get_model(uids[older_index])
     if support == "missing":
         del ref.wait_for_generation_retirement
     elif support == "old_signature":
 
         async def wait_without_check_only(address, uid):
-            pass
+            pytest.fail("Preflight must not start a blocking retirement wait")
 
         ref.wait_for_generation_retirement = wait_without_check_only
     else:
+        assert support == "forwarded"
         monkeypatch.setattr(
             model_generation,
             "LOCAL_METHODS",
@@ -151,6 +145,16 @@ async def test_rolling_reload_stops_if_anchor_lacks_retirement_wait(
 
         ref.wait_for_generation_retirement = forwarded
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("older_index", [0, 1])
+@pytest.mark.parametrize("support", ["missing", "forwarded", "old_signature"])
+async def test_rolling_reload_stops_if_anchor_lacks_retirement_wait(
+    monkeypatch, older_index, support
+):
+    owner, workers, actors, uids = make_replicas(older_index + 2)
+    ref = await workers[older_index].get_model(uids[older_index])
+    _simulate_older_anchor(monkeypatch, ref, support)
     engines = [actor._model.engine for actor in actors]
     for worker in workers:
         worker.reload_model = AsyncMock(wraps=worker.reload_model)
@@ -561,9 +565,11 @@ async def test_rolling_reload_waits_for_retirement_before_next_capacity_check(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("anchor", ["current", "legacy", "missing", "old_signature"])
+@pytest.mark.parametrize(
+    "anchor", ["current", "legacy", "missing", "old_signature", "forwarded"]
+)
 async def test_preflight_defers_capacity_while_own_previous_engine_drains(
-    retiring_replicas, anchor
+    monkeypatch, retiring_replicas, anchor
 ):
     owner, actors, state = retiring_replicas
     first, second = owner._replica_model_uid_to_worker.values()
@@ -571,14 +577,8 @@ async def test_preflight_defers_capacity_while_own_previous_engine_drains(
     first._replace_model_generation = AsyncMock(return_value=True)
     if anchor == "legacy":
         state.preflight.wait_for_generation_retirement = AsyncMock(return_value=None)
-    elif anchor == "missing":
-        del state.preflight.wait_for_generation_retirement
-    elif anchor == "old_signature":
-
-        async def wait_without_check_only(address, uid):
-            pytest.fail("Preflight must not start a blocking retirement wait")
-
-        state.preflight.wait_for_generation_retirement = wait_without_check_only
+    elif anchor != "current":
+        _simulate_older_anchor(monkeypatch, state.preflight, anchor)
     actor = actors[1]
     actor._retiring_generations = [None]
     actor._start_generation_retirement(None)
@@ -780,7 +780,8 @@ async def test_environment_upgrade_preflights_retention_on_every_replica():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("explicit", [True, False])
 @pytest.mark.parametrize(
-    "failure", ["missing", "vllm", "torch", "kv_handoff_protocol", "capacity"]
+    "failure",
+    ["missing", "vllm", "torch", "kv_handoff_protocol", "capacity", "retirement"],
 )
 async def test_bad_replica_preflight_stops_before_first_cutover(
     monkeypatch, explicit, failure
@@ -800,6 +801,10 @@ async def test_bad_replica_preflight_stops_before_first_cutover(
         if index == 1 and failure == "capacity":
             ref.check_generation_capacity.side_effect = ValueError(
                 "Insufficient GPU memory on GPU 1"
+            )
+        if index == 1 and failure == "retirement":
+            ref.wait_for_generation_retirement = AsyncMock(
+                side_effect=RuntimeError("retirement probe failed")
             )
         ref.export_model_generation = AsyncMock(
             return_value={
@@ -822,7 +827,7 @@ async def test_bad_replica_preflight_stops_before_first_cutover(
         assert engine == "vllm"
         assert env["CUDA_VISIBLE_DEVICES"] == str(uids.index(uid))
         assert env["PYTHONPATH"] == ("" if explicit else "serving")
-        if uid == uids[0] or failure == "capacity":
+        if uid == uids[0] or failure in {"capacity", "retirement"}:
             return versions
         if failure == "missing":
             raise FileNotFoundError("missing interpreter")
@@ -840,6 +845,7 @@ async def test_bad_replica_preflight_stops_before_first_cutover(
     reason = {
         "missing": "missing interpreter",
         "capacity": "Insufficient GPU memory on GPU 1",
+        "retirement": "retirement probe failed",
     }.get(failure, "KV handoff requires")
     assert reason in status["error"]
     assert status["completed_replicas"] == 0 and not status["partial"]

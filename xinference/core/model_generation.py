@@ -27,6 +27,11 @@ from .exceptions import RequestIdConflictError
 
 logger = logging.getLogger(__name__)
 
+_FORWARDED_RETIREMENT_ERROR = (
+    "Retirement wait did not reach the original model actor; "
+    "restart the model with a supporting Xinference version"
+)
+
 # These messages operate on the stable address, rather than on the serving
 # generation. In particular, iterator messages and serving-slot releases from
 # streams accepted before cutover must still reach their original actor.
@@ -1026,10 +1031,7 @@ class ModelGenerationMixin:
         # Older anchors may forward this new RPC to their serving generation.
         # Only the original actor owns the retirement tasks we must wait for.
         if (self.address, self.uid) != (expected_address, expected_uid):
-            raise RuntimeError(
-                "Retirement wait did not reach the original model actor; "
-                "restart the model with a supporting Xinference version"
-            )
+            raise RuntimeError(_FORWARDED_RETIREMENT_ERROR)
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
         if check_only:
             # Failed cleanup is retried by begin_generation_reload, not by preflight.
@@ -1467,7 +1469,8 @@ async def preflight_model_generation(
     if patch is None:
         return
     # Only the anchor knows if an earlier generation is still draining. Older
-    # anchors lack this probe or return None. Launch still checks after draining.
+    # anchors may lack the probe, forward it or return None. Launch still
+    # checks capacity after draining.
     try:
         retired = await anchor.wait_for_generation_retirement(
             anchor.address, anchor.uid, check_only=True
@@ -1478,6 +1481,10 @@ async def preflight_model_generation(
         return
     except TypeError as exc:
         if "unexpected keyword argument 'check_only'" not in str(exc):
+            raise
+        return
+    except RuntimeError as exc:
+        if _FORWARDED_RETIREMENT_ERROR not in str(exc):
             raise
         return
     if retired is True:
