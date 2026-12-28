@@ -76,6 +76,7 @@ class XinferenceAPIError(RuntimeError):
         type: Optional[str] = None,
         headers: Optional[Mapping[str, str]] = None,
     ) -> None:
+        self._prefix = prefix
         self.status_code = int(status_code)
         self.code = code
         self.type = type
@@ -85,6 +86,20 @@ class XinferenceAPIError(RuntimeError):
             status_code=self.status_code, headers=self.headers
         )
         super().__init__(f"{prefix}, detail: {message}")
+
+    def __reduce__(self):
+        # Pass constructor args so unpickling restores response.headers.
+        return (
+            type(self),
+            (
+                self._prefix,
+                self.status_code,
+                self.message,
+                self.code,
+                self.type,
+                self.headers,
+            ),
+        )
 
 
 def _error_text(value: Any) -> Optional[str]:

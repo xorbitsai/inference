@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 from typing import Any
 
 import pytest
@@ -195,3 +197,42 @@ async def test_restful_list_models_nonstandard_http_errors(
         result = client.close()
         if async_mode:
             await result
+
+
+def _list_models_worker(url):
+    client = Client(url)
+    try:
+        client.list_models()
+    finally:
+        client.close()
+
+
+def test_http_error_process_pool(endpoint):
+    from ..restful import XinferenceAPIError
+
+    endpoint["status"] = 429
+    endpoint["body"] = (
+        b'{"error": {"message": "slow down", "code": "rate_limit_exceeded", '
+        b'"type": "rate_limit_error"}}'
+    )
+    endpoint["headers"] = {
+        "Content-Type": "application/json",
+        "Retry-After": "7",
+    }
+    endpoint["calls"] = 0
+
+    mp_context = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=1, mp_context=mp_context) as pool:
+        with pytest.raises(XinferenceAPIError) as exc_info:
+            pool.submit(_list_models_worker, endpoint["url"]).result(timeout=30)
+
+        error = exc_info.value
+        assert error.status_code == 429
+        assert error.code == "rate_limit_exceeded"
+        assert error.type == "rate_limit_error"
+        assert error.message == "slow down"
+        assert str(error) == "Failed to list model, detail: slow down"
+        assert error.args == ("Failed to list model, detail: slow down",)
+        assert error.headers["Retry-After"] == "7"
+        assert error.response.headers["Retry-After"] == "7"
+        assert pool.submit(abs, -1).result(timeout=30) == 1
