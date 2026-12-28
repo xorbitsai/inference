@@ -1799,6 +1799,23 @@ def test_launch_gpu_idx_rejects_invalid_value(monkeypatch, gpu_idx):
     assert "launch_kwargs" not in calls
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--model-path", "1.5"),
+        ("--model_path", "1.5"),
+        ("--model_path=1.5",),
+    ],
+)
+def test_launch_preserves_model_path_as_string(monkeypatch, args):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, args[-1], *args[:-1]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls["launch_kwargs"]["model_path"] == "1.5"
+
+
 def test_launch_extra_kwargs_supports_equals_syntax(monkeypatch):
     result, calls = _invoke_launch_with_replica_config(
         monkeypatch,
