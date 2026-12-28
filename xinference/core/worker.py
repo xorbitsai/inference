@@ -721,6 +721,42 @@ def _apply_model_environment_defaults(
             env.setdefault(name, os.environ.get(name, value))
 
 
+def _resolve_default_embedding_rerank_engine(
+    model_type: str,
+    model_name: str,
+    model_format: Optional[str],
+    quantization: Optional[str],
+    download_hub: Optional[str],
+    model_path: Optional[str],
+) -> str:
+    """Pick the default engine for an embedding or rerank launch.
+
+    Both hub resolution and spec matching may probe the Hugging Face endpoint,
+    so callers on the event loop must run this in a worker thread.
+    """
+    resolved_hub = cast(
+        Optional[Literal["huggingface", "modelscope", "openmind_hub", "csghub"]],
+        resolve_model_download_hub(download_hub, model_path),
+    )
+    if model_type.lower() == "embedding":
+        from ..model.embedding.embed_family import (
+            get_default_embedding_engine,
+            match_embedding,
+        )
+
+        embedding_spec = match_embedding(
+            model_name, model_format, quantization, resolved_hub
+        ).model_specs[0]
+        return get_default_embedding_engine(model_name, embedding_spec.model_format)
+
+    from ..model.rerank.rerank_family import get_default_rerank_engine, match_rerank
+
+    rerank_spec = match_rerank(
+        model_name, model_format, quantization, resolved_hub
+    ).model_specs[0]
+    return get_default_rerank_engine(rerank_spec.model_format)
+
+
 def _inject_jina_v3_allocator_env(
     model_type: Optional[str],
     model_name: Optional[str],
@@ -7380,36 +7416,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         elif model_type.lower() in ("embedding", "rerank"):
             if model_engine is None:
                 # Resolve before naming the virtualenv and selecting its packages.
-                resolved_hub = cast(
-                    Optional[
-                        Literal["huggingface", "modelscope", "openmind_hub", "csghub"]
-                    ],
-                    await asyncio.to_thread(
-                        resolve_model_download_hub, download_hub, model_path
-                    ),
+                model_engine = await asyncio.to_thread(
+                    _resolve_default_embedding_rerank_engine,
+                    model_type,
+                    model_name,
+                    model_format,
+                    quantization,
+                    download_hub,
+                    model_path,
                 )
-                if model_type.lower() == "embedding":
-                    from ..model.embedding.embed_family import (
-                        get_default_embedding_engine,
-                        match_embedding,
-                    )
-
-                    embedding_spec = match_embedding(
-                        model_name, model_format, quantization, resolved_hub
-                    ).model_specs[0]
-                    model_engine = get_default_embedding_engine(
-                        model_name, embedding_spec.model_format
-                    )
-                else:
-                    from ..model.rerank.rerank_family import (
-                        get_default_rerank_engine,
-                        match_rerank,
-                    )
-
-                    rerank_spec = match_rerank(
-                        model_name, model_format, quantization, resolved_hub
-                    ).model_specs[0]
-                    model_engine = get_default_rerank_engine(rerank_spec.model_format)
                 launch_args["model_engine"] = model_engine
             if model_type.lower() == "embedding":
                 from ..model.embedding.wemm_omni import is_wemm_omni_model

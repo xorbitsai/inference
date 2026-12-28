@@ -1839,6 +1839,62 @@ async def test_launch_embedding_rerank_installs_default_engine_requirements(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type,model_name",
+    [("embedding", "bge-m3"), ("rerank", "bge-reranker-v2-m3")],
+)
+async def test_launch_embedding_rerank_probes_hub_off_event_loop(
+    tmp_path, monkeypatch, model_type, model_name
+):
+    import inspect
+    import threading
+
+    from ...model import utils as model_utils
+
+    monkeypatch.setenv(model_utils.XINFERENCE_ENV_MODEL_SRC, "auto")
+    monkeypatch.setattr(model_utils, "_auto_detected_hub", None)
+    monkeypatch.setattr(model_utils, "_hf_offline_mode_enabled", lambda: False)
+    monkeypatch.setattr(model_utils, "_uses_environment_proxy", lambda url: False)
+    probe_threads = []
+
+    def probe(url, timeout):
+        probe_threads.append(threading.get_ident())
+        return True
+
+    monkeypatch.setattr(model_utils, "_is_hub_endpoint_reachable", probe)
+    captured = {}
+
+    class EarlyLaunchStop(Exception):
+        pass
+
+    def capture_launch_args(model_type, model_name, envs, launch_args):
+        captured["model_engine"] = launch_args["model_engine"]
+        raise EarlyLaunchStop
+
+    monkeypatch.setattr(
+        worker_module, "_inject_jina_v3_allocator_env", capture_launch_args
+    )
+    launch_builtin_model = inspect.unwrap(WorkerActor.launch_builtin_model)
+
+    with pytest.raises(EarlyLaunchStop):
+        await launch_builtin_model(
+            SimpleNamespace(),
+            model_uid=f"{model_type}-0",
+            model_name=model_name,
+            model_size_in_billions=None,
+            model_format=None,
+            quantization=None,
+            model_engine=None,
+            model_type=model_type,
+            model_path=str(tmp_path),
+        )
+
+    assert captured["model_engine"] == "sentence_transformers"
+    assert probe_threads
+    assert threading.get_ident() not in probe_threads
+
+
+@pytest.mark.asyncio
 async def test_launch_image_resolves_default_engine_before_virtualenv(monkeypatch):
     import inspect
 
