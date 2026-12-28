@@ -13,10 +13,13 @@ import torch
 
 from ..xavier.backends.torch.replica import LMCacheReplicaActor
 from ..xavier.backends.torch.storage import XavierCacheActor
-from ..xavier.contract import build_block_key
+from ..xavier.contract import KVCacheContract, build_block_key
 from .xavier import shard_key
 
 logger = logging.getLogger(__name__)
+
+_RANK_EXPORT_TIMEOUT = 100
+_KEY_BATCH = 4096
 
 
 class TRTReplicaCacheActor(XavierCacheActor):
@@ -68,13 +71,23 @@ class TRTLMCacheActor(LMCacheReplicaActor):
     """Keep TRT's packed tensor pages and rank keys on the LMCache lease path."""
 
     def configure(self, contract: dict, storage_format: dict) -> str:
-        namespace = super().configure(contract, storage_format)
-        # A read stages one complete group across all TP and PP ranks.
-        # The connector records the product of both dimensions here.
-        assert self._store is not None
-        if self._store.capacity < storage_format.get("tensor_parallel_size", 1):
-            raise ValueError("LMCache cpu_bytes cannot stage one TRT-LLM rank group")
-        return namespace
+        # TRT records TP * PP in tensor_parallel_size. Check the aligned
+        # staging budget before LMCache allocates L1 or opens the filesystem.
+        ranks = storage_format.get("tensor_parallel_size", 1)
+        if (
+            ranks > 1
+            and self._namespace is None
+            and self._pools is None
+            and storage_format.get("layout") == "layer_first"
+        ):
+            metadata = KVCacheContract.from_dict(contract)
+            page_bytes = metadata.layer_nbytes * metadata.num_layers
+            aligned = (page_bytes + 4095) // 4096 * 4096
+            if page_bytes <= self.capacity_bytes < aligned * ranks:
+                raise ValueError(
+                    "LMCache cpu_bytes cannot stage one TRT-LLM rank group"
+                )
+        return super().configure(contract, storage_format)
 
     async def prepare_scale_in(self, namespace, keys, lease):
         from ..xavier.backends.lmcache import LMCacheSnapshotBackend
@@ -90,7 +103,8 @@ class TRTLMCacheActor(LMCacheReplicaActor):
     async def put_scale_in(self, namespace, keys, pages, lease):
         # LMCache can temporarily refuse staging while L1 drains to disk.
         # Keep only the rejected pages and fence late writes after rollback.
-        deadline = time.monotonic() + self._backend_options["read_timeout"]
+        # The rank bounds the entire export, independently of lookup timeouts.
+        deadline = time.monotonic() + _RANK_EXPORT_TIMEOUT
         pending = list(zip(keys, pages, strict=True))
         if not pending:
             return lease in self._scale_in_leases
@@ -178,14 +192,25 @@ class RankPages:
     async def _serve(self, reader, writer):
         try:
             lease = (await asyncio.wait_for(reader.readline(), 5)).strip().decode()
-            # The model closes this socket when another rank fails. Stop
-            # uploading even if the Worker has not released the lease yet.
-            upload = asyncio.create_task(self.export(lease))
-            disconnected = asyncio.create_task(reader.read(1))
+            proceed = asyncio.Event()
+
+            async def wait_for_peers():
+                writer.write(b"uploaded\n")
+                await writer.drain()
+                await proceed.wait()
+
+            async def watch_model():
+                # Keep watching for EOF during both upload and reservation.
+                if await reader.read(1) == b"R":
+                    proceed.set()
+                    await reader.read(1)
+
+            upload = asyncio.create_task(self.export(lease, wait_for_peers))
+            disconnected = asyncio.create_task(watch_model())
             try:
                 done, _ = await asyncio.wait(
                     (upload, disconnected),
-                    timeout=100,
+                    timeout=_RANK_EXPORT_TIMEOUT,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if disconnected in done:
@@ -203,7 +228,7 @@ class RankPages:
         finally:
             writer.close()
 
-    async def export(self, lease: str) -> str:
+    async def export(self, lease: str, wait_for_peers) -> str:
         client = self.client
         cache = await client.directory()
         with self.lock:
@@ -215,8 +240,8 @@ class RankPages:
         ]
         page_bytes = self.pool[0].numel() * self.pool.element_size()
         batch = min(128, max(1, (32 << 20) // page_bytes))
-        for start in range(0, len(keys) or 1, 4096):
-            group = keys[start : start + 4096]
+        for start in range(0, len(keys) or 1, _KEY_BATCH):
+            group = keys[start : start + _KEY_BATCH]
             hits = await cache.prepare_scale_in(client.namespace, group, lease)
             missing = [i for i in range(len(group)) if not hits[i]]
             for offset in range(0, len(missing), batch):
@@ -239,10 +264,15 @@ class RankPages:
                     client.namespace, [group[i] for i in indices], pages, lease
                 ):
                     raise RuntimeError("Incomplete TRT-LLM Xavier handoff")
-        # Finish the uploads first. Pinning early L1 batches can leave
-        # later batches without staging space for their filesystem writes.
-        for start in range(0, len(keys) or 1, 4096):
-            group = keys[start : start + 4096]
+        # LMCache may lock the entire L1 budget on behalf of one rank.
+        # Leave it evictable until the last sibling finishes uploading.
+        if (
+            client.tensor_parallel_size > 1
+            and client.config.get("read_timeout") is not None
+        ):
+            await wait_for_peers()
+        for start in range(0, len(keys) or 1, _KEY_BATCH):
+            group = keys[start : start + _KEY_BATCH]
             if not await cache.reserve_scale_in(client.namespace, group, lease):
                 raise RuntimeError("Could not verify TRT-LLM Xavier pages")
         if self.generation != generation:
@@ -257,14 +287,21 @@ async def preserve(config: dict, lease: str) -> None:
         "pipeline_parallel_size", 1
     )
 
+    uploaded: list[asyncio.StreamWriter] = []
+
     async def export(rank):
         reader, writer = await asyncio.open_unix_connection(f"{path}.{rank}")
         try:
             writer.write(f"{lease}\n".encode())
             await writer.drain()
-            sender, _, message = (
-                (await reader.readline()).decode().strip().partition(" ")
-            )
+            reply = await reader.readline()
+            if reply == b"uploaded\n":
+                uploaded.append(writer)
+                if len(uploaded) == size:
+                    for peer in uploaded:
+                        peer.write(b"R")
+                reply = await reader.readline()
+            sender, _, message = reply.decode().strip().partition(" ")
             if sender != str(rank) or len(message) != 64:
                 raise RuntimeError(
                     f"TRT-LLM Xavier handoff failed on rank {rank} ({message})"

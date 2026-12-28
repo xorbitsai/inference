@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -1286,11 +1287,14 @@ async def test_replica_handoff_cancels_slow_rank_on_failure(monkeypatch, failure
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
-    async def export(self, lease):
+    async def export(self, lease, wait_for_peers):
         if self.rank == 0:
             started.set()
             try:
-                await asyncio.Future()
+                if failure == "capacity":
+                    await wait_for_peers()
+                else:
+                    await asyncio.Future()
             except asyncio.CancelledError:
                 cancelled.set()
                 raise
@@ -1374,7 +1378,9 @@ async def test_lmcache_replica_handoff_verifies_and_protects_rank_shards(monkeyp
             return [] if len(attempts) == 1 else store(batch)
 
         storage.store_pages = busy_once
-        assert await actor.put_scale_in(ns, keys[1:], pages[1:], lease)
+        with monkeypatch.context() as patch:
+            patch.setitem(actor._backend_options, "read_timeout", 0.001)
+            assert await actor.put_scale_in(ns, keys[1:], pages[1:], lease)
         assert attempts == actor._keys(ns, keys[1:] + keys[1:2])
         assert await actor.reserve_scale_in(ns, keys, lease)
         assert held == set(actor._keys(ns, keys))
@@ -1382,6 +1388,8 @@ async def test_lmcache_replica_handoff_verifies_and_protects_rank_shards(monkeyp
         await actor.release_scale_in(lease)
         assert not held
         assert not await actor.reserve_scale_in(ns, [], lease)
+        with pytest.raises(RuntimeError, match="Expired"):
+            await actor.prepare_scale_in(ns, [], lease)
         assert not await actor.put_scale_in(ns, ["late"], pages[:1], lease)
         assert not await actor.reserve_scale_in(ns, keys, lease)
 
@@ -1408,7 +1416,7 @@ async def test_lmcache_replica_requires_capacity_for_one_rank_group(monkeypatch)
     from ...xavier.tests.utils import mock_lmcache_backend
     from ..scale_in import TRTLMCacheActor
 
-    backend, _ = mock_lmcache_backend(monkeypatch, cpu_bytes=4096)
+    backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=4096)
     actor = TRTLMCacheActor(backend)
     contract = KVCacheContract(
         "a" * 64, "b" * 64, "c" * 64, "d" * 64, 1, 1, 4, 4, "bfloat16"
@@ -1418,5 +1426,130 @@ async def test_lmcache_replica_requires_capacity_for_one_rank_group(monkeypatch)
             actor.configure(
                 contract.to_dict(), dict(layout="layer_first", tensor_parallel_size=2)
             )
+        assert not storages
+        assert actor._namespace is None and actor._store is None
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_replica_handoff_waits_for_all_rank_uploads(
+    monkeypatch, connector
+):
+    from ...xavier.backends import lmcache
+    from ...xavier.tests.utils import mock_lmcache_backend
+    from ..scale_in import RankPages, TRTLMCacheActor, preserve
+
+    # Exercise the 4096-key loops with two batches per rank.
+    monkeypatch.setattr("xinference.model.llm.trt_llm.scale_in._KEY_BATCH", 1)
+    # Enough L1 for one group. Force rank 0 to fill it before rank 1 writes.
+    backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=8192)
+    monkeypatch.setattr(lmcache, "check_lmcache_scale_in_available", lambda: None)
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 1, 1, 4, 4, "bfloat16"
+    )
+
+    uploaded = threading.Event()
+    calls = []
+    put = TRTLMCacheActor.put_scale_in
+
+    async def stagger(self, namespace, keys, pages, lease):
+        if keys == ["a@tp1"]:
+            assert await asyncio.to_thread(uploaded.wait, 3)
+            await asyncio.sleep(0.05)
+        result = await put(self, namespace, keys, pages, lease)
+        calls.append("put")
+        if keys == ["b@tp0"]:
+            uploaded.set()
+        return result
+
+    async def lock(keys, *, probe_only=False):
+        if not probe_only:
+            calls.append("reserve")
+        return storages[0].pages.keys() & set(keys), lmcache.ScaleInReservation(
+            lambda: None, lambda: None
+        )
+
+    monkeypatch.setattr(TRTLMCacheActor, "put_scale_in", stagger)
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    with tempfile.TemporaryDirectory(dir="/tmp") as root:
+        async with pool:
+            cache = await xo.create_actor(
+                TRTLMCacheActor, backend, address=pool.external_address, uid="trt"
+            )
+            await cache.enable_scale_in()
+            config = dict(
+                address=cache.address,
+                uid="trt",
+                engine_version=NEW,
+                contract=contract.to_dict(),
+                tensor_parallel_size=2,
+                scale_in_path=f"{root}/handoff",
+                read_timeout=1,
+            )
+            ranks = []
+            for rank in range(2):
+                client = await asyncio.to_thread(connector.XavierClient, config)
+                pages = torch.full((2, contract.layer_nbytes), rank, dtype=torch.uint8)
+                ranks.append(await asyncio.to_thread(RankPages, client, rank, pages))
+            storages[0].lock_scale_in_pages = lock
+            lease = await cache.begin_scale_in()
+            await asyncio.wait_for(preserve(config, lease), 5)
+            await cache.release_scale_in(lease)
+            assert not calls
+
+            for rank_pages in ranks:
+                rank_pages.record([("a", 0), ("b", 1)])
+            for _ in range(2):
+                # The second handoff sees stale directory entries.
+                storages[0].pages.clear()
+                calls.clear()
+                uploaded.clear()
+                lease = await cache.begin_scale_in()
+                await asyncio.wait_for(preserve(config, lease), 5)
+                assert calls == ["put"] * 4 + ["reserve"] * 4
+                assert len(storages[0].pages) == 4
+                await cache.release_scale_in(lease)
+
+            # Losing even one reservation must fail the entire handoff.
+            reserve = TRTLMCacheActor.reserve_scale_in
+
+            async def reject(self, namespace, keys, lease):
+                if keys == ["b@tp1"]:
+                    return False
+                return await reserve(self, namespace, keys, lease)
+
+            monkeypatch.setattr(TRTLMCacheActor, "reserve_scale_in", reject)
+            lease = await cache.begin_scale_in()
+            with pytest.raises(RuntimeError, match="Could not verify"):
+                await asyncio.wait_for(preserve(config, lease), 5)
+            await cache.release_scale_in(lease)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["release", "timeout"])
+async def test_lmcache_replica_stops_retrying_rejected_writes(monkeypatch, stop):
+    from ...xavier.tests.utils import mock_lmcache_backend
+    from .. import scale_in
+
+    backend, _ = mock_lmcache_backend(monkeypatch)
+    actor = scale_in.TRTLMCacheActor(backend)
+    lease = actor.begin_scale_in()
+    attempts = []
+
+    def busy(*args):
+        attempts.append(True)
+        if stop == "release":
+            asyncio.create_task(actor.release_scale_in(lease))
+        return [False]
+
+    monkeypatch.setattr(actor, "put", busy)
+    if stop == "timeout":
+        monkeypatch.setattr(scale_in, "_RANK_EXPORT_TIMEOUT", 0.01)
+    try:
+        assert not await asyncio.wait_for(
+            actor.put_scale_in("ns", ["k"], [None], lease), 1
+        )
+        assert len(attempts) == 1
     finally:
         await actor.__pre_destroy__()

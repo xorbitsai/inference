@@ -2389,6 +2389,13 @@ async def test_xavier_replica_handoff(
             "TRTLMCacheActor" if engine == "TRT-LLM" else "XavierHistoryCacheActor"
         ]
         cache.enable_scale_in.assert_awaited_once()
+        backend = cache.constructor_kwargs["cache_backend"]
+        assert backend["name"] == "lmcache" and backend["namespace"]
+        assert backend["config"] == {
+            **options["xavier_cache_backend_config"],
+            "read_timeout": 30.0,
+        }
+        assert "capacity_bytes" not in cache.constructor_kwargs
         expected = options["xavier_cache_backend_config"]["cpu_bytes"]
     else:
         cache = actors[
