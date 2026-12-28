@@ -786,6 +786,7 @@ jobs:
             xinference/model/llm/sglang/tests/test_runtime.py
             xinference/model/llm/sglang/tests/test_anthropic_controls.py
             xinference/model/llm/sglang/tests/test_stream_usage.py
+            xinference/model/llm/sglang/tests/test_logprobs.py
             xinference/model/llm/sglang/tests/test_reasoning_adapter.py
             xinference/model/llm/sglang/tests/test_xavier_pools.py
             xinference/model/llm/sglang/tests/test_deepseek_v41.py

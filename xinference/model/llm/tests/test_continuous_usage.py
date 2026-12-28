@@ -165,12 +165,12 @@ def _sglang(monkeypatch, upstream):
         for i in range(len(TEXTS))
     ]
 
-    async def iter_chunks():
+    async def iter_any():
         for index, event in enumerate(events):
             data = "data: " + json.dumps(event) + "\n\n"
             if index == len(events) - 1:
                 data += "data: [DONE]\n\n"
-            yield data.encode(), True
+            yield data.encode()
 
     async def abort_request(request_id):
         # SGLang releases an unfinished request by aborting it.
@@ -178,7 +178,7 @@ def _sglang(monkeypatch, upstream):
 
     response = MagicMock()
     response.__aenter__.return_value = response
-    response.content.iter_chunks = iter_chunks
+    response.content.iter_any = iter_any
     session = MagicMock()
     session.__aenter__.return_value = session
     session.post.return_value = response
