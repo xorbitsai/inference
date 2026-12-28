@@ -111,6 +111,13 @@ def match_rerank(
     )
 
 
+def get_default_rerank_engine(model_format: str) -> str:
+    # unlike LLM and for compatibility,
+    # we use sentence_transformers as the default engine for all models,
+    # except GGUF specs which can only run on llama.cpp.
+    return "llama.cpp" if model_format == "ggufv2" else "sentence_transformers"
+
+
 # { rerank model name -> { engine name -> engine params } }
 RERANK_ENGINES: Dict[str, Dict[str, List[Dict[str, Type["RerankModel"]]]]] = {}
 SUPPORTED_ENGINES: Dict[str, List[Type["RerankModel"]]] = {}
