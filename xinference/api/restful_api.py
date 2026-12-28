@@ -25,6 +25,7 @@ import os
 import pprint
 import re
 import socket
+import sqlite3
 import struct
 import time
 import uuid
@@ -8071,9 +8072,22 @@ class RESTfulAPI(CancelMixin):
             # a public abort of a task-owned request id must not drop its waiter.
             aborting_task = getattr(request.state, "generation_abort", False)
             owned = False
-            generations = getattr(self._app.state, "generation_tasks", None)
+            # Tests build RESTfulAPI instances with object.__new__, so neither
+            # `_app` nor its state can be assumed to exist here.
+            generations = getattr(
+                getattr(getattr(self, "_app", None), "state", None),
+                "generation_tasks",
+                None,
+            )
             if not aborting_task and generations is not None:
-                owned = await asyncio.to_thread(generations.owns_request, request_id)
+                try:
+                    owned = await asyncio.to_thread(
+                        generations.owns_request, request_id
+                    )
+                except (sqlite3.Error, OSError):
+                    logger.warning(
+                        "Could not check generation task ownership", exc_info=True
+                    )
             if (not aborting_task and not owned) or (
                 aborting_task and res.get("msg") == "DONE"
             ):

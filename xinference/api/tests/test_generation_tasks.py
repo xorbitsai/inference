@@ -815,3 +815,45 @@ async def test_stop_passes_abort_block_duration(tmp_path, monkeypatch):
         assert (
             seen["block_duration"] == routes.XINFERENCE_GENERATION_ABORT_BLOCK_DURATION
         )
+
+
+async def test_cancel_classification_failure_is_interrupted(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        jobs = api._app.state.generation_tasks
+        task = (await client.post(BASE, json=_payload())).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        real_get = jobs.store.get
+
+        def broken(owner, task_id):
+            raise routes.sqlite3.OperationalError("busy")
+
+        # A failed classification read must not turn a Stop into a failure.
+        jobs.store.get = broken
+        try:
+            jobs.invocations[task["task_id"]].cancel()
+            await asyncio.sleep(0.05)
+        finally:
+            jobs.store.get = real_get
+        for _ in range(200):
+            with jobs.store.connect() as db:
+                row = db.execute(
+                    "SELECT status FROM tasks WHERE task_id=?", (task["task_id"],)
+                ).fetchone()
+            if row["status"] not in ("running", "cancelling"):
+                break
+            await asyncio.sleep(0.01)
+        assert row["status"] == "interrupted"
+
+
+async def test_outcome_logging_failure_keeps_result(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        jobs = api._app.state.generation_tasks
+        release.set()
+
+        async def broken(*args):
+            raise RuntimeError("log backend down")
+
+        monkeypatch.setattr(jobs, "_record_outcome", broken)
+        task = (await client.post(BASE, json=_payload())).json()
+        done = await _wait_for_status(client, f"{BASE}/{task['task_id']}", "succeeded")
+        assert done["artifacts"] and not done["error"]

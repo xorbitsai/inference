@@ -145,7 +145,9 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
     ++revision.current;
   }, []);
   const [unread, setUnread] = useState(false);
-  const [visible, setVisible] = useState(() => !document.hidden);
+  // `document` is undefined while Next prerenders the static export; the
+  // effect below syncs the real value on the client.
+  const [visible, setVisible] = useState(true);
   useEffect(() => {
     const sync = () => setVisible(!document.hidden);
     document.addEventListener('visibilitychange', sync);

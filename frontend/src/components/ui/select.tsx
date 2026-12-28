@@ -248,13 +248,35 @@ export function Select<T extends SelectValue = SelectValue>({
     );
   });
 
+  const [activeIndex, setActiveIndex] = useState(-1);
+
   const handleOptionClick = (option: SelectOption<T>) => {
     if (disabled || option.disabled) return;
 
     onChange?.(option.value);
 
     setSearchValue('');
+    setActiveIndex(-1);
     setOpen(false);
+  };
+
+  const openAndActivate = () => {
+    const selected = filteredOptions.findIndex((option) => option.value === value);
+    setActiveIndex(selected >= 0 ? selected : 0);
+    setOpen(true);
+  };
+
+  const moveActive = (delta: number) => {
+    if (filteredOptions.length === 0) return;
+    setActiveIndex((current) => {
+      const next = current < 0 ? (delta > 0 ? 0 : filteredOptions.length - 1) : current + delta;
+      return Math.min(filteredOptions.length - 1, Math.max(0, next));
+    });
+  };
+
+  const activateOption = () => {
+    const option = filteredOptions[activeIndex];
+    if (option) handleOptionClick(option);
   };
   const handleClear = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -276,12 +298,26 @@ export function Select<T extends SelectValue = SelectValue>({
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={
+          open && activeIndex >= 0 ? `${listboxId}-option-${activeIndex}` : undefined
+        }
         onKeyDown={(event) => {
           if (disabled || showSearch) return;
-          if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+          // Ignore keys that bubble from the nested clear button or input.
+          if (event.target !== event.currentTarget) return;
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
-            setOpen(true);
-          } else if (event.key === 'Escape') {
+            if (!open) openAndActivate();
+            else moveActive(event.key === 'ArrowDown' ? 1 : -1);
+          } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            if (!open) openAndActivate();
+            else activateOption();
+          } else if (event.key === 'Escape' && open) {
+            // Close only this control; do not dismiss an enclosing dialog.
+            event.preventDefault();
+            event.stopPropagation();
+            setActiveIndex(-1);
             setOpen(false);
           }
         }}
@@ -289,7 +325,12 @@ export function Select<T extends SelectValue = SelectValue>({
           if (disabled) return;
 
           if (!showSearch) {
-            setOpen(!open);
+            if (open) {
+              setActiveIndex(-1);
+              setOpen(false);
+            } else {
+              openAndActivate();
+            }
           }
         }}
         className={cn(
@@ -386,9 +427,10 @@ export function Select<T extends SelectValue = SelectValue>({
                   {t('common.noOptions')}
                 </div>
               ) : (
-                filteredOptions.map((option) => (
+                filteredOptions.map((option, index) => (
                   <button
                     key={option.value}
+                    id={`${listboxId}-option-${index}`}
                     data-slot="select-option"
                     role="option"
                     aria-selected={value === option.value}
@@ -401,6 +443,7 @@ export function Select<T extends SelectValue = SelectValue>({
                         (value === option.value
                           ? 'hover:bg-primary/10 hover:text-primary'
                           : 'hover:bg-accent hover:text-accent-foreground'),
+                      index === activeIndex && 'bg-accent text-accent-foreground',
                       value === option.value && 'bg-primary/10 text-primary',
                       option.disabled && 'cursor-not-allowed text-muted-foreground opacity-50'
                     )}
