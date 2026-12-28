@@ -27,8 +27,11 @@ def test_native_wildcard_worker_bind_and_bootstrap_use_resolved_interface(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("incremental", [False, True])
 @pytest.mark.parametrize("result", ["http_error", "abort", "truncated", "finished"])
-async def test_pd_decode_stream_rejects_transport_errors_and_missing_finish(result):
+async def test_pd_decode_stream_rejects_transport_errors_and_missing_finish(
+    result, incremental
+):
     import json
     from types import SimpleNamespace
 
@@ -36,7 +39,7 @@ async def test_pd_decode_stream_rejects_transport_errors_and_missing_finish(resu
     from aiohttp import web
 
     model = object.__new__(SGLANGModel)
-    model._model_config = {}
+    model._model_config = {"incremental_streaming_output": incremental}
     model._nixl_handoff = SGLangNixlHandoff(dict(role="decode"))
 
     async def handle(request):
@@ -48,7 +51,7 @@ async def test_pd_decode_stream_rejects_transport_errors_and_missing_finish(resu
         if result != "truncated":
             states.append(
                 dict(
-                    text="ok",
+                    text="" if incremental else "ok",
                     meta_info=dict(
                         finish_reason={
                             "type": "abort" if result == "abort" else "length"

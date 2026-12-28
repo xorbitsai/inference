@@ -112,6 +112,9 @@ def _completion_logprobs_to_chat_logprobs(
     tokens = logprobs.get("tokens") or []
     token_logprobs = logprobs.get("token_logprobs") or []
     top_logprobs = logprobs.get("top_logprobs") or []
+    # SGLang can supply distinct byte fragments with identical display text.
+    # These rows cannot round-trip through a dictionary keyed by token text.
+    chat_rows = getattr(logprobs, "chat_rows", None)
     content: List[ChatCompletionLogprob] = []
     for i, token in enumerate(tokens):
         logprob = token_logprobs[i] if i < len(token_logprobs) else None
@@ -123,6 +126,9 @@ def _completion_logprobs_to_chat_logprobs(
         # shape). Rather than emit a fabricated probability, skip those tokens so
         # ``content[]`` reports only tokens whose logprob is actually known.
         if logprob is None:
+            continue
+        if chat_rows and i in chat_rows:
+            content.append(chat_rows[i])
             continue
         raw_top = top_logprobs[i] if i < len(top_logprobs) else None
         top_list: List[ChatCompletionTopLogprob] = []
