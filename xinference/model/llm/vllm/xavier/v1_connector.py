@@ -136,11 +136,11 @@ _TP_SHARD_SEPARATOR = "@tp"
 
 def _group_spec(group):
     # vLLM 0.35 moved the block size and prefix policy onto KVCacheGroup
-    # and replaced the single spec with per-layer specs. Only adapt ordinary
-    # full attention here; other layouts need their own manager semantics.
+    # and replaced the single spec with per-layer specs. Hybrid prefixes
+    # validate the manager policy and layer layout in their own connector.
     if hasattr(group, "kv_cache_spec"):
         return group.kv_cache_spec
-    if group.manager_cls.__name__ == "FullAttentionManager":
+    if group.manager_cls.__name__ in ("FullAttentionManager", "MambaManager"):
         return group
     raise ValueError(f"Unsupported Xavier KV cache manager: {group.manager_cls}")
 
@@ -214,6 +214,7 @@ class XavierLoadRequest:
     prefetch_shards: bool = False
     live_fallback_sources: Dict[int, int] = field(default_factory=dict)
     async_snapshot: bool = False
+    checkpoint_tokens: int = 0
 
 
 class _HostShardLoadWatchdog:
@@ -519,7 +520,20 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             i
             for i, group in enumerate(kv_cache_config.kv_cache_groups)
             if hasattr(_group_spec(group), "mamba_cache_mode")
+            or getattr(getattr(group, "manager_cls", None), "__name__", "")
+            == "MambaManager"
         }
+        if (
+            self._recurrent_groups
+            and not shared_recurrent_prefix
+            and any(
+                not hasattr(kv_cache_config.kv_cache_groups[i], "kv_cache_spec")
+                for i in self._recurrent_groups
+            )
+        ):
+            raise ValueError(
+                "Xavier recurrent handoff requires the legacy vLLM KV group API"
+            )
         self._has_recurrent_cache = bool(self._recurrent_groups)
         self._shared_recurrent_prefix = shared_recurrent_prefix
         if self._has_recurrent_cache and not shared_recurrent_prefix:

@@ -17,7 +17,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.base import (
 )
 from vllm.distributed.kv_transfer.kv_connector.v1.multi_connector import MultiConnector
 from vllm.model_executor.layers.mamba.mamba_utils import get_conv_state_layout
-from vllm.v1.kv_cache_interface import FullAttentionSpec, MambaSpec
+from vllm.v1.kv_cache_interface import MambaSpec
 from vllm.v1.metrics.cache_hit_source import CacheHitSource
 from vllm.v1.request import RequestStatus
 
@@ -52,11 +52,55 @@ class _PublishedPrefix:
     partial: bool = False
 
 
+def _group_layout(group):
+    """Accept only cacheable full attention and aligned recurrent states."""
+    if hasattr(group, "kv_cache_spec"):
+        from vllm.v1.kv_cache_interface import FullAttentionSpec
+
+        spec = group.kv_cache_spec
+        if isinstance(spec, (FullAttentionSpec, MambaSpec)):
+            # Keep the legacy identity stable across a rolling upgrade.
+            return repr(spec)
+    else:
+        from vllm.v1.kv_cache_interface import AttentionSpec
+
+        manager = group.manager_cls.__name__
+        specs = group.kv_cache_specs
+        if (
+            group.prefix_cacheable
+            and group.enable_kv_transfer
+            and not group.host_resident
+            and specs
+            and all(spec.block_size == group.block_size for spec in specs.values())
+            and (
+                (
+                    manager == "FullAttentionManager"
+                    and all(type(spec) is AttentionSpec for spec in specs.values())
+                )
+                or (
+                    manager == "MambaManager"
+                    and group.manager_config.params.enable_prefix_caching
+                    and all(isinstance(spec, MambaSpec) for spec in specs.values())
+                )
+            )
+        ):
+            return group.block_size, (
+                manager,
+                repr(group.manager_config.params),
+                [(name, repr(spec)) for name, spec in specs.items()],
+            )
+    raise ValueError("Unsupported Xavier hybrid GPU cache layout")
+
+
 class XavierHybridTieredConnector(MultiConnector):
     """Try the GPU connector before triggering CPU lookup or promotion."""
 
     def get_num_new_matched_tokens(self, request, num_computed_tokens):
         self._requests_to_connector.pop(request.request_id, None)
+        gpu = self._connectors[0]
+        # Poll the tracker without stalling Decode, even when vLLM does not
+        # pre-admit remote loads for tiered deployments.
+        gpu.may_load_async(request)
         for index, connector in enumerate(self._connectors):
             tokens, asynchronous = connector.get_num_new_matched_tokens(
                 request, num_computed_tokens
@@ -66,6 +110,12 @@ class XavierHybridTieredConnector(MultiConnector):
             if tokens > 0:
                 self._requests_to_connector[request.request_id] = index
                 return tokens, asynchronous
+            if index == 0 and request.request_id in gpu._prefetch_lookups:
+                # A CPU lookup/promotion can span many scheduling steps.
+                # Keep the GPU miss until allocation or a changed local hit.
+                gpu._prefetch_lookups[request.request_id] = _PrefetchLookup(
+                    num_computed_tokens, 0, float("inf")
+                )
         return 0, False
 
 
@@ -88,20 +138,27 @@ class XavierHybridGPUConnector(XavierConnector):
         self._session_admissions: set[str] = set()
         self._session_phases: dict[str, str] = {}
 
+        groups = kv_cache_config.kv_cache_groups
+        # vLLM 0.35 may use a kernel block size different from the logical
+        # prefix checkpoint. The group block size is authoritative.
+        sizes = set(self._group_block_sizes)
+        if (
+            not self._has_recurrent_cache
+            or len(self._recurrent_groups) == len(groups)
+            or len(sizes) != 1
+            or not all(sizes)
+        ):
+            raise ValueError(
+                "Xavier GPU hybrid prefix sharing requires aligned full-attention and recurrent KV cache groups"
+            )
+        self._block_size = sizes.pop()
         if role == KVConnectorRole.SCHEDULER:
-            groups = kv_cache_config.kv_cache_groups
-            if (
-                not self._has_recurrent_cache
-                or len(self._recurrent_groups) == len(groups)
-                or any(
-                    not isinstance(group.kv_cache_spec, (FullAttentionSpec, MambaSpec))
-                    or group.kv_cache_spec.block_size != self._block_size
-                    for group in groups
-                )
-            ):
+            if not hasattr(groups[0], "kv_cache_spec") and getattr(
+                vllm_config.cache_config, "prefix_match_unit", None
+            ) not in (None, self._block_size):
                 raise ValueError(
-                    "Xavier GPU hybrid prefix sharing requires aligned full-attention "
-                    "and recurrent KV cache groups"
+                    "Xavier hybrid prefixes require whole recurrent checkpoints "
+                    "with the vLLM per-layer KV API. Unset prefix_match_unit."
                 )
             self._identity = fingerprint_metadata(
                 {
@@ -111,7 +168,7 @@ class XavierHybridGPUConnector(XavierConnector):
                     "layout": vllm_config.cache_config.kv_cache_layout,
                     "conv_layout": get_conv_state_layout(),
                     "topology": (self._tp_size, self._pp_size),
-                    "groups": [(g.layer_names, repr(g.kv_cache_spec)) for g in groups],
+                    "groups": [(g.layer_names, _group_layout(g)) for g in groups],
                 }
             )
 
@@ -179,6 +236,7 @@ class XavierHybridGPUConnector(XavierConnector):
                     lease=ticket,
                     remote_blocks_by_group=groups,
                     local_hit_tokens=num_computed_tokens,
+                    checkpoint_tokens=tokens,
                 )
                 external_tokens = tokens - num_computed_tokens
         if request_id in self._prefetch_lookups:
@@ -247,6 +305,16 @@ class XavierHybridGPUConnector(XavierConnector):
         if load is None or num_external_tokens <= 0:
             return
         self._attempted.add(request.request_id)
+        # A recurrent checkpoint is useful only at its exact boundary. Never
+        # report a truncated allocation as a successful partial restore.
+        count = (load.checkpoint_tokens + self._block_size - 1) // self._block_size
+        if (
+            load.local_hit_tokens + num_external_tokens != load.checkpoint_tokens
+            or len(load.remote_blocks_by_group) != len(blocks.blocks)
+            or any(len(group) != count for group in load.remote_blocks_by_group)
+        ):
+            self._mappings[request.request_id] = load
+            return
         rank = next(iter(load.transfers))
         start = load.local_hit_tokens // self._block_size
         for group_id, (source, dest) in enumerate(
@@ -262,7 +330,9 @@ class XavierHybridGPUConnector(XavierConnector):
                 for i in positions
                 if i < len(dest) and not dest[i].is_null
             }
-            if len(mapping) != len(positions):
+            if len(mapping) != len(positions) or len(set(mapping.values())) != len(
+                mapping
+            ):
                 # Let vLLM release its remote-load allocation and retry.
                 load.local_transfers_by_group.clear()
                 break
@@ -482,10 +552,14 @@ class XavierHybridGPUConnector(XavierConnector):
             self._gpu_load_jobs[asyncio.create_task(self._load_prefix(load))] = [
                 load.request_id
             ]
+        # Give newly submitted RPCs a turn before returning to model execution.
+        await asyncio.sleep(0)
 
     async def _load_prefix(self, load):
         try:
-            if len(load.local_transfers_by_group) != len(load.remote_blocks_by_group):
+            if not load.local_transfers_by_group or len(
+                load.local_transfers_by_group
+            ) != len(load.remote_blocks_by_group):
                 return False
             transfer = await self._ensure_gpu_cache_mapping()
             rank = next(iter(load.transfers))
