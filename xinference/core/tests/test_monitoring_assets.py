@@ -195,7 +195,7 @@ def test_alertmanager_inhibition_preserves_router_unavailable() -> None:
     assert agent_rule["equal"] == ["node_id"]
 
 
-def test_compose_provisions_one_localized_dashboard_per_tab(tmp_path, monkeypatch):
+def test_compose_provisions_all_dashboard_locales(tmp_path, monkeypatch):
     from xinference.core.monitor_config_store import MonitorConfigStore
     from xinference.deploy.docker.monitoring.provision import provision
 
@@ -205,14 +205,27 @@ def test_compose_provisions_one_localized_dashboard_per_tab(tmp_path, monkeypatc
     assert set(store.get_configured_dashboard_keys()) == set(dashboards)
 
     destination = tmp_path / "config"
+    source = _REPO_ROOT / "monitor"
     for language in ("en", "zh-CN", "ja", "ko"):
-        provision(_REPO_ROOT / "monitor", destination, language)
-        files = list((destination / "dashboards").glob("*.json"))
-        assert len(files) == len(dashboards)
-        rendered = [_load_json(path) for path in files]
-        assert {item["uid"] for item in rendered} == set(dashboards.values())
-        for item in rendered:
+        provision(source, destination, language)
+        rules = "rules.yml" if language == "en" else f"rules-{language}.yml"
+        assert (destination / "rules.yml").read_bytes() == (
+            source / "alert" / rules
+        ).read_bytes()
+        assert len(list((destination / "dashboards").glob("*.json"))) == 4 * len(
+            dashboards
+        )
+
+    rendered = [
+        _load_json(path) for path in (destination / "dashboards").glob("*.json")
+    ]
+    assert len({item["title"] for item in rendered}) == len(rendered)
+    by_uid = {item["uid"]: item for item in rendered}
+    for uid in dashboards.values():
+        for suffix in ("", "-zh-CN", "-ja", "-ko"):
+            item = by_uid[uid + suffix]
             assert not item["links"]
+            assert _panel_signature(item) == _panel_signature(by_uid[uid])
             for panel in item["panels"]:
                 assert panel["gridPos"]["y"] >= 0
                 if panel["type"] != "row":
@@ -220,9 +233,10 @@ def test_compose_provisions_one_localized_dashboard_per_tab(tmp_path, monkeypatc
                     for target in panel["targets"]:
                         assert "DCGM_FI_" not in target["expr"]
                         assert "node_cpu_seconds_total" not in target["expr"]
-        assert yaml.safe_load((destination / "rules.yml").read_text(encoding="utf-8"))[
-            "groups"
-        ]
+    assert by_uid["xinference-overview"]["title"] == "Cluster Overview"
+    assert by_uid["xinference-overview-zh-CN"]["title"] == "集群概览"
+    assert by_uid["xinference-overview-ja"]["title"] == "クラスター概要"
+    assert by_uid["xinference-overview-ko"]["title"] == "클러스터 개요"
 
     store.update({"grafana_url": "https://external.example"})
     assert store.get_configured_dashboard_keys() == ["overview"]

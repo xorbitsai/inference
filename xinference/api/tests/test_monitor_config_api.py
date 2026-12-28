@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# CI: linux
 
 """Integration tests for monitor config API endpoints."""
 
@@ -51,6 +52,29 @@ async def test_get_ui_config_returns_defaults(mock_request):
     assert "grafana_dashboards" in data
     assert data["grafana_dashboards"]["overview"] == "xinference-overview"
     assert data["token_router_enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_dashboard_translations_only_for_bundled_uids(
+    mock_request, store, monkeypatch
+):
+    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
+    store.update({"dashboard_gpu": "custom-gpu"})
+    data = _json_body(await admin.get_ui_config(request=mock_request))
+    locales = data["grafana_dashboard_locales"]
+    assert locales[data["grafana_dashboard_uid"]] == {
+        "en": "xinference-overview",
+        "zh": "xinference-overview-zh-CN",
+        "ja": "xinference-overview-ja",
+        "ko": "xinference-overview-ko",
+    }
+    assert data["grafana_dashboards"]["gpu"] == "custom-gpu"
+    assert "custom-gpu" not in locales
+
+    store.update({"grafana_url": "https://external.example"})
+    data = _json_body(await admin.get_ui_config(request=mock_request))
+    assert not data["grafana_bundled"]
+    assert not data["grafana_dashboard_locales"]
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,7 @@ import { useGlobal } from '@/contexts/global-context';
 import { useI18n } from '@/contexts/i18n-context';
 import { MONITOR_DASHBOARD_TABS, REFRESH, TIME_RANGES } from '@/constants/monitor';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
+import { resolveMonitorDashboard } from '@/lib/monitor-dashboard';
 import { cn } from '@/lib/utils';
 import request from '@/lib/request';
 import { MonitorConfigDialog } from './monitor-config-dialog';
@@ -179,7 +180,7 @@ function TimeRangePicker({
 const MonitorCenter = () => {
   const { clusterUIConfig, globalReady, fetchGlobalAfterAuth, clusterAuth } = useGlobal();
   const { isAdmin } = useMenuAuth();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { theme } = useTheme();
   const [timeRange, setTimeRange] = useState<TimeRangeValue>(DEFAULT_TIME_RANGE);
   const [grafanaRefresh, setGrafanaRefresh] = useState(DEFAULT_GRAFANA_REFRESH);
@@ -249,8 +250,9 @@ const MonitorCenter = () => {
       setActiveTab(visibleTabs[0].key);
     }
   }, [visibleTabs, activeTab]);
-  const currentUid =
+  const baseUid =
     dashboards[activeTab] || dashboards['overview'] || clusterUIConfig.grafana_dashboard_uid || '';
+  const { uid: currentUid, lang } = resolveMonitorDashboard(clusterUIConfig, baseUid, locale);
   const dashboardUrl = useMemo(() => {
     const { grafana_url, grafana_datasource, grafana_alert_datasource, cluster_name } =
       clusterUIConfig;
@@ -266,6 +268,10 @@ const MonitorCenter = () => {
       buildQueryParam('from', timeRange.from),
       buildQueryParam('to', timeRange.to),
     ];
+
+    if (lang) {
+      queryParams.push(buildQueryParam('lang', lang));
+    }
 
     if (grafana_datasource) {
       queryParams.push(buildQueryParam('var-datasource', grafana_datasource));
@@ -286,7 +292,7 @@ const MonitorCenter = () => {
     queryParams.push(buildQueryParam('_t', String(refreshKey)));
 
     return `${url}?${queryParams.join('&')}`;
-  }, [clusterUIConfig, theme, timeRange, grafanaRefresh, refreshKey, currentUid]);
+  }, [clusterUIConfig, theme, timeRange, grafanaRefresh, refreshKey, currentUid, lang]);
 
   const handleTimeRange = (value: TimeRangeValue) => {
     setTimeRange(value);

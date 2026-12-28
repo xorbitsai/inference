@@ -12,6 +12,7 @@ export interface ClusterVersion {
 export interface ClusterUIConfig {
   grafana_url: string;
   grafana_bundled?: boolean;
+  grafana_dashboard_locales?: Record<string, Record<string, string>>;
   grafana_datasource: string;
   grafana_alert_datasource: string;
   grafana_dashboard_uid: string;

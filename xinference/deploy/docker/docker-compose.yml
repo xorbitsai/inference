@@ -67,11 +67,11 @@ services:
               driver: nvidia
               count: all
 
-  # Pick one translation per dashboard UID from the same image as the API.
+  # Provision all dashboard translations and one shared set of alert rules.
   monitor-init:
     image: ${XINFERENCE_IMAGE:-xprobe/xinference:latest}
     network_mode: none
-    command: ["python3", "/provision.py", "${XINFERENCE_DASHBOARD_LANGUAGE:-en}"]
+    command: ["python3", "/provision.py", "${XINFERENCE_ALERT_LANGUAGE:-${XINFERENCE_DASHBOARD_LANGUAGE:-en}}"]
     volumes:
       - ./monitoring/provision.py:/provision.py:ro
       - monitoring_config:/etc/xinference

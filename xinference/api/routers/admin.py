@@ -20,7 +20,11 @@ from pydantic import BaseModel
 
 from ... import __version__
 from ...constants import XINFERENCE_TOKEN_ROUTER_ENABLED
-from ...core.monitor_config_store import GRAFANA_PATH, bundled_grafana_enabled
+from ...core.monitor_config_store import (
+    BUNDLED_DASHBOARD_UIDS,
+    GRAFANA_PATH,
+    bundled_grafana_enabled,
+)
 from ...core.rpc_context import actor_call
 from ...core.virtual_env_manager import VirtualEnvConflictError
 from ...core.worker_relaunch import validate_relaunch_options
@@ -778,12 +782,13 @@ async def get_ui_config(request: Request) -> JSONResponse:
     store = request.app.state.monitor_config_store
     mon = store.get_all()
     dashboards = store.get_dashboards()
+    bundled = bundled_grafana_enabled() and mon["grafana_url"] == GRAFANA_PATH
 
     return JSONResponse(
         content={
             "grafana_url": mon["grafana_url"],
-            "grafana_bundled": bundled_grafana_enabled()
-            and mon["grafana_url"] == GRAFANA_PATH,
+            "grafana_bundled": bundled,
+            "grafana_dashboard_locales": BUNDLED_DASHBOARD_UIDS if bundled else {},
             "grafana_datasource": mon["grafana_datasource"],
             "grafana_alert_datasource": mon["grafana_alert_datasource"],
             "grafana_dashboard_uid": dashboards.get("overview", "xinference-overview"),

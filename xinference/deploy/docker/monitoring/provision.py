@@ -5,14 +5,26 @@ import shutil
 import sys
 from pathlib import Path
 
+from xinference.core.monitor_config_store import (
+    BUNDLED_DASHBOARD_LANGUAGES,
+    BUNDLED_DASHBOARD_UIDS,
+)
 
-def provision(source: Path, destination: Path, language: str) -> None:
-    if language not in ("en", "zh-CN", "ja", "ko"):
-        raise ValueError("Expected dashboard language en, zh-CN, ja or ko")
+
+def provision(source: Path, destination: Path, alert_language: str) -> None:
+    if alert_language not in BUNDLED_DASHBOARD_LANGUAGES.values():
+        raise ValueError("Expected alert language en, zh-CN, ja or ko")
     dashboards = destination / "dashboards"
     dashboards.mkdir(parents=True, exist_ok=True)
-    rules = "rules.yml" if language == "en" else f"rules-{language}.yml"
+    rules = "rules.yml" if alert_language == "en" else f"rules-{alert_language}.yml"
     shutil.copyfile(source / "alert" / rules, destination / "rules.yml")
+    for locale in BUNDLED_DASHBOARD_LANGUAGES:
+        _write_dashboards(source, dashboards, locale)
+
+
+def _write_dashboards(source: Path, dashboards: Path, locale: str) -> None:
+    language = BUNDLED_DASHBOARD_LANGUAGES[locale]
+    suffix = "" if language == "en" else f"-{language}"
     for directory in sorted((source / "dashboard").iterdir()):
         if not directory.is_dir():
             continue
@@ -21,6 +33,11 @@ def provision(source: Path, destination: Path, language: str) -> None:
         lang = language.split("-")[0] if name == "token-router" else language
         path = directory / f"xinference-grafana-dashboard-{name}-{lang}.json"
         dashboard = json.loads(path.read_text(encoding="utf-8"))
+        dashboard["uid"] = BUNDLED_DASHBOARD_UIDS[dashboard["uid"]][locale]
+        # Grafana requires unique titles within a folder. All translations of
+        # the Token Router dashboard have the same title.
+        if name == "token-router" and suffix:
+            dashboard["title"] += f" ({language})"
         # The surrounding Web UI owns navigation and the time picker. Built-in
         # dashboard links start at /d/ and would leave the proxy subpath.
         dashboard["links"] = []
@@ -57,7 +74,7 @@ def provision(source: Path, destination: Path, language: str) -> None:
         for panel in panels:
             panel["gridPos"]["y"] -= top
         dashboard["panels"] = panels
-        (dashboards / f"{name}.json").write_text(
+        (dashboards / f"{name}{suffix}.json").write_text(
             json.dumps(dashboard), encoding="utf-8"
         )
 

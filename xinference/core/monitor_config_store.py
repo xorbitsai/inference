@@ -69,6 +69,17 @@ DEFAULT_UIDS = {
     "dashboard_security": "xinference-security-audit",
 }
 
+# Map Web UI locales to the translations shipped in monitor/dashboard. Keep
+# the original UID for English so existing links and custom settings still work.
+BUNDLED_DASHBOARD_LANGUAGES = {"en": "en", "zh": "zh-CN", "ja": "ja", "ko": "ko"}
+BUNDLED_DASHBOARD_UIDS = {
+    uid: {
+        locale: uid if language == "en" else f"{uid}-{language}"
+        for locale, language in BUNDLED_DASHBOARD_LANGUAGES.items()
+    }
+    for uid in DEFAULT_UIDS.values()
+}
+
 
 class MonitorConfigStore:
     """SQLite-backed store for monitoring dashboard configuration.
@@ -158,7 +169,7 @@ class MonitorConfigStore:
             and self.get_all()["grafana_url"] == GRAFANA_PATH
             and not any(sources[key] == "db" for key in DEFAULT_UIDS)
         ):
-            # The Compose provider loads one dashboard per built-in UID.
+            # Compose provisions every built-in tab in all supported languages.
             return [key.removeprefix("dashboard_") for key in DEFAULT_UIDS]
         configured: list[str] = []
         for key in DEFAULT_UIDS.keys():
