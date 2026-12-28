@@ -18,6 +18,7 @@ The header holds an eviction counter that mapped engines read directly, so
 their hints about stored pages expire as soon as any page is evicted.
 """
 
+import asyncio
 import os
 import shutil
 import struct
@@ -46,42 +47,106 @@ def _header(nonce: bytes, page_bytes: int, slots: int) -> bytes:
 class SharedPageArena:
     """Native snapshot store whose pages live in a shared-memory file."""
 
-    def __init__(self, directory: str, name: str, page_bytes: int, capacity: int):
+    def __init__(
+        self, directory: str, name: Optional[str], page_bytes: int, capacity: int
+    ):
         if page_bytes <= 0 or capacity <= 0:
             raise ValueError("Shared Xavier pages need a positive size and capacity")
         nbytes = HEADER_BYTES + page_bytes * capacity
-        if shutil.disk_usage(directory).free < nbytes:
-            raise OSError(f"{directory} cannot hold {nbytes} bytes of Xavier pages")
-        self.path = os.path.join(directory, name)
+        # Only the anonymous hybrid store negotiates slot numbers before
+        # every access. Other users can access arbitrary slots immediately.
+        self.reserved_slots = 1 if name is None else capacity
+        self._growth: Optional[asyncio.Task] = None
+        self._closing = False
+        initial = HEADER_BYTES + page_bytes * self.reserved_slots
+        if shutil.disk_usage(directory).free < initial:
+            raise OSError(f"{directory} cannot hold {initial} bytes of Xavier pages")
         self.nonce = uuid.uuid4().bytes
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        self._owner = None
+        if name is None:
+            # Anonymous tmpfs survives the actor only until the last mapping
+            # is dropped. A crash cannot leave a named multi-GB file behind.
+            self._owner = tempfile.TemporaryFile(dir=directory)
+            fd = self._owner.fileno()
+            self.path = f"/proc/{os.getpid()}/fd/{fd}"
+        else:
+            self.path = os.path.join(directory, name)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            # Reserve tmpfs pages now: a lazily grown file faults with SIGBUS
-            # in whichever process first touches a page that does not fit.
+            # Keep the mapping size fixed for its entire lifetime. A slot is
+            # never returned until fallocate has backed its entire byte range.
+            if self._owner is not None:
+                os.ftruncate(fd, nbytes)
             if hasattr(os, "posix_fallocate"):
-                os.posix_fallocate(fd, 0, nbytes)
+                os.posix_fallocate(fd, 0, initial)
+            elif self._owner is not None:
+                raise OSError("Growing shared KV pages require posix_fallocate")
             else:  # macOS has no fallocate; used by local tests only.
                 os.ftruncate(fd, nbytes)
             os.pwrite(fd, _header(self.nonce, page_bytes, capacity), 0)
+            mapped = map_file(self.path, self.nonce, page_bytes, capacity)
         except BaseException:
-            os.close(fd)
-            os.unlink(self.path)
+            if self._owner is not None:
+                self._owner.close()
+            else:
+                os.unlink(self.path)
             raise
-        os.close(fd)
+        finally:
+            if self._owner is None:
+                os.close(fd)
         self.page_bytes = page_bytes
         self.capacity = capacity
-        mapped = map_file(self.path, self.nonce, page_bytes, capacity)
         self.pages = pages_of(mapped, page_bytes, capacity)
         self._evictions = evictions_of(mapped)
         self.slots: OrderedDict[int, int] = OrderedDict()  # ready keys, LRU
         self.writing: Dict[int, tuple] = {}  # key -> (slot, writer)
-        self.free: List[int] = list(range(capacity - 1, -1, -1))
+        self.free: List[int] = list(range(self.reserved_slots - 1, -1, -1))
         self.ready: Set[int] = set()
         self.leases: Dict[str, Set[int]] = {}
         self.evicted: Set[int] = set()
         # Release-handoff bookkeeping in the cache actor expects these names.
         self.blocks = self.slots
         self.logical_dtypes: Dict[int, dict] = {}
+
+    async def _grow(self, target: int) -> bool:
+        assert self._owner is not None
+        first = self.reserved_slots
+        try:
+            await asyncio.to_thread(
+                os.posix_fallocate,
+                self._owner.fileno(),
+                HEADER_BYTES + first * self.page_bytes,
+                (target - first) * self.page_bytes,
+            )
+        except OSError:
+            # Under tmpfs pressure, keep using the previously backed slots.
+            # Do not truncate a file that other replicas still have mapped.
+            return False
+        self.free.extend(range(target - 1, first - 1, -1))
+        self.reserved_slots = target
+        return True
+
+    async def prepare_write(self, keys: List[int]) -> bool:
+        """Back missing slots, then check the entire batch before eviction."""
+        while not self._closing and self.reserved_slots < self.capacity:
+            if any(k in self.writing for k in keys):
+                return False
+            missing = sum(k not in self.ready for k in keys)
+            need = missing - len(self.free)
+            if need <= 0:
+                break
+            if self._growth is None or self._growth.done():
+                target = min(self.capacity, self.reserved_slots + need)
+                self._growth = asyncio.create_task(self._grow(target))
+            if not await asyncio.shield(self._growth):
+                break
+        # Another caller may have pinned or reserved slots while we waited.
+        return (
+            not self._closing
+            and self.writing.keys().isdisjoint(keys)
+            and len(self._pinned().union(keys)) + len(self.writing)
+            <= self.reserved_slots
+        )
 
     def info(self) -> dict:
         return dict(
@@ -200,12 +265,13 @@ class SharedPageArena:
             torch.float16
         )
 
-    def reserve(self, lease: str, keys: List[int]) -> bool:
+    def reserve(self, lease: str, keys: List[int], *, refresh: bool = True) -> bool:
         if not set(keys).issubset(self.ready):
             return False
         self.leases.setdefault(lease, set()).update(keys)
-        for key in keys:
-            self.slots.move_to_end(key)
+        if refresh:
+            for key in keys:
+                self.slots.move_to_end(key)
         return True
 
     def release(self, lease: str):
@@ -225,7 +291,13 @@ class SharedPageArena:
         }
 
     async def close(self):
+        self._closing = True
+        if self._growth is not None:
+            await asyncio.shield(self._growth)
         self.pages = None
+        if self._owner is not None:
+            self._owner.close()
+            return
         try:
             os.unlink(self.path)
         except FileNotFoundError:
@@ -237,9 +309,16 @@ def map_file(path: str, nonce: bytes, page_bytes: int, slots: int) -> torch.Tens
     nbytes = HEADER_BYTES + page_bytes * slots
     with open(path, "rb") as file:
         header = file.read(len(_header(nonce, page_bytes, slots)))
-    if header != _header(nonce, page_bytes, slots) or os.path.getsize(path) < nbytes:
-        raise ValueError("Xavier shared pages belong to another cache")
-    return torch.from_file(path, shared=True, size=nbytes, dtype=torch.uint8)
+        if (
+            header != _header(nonce, page_bytes, slots)
+            or os.fstat(file.fileno()).st_size < nbytes
+        ):
+            raise ValueError("Xavier shared pages belong to another cache")
+        # The owner's fd may close and be reused between validation and
+        # torch.from_file. Pin the validated anonymous file until mmap returns.
+        if os.fspath(path).startswith("/proc/"):
+            path = f"/proc/self/fd/{file.fileno()}"
+        return torch.from_file(path, shared=True, size=nbytes, dtype=torch.uint8)
 
 
 def pages_of(mapped: torch.Tensor, page_bytes: int, slots: int) -> torch.Tensor:

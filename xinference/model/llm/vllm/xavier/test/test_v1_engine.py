@@ -978,3 +978,23 @@ def test_invalid_snapshot_threshold_env(engine, monkeypatch, value):
     with pytest.raises(ValueError, match=key):
         module.XavierEngine.from_engine_args(args, xavier_config={"world_size": 3})
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("with_cpu", [True, False])
+def test_hybrid_v035_keeps_native_executor(engine, hybrid_prefix_config, with_cpu):
+    module, _ = engine
+    module.VLLM_VERSION = "0.35.0"
+    args = SimpleNamespace(
+        create_model_config=lambda: SimpleNamespace(
+            is_hybrid=True, is_multimodal_model=False, compute_hash=lambda: "model"
+        ),
+        prefix_match_unit=None,
+        distributed_executor_backend="uni",
+    )
+    config = dict(role="hybrid", gpu_cache_bytes=0, world_size=3)
+    if with_cpu:
+        config.update(hybrid_prefix_config)
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    assert args.distributed_executor_backend == "uni"
+    assert args.prefix_match_unit is None
+    assert not hasattr(args, "mamba_cache_mode")

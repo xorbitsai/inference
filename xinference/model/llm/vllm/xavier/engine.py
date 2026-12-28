@@ -261,7 +261,8 @@ class XavierEngine:
                 "Xavier hybrid prefix sharing requires mamba_cache_mode=align"
             )
         engine_args.enable_prefix_caching = True
-        engine_args.mamba_cache_mode = "align"
+        if version.parse(VLLM_VERSION) < version.parse("0.35.0"):
+            engine_args.mamba_cache_mode = "align"
         connectors: list[dict[str, Any]] = []
         if gpu_prefix:
             if getattr(engine_args, "async_scheduling", None):
@@ -277,8 +278,10 @@ class XavierEngine:
                 and engine_args.max_num_inflight_kv_loads is None
             ):
                 engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
+            # Only the legacy group API uses the executor alignment hook.
             if (
-                getattr(engine_args, "prefix_match_unit", None) is None
+                version.parse(VLLM_VERSION) < version.parse("0.35.0")
+                and getattr(engine_args, "prefix_match_unit", None) is None
                 and getattr(engine_args, "nnodes", 1) == 1
             ):
                 backend = getattr(engine_args, "distributed_executor_backend", None)

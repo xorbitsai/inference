@@ -2416,3 +2416,31 @@ async def test_xavier_replica_handoff(
                 **({"read_timeout": 30.0} if lmcache else {}),
             },
         }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gpu_first", [False, True])
+async def test_native_hybrid_cache_uses_one_store_for_both_replicas(
+    launch_runtime, gpu_first
+):
+    supervisor, workers, actors, destroy = launch_runtime
+    kwargs = launch_kwargs()
+    kwargs.update(enable_xavier=True, xavier_cache_bytes=1024)
+    if gpu_first:
+        kwargs["xavier_gpu_cache_bytes"] = 0
+    for replica in kwargs["replica_config"]:
+        replica.role = None
+    await supervisor.launch_builtin_model(**kwargs)
+    cache = actors["XavierHybridCacheActor"]
+    assert cache.constructor_kwargs["capacity_bytes"] == 1024
+    for worker in workers:
+        config = worker.launch_builtin_model.call_args.kwargs["xavier_config"]
+        assert config["cpu_prefix_cache"] == {
+            "uid": cache.uid,
+            "address": cache.address,
+            "capacity_bytes": 1024,
+        }
+        assert (config.get("gpu_cache_bytes") == 0) is gpu_first
+    await supervisor.terminate_model("pd")
+    assert not supervisor._xavier_cache_mapping
+    assert any(call.args[0] == cache for call in destroy.await_args_list)
