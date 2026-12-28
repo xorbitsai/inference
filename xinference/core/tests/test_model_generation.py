@@ -976,6 +976,234 @@ async def test_active_abort_failure_does_not_hide_anchor_request(local_result):
 
 
 @pytest.mark.asyncio
+async def test_abort_request_with_live_matching_execution_handle():
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "test-rep0"
+    actor._serving_generation = None
+    actor._retiring_generations = []
+    actor._serve_count = 0
+    actor._model.abort_request = AsyncMock(return_value="DONE")
+    request_id = "ordinary-request"
+    registered = asyncio.get_running_loop().create_future()
+    finish = asyncio.Event()
+
+    async def run_request():
+        registered.set_result(actor._add_running_task(request_id))
+        await finish.wait()
+
+    task = asyncio.create_task(run_request())
+    try:
+        done, _ = await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done:
+            task.result()
+            raise RuntimeError("request task completed before registration")
+        handle = registered.result()
+        result = await ModelActor.abort_request(
+            actor, request_id, block_duration=0, execution_handle=handle
+        )
+        assert result == "DONE"
+        actor._model.abort_request.assert_awaited_once()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        if not task.done():
+            finish.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_abort_request_rejects_mismatched_execution_handle():
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    actor._replica_model_uid = "test-rep0"
+    CancelMixin.__init__(actor)
+    actor._model.abort_request = AsyncMock(return_value="DONE")
+    request_id = "ordinary-request"
+    registered = asyncio.get_running_loop().create_future()
+    finish = asyncio.Event()
+
+    async def run_request():
+        registered.set_result(actor._add_running_task(request_id))
+        await finish.wait()
+
+    task = asyncio.create_task(run_request())
+    try:
+        done, _ = await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done:
+            task.result()
+            raise RuntimeError("request task completed before registration")
+        handle = registered.result()
+        result = await ModelActor.abort_request(
+            actor, request_id, block_duration=0, execution_handle="mismatched-handle"
+        )
+        assert result == "NO_OP"
+        assert not task.done()
+        assert actor._is_execution_handle_valid(request_id, handle)
+        actor._model.abort_request.assert_not_awaited()
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_abort_request_rejects_expired_reused_execution_handle():
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    actor._replica_model_uid = "test-rep0"
+    CancelMixin.__init__(actor)
+    actor._model.abort_request = AsyncMock(return_value="DONE")
+    request_id = "ordinary-request"
+    first_registered = asyncio.get_running_loop().create_future()
+    first_finish = asyncio.Event()
+
+    async def run_first_request():
+        first_registered.set_result(actor._add_running_task(request_id))
+        await first_finish.wait()
+
+    first_task = asyncio.create_task(run_first_request())
+    try:
+        done, _ = await asyncio.wait(
+            {first_registered, first_task},
+            timeout=3,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if first_task in done:
+            first_task.result()
+            raise RuntimeError("request task completed before registration")
+        first_handle = first_registered.result()
+    finally:
+        first_finish.set()
+        await asyncio.gather(first_task, return_exceptions=True)
+    second_registered = asyncio.get_running_loop().create_future()
+    second_finish = asyncio.Event()
+
+    async def run_second_request():
+        second_registered.set_result(actor._add_running_task(request_id))
+        await second_finish.wait()
+
+    second_task = asyncio.create_task(run_second_request())
+    try:
+        done, _ = await asyncio.wait(
+            {second_registered, second_task},
+            timeout=3,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if second_task in done:
+            second_task.result()
+            raise RuntimeError("request task completed before registration")
+        second_handle = second_registered.result()
+        assert second_handle != first_handle
+        result = await ModelActor.abort_request(
+            actor, request_id, block_duration=0, execution_handle=first_handle
+        )
+        assert result == "NO_OP"
+        assert not second_task.done()
+        actor._model.abort_request.assert_not_awaited()
+    finally:
+        second_finish.set()
+        await asyncio.gather(second_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_abort_request_execution_handle_is_scoped_to_replica_actor():
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    actors = []
+    for replica_uid in ("test-rep0", "test-rep1"):
+        actor = make_actor()
+        CancelMixin.__init__(actor)
+        actor._replica_model_uid = replica_uid
+        actor._serving_generation = None
+        actor._retiring_generations = []
+        actor._serve_count = 0
+        actor._model.abort_request = AsyncMock()
+        actors.append(actor)
+    actor0, actor1 = actors
+    model_refs = {
+        actor0._replica_model_uid: actor0,
+        actor1._replica_model_uid: actor1,
+    }
+
+    async def actor_call(model_ref, request_id, block_duration, execution_handle=None):
+        actor = model_refs[model_ref]
+        return await ModelActor.abort_request(
+            actor, request_id, block_duration, execution_handle=execution_handle
+        )
+
+    request_id = "ordinary-request"
+    tasks = []
+    finishes = []
+
+    async def start_live_request(actor):
+        registered = asyncio.get_running_loop().create_future()
+        finish = asyncio.Event()
+        finishes.append(finish)
+
+        async def run_request():
+            registered.set_result(actor._add_running_task(request_id))
+            await finish.wait()
+
+        task = asyncio.create_task(run_request())
+        tasks.append(task)
+        done, _ = await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done:
+            task.result()
+            raise RuntimeError("request task completed before registration")
+        if registered not in done:
+            raise TimeoutError("request task registration timed out")
+        return registered.result(), task
+
+    try:
+        handle0, task0 = await start_live_request(actor0)
+        handle1, task1 = await start_live_request(actor1)
+        assert handle0 != handle1
+
+        await asyncio.wait_for(
+            actor_call(actor0._replica_model_uid, request_id, 0, handle0), timeout=3
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task0, 3)
+        assert not task1.done()
+        actor0._model.abort_request.assert_awaited_once()
+        actor1._model.abort_request.assert_not_awaited()
+
+        replacement_handle, replacement_task = await start_live_request(actor0)
+        assert replacement_handle != handle0
+        result = await asyncio.wait_for(
+            actor_call(actor0._replica_model_uid, request_id, 0, handle0), timeout=3
+        )
+        assert result == "NO_OP"
+        assert not replacement_task.done()
+    finally:
+        for finish in finishes:
+            finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_probe_rejects_ignored_safe_path_before_import(monkeypatch, tmp_path):
     import os
 
@@ -1883,6 +2111,61 @@ class TrackedKVGeneration(KVGeneration):
                 yield f"{self.name}:{index}"
 
         return await self._track_stream(chunks(), request_id)
+
+
+@pytest.mark.asyncio
+async def test_finished_registration_task_retains_stream_with_invalid_execution_handle():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "test-rep0"
+    actor._request_streams = {}
+    request_id = "request-with-live-stream"
+    execution_handle = "literal-execution-handle"
+
+    async def source():
+        yield "chunk"
+        yield "next-chunk"
+
+    async def register_stream():
+        actor._add_running_task(request_id, execution_handle)
+        return await ModelActor._track_stream(actor, source(), request_id)
+
+    helper = None
+    stream = None
+    try:
+        helper = asyncio.create_task(register_stream())
+        stream = await asyncio.wait_for(helper, timeout=3)
+        assert helper.done()
+        assert await stream.__anext__() == "chunk"
+        assert request_id in actor._request_streams
+        assert (
+            await actor.abort_request(
+                request_id,
+                block_duration=0,
+                execution_handle="wrong-execution-handle",
+            )
+            == "NO_OP"
+        )
+        assert await asyncio.wait_for(stream.__anext__(), timeout=3) == "next-chunk"
+        assert request_id in actor._request_streams
+        assert (
+            await actor.abort_request(
+                request_id,
+                block_duration=0,
+                execution_handle=execution_handle,
+            )
+            == "DONE"
+        )
+        await asyncio.wait_for(stream.aclose(), timeout=3)
+        assert request_id not in actor._request_streams
+    finally:
+        if stream is not None and request_id in actor._request_streams:
+            await asyncio.wait_for(stream.aclose(), timeout=3)
+        if helper is not None and not helper.done():
+            helper.cancel()
+            await asyncio.gather(helper, return_exceptions=True)
 
 
 @pytest.mark.asyncio

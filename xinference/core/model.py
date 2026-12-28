@@ -222,6 +222,8 @@ class _RealtimeFileStream:
 
 
 class _RequestStream:
+    execution_handle: Any
+
     def __init__(self, stream, release: Callable[[], None]):
         self.stream = stream
         self.release = release
@@ -2071,6 +2073,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         request_id = kwargs.pop("_priority_request_id", None) or kwargs.get(
             "request_id"
         )
+        execution_handle = kwargs.pop("inference_execution_handle", None)
         streams = self.__dict__.setdefault("_request_streams", {})
         task = None if request_id is None else self._running_tasks.get(request_id)
         if (
@@ -2089,7 +2092,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             "_serialized_replica_admission" not in self.__dict__
             or task is not asyncio.current_task()
         ):
-            self._add_running_task(request_id)
+            self._add_running_task(request_id, execution_handle)
         if priority is None:
             result = await self._call_wrapper_inner(output_type, fn, *args, **kwargs)
             return await self._track_stream(result, request_id)
@@ -2143,6 +2146,22 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 streams.pop(request_id, None)
 
         state = _RequestStream(iterator, release)
+        request_handles = getattr(self, "_request_handles", None)
+        execution_handles = getattr(self, "_execution_handles", None)
+        handle = (
+            request_handles.get(request_id) if request_handles is not None else None
+        )
+        record = (
+            execution_handles.get(handle)
+            if execution_handles is not None and handle is not None
+            else None
+        )
+        if (
+            isinstance(record, tuple)
+            and record == (request_id, entry_task)
+            and entry_task is asyncio.current_task()
+        ):
+            state.execution_handle = handle
 
         def sync_stream():
             try:
@@ -2638,10 +2657,28 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
         stream_uid: Optional[str] = None,
         pending_stream_id: Optional[str] = None,
+        execution_handle: Optional[Any] = None,
     ) -> str:
         from ..model.scheduler.core import AbortRequestMessage
 
         request = self.__dict__.get("_kv_requests", {}).get(request_id)
+        if execution_handle is not None:
+            stream = self.__dict__.get("_request_streams", {}).get(request_id)
+            if stream is not None:
+                stream_handle_valid = (
+                    getattr(stream, "execution_handle", None) == execution_handle
+                    and not stream.done.is_set()
+                )
+                if not stream_handle_valid:
+                    return AbortRequestMessage.NO_OP.name
+            elif request is None:
+                ordinary_handle_valid = self._is_execution_handle_valid(
+                    request_id, execution_handle
+                )
+                if not ordinary_handle_valid:
+                    return AbortRequestMessage.NO_OP.name
+            elif getattr(request, "execution_handle", None) != execution_handle:
+                return AbortRequestMessage.NO_OP.name
 
         def remember_abort():
             # Retain only the exact iterator UID until REST cleanup. Bound
@@ -2686,7 +2723,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if request.lease is None:
                 request.cancelled = True
             result = await request.target.abort_request(
-                request_id, block_duration, pending_stream_id=pending_stream_id
+                request_id,
+                block_duration,
+                pending_stream_id=pending_stream_id,
+                **(
+                    {"execution_handle": execution_handle}
+                    if execution_handle is not None
+                    else {}
+                ),
             )
             if result == AbortRequestMessage.DONE.name:
                 remember_abort()

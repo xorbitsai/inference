@@ -1034,13 +1034,17 @@ class CancelMixin:
         self._running_tasks: weakref.WeakValueDictionary[  # type: ignore
             str, asyncio.Task
         ] = weakref.WeakValueDictionary()
+        self._request_handles: dict[str, str] = {}
+        self._execution_handles: dict[str, tuple[str, asyncio.Task]] = {}
 
-    def _add_running_task(self, request_id: Optional[str]):
+    def _add_running_task(
+        self, request_id: Optional[str], execution_handle: Optional[str] = None
+    ) -> Optional[str]:
         """Add current asyncio task to the running task.
         :param request_id: The corresponding request id.
         """
         if request_id is None:
-            return
+            return None
         running_task = self._running_tasks.get(request_id)
         if running_task is not None and not running_task.done():
             if running_task.get_name() == self._CANCEL_TASK_NAME:
@@ -1048,22 +1052,88 @@ class CancelMixin:
                     f"The request has been aborted: {request_id}"
                 )
             raise RequestIdConflictError(f"Duplicate request id: {request_id}")
+        if execution_handle is None:
+            import uuid
+
+            execution_handle = uuid.uuid4().hex
+        elif execution_handle:
+            bound = self._execution_handles.get(execution_handle)
+            if bound is not None:
+                bound_request_id, bound_task = bound
+                if bound_request_id != request_id and not bound_task.done():
+                    raise RequestIdConflictError(
+                        "Execution handle is already bound to a live request"
+                    )
+        else:
+            raise RequestIdConflictError("Invalid execution handle")
+        self._invalidate_execution_handle(request_id)
         current_task = asyncio.current_task()
         assert current_task is not None
         self._running_tasks[request_id] = current_task
+        self._request_handles[request_id] = execution_handle
+        self._execution_handles[execution_handle] = (request_id, current_task)
+
+        def _cleanup_callback(done_task: Any) -> None:
+            self._cleanup_execution_handle(request_id, execution_handle, done_task)
+
+        current_task.add_done_callback(_cleanup_callback)
+        return execution_handle
+
+    def _invalidate_execution_handle(self, request_id: Optional[str]):
+        if request_id is None:
+            return
+        execution_handle = self._request_handles.pop(request_id, None)
+        if execution_handle is not None:
+            self._execution_handles.pop(execution_handle, None)
+
+    def _cleanup_execution_handle(
+        self, request_id: str, execution_handle: str, task: asyncio.Task
+    ):
+        record = self._execution_handles.get(execution_handle)
+        if record is None or record[1] is not task:
+            return
+        self._execution_handles.pop(execution_handle, None)
+        if self._request_handles.get(request_id) == execution_handle:
+            self._request_handles.pop(request_id, None)
+
+    def _is_execution_handle_valid(
+        self, request_id: Optional[str], execution_handle: Optional[str]
+    ) -> bool:
+        if (
+            request_id is None
+            or not isinstance(execution_handle, str)
+            or not execution_handle
+        ):
+            return False
+        if self._request_handles.get(request_id) != execution_handle:
+            return False
+        record = self._execution_handles.get(execution_handle)
+        if record is None:
+            return False
+        handle_request_id, task = record
+        if handle_request_id != request_id:
+            return False
+        running_task = self._running_tasks.get(request_id)
+        return running_task is task and not task.done()
 
     def _cancel_running_task(
         self,
         request_id: Optional[str],
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        execution_handle: Optional[str] = None,
     ):
         """Cancel the running asyncio task.
         :param request_id: The request id to cancel.
         :param block_duration: The duration seconds to ensure the request can't be executed.
         """
+        if execution_handle is not None:
+            return self._cancel_running_task_conditional(
+                request_id, execution_handle, block_duration=block_duration
+            )
         if request_id is None:
             return
         running_task = self._running_tasks.pop(request_id, None)
+        self._invalidate_execution_handle(request_id)
         if running_task is not None:
             running_task.cancel()
 
@@ -1080,6 +1150,17 @@ class CancelMixin:
             self._running_tasks[request_id] = asyncio.create_task(
                 block_task(), name=self._CANCEL_TASK_NAME
             )
+
+    def _cancel_running_task_conditional(
+        self,
+        request_id: Optional[str],
+        execution_handle: Optional[str],
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+    ) -> bool:
+        if not self._is_execution_handle_valid(request_id, execution_handle):
+            return False
+        self._cancel_running_task(request_id, block_duration=block_duration)
+        return True
 
 
 def check_marker(

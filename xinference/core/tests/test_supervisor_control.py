@@ -1465,6 +1465,61 @@ class ServingWorker(WorkerActor):
 
 
 @pytest.mark.asyncio
+async def test_abort_request_routes_execution_handle_across_replicas(monkeypatch):
+    worker0, worker1 = object(), object()
+    model0, model1 = object(), object()
+    receiver = SimpleNamespace(
+        _pd_model_mapping={},
+        _model_uid_to_replica_info={"model": object()},
+        _iter_active_replica_model_uids=lambda _: ["rep0", "rep1"],
+        _replica_model_uid_to_worker={"rep0": worker0, "rep1": worker1},
+    )
+    calls, no_handle_calls = [], []
+    models_by_worker = {worker0: model0, worker1: model1}
+
+    async def fake_actor_call(actor, method_name, *args, **kwargs):
+        calls.append((actor, method_name, args, kwargs))
+        if method_name == "get_model_for_abort":
+            return models_by_worker[actor]
+        if "execution_handle" not in kwargs:
+            no_handle_calls.append(actor)
+            return "NO_OP"
+        return (
+            "DONE"
+            if actor is model1 and kwargs["execution_handle"] == "live-handle"
+            else "NO_OP"
+        )
+
+    import xinference.core.supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, "actor_call", fake_actor_call)
+    abort_request = SupervisorActor.abort_request
+    while hasattr(abort_request, "__wrapped__"):
+        abort_request = abort_request.__wrapped__
+
+    result = await abort_request(
+        receiver, "model", "req-live", execution_handle="live-handle"
+    )
+    assert result == {"msg": "DONE"}
+    assert [call[0] for call in calls] == [worker0, model0, worker1, model1]
+    assert calls[1][3]["execution_handle"] == "live-handle"
+    assert calls[3][3]["execution_handle"] == "live-handle"
+    assert no_handle_calls == []
+
+    calls.clear()
+    result = await abort_request(
+        receiver, "model", "req-expired", execution_handle="expired-handle"
+    )
+    assert result == {"msg": "NO_OP"}
+    assert no_handle_calls == []
+
+    calls.clear()
+    result = await abort_request(receiver, "model", "req-plain")
+    assert result == {"msg": "NO_OP"}
+    assert no_handle_calls == [model0, model1]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["get_chat_model", "abort_request"])
 @pytest.mark.parametrize("gate", ["pause", "gateway"])
 async def test_serving_calls_remain_available_during_management(method, gate):

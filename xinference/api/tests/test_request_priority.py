@@ -212,3 +212,65 @@ async def test_streaming_priority_configuration_errors_use_sse(
     chunks = [chunk async for chunk in response.body_iterator]
     assert len(chunks) == 1
     assert json.loads(chunks[0]["data"]) == {"error": message}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["chat", "completion"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("state_handle", [None, "trusted-handle-0"])
+async def test_api_forwards_inference_execution_handle_from_state_only(
+    monkeypatch, endpoint, stream, state_handle
+):
+    async def chunks():
+        yield {"data": '{"choices": []}'}
+
+    model = SimpleNamespace(
+        uid=b"priority-model-0",
+        chat=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
+        generate=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
+        is_vllm_backend=AsyncMock(return_value=False),
+        is_transformers_batching_enabled=AsyncMock(return_value=False),
+    )
+    supervisor = SimpleNamespace(
+        get_model=AsyncMock(return_value=model),
+        get_chat_model=AsyncMock(return_value=(model, False)),
+        describe_model=AsyncMock(
+            return_value={"model_family": "test-family", "model_engine": "transformers"}
+        ),
+    )
+    api = object.__new__(restful_api.RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._set_trace_model = api._set_trace_model_type = MagicMock()
+    api._check_model_access = MagicMock()
+    api._report_error_event = AsyncMock()
+    api._get_model_last_error = AsyncMock(side_effect=lambda uid, error: error)
+    monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+    body = dict(
+        model="priority-model",
+        messages=[{"role": "user", "content": "hello"}],
+        prompt="hello",
+        stream=stream,
+        inference_execution_handle="body-injected-handle",
+    )
+    if endpoint == "chat":
+        body["priority_hint"] = -1
+        monkeypatch.setattr(restful_api.inference_diagnostics, "ENABLED", True)
+    state = SimpleNamespace()
+    if state_handle is not None:
+        state.inference_execution_handle = state_handle
+    request = SimpleNamespace(
+        json=AsyncMock(return_value=body), headers={}, state=state
+    )
+    handler = (
+        api.create_chat_completion if endpoint == "chat" else api.create_completion
+    )
+    response = await handler(request)
+    if stream:
+        assert [item async for item in response.body_iterator]
+    call = model.chat if endpoint == "chat" else model.generate
+    call.assert_awaited_once()
+    assert "inference_execution_handle" not in call.await_args.args[1]
+    if state_handle is None:
+        assert "inference_execution_handle" not in call.await_args.kwargs
+    else:
+        assert call.await_args.kwargs["inference_execution_handle"] == state_handle

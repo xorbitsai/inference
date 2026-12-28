@@ -11450,11 +11450,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         model_uid: str,
         request_id: str,
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        execution_handle: Optional[Any] = None,
     ) -> Dict:
         from ..model.scheduler.core import AbortRequestMessage
 
         pd_ref = self._pd_model_mapping.get(model_uid)
         if pd_ref is not None:
+            if execution_handle is not None:
+                return {"msg": AbortRequestMessage.NO_OP.name}
             return {
                 "msg": await actor_call(
                     pd_ref,
@@ -11491,6 +11494,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 request_id,
                 block_duration,
                 _rpc_operation_request_id=request_id,
+                **(
+                    {"execution_handle": execution_handle}
+                    if execution_handle is not None
+                    else {}
+                ),
             )
             res["msg"] = result_info
             if result_info == AbortRequestMessage.DONE.name:

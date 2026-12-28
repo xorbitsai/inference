@@ -3994,6 +3994,10 @@ class RESTfulAPI(CancelMixin):
             kwargs.pop("request_id", None)
             raw_kwargs.pop("request_id", None)
 
+        execution_handle = getattr(request.state, "inference_execution_handle", None)
+        if execution_handle is not None:
+            model_call_kwargs["inference_execution_handle"] = execution_handle
+
         if body.stream:
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "generate"
@@ -7333,6 +7337,9 @@ class RESTfulAPI(CancelMixin):
             model_call_kwargs["_expected_assistant_setup_id"] = (
                 expected_assistant_setup_id
             )
+        execution_handle = getattr(request.state, "inference_execution_handle", None)
+        if execution_handle is not None:
+            model_call_kwargs["inference_execution_handle"] = execution_handle
         if is_vllm_backend:
             kwargs.pop("request_id", None)
             raw_kwargs.pop("request_id", None)
