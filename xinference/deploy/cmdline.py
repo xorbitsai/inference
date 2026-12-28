@@ -19,6 +19,7 @@ import os
 import sys
 import time
 import warnings
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -1376,9 +1377,11 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
                     model_spec.get("model_engine", ""),
                 ]
             )
+    # UID and Name are identifiers even when they look like numbers.
+    format_models = partial(tabulate, disable_numparse=[0, 2])
     if llm_table:
         print(
-            tabulate(
+            format_models(
                 llm_table,
                 headers=[
                     "UID",
@@ -1394,7 +1397,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         print()  # add a blank line for better visual experience
     if embedding_table:
         print(
-            tabulate(
+            format_models(
                 embedding_table,
                 headers=[
                     "UID",
@@ -1408,7 +1411,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         print()
     if rerank_table:
         print(
-            tabulate(
+            format_models(
                 rerank_table,
                 headers=["UID", "Type", "Name"],
             ),
@@ -1417,7 +1420,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         print()
     if image_table:
         print(
-            tabulate(
+            format_models(
                 image_table,
                 headers=["UID", "Type", "Name", "Controlnet"],
             ),
@@ -1426,7 +1429,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         print()
     if audio_table:
         print(
-            tabulate(
+            format_models(
                 audio_table,
                 headers=["UID", "Type", "Name"],
             ),
@@ -1434,7 +1437,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         )
     if media_table:
         print(
-            tabulate(media_table, headers=["UID", "Type", "Name", "Engine"]),
+            format_models(media_table, headers=["UID", "Type", "Name", "Engine"]),
             file=sys.stderr,
         )
         print()

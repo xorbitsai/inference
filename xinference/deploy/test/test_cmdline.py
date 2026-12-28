@@ -867,6 +867,33 @@ def test_cached_columns_align_for_mixed_worker_metadata(monkeypatch, legacy_firs
     assert by_name["legacy"]["model_engine"] == "-"
 
 
+@pytest.mark.parametrize(
+    "model_type", ["LLM", "embedding", "rerank", "image", "audio", "video"]
+)
+def test_list_preserves_numeric_identifiers(monkeypatch, model_type):
+    from unittest.mock import Mock
+
+    spec = {
+        "model_type": model_type,
+        "model_name": "1e3",
+        "model_format": "pytorch",
+        "model_size_in_billions": 7,
+        "quantization": "none",
+        "dimensions": 512,
+        "controlnet": None,
+    }
+    client = Mock()
+    client.list_models.return_value = {"2": spec, "2.0": spec}
+    monkeypatch.setattr(cmdline_module, "RESTfulClient", lambda **kwargs: client)
+    result = CliRunner().invoke(model_list, ["--api-key", "test-key"])
+
+    assert result.exit_code == 0, result.output
+    rows = [
+        line.split()[:3] for line in result.output.splitlines() if model_type in line
+    ]
+    assert rows == [["2", model_type, "1e3"], ["2.0", model_type, "1e3"]]
+
+
 @pytest.mark.parametrize("model_type", ["flexible", "3d"])
 def test_list_shows_running_flexible_and_3d_models(monkeypatch, model_type):
     class DummyRESTfulClient:
