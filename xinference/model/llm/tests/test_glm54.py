@@ -110,7 +110,7 @@ def test_glm54_runtime_registry(monkeypatch, cls, module):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cls", [vl.VLLMMultiModel, sg.SGLANGVisionModel])
 @pytest.mark.parametrize("effort", ["low", "high", "max"])
-@pytest.mark.parametrize("flag", [True, False])
+@pytest.mark.parametrize("flag", [True, False, None])
 async def test_glm54_request(monkeypatch, cls, effort, flag, tmp_path):
     from PIL import Image
 
@@ -266,7 +266,7 @@ def test_glm54_deferred_engines():
     )
 
 
-@pytest.mark.parametrize("flag", [True, False])
+@pytest.mark.parametrize("flag", [True, False, None])
 def test_glm54_render_preserves_message_reasoning(flag):
     from ..transformers.multimodal.glm_loop import GlmLoopModel
 
@@ -401,7 +401,11 @@ def test_glm54_sampling():
     from ..transformers.multimodal.glm_loop import GlmLoopModel
 
     build = object.__new__(GlmLoopModel).build_generate_kwargs
-    assert build({}) == {"max_new_tokens": 512}
+    assert build({}) == {"max_new_tokens": 512, "do_sample": True}
+    assert build({"do_sample": False, "temperature": 0.7}) == {
+        "max_new_tokens": 512,
+        "do_sample": False,
+    }
     sampling = dict(temperature=0.7, top_p=0.8, top_k=10, repetition_penalty=1.2)
     assert build(dict(sampling, max_tokens=20)) == dict(
         sampling, do_sample=True, max_new_tokens=20
@@ -413,20 +417,40 @@ def test_glm54_sampling():
 
 @pytest.mark.parametrize("stream", [True, False])
 @pytest.mark.parametrize("choice", ["auto", "none"])
-def test_glm54_tool_choice(monkeypatch, stream, choice):
-    from ..transformers.multimodal.glm_loop import Glm4_1VModel, GlmLoopModel
+@pytest.mark.parametrize("nested", [False, True])
+def test_glm54_tool_choice(stream, choice, nested):
+    from unittest.mock import Mock
 
+    from ..transformers.multimodal.glm_loop import GlmLoopModel
+
+    model = object.__new__(GlmLoopModel)
+    model.model_family = match_llm("glm-5.4", "pytorch", 754, "none")
+    model.prepare_parse_reasoning_content(True, True)
+    model.prepare_parse_tool_calls()
     tools = [{"type": "function", "function": {"name": "lookup"}}]
-    context = {"tools": tools, "reasoning_effort": "high"}
+    context = {"reasoning_effort": "high"}
+    if nested:
+        context["tools"] = tools
     config = dict(
         stream=stream, tool_choice=choice, tools=tools, chat_template_kwargs=context
     )
-    monkeypatch.setattr(
-        Glm4_1VModel, "build_direct_chat_result", lambda self, messages, config: config
-    )
-    result = object.__new__(GlmLoopModel).build_direct_chat_result([], config)
-    expected = tools if choice == "auto" else None
-    assert result.get("tools") == expected
-    assert result["chat_template_kwargs"].get("tools") == expected
-    assert result["chat_template_kwargs"]["reasoning_effort"] == "high"
-    assert config["tools"] == context["tools"] == tools
+
+    class PromptRendered(Exception):
+        pass
+
+    model._processor = Mock()
+    model._processor.apply_chat_template.side_effect = PromptRendered
+    with pytest.raises(PromptRendered):
+        result = model.build_direct_chat_result(
+            [{"role": "user", "content": "hello"}], config
+        )
+        if stream:
+            next(result)
+    rendered = model._processor.apply_chat_template.call_args.kwargs
+    if choice == "auto":
+        assert rendered["tools"] == tools
+    else:
+        assert "tools" not in rendered
+    assert rendered["reasoning_effort"] == "high"
+    assert config["tools"] == tools
+    assert context.get("tools") == (tools if nested else None)

@@ -70,18 +70,14 @@ class GlmLoopModel(Glm4_1VModel):
         }
         if generate_config.get("repetition_penalty") is not None:
             kwargs["repetition_penalty"] = generate_config["repetition_penalty"]
-        if (
-            generate_config.get("temperature") == 0
-            or generate_config.get("do_sample") is False
-        ):
-            kwargs["do_sample"] = False
-        else:
-            if generate_config.get("do_sample"):
-                kwargs["do_sample"] = True
+        kwargs["do_sample"] = (
+            generate_config.get("temperature") != 0
+            and generate_config.get("do_sample") is not False
+        )
+        if kwargs["do_sample"]:
             for key in ("temperature", "top_p", "top_k"):
                 if generate_config.get(key) is not None:
                     kwargs[key] = generate_config[key]
-                    kwargs["do_sample"] = True
         return kwargs
 
     def build_direct_chat_result(self, messages, generate_config=None):
@@ -100,7 +96,11 @@ class GlmLoopModel(Glm4_1VModel):
     def build_inputs_from_messages(self, messages: List[Dict], generate_config: Dict):
         # AutoProcessor renders directly, bypassing ChatModelMixin.get_full_context.
         kwargs = self._get_chat_template_kwargs_from_generate_config(generate_config)
-        if kwargs and isinstance(kwargs.get("reasoning_content"), bool):
+        if (
+            kwargs
+            and "reasoning_content" in kwargs
+            and not isinstance(kwargs["reasoning_content"], str)
+        ):
             kwargs.pop("reasoning_content")
             generate_config = {**generate_config, "chat_template_kwargs": kwargs}
         return super().build_inputs_from_messages(messages, generate_config)

@@ -773,11 +773,11 @@ class ChatModelMixin:
             or self.model_family.model_name
         )
         # GLM-5.3 and GLM-5.4 use reasoning_content for per-turn text.
-        # Keep the boolean output flag out of the template's variable scope.
-        if family.lower() in {"glm-5.3", "glm-5.4"} and isinstance(
-            kwargs.get("reasoning_content"), bool
+        # Only text belongs in the template scope, never a flag or null.
+        if family.lower() in {"glm-5.3", "glm-5.4"} and not isinstance(
+            kwargs.get("reasoning_content"), str
         ):
-            kwargs.pop("reasoning_content")
+            kwargs.pop("reasoning_content", None)
         thinking_modes = {
             "baichuan-m2": {True: "on", False: "off"},
             "minimax-m3": {True: "enabled", False: "disabled"},
