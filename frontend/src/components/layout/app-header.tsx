@@ -14,6 +14,7 @@ import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { decodeJwtPayload } from '@/lib/utils';
+import { AssistantLauncher } from './assistant-widget';
 import { useGenerationTasks } from './generation-context';
 
 const tool =
@@ -118,7 +119,8 @@ export function AppHeader() {
     };
   }, [open]);
   return (
-    <header className="flex h-14 shrink-0 items-center justify-end gap-1 border-b bg-card px-4 sm:px-8">
+    <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-end gap-1 border-b bg-card px-4 py-2 [container:assistant-header/inline-size] sm:px-8">
+      <AssistantLauncher />
       {generations?.launcher}
       <ThemeToggle className={tool} />
       <LanguageSwitcher className={tool} />

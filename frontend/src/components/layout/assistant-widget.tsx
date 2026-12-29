@@ -44,10 +44,6 @@ function getCompactMode() {
   return window.matchMedia(compactQuery).matches;
 }
 
-export function useAssistantAvailable() {
-  return useContext(AssistantLauncherContext) !== null;
-}
-
 export function AssistantLauncher() {
   const launcher = useContext(AssistantLauncherContext);
   const { t } = useI18n();
@@ -57,14 +53,15 @@ export function AssistantLauncher() {
   return (
     <Button
       ref={launcher.triggerRef}
-      className="h-10 w-10 rounded-full bg-[#116B63] font-semibold text-white hover:bg-[#0D5953] aria-expanded:bg-[#0B4C47] dark:bg-teal-300 dark:text-teal-950 dark:hover:bg-teal-200 dark:aria-expanded:bg-teal-100 [@container_assistant-header_(min-width:20rem)]:w-auto"
+      className="mr-1 w-9 rounded-full bg-[#116B63] font-semibold text-white hover:bg-[#0D5953] aria-expanded:bg-[#0B4C47] dark:bg-teal-300 dark:text-teal-950 dark:hover:bg-teal-200 dark:aria-expanded:bg-teal-100 [@container_assistant-header_(min-width:24rem)]:w-auto"
+      title={label}
       aria-label={label}
       aria-expanded={launcher.open}
       aria-controls={launcher.open ? launcher.panelId : undefined}
       onClick={launcher.toggle}
     >
       <Sparkles aria-hidden="true" />
-      <span className="hidden [@container_assistant-header_(min-width:20rem)]:inline">{label}</span>
+      <span className="hidden [@container_assistant-header_(min-width:24rem)]:inline">{label}</span>
     </Button>
   );
 }
