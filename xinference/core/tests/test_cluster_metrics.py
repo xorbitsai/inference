@@ -16,7 +16,9 @@ from xinference.core.supervisor import SupervisorActor, WorkerStatus
 
 class DummySupervisor:
     control_address = SupervisorActor.control_address
+    _iter_worker_devices = SupervisorActor._iter_worker_devices
     get_cluster_device_info = SupervisorActor.get_cluster_device_info
+    get_devices_count = SupervisorActor.get_devices_count
     _list_token_router_cluster_info = SupervisorActor._list_token_router_cluster_info
     _with_token_router_status = SupervisorActor._with_token_router_status
     list_virtual_models = SupervisorActor.list_virtual_models
@@ -32,12 +34,17 @@ class DummySupervisor:
         worker_metadata=None,
     ):
         self.address = address
+        self._worker_address_to_worker = dict.fromkeys(worker_status)
+        self._extension_worker_resources = {}
         self._worker_status = worker_status
         self._worker_metadata = worker_metadata or {}
         self._token_router_store = FakeRouterStore(router_configs or [])
         self._token_router_registry = FakeRouterRegistry(router_instances or {})
         self._token_router_orchestration = FakeRouterOrchestration(router_nodes or [])
         self._token_router_runtime_cursors = {}
+
+    def _has_inprocess_worker(self):
+        return False
 
 
 class FakeRouterStore:
@@ -499,6 +506,61 @@ async def test_supervisor_cluster_device_info_includes_worker_software_versions(
     assert worker_2["software_version"] == "3.4.0"
     assert worker_3["software_version"] is None
     assert all("software_version" not in item for item in compact)
+
+
+@pytest.mark.asyncio
+async def test_registered_worker_visible_without_health_reports(monkeypatch):
+    monkeypatch.setattr(device_utils, "gpu_count", lambda: 0)
+    address = "10.0.0.1:9001"
+    supervisor = DummySupervisor("10.0.0.1:9000", {})
+    supervisor._worker_address_to_worker[address] = object()
+    supervisor._extension_worker_resources[address] = {"gpu_devices": [1, 3]}
+
+    compact = await supervisor.get_cluster_device_info()
+    assert compact[1:] == [
+        {
+            "node_type": "Worker",
+            "ip_address": address,
+            "gpu_count": 2,
+            "gpu_vram_total": 0,
+        }
+    ]
+    detailed = await supervisor.get_cluster_device_info(detailed=True)
+    worker = detailed[1]
+    assert worker["ip_address"] == address
+    assert worker["gpu_count"] == 2
+    assert worker["gpus"] == []
+    assert worker["gpu_utilization"] is None
+    assert worker["cpu_count"] is None
+    assert await supervisor.get_devices_count() == 2
+    assert supervisor._worker_status == {}
+
+
+@pytest.mark.asyncio
+async def test_cluster_devices_use_only_registered_workers_and_prefer_live_status():
+    supervisor = DummySupervisor(
+        "supervisor",
+        {
+            "reporting": WorkerStatus(0, 3, _build_worker_status(gpu_utils=[40])),
+            "heartbeat-only": WorkerStatus(0, 3, {}),
+            "removed": WorkerStatus(0, 3, _build_worker_status(gpu_utils=[1, 2, 3])),
+        },
+    )
+    del supervisor._worker_address_to_worker["removed"]
+    supervisor._worker_address_to_worker["legacy"] = object()
+    supervisor._extension_worker_resources = {
+        "reporting": {"gpu_devices": [0, 1, 2, 3]},
+        "heartbeat-only": {"gpu_devices": [0, 1]},
+    }
+
+    nodes = await supervisor.get_cluster_device_info(detailed=True)
+    assert [(node["ip_address"], node["gpu_count"]) for node in nodes[1:]] == [
+        ("reporting", 1),
+        ("heartbeat-only", 2),
+        ("legacy", 0),
+    ]
+    assert nodes[1]["gpu_utilization"] == 40
+    assert await supervisor.get_devices_count() == 2
 
 
 @pytest.mark.asyncio

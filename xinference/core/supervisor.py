@@ -2790,28 +2790,26 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             self._schedule_autostart()
         return await self.get_autostart_model_summary()
 
+    def _iter_worker_devices(
+        self,
+    ) -> Iterator[Tuple[str, Dict[str, Union[ResourceStatus, GPUStatus]], int]]:
+        # Registration is independent of heartbeats. With health checks disabled
+        # a registered worker may never send a resource report.
+        for address in self._worker_address_to_worker:
+            report = self._worker_status.get(address)
+            status = report.status if report is not None else {}
+            if status:
+                count = sum(isinstance(v, GPUStatus) for v in status.values())
+            else:
+                resources = self._extension_worker_resources.get(address, {})
+                count = len(resources.get("gpu_devices") or [])
+            yield address, status, count
+
     @typing.no_type_check
     async def get_cluster_device_info(
         self, detailed: bool = False, include_routers: bool = False
     ) -> List:
         import psutil
-
-        def _get_gpu_statuses(
-            status: Dict[str, Union[ResourceStatus, GPUStatus]],
-        ) -> List[GPUStatus]:
-            gpu_statuses: List[GPUStatus] = []
-            for value in status.values():
-                if isinstance(value, GPUStatus):
-                    gpu_statuses.append(value)
-            return gpu_statuses
-
-        def _get_average_gpu_utilization(
-            status: Dict[str, Union[ResourceStatus, GPUStatus]],
-        ) -> Optional[float]:
-            gpu_statuses = _get_gpu_statuses(status)
-            if not gpu_statuses:
-                return None
-            return sum(gpu.gpu_util for gpu in gpu_statuses) / len(gpu_statuses)
 
         supervisor_device_info = {
             "ip_address": self.control_address,
@@ -2831,22 +2829,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             supervisor_device_info["mem_available"] = mem_info.available
             supervisor_device_info["mem_total"] = mem_info.total
         res = [{"node_type": "Supervisor", **supervisor_device_info}]
-        for worker_addr, worker_status in self._worker_status.items():
-            vram_total: float = sum(
-                [v.mem_total for k, v in worker_status.status.items() if k != "cpu"]  # type: ignore
-            )
+        for worker_addr, status, gpu_count in self._iter_worker_devices():
+            gpus = {
+                index: value
+                for index, value in status.items()
+                if isinstance(value, GPUStatus)
+            }
+            vram_total = sum(gpu.mem_total for gpu in gpus.values())
             total = (
                 vram_total if vram_total == 0 else f"{int(vram_total / 1024 / 1024)}MiB"
             )
-            gpu_statuses = _get_gpu_statuses(worker_status.status)
             info = {
                 "node_type": "Worker",
                 "ip_address": worker_addr,
-                "gpu_count": len(gpu_statuses),
+                "gpu_count": gpu_count,
                 "gpu_vram_total": total,
             }
             if detailed:
-                cpu_raw = worker_status.status.get("cpu")
+                cpu_raw = status.get("cpu")
                 if isinstance(cpu_raw, ResourceStatus):
                     info["cpu_available"] = cpu_raw.total * (1 - cpu_raw.usage)
                     info["cpu_count"] = cpu_raw.total
@@ -2881,16 +2881,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         "memory_total": gpu.mem_total_bytes,
                         "memory_available": gpu.mem_free_bytes,
                     }
-                    for index, gpu in worker_status.status.items()
-                    if isinstance(gpu, GPUStatus)
+                    for index, gpu in gpus.items()
                 ]
                 info["gpu_vram_total"] = vram_total
-                info["gpu_utilization"] = _get_average_gpu_utilization(
-                    worker_status.status
+                info["gpu_utilization"] = (
+                    sum(gpu.gpu_util for gpu in gpus.values()) / len(gpus)
+                    if gpus
+                    else None
                 )
-                info["gpu_vram_available"] = sum(
-                    [v.mem_free for k, v in worker_status.status.items() if k != "cpu"]
-                )
+                info["gpu_vram_available"] = sum(gpu.mem_free for gpu in gpus.values())
                 info["software_version"] = (
                     self._worker_metadata.get(worker_addr) or {}
                 ).get("software_version")
@@ -3010,32 +3009,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def get_devices_count(self) -> int:
         from ..device_utils import gpu_count
 
-        if self._has_inprocess_worker():
+        if self._has_inprocess_worker() or not self._worker_address_to_worker:
             return gpu_count()
-        # Distributed deployment: aggregate GPU count from all workers
-        # Use worker status information instead of choosing a single worker
-        if not self._worker_status:
-            # No workers have reported status yet, fallback to local detection
-            logger.debug(
-                "No worker status available for GPU count, falling back to local detection"
-            )
-            return gpu_count()
-        # Get maximum GPU count from all workers
-        # This allows WebUI to show GPU options even when supervisor has no GPU
-        max_gpu_count = 0
-        for worker_addr, worker_status in self._worker_status.items():
-            # Count GPU devices (excluding 'cpu' key)
-            worker_gpu_count = len(
-                [k for k in worker_status.status.keys() if k != "cpu"]
-            )
-            if worker_gpu_count > max_gpu_count:
-                max_gpu_count = worker_gpu_count
-                logger.debug(
-                    f"Worker {worker_addr} has {worker_gpu_count} GPUs, "
-                    f"current max: {max_gpu_count}"
-                )
-        logger.debug(f"Returning GPU count: {max_gpu_count} from worker status")
-        return max_gpu_count
+        # The launch form needs the maximum per worker, not the cluster total.
+        return max(count for _, _, count in self._iter_worker_devices())
 
     async def _choose_worker(
         self,
