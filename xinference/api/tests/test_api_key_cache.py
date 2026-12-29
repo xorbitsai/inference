@@ -52,15 +52,34 @@ def test_build_entry_expiry(expires_at, expected, valid):
 )
 def test_build_entry_expiry_accepts_datetime_objects(expires_at, expected, valid):
     cache = object.__new__(ApiKeyCache)
-    entry = cache._build_entry({"id": 1, "user_id": 1, "key_hash": "test-hash", "key_prefix": "test-prefix", "expires_at": expires_at})
+    entry = cache._build_entry(    
+        {
+            "id": 1,
+            "user_id": 1,   
+            "key_hash": "test-hash",    
+            "key_prefix": "test-prefix", 
+            "expires_at": expires_at,       
+        }    
+    )
     assert entry.expires_at == expected
     assert entry.is_valid() is valid
 
 
-@pytest.mark.parametrize("expires_at", ["not-a-date", "2099-13-01T00:00:00Z", " ", 12345])
+@pytest.mark.parametrize(  
+    "expires_at",  
+    ["not-a-date", "2099-13-01T00:00:00Z", " ", 12345, "", 0, False],
+)
 def test_build_entry_unparseable_expiry_fails_closed(expires_at):
     cache = object.__new__(ApiKeyCache)
-    entry = cache._build_entry({"id": 1, "user_id": 1, "key_hash": "test-hash", "key_prefix": "test-prefix", "expires_at": expires_at})
+    entry = cache._build_entry(
+        { 
+            "id": 1,   
+            "user_id": 1, 
+            "key_hash": "test-hash",
+            "key_prefix": "test-prefix",
+            "expires_at": expires_at,       
+        } 
+    )
     assert entry.expires_at == datetime.min
     assert entry.is_valid() is False
 
@@ -92,6 +111,9 @@ _GAUGE_KEYS = [
     {"enabled": 1, "expires_at": None},
     {"enabled": 0, "expires_at": "2099-01-01T00:00:00Z"},
     {"enabled": 1, "expires_at": "not-a-date"},
+    {"enabled": 1, "expires_at": ""},
+    {"enabled": 1, "expires_at": 0},
+    {"enabled": 1, "expires_at": False},
 ]
 
 
@@ -110,4 +132,4 @@ def test_key_gauges_count_keys_with_offset_expiry(monkeypatch, target):
     else:
         metrics.update_security_gauges(auth)
 
-    assert (active.value, expired.value) == (4, 4)
+    assert (active.value, expired.value) == (4, 7)
