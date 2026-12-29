@@ -265,7 +265,7 @@ def test_scale_in_batches_only_misses_and_reserves_all_pages(
 def test_scale_in_sparse_group_boundaries(monkeypatch):
     scale_in = _scale_in_module()
     import torch
-    from vllm.v1.kv_cache_interface import KVCacheGroupSpec
+    from vllm.v1.kv_cache_interface import KVCacheGroupSpec, SparseCacheRole
     from vllm.v1.kv_offload.base import make_offload_key
 
     common = dict(num_kv_heads=1, head_size=128, dtype=torch.uint8)
@@ -287,12 +287,28 @@ def test_scale_in_sparse_group_boundaries(monkeypatch):
     assert sizes == {1: 32, 2: 64}
     with pytest.raises(ValueError, match="full-attention"):
         scale_in._handoff_groups("Qwen3ForCausalLM", cfg, 32)
-    with pytest.raises(ValueError, match="Unsupported sparse"):
-        scale_in._handoff_groups("GlmMoeDsaForCausalLM", cfg, 32)
     cfg.kv_cache_groups[1].kv_cache_spec = scale_in.SlidingWindowMLASpec(
         block_size=32, sliding_window=128, bounded_replay=True, **common
     )
     assert scale_in._handoff_groups(arch, cfg, 64) == {2: 64}
+
+    glm = SimpleNamespace(
+        kv_cache_groups=[
+            KVCacheGroupSpec(
+                ["mla"], scale_in.MLAAttentionSpec(block_size=64, **common)
+            ),
+            KVCacheGroupSpec(
+                ["index"],
+                scale_in.MLAAttentionSpec(
+                    block_size=64, cache_role=SparseCacheRole.INDEXER, **common
+                ),
+            ),
+        ]
+    )
+    assert scale_in._handoff_groups("GlmMoeDsaForCausalLM", glm, 32) == {0: 64, 1: 64}
+    glm.kv_cache_groups[1].host_resident = True
+    with pytest.raises(ValueError, match="Unsupported sparse"):
+        scale_in._handoff_groups("GlmMoeDsaForCausalLM", glm, 32)
 
     # The same prefix has two different group keys. A partial compressed
     # page also ends on a hash boundary, but cannot back a 64-token hit.
@@ -369,9 +385,10 @@ def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
             model_config=SimpleNamespace(architecture=architecture),
         )
 
-    def config(v, width):
+    def config(v, stage):
+        width, layers = stage
         return OffloadingConfig(
-            groups=(OffloadingGroupConfig(64, ("mla", "index"), 0),),
+            groups=(OffloadingGroupConfig(64, layers, 0),),
             worker_kv_bytes_per_block=width,
             enable_kv_cache_events=False,
             extra_config=v.kv_transfer_config.kv_connector_extra_config,
@@ -384,28 +401,46 @@ def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
     executor = scale_in.ScaleInMultiprocExecutor.__new__(
         scale_in.ScaleInMultiprocExecutor
     )
-    executor.vllm_config = rank()
-    workers = [SimpleNamespace(vllm_config=rank()) for _ in range(2)]
-    executor.collective_rpc = lambda fn, args: [fn(worker, *args) for worker in workers]
-    monkeypatch.setattr(scale_in, "build_offloading_config", config)
-    monkeypatch.setattr(scale_in.MultiprocExecutor, "initialize_from_config", Mock())
-    widths = [57600, 99072]
-    executor.initialize_from_config(widths)
-    for worker, width in zip([executor, *workers], [widths[0], *widths]):
-        original = config(worker.vllm_config, width)
-        spec = OffloadingSpecFactory.create_spec(original)
-        assert spec.cpu_page_size_per_worker == max(widths)
-        assert spec.num_chunks == 5
-        assert original.worker_kv_bytes_per_block == width
+    workers = [SimpleNamespace(), SimpleNamespace()]
 
-    def layout_hash():
+    def initialize(stages):
+        # Workers build their connector during parent initialization.
+        width = max(size for size, _ in stages)
+        for worker, stage in zip([executor, *workers], [stages[0], *stages]):
+            original = config(worker.vllm_config, stage)
+            assert original.extra_config["spec_name"] == "PaddedTieringSpec"
+            assert original.extra_config["xavier_slot_bytes"] == width
+            spec = OffloadingSpecFactory.create_spec(original)
+            assert spec.cpu_page_size_per_worker == width
+            assert spec.num_chunks == 5
+            assert original.worker_kv_bytes_per_block == stage[0]
+
+    parent = Mock(side_effect=initialize)
+    monkeypatch.setattr(scale_in.MultiprocExecutor, "initialize_from_config", parent)
+    monkeypatch.setattr(scale_in, "build_offloading_config", config)
+    executor.collective_rpc = Mock(
+        side_effect=lambda fn, args: [fn(worker, *args) for worker in workers]
+    )
+
+    def layout_hash(stages):
+        for worker in [executor, *workers]:
+            worker.vllm_config = rank()
+        executor.initialize_from_config(stages)
         extra = executor.vllm_config.kv_transfer_config.kv_connector_extra_config
         return extra["secondary_tiers"][0]["model_hash"]
 
-    identity = layout_hash()
-    executor.vllm_config = rank()
-    executor.initialize_from_config([widths[0], widths[1] - 256])
-    assert layout_hash() != identity
+    first = (57600, ("mla.0", "index.0"))
+    second = (99072, ("mla.1", "index.1"))
+    with pytest.raises(ValueError, match="prefix-cacheable KV layers"):
+        layout_hash([(first[0], ()), second])
+    executor.collective_rpc.assert_not_called()
+    parent.assert_not_called()
+
+    identity = layout_hash([first, second])
+    parent.assert_called_once_with([first, second])
+    assert layout_hash([first, second]) == identity
+    assert layout_hash([first, (second[0] - 256, second[1])]) != identity
+    assert layout_hash([first, (second[0], ("mla.1", "index.2"))]) != identity
 
 
 def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):

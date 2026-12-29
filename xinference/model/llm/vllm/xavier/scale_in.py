@@ -78,15 +78,20 @@ def _set_slot_width(worker, width: int) -> None:
 
 class ScaleInMultiprocExecutor(_RegisterExecutor, MultiprocExecutor):
     def initialize_from_config(self, kv_cache_configs: list[KVCacheConfig]) -> None:
-        configs = [
-            build_offloading_config(self.vllm_config, config)
-            for config in kv_cache_configs
-        ]
+        sparse = self.vllm_config.model_config.architecture in _SPARSE_MODELS
+        configs = []
+        for rank, cache in enumerate(kv_cache_configs):
+            config = build_offloading_config(self.vllm_config, cache)
+            # vLLM preserves global group IDs even on stages with no local
+            # layers in those groups. Scratch space can still give them width.
+            if sparse and not any(group.layer_names for group in config.groups):
+                raise ValueError(
+                    "Xavier sparse handoff requires prefix-cacheable KV layers "
+                    f"on every pipeline stage. Rank {rank} has none."
+                )
+            configs.append(config)
         widths = {config.worker_kv_bytes_per_block for config in configs}
-        if (
-            self.vllm_config.model_config.architecture in _SPARSE_MODELS
-            and 0 not in widths
-        ):
+        if sparse and 0 not in widths:
             # The scheduler sees only the first stage. Include every stage's
             # indexer and compressed KV placement in the shared cache identity.
             extra = self.vllm_config.kv_transfer_config.kv_connector_extra_config

@@ -225,7 +225,9 @@ Storage backends
 ----------------
 
 During scale-in, vLLM 0.34.x uses either backend to preserve DeepSeek-V4.1 Flash
-and GLM-5.3 prefixes, including indexer data. Xavier reserves complete blocks
+and GLM-5.3 prefixes, including indexer data. Each pipeline stage must
+contain at least one layer whose KV blocks support prefix caching.
+Xavier reserves complete blocks
 per group and sizes each CPU staging slot for the widest pipeline stage. vLLM
 rebuilds temporary state and replays the trailing window when bounded replay is
 enabled. Other models require one full-attention KV group, equal cache and hash
