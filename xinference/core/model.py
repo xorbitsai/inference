@@ -3973,7 +3973,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if gate is None or getattr(gate, "_large_prefill", None) is None:
             return 0
         slots = gate.large_prefill_capacity()
-        capacity = self._model.get_max_concurrent_requests()
+        capacity = cast("VLLMBackend", self._model).get_max_concurrent_requests()
         limit = (
             min(self._request_limits, capacity) if capacity else self._request_limits
         )
@@ -4028,8 +4028,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         # Recheck pressure in the same loop turn as the actual reservation.
         if not self.get_large_prefill_capacity():
             return False
-        gate = self._model._prefill
-        if gate._large_prefill.reselect is None:
+        gate = cast("VLLMBackend", self._model)._prefill
+        if (
+            gate is None
+            or gate._large_prefill is None
+            or gate._large_prefill.reselect is None
+        ):
             return False
         remaining = min(deadline - time.time(), gate.policy.timeout_ms / 1000)
         if remaining <= 0 or not await self.reserve_chat_request(reservation_id):
