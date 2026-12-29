@@ -44,8 +44,9 @@ def guard_pages(page: int) -> int:
     return 1 + max(2, (256 + page - 1) // page)
 
 
-def usable_pages(size: int, page: int) -> int:
-    guard = guard_pages(page)
+def usable_pages(size: int, page: int, *, guard: Optional[int] = None) -> int:
+    if guard is None:
+        guard = guard_pages(page)
     count = size // page + 1 - 2 * guard
     # The initial engine warms up in the shared region. Give it at least
     # the same budget as a staging engine before opting into the layout.
@@ -89,8 +90,6 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
         for k in ("gpu_id_step", "dcp_size", "attn_cp_size", "dp_size", "nnodes")
     ) or config.get("disaggregation_mode") not in (None, "null"):
         return False
-    if config.get("kv_cache_dtype", "auto") not in ("auto", "bf16", "bfloat16"):
-        return False
     if os.environ.get("SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND", "python") != "python":
         return False
     if any(
@@ -117,19 +116,61 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
     limit = config.get("max_total_tokens")
     if any(v is not None and (type(v) is not int or v <= 0) for v in (page, limit)):
         return False
-    if page and limit and not usable_pages(limit, page):
-        return False
     try:
         spec = json.loads((Path(model_path) / "config.json").read_text())
     except (OSError, ValueError):
         return False
+    if not any(ep.name == PLUGIN for ep in entry_points(group="sglang.srt.plugins")):
+        return False
+    kind = spec.get("model_type")
+    arch = spec.get("architectures") or []
+    dtype = config.get("kv_cache_dtype", "auto")
+    # SRT 0.5.23 overrides the CUDA page size for V4.1 and DSA. For
+    # backend-selected sizes, even one-token pages must fit both guards.
+    if kind == "deepseek_v41":
+        page = 256
+    elif kind == "glm_moe_dsa":
+        kpool = spec.get("index_kpool", 1)
+        if type(kpool) is not int or kpool < 1:
+            return False
+        page = 64 * kpool
+    if limit and not usable_pages(limit, page or 1):
+        return False
+    if kind == "deepseek_v41" and "DeepseekV41ForCausalLM" in arch:
+        # SRT 0.5.23 rejects V4.1 pipeline parallelism before pool creation.
+        # Avoid starting the weight daemon for an impossible launch.
+        if pp != 1:
+            return False
+        text = spec.get("text_config") or spec
+        return dtype in ("auto", "fp8_e4m3") and all(
+            text.get(key)
+            for key in (
+                "compress_ratios",
+                "kv_source_layer_ids",
+                "index_source_layer_ids",
+                "index_topk",
+                "sliding_window",
+            )
+        )
+    glm = (
+        kind == "glm_moe_dsa"
+        and "GlmMoeDsaForCausalLM" in arch
+        and bool(spec.get("kv_lora_rank"))
+        and spec.get("index_head_dim") == 128
+        and bool(spec.get("index_topk"))
+    )
+    if dtype not in ("auto", "bf16", "bfloat16") and not (glm and dtype == "fp8_e4m3"):
+        return False
+    mla = (
+        (kind == "deepseek_v2" and "DeepseekV2ForCausalLM" in arch)
+        or (kind == "deepseek_v3" and "DeepseekV3ForCausalLM" in arch)
+    ) and not spec.get("index_topk")
     return (
-        spec.get("model_type") in ("llama", "qwen2", "qwen3")
+        (kind in ("llama", "qwen2", "qwen3") or glm or mla)
         and not (spec.get("quantization_config") or {}).get("kv_cache_quant_algo")
         and not spec.get("vision_config")
         and not spec.get("use_sliding_window")
         and all(t == "full_attention" for t in spec.get("layer_types") or ())
-        and any(ep.name == PLUGIN for ep in entry_points(group="sglang.srt.plugins"))
     )
 
 
@@ -140,9 +181,9 @@ def register() -> None:
         return
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
-    from . import kv_rank
+    from . import kv_layout, kv_rank
 
-    for name, hook in kv_rank.HOOKS.items():
+    for name, hook in {**kv_rank.HOOKS, **kv_layout.HOOKS}.items():
         if ipc or hook is kv_rank._dispatch:
             HookRegistry.register("sglang.srt." + name, hook, HookType.AROUND)
 
@@ -252,6 +293,9 @@ def _launch(model, launch, path, slot, previous, tp, pp):
     (path / "slot").write_text(str(slot))
     if source:
         (path / "source").write_text(previous.name)
+        # Older schedulers pin every imported edge. Only give a capable
+        # successor cached pages from its own writable admission budget.
+        (path / "writable_prefixes").touch()
     result = []
     errors = []
 
@@ -294,6 +338,11 @@ def _launch(model, launch, path, slot, previous, tp, pp):
             model.__dict__.pop("_kv_handoff", None)
         else:
             validate_ranks(previous if source else path, path, tp, pp)
+            # Use the running pool's layout, including bounded replay where
+            # V4.1 has compression ratios but no paged SWA window.
+            model._kv_compression_ratios = json.loads(
+                (path / "0.ready").read_text()
+            ).get("ratios")
     except BaseException:
         result[0].shutdown()
         raise

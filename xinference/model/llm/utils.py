@@ -772,9 +772,9 @@ class ChatModelMixin:
             getattr(self.model_family, "model_family", None)
             or self.model_family.model_name
         )
-        # GLM-5.4 uses reasoning_content for per-turn text. A request-level
-        # boolean would leak into turns without reasoning via Jinja scope.
-        if family.lower() == "glm-5.4" and isinstance(
+        # GLM-5.3 and GLM-5.4 use reasoning_content for per-turn text.
+        # Keep the boolean output flag out of the template's variable scope.
+        if family.lower() in {"glm-5.3", "glm-5.4"} and isinstance(
             kwargs.get("reasoning_content"), bool
         ):
             kwargs.pop("reasoning_content")

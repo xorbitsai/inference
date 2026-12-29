@@ -6,6 +6,7 @@ services:
       - xinference-local
       - --host=0.0.0.0
       - --port=9997
+      - --metrics-exporter-port=9977
       - --log-level=${XINFERENCE_LOG_LEVEL:-info}
       - --assistant-config=/etc/xinference/assistant.yaml
     environment:

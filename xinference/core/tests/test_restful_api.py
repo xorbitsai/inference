@@ -2389,10 +2389,11 @@ async def test_deepseek_v41_forced_tools_thinking(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
 @pytest.mark.parametrize("named", [False, True], ids=["required", "named"])
+@pytest.mark.parametrize("history", [False, True], ids=["single-turn", "multi-turn"])
 @pytest.mark.parametrize(
     "runtime", ["ready", "hidden", "no-parser", "early-constraints"]
 )
-async def test_glm53_forced_tool_choice(monkeypatch, stream, named, runtime):
+async def test_glm53_forced_tool_choice(monkeypatch, stream, named, history, runtime):
     from ...model.llm.vllm import core as vllm_core
 
     family = "glm-5.3"
@@ -2424,6 +2425,8 @@ async def test_glm53_forced_tool_choice(monkeypatch, stream, named, runtime):
 
     async def generate(prompt, config, tools, request_id=None):
         assert not tools and not config["stream"]
+        if history:
+            assert "<|assistant|><think></think>Berlin." in prompt
         assert prompt.endswith("<|assistant|><think>")
         assert "save_plan" in prompt and "get_weather" not in prompt
         assert config["_structured_reasoning"] and config["_require_structured_output"]
@@ -2466,10 +2469,17 @@ async def test_glm53_forced_tool_choice(monkeypatch, stream, named, runtime):
         }
         for name, key in (("get_weather", "city"), ("save_plan", "goal"))
     ]
+    messages = [{"role": "user", "content": "How warm is it in Berlin?"}]
+    if history:
+        messages = [
+            {"role": "user", "content": "Which city should we visit?"},
+            {"role": "assistant", "content": "Berlin."},
+            *messages,
+        ]
     request = _DummyRequest(
         {
             "model": family,
-            "messages": [{"role": "user", "content": "How warm is it in Berlin?"}],
+            "messages": messages,
             "tools": tools if named else tools[1:],
             "tool_choice": (
                 {"type": "function", "function": {"name": "save_plan"}}

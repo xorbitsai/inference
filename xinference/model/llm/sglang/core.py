@@ -210,6 +210,7 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     "Gemma3ForCausalLM",
     "DeepseekV2ForCausalLM",
     "DeepseekV3ForCausalLM",
+    "GlmMoeDsaForCausalLM",
     "Qwen3ForCausalLM",
     "Qwen3NextForCausalLM",
     "Qwen3_5MoeForCausalLM",
@@ -510,6 +511,18 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             and supported(self.model_path, self._model_config or {}, version)
         )
 
+    def _reload_parameters(self) -> Dict[str, str]:
+        parameters = super()._reload_parameters()
+        if (
+            getattr(self, "_kv_handoff", False)
+            and getattr(self, "_kv_compression_ratios", None) is not None
+        ):
+            # SRT sizes V4.1 compressor state and SWA from these settings.
+            # The replacement must map the serving engine's exact layout.
+            parameters.pop("max_running_requests", None)
+            parameters.pop("chunked_prefill_size", None)
+        return parameters
+
     def _resolve_weight_cache(self) -> None:
         # The Worker probes retention before load() sanitizes the config.
         # PP and Xavier are eligible only together with the shared KV pool.
@@ -748,6 +761,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
         if self.model_family.has_architecture(
             "DeepseekV41ForCausalLM",
+            "GlmMoeDsaForCausalLM",
             "KimiK31ForConditionalGeneration",
             "MuseSparkForConditionalGeneration",
         ):
@@ -2400,6 +2414,15 @@ class SGLANGChatModel(SGLANGModel):
                 False,
                 f"Model architectures {llm_family.architectures} are not supported by SGLang chat",
             )
+        if llm_family.has_architecture("GlmMoeDsaForCausalLM"):
+            # Earlier GLM releases share the architecture string but use
+            # different indexer layouts.
+            if llm_family.model_name != "glm-5.3":
+                return False, "SGLang DSA support is limited to GLM-5.3"
+            if not _virtual_env_allows_missing_sglang():
+                installed = _get_sglang_version()
+                if installed is None or installed < Version("0.5.23"):
+                    return False, "GLM-5.3 requires SGLang >= 0.5.23"
         if "chat" not in llm_family.model_ability:
             return False, "SGLang chat engine requires chat ability"
         if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):

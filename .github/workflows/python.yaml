@@ -145,6 +145,9 @@ jobs:
       - name: Test cluster information and per-device metrics
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:cluster-gpu
+      - name: Test Monitoring Center dashboard language selection
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:monitor-center
       - name: Test model and service upgrade controls
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:model-reload && npm run test:worker-relaunch && npm run test:service-relaunch && npm run test:software-update && npm run test:sidebar
