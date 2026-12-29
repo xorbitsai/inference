@@ -146,6 +146,15 @@ def test_generate_package_lists_from_docker_sources(tmp_path, platform):
                 "extra_index_url": [model_index, secondary_index, model_index],
             },
         ),
+        (
+            "online-only.json",
+            {
+                "packages": [nightly + ' ; #engine# == "vllm"'],
+                "online_only_engines": {
+                    "vllm": {"reason": "Requires an external wheel page."}
+                },
+            },
+        ),
     ):
         (src_root / "xinference" / "model" / filename).write_text(
             json.dumps(
@@ -230,6 +239,12 @@ def test_generate_package_lists_from_docker_sources(tmp_path, platform):
         "indexed-model.json:indexed-model (vllm)",
         "nested-model.json:indexed-model (vllm)",
     ]
+    assert {
+        "model_name": "indexed-model",
+        "engine": "vllm",
+        "source": "online-only.json:indexed-model (vllm)",
+        "reason": "Requires an external wheel page.",
+    } in manifest["online_only_model_engines"]
     assert {"sglang==0.5.8", "torch==2.9.1+cu128", "torchaudio==2.9.1"}.isdisjoint(
         pin["spec"] for pin in pins
     )
@@ -936,7 +951,7 @@ def test_generate_package_lists_main_orchestration(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("platform", ["amd64", "arm64"])
-def test_default_cuda_manifest_marks_minicpm5_online_only_engines(
+def test_default_cuda_manifest_includes_minicpm5_engines(
     monkeypatch, tmp_path, platform
 ):
     generator = _load_script("generate_package_lists")
@@ -961,29 +976,15 @@ def test_default_cuda_manifest_marks_minicpm5_online_only_engines(
         generator._platform.machine = original_machine
 
     model_name = "MiniCPM5-15B-A2.5B"
-    source_path = f"llm/models/{model_name}.json"
-    source = f"{source_path}:{model_name}"
-    settings = json.loads(
-        (REPO_ROOT / "xinference" / "model" / source_path).read_text()
-    )[0]["virtualenv"]
+    source = f"llm/models/{model_name}.json:{model_name}"
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["platform"] == platform
     assert manifest["cuda_version"] == "13.0"
     assert {"vllm", "sglang"} <= set(manifest["engines"])
-    online_only = {
-        item["engine"]: item
+    assert all(
+        item["model_name"] != model_name
         for item in manifest["online_only_model_engines"]
-        if item["model_name"] == model_name
-    }
-    assert online_only == {
-        engine: {
-            "model_name": model_name,
-            "engine": engine,
-            "source": f"{source} ({engine})",
-            "reason": settings["online_only_engines"][engine]["reason"],
-        }
-        for engine in ("vllm", "sglang")
-    }
+    )
 
     pins = json.loads((out / "pins.json").read_text())
     assert {
@@ -991,15 +992,11 @@ def test_default_cuda_manifest_marks_minicpm5_online_only_engines(
         for pin in pins
         for label in pin["sources"]
         if label.startswith(source)
-    } == {("transformers>=5.25.0", f"{source} (Transformers)")}
-    assert "vllm==0.35.0rc1.dev304" not in {pin["spec"] for pin in pins}
-    archive = next(
-        requirement.split(" ;", 1)[0]
-        for requirement in settings["packages"]
-        if requirement.startswith("sglang @ ")
-    )
-    assert archive in (out / "git.txt").read_text().splitlines()
-    assert ".zip#subdirectory=python" in archive
+    } == {
+        ("transformers>=5.25.0", f"{source} (Transformers)"),
+        ("vllm==0.35.0", f"{source} (vllm)"),
+        ("sglang==1.0.1", f"{source} (sglang)"),
+    }
 
 
 def test_shared_model_constraints_only_prefer_compatible_pins():

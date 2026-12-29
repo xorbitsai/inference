@@ -21,10 +21,6 @@ remote references before attempting egress. Preinstall those exact source
 revisions in a custom runtime image when the corresponding model is needed
 air-gapped.
 
-For MiniCPM5-15B-A2.5B, the bundled mirror supports the Transformers recipe.
-Its vLLM recipe needs the CUDA 13.2 nightly wheel page, and its SGLang recipe
-needs a GitHub source ZIP. Both recipes require online virtualenv installation.
-
 ## How the build works
 
 1. **`generate_package_lists.py`** loads `ENGINE_VIRTUALENV_PACKAGES` and the
