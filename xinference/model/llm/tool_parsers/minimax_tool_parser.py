@@ -56,6 +56,18 @@ class MiniMaxToolParser(ToolParser):
             return value
         return self._decode_argument(name, key, value)
 
+    def _find_tool_call_end(self, text: str, start: int, final: bool = False) -> int:
+        return find_outside_tagged_values(
+            text,
+            self.tool_call_end_token,
+            start,
+            self._PARAMETER_START,
+            self._PARAMETER_END,
+            self.tool_call_start_token,
+            final,
+            value_start_pattern=self._PARAMETER_TAG,
+        )
+
     def _tool_call_blocks(
         self, text: str, position: int = 0, final: bool = False
     ) -> Iterator[Tuple[int, int]]:
@@ -63,15 +75,7 @@ class MiniMaxToolParser(ToolParser):
         start_token = self.tool_call_start_token
         end_token = self.tool_call_end_token
         while (start := text.find(start_token, position)) != -1:
-            end = find_outside_tagged_values(
-                text,
-                end_token,
-                start + len(start_token),
-                self._PARAMETER_START,
-                self._PARAMETER_END,
-                start_token,
-                final,
-            )
+            end = self._find_tool_call_end(text, start + len(start_token), final=final)
             if end == -1:
                 return
             position = end + len(end_token)
@@ -95,6 +99,8 @@ class MiniMaxToolParser(ToolParser):
                 self._PARAMETER_END,
                 self._INVOKE_START,
                 final,
+                value_start_pattern=self._PARAMETER_TAG,
+                restart_pattern=self._INVOKE_TAG,
             )
             if close == -1:
                 return
@@ -158,14 +164,8 @@ class MiniMaxToolParser(ToolParser):
             block = text.find(self.tool_call_start_token, position, think)
             if block != -1:
                 # A tool call argument may quote the reasoning tag.
-                close = find_outside_tagged_values(
-                    text,
-                    self.tool_call_end_token,
-                    block + len(self.tool_call_start_token),
-                    self._PARAMETER_START,
-                    self._PARAMETER_END,
-                    self.tool_call_start_token,
-                    final,
+                close = self._find_tool_call_end(
+                    text, block + len(self.tool_call_start_token), final=final
                 )
                 if close == -1:
                     break
@@ -195,7 +195,7 @@ class MiniMaxToolParser(ToolParser):
             if block_start > position:
                 events.append((text[position:block_start], None, None))
             block = text[block_start:block_end]
-            invokes = self._parse_invoke_calls(block, final=final)
+            invokes = self._parse_invoke_calls(block, final=True)
             if invokes:
                 events.extend((None, name, args) for name, args in invokes)
             else:
@@ -219,6 +219,8 @@ class MiniMaxToolParser(ToolParser):
     _INVOKE_END = "</invoke>"
     _PARAMETER_START = "<parameter"
     _PARAMETER_END = "</parameter>"
+    _INVOKE_TAG = re.compile(r'<invoke\s+name="[^"]+">')
+    _PARAMETER_TAG = re.compile(r'<parameter\s+name="[^"]+">')
     _INVOKE_OPEN = re.compile(r'\s*<invoke\s+name="([^"]+)">')
     _PARAMETER_OPEN = re.compile(r'\s*<parameter\s+name="(?P<key>[^"]+)">')
 

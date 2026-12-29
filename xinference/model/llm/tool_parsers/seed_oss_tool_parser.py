@@ -39,5 +39,7 @@ class SeedOssToolParser(MiniMaxToolParser):
     _INVOKE_START = "<function="
     _INVOKE_END = "</function>"
     _PARAMETER_START = "<parameter="
+    _INVOKE_TAG = re.compile(r"<function=[^>\s]+>")
+    _PARAMETER_TAG = re.compile(r"<parameter=[^>\s]+>")
     _INVOKE_OPEN = re.compile(r"\s*<function=([^>\s]+)>")
     _PARAMETER_OPEN = re.compile(r"\s*<parameter=(?P<key>[^>\s]+)>")

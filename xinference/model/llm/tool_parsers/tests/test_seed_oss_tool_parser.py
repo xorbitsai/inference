@@ -392,6 +392,8 @@ def test_a_tool_with_arguments_marks_the_required_ones(render, required, marker)
         "a </function> </seed:tool_call> b",
         "Wrap calls in <seed:tool_call> and </seed:tool_call>.",
         "a </seed:tool_call> <seed:think>literal</seed:think> b",
+        "a </function> <function=foo <parameter=bar b",
+        "a </seed:tool_call> <seed:tool_call> <parameter=bar b",
     ],
 )
 def test_literal_closing_tags_in_parameter_value(value, size):
@@ -493,6 +495,24 @@ async def test_missing_parameter_end_flushes_on_stop_and_holds_on_length(respond
     _, truncated_calls, truncated_reason = await respond(_model(False), text, "length")
     assert truncated_calls == []
     assert truncated_reason == "length"
+
+
+def test_missing_parameter_end_does_not_hide_next_function():
+    text = (
+        "<seed:tool_call>"
+        "<function=get_weather>"
+        "<parameter=location>Beijing</parameter>"
+        "<parameter=days>2</function>"
+        "<function=get_weather><parameter=location>Paris</parameter></function>"
+        "</seed:tool_call>"
+    )
+    expected = [
+        (None, "get_weather", {"location": "Beijing"}),
+        (None, "get_weather", {"location": "Paris"}),
+    ]
+    assert SeedOssToolParser().extract_tool_calls(text) == expected
+    deltas = [text[i : i + 7] for i in range(0, len(text), 7)]
+    assert _stream(SeedOssToolParser(), deltas) == ("", [c[1:] for c in expected])
 
 
 @pytest.mark.asyncio
