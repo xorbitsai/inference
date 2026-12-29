@@ -196,7 +196,9 @@ async def test_invalid_lightning_request_returns_http_400(
     assert generate.await_args.kwargs["use_lightning"] is True
 
 
-def _run_image_edits_with_extra_options(monkeypatch, with_mask, extra_options):
+def _run_image_edits_with_extra_options(
+    monkeypatch, with_mask, extra_options, upload=None
+):
     model_ref = SimpleNamespace(
         uid=b"custom-model-uid-rep0",
         image_to_image=AsyncMock(return_value=b'{"data": []}'),
@@ -222,7 +224,7 @@ def _run_image_edits_with_extra_options(monkeypatch, with_mask, extra_options):
             api,
             request=Mock(),
             prompt="Edit",
-            images=[_upload_image()],
+            images=[upload or _upload_image()],
             mask=_upload_image() if with_mask else None,
             model="custom-model-uid",
             n=1,
@@ -237,6 +239,27 @@ def _run_image_edits_with_extra_options(monkeypatch, with_mask, extra_options):
     assert response.status_code == 200
     called = model_ref.inpainting if with_mask else model_ref.image_to_image
     return called.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    "mode, fmt", [("RGBA", "PNG"), ("P", "PNG"), ("RGBA", "GIF"), ("LA", "PNG")]
+)
+def test_image_edits_put_transparent_images_on_white(monkeypatch, mode, fmt):
+    logo = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+    logo.paste((90, 90, 90, 255), (4, 0, 8, 8))
+    logo = logo.quantize() if mode == "P" else logo.convert(mode)
+    buffer = io.BytesIO()
+    logo.save(buffer, format=fmt)
+    buffer.seek(0)
+    upload = UploadFile(buffer, filename="logo")
+
+    image = _run_image_edits_with_extra_options(monkeypatch, False, None, upload)[
+        "image"
+    ]
+
+    assert image.mode == "RGB"
+    assert image.getpixel((0, 0)) == (255, 255, 255)
+    assert image.getpixel((7, 0)) == (90, 90, 90)
 
 
 @pytest.mark.parametrize(

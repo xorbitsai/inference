@@ -6530,7 +6530,9 @@ class RESTfulAPI(CancelMixin):
 
                 if preserve_alpha:
                     pil_image = pil_image.convert("RGBA")
-                elif pil_image.mode == "RGBA":
+                elif pil_image.has_transparency_data:
+                    # Palette and grayscale images can be transparent as well.
+                    pil_image = pil_image.convert("RGBA")
                     background = Image.new("RGB", pil_image.size, (255, 255, 255))
                     background.paste(pil_image, mask=pil_image.split()[3])
                     pil_image = background
