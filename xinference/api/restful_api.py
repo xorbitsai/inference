@@ -96,6 +96,7 @@ from ..constants import (
     get_auth_jwt_secret_key,
     is_auth_advanced,
     is_metrics_disabled,
+    xl_prefill_reselect_enabled,
 )
 from ..core.assistant_settings import (
     ASSISTANT_ADMISSION_HEADER,
@@ -108,6 +109,7 @@ from ..core.exceptions import (
     InvalidModelRequestError,
     ModelNotReadyError,
     ModelReloadInProgress,
+    PrefillRedirect,
     RequestIdConflictError,
     RequestQueueFullError,
 )
@@ -130,6 +132,7 @@ from .frontend_static import mount_frontend
 from .model_request_logging import (
     InferenceRequestRejected,
     ModelRequestLoggingRoute,
+    get_current_model_request_id,
     get_model_request_id,
     mark_inference_rejection,
     note_inference_request_identity,
@@ -490,6 +493,19 @@ class _SSERequestAbortController:
         # Track the attempt until the iterator arrives, even for generated IDs.
         # Older actors discard raw_params before invoking the engine.
         self._pending_stream_id = raw_params["_pending_stream_id"] = uuid.uuid4().hex
+
+    def rebind_before_submit(self, model: Any) -> None:
+        # Disconnect cleanup and the ownership change run on the same loop.
+        # Never transfer to another actor after the abort RPC has started.
+        if (
+            self._completed
+            or self._abort_task is not None
+            or self.disconnect_cleanup_deadline.done()
+        ):
+            raise asyncio.CancelledError
+        self._model = model
+        self._model_iterator = None
+        self._pending_stream_id = None
 
     def bind_model_iterator(self, iterator: Any) -> None:
         self._pending_stream_id = None
@@ -979,6 +995,14 @@ async def _finish_model_stream_cleanup(
                     )
 
 
+async def _release_chat_reservation(model, reservation_id: str) -> None:
+    with anyio.CancelScope(shield=True):
+        try:
+            await xo.wait_for(model.release_chat_reservation(reservation_id), timeout=1)
+        except Exception:
+            logger.debug("Chat reservation cleanup failed", exc_info=True)
+
+
 async def _release_model_stream(model, iterator) -> None:
     """Release the slot on the actor that actually admitted this iterator."""
     from xoscar.api import IteratorWrapper
@@ -1368,6 +1392,29 @@ def _request_credential(request: Request) -> str:
 
 
 _CHAT_PREFIX_SAMPLES = (8192, 16384, 32768)
+
+
+def _plain_chat_text(message: dict) -> bool:
+    if not isinstance(message, dict):
+        return False
+    if message.get("role") not in ("user", "system", "developer", "assistant") or (
+        message.get("tool_calls")
+        or message.get("function_call")
+        or message.get("audio")
+    ):
+        return False
+    content = message.get("content")
+    return isinstance(content, str) or (
+        isinstance(content, list)
+        and bool(content)
+        and all(
+            isinstance(part, dict)
+            and part.keys() == {"type", "text"}
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+            for part in content
+        )
+    )
 
 
 def _chat_prefix_hint(
@@ -7207,7 +7254,11 @@ class RESTfulAPI(CancelMixin):
 
         for config in (kwargs, raw_kwargs):
             config.pop(CACHE_SESSION_ARG, None)
+            config.pop("allow_prefill_reselect", None)
+            config.pop("_chat_reservation_id", None)
+            config.pop("_prefill_route", None)
         reserved = False
+        allow_reselect = False
         interactive = kwargs.get("priority") is None and is_interactive_priority_hint(
             priority_hint
         )
@@ -7252,6 +7303,22 @@ class RESTfulAPI(CancelMixin):
                 if prefix is not None:
                     routing_request["prefix_hint"] = prefix
                     routing_request["return_prefill_status"] = True
+                    allow_reselect = (
+                        xl_prefill_reselect_enabled()
+                        and routing_key is None
+                        and cache_session is None
+                        and resolve_model is None
+                        and minimum_context_window is None
+                        and expected_assistant_setup_id is None
+                        and not has_tools
+                        and not raw_kwargs.get("functions")
+                        and not has_pdf
+                        and getattr(body, "n", None) in (None, 1)
+                        and messages is not None
+                        and all(_plain_chat_text(m) for m in messages)
+                    )
+                    if allow_reselect:
+                        routing_request["allow_prefill_reselect"] = True
             model, reserved, owns_prefill = await require_chat_model(
                 self._get_supervisor_ref,
                 model_uid,
@@ -7267,20 +7334,9 @@ class RESTfulAPI(CancelMixin):
             if not owns_prefill:
                 prefix = None
             if reserved:
-
-                async def release_reservation() -> None:
-                    with anyio.CancelScope(shield=True):
-                        try:
-                            await xo.wait_for(
-                                model.release_chat_reservation(reservation_id),
-                                timeout=1,
-                            )
-                        except Exception:
-                            logger.debug(
-                                "Chat reservation cleanup failed", exc_info=True
-                            )
-
-                reservations.push_async_callback(release_reservation)
+                reservations.push_async_callback(
+                    _release_chat_reservation, model, reservation_id
+                )
                 if prefix is not None:
                     reservations.callback(finish_prefill)
         else:
@@ -7631,6 +7687,49 @@ class RESTfulAPI(CancelMixin):
             # Older ModelActors discard raw_params. Only the selected actor
             # translates a hint, after checking its own scheduling support.
             raw_kwargs[CHAT_PRIORITY_HINT] = priority_hint
+
+        allow_reselect = allow_reselect and reserved and is_vllm_backend
+
+        async def reselect(
+            redirect: PrefillRedirect,
+            stack: AsyncExitStack,
+            previous=None,
+            emitted=False,
+        ) -> None:
+            nonlocal model, allow_reselect
+            target, ticket = redirect.model, redirect.reservation_id
+            accepted = (
+                allow_reselect
+                and not emitted
+                and target.uid != model.uid
+                and ticket.startswith("pr-")
+            )
+            if accepted:
+                # Only a source which consumed its original reservation and
+                # withdrew the local waiter can issue this handoff.
+                stack.pop_all()
+                finish_prefill()
+            stack.push_async_callback(_release_chat_reservation, target, ticket)
+            if previous is not None:
+                await _cleanup_model_stream(
+                    abort_controller=abort_controller,
+                    interrupted=False,
+                    observed_iterator=None,
+                    model_iterator=previous,
+                    model=model,
+                    request_id=request_id,
+                    kind="chat",
+                )
+            if not accepted:
+                raise RuntimeError("Unexpected prefill redirect") from None
+            allow_reselect = False
+            target = correlate_model_ref(target, get_current_model_request_id())
+            abort_controller.rebind_before_submit(target)
+            model = target
+            model_call_kwargs["_chat_reservation_id"] = ticket
+            if body.stream:
+                abort_controller.bind_pending_stream(raw_kwargs)
+
         if body.stream:
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "chat"
@@ -7647,17 +7746,41 @@ class RESTfulAPI(CancelMixin):
                 iterator = None
                 observed_iterator = None
                 completed = False
-                try:
-                    iterator = await model.chat(
-                        messages,
-                        kwargs,
-                        **model_call_kwargs,
-                    )
+
+                async def open_stream():
+                    nonlocal iterator
+                    iterator = await model.chat(messages, kwargs, **model_call_kwargs)
                     # Admission consumed the reservation before returning the iterator.
                     stream_reservations.pop_all()
                     abort_controller.bind_model_iterator(iterator)
+                    return _model_stream_source(iterator)
+
+                async def read_with_reselect():
+                    # vLLM queues lazily on the first iterator read. Keep the
+                    # pre-submit signal inside the stream outcome observer.
+                    nonlocal iterator
+                    emitted = False
+                    while True:
+                        try:
+                            source = await open_stream()
+                            try:
+                                async for chunk in source:
+                                    emitted = True
+                                    yield chunk
+                            finally:
+                                close = getattr(source, "aclose", None)
+                                if close is not None:
+                                    await close()
+                            return
+                        except PrefillRedirect as redirect:
+                            previous, iterator = iterator, None
+                            await reselect(
+                                redirect, stream_reservations, previous, emitted
+                            )
+
+                try:
                     observed_iterator = observe_stream(
-                        _model_stream_source(iterator),
+                        read_with_reselect() if allow_reselect else await open_stream(),
                         get_stream_outcome_reporter(request),
                         failure_origin=FailureOrigin.MODEL_GENERATOR,
                     )
@@ -7741,22 +7864,30 @@ class RESTfulAPI(CancelMixin):
 
             async def run_chat():
                 try:
-                    result = await model.chat(messages, kwargs, **model_call_kwargs)
+                    while True:
+                        try:
+                            result = await model.chat(
+                                messages, kwargs, **model_call_kwargs
+                            )
+                            reservations.pop_all()
+                            return result
+                        except PrefillRedirect as redirect:
+                            await reselect(redirect, reservations)
                 finally:
                     finish_prefill()
-                # Admission consumed the reservation. Only failed or abandoned
-                # calls need the cleanup RPC.
-                reservations.pop_all()
-                return result
 
             try:
                 if is_vllm_backend:
+                    abort_controller = _SSERequestAbortController(
+                        model, request_id, request, "chat", abort_timeout=5
+                    )
                     return await _run_non_streaming_request(
                         request,
                         model,
                         request_id,
                         "chat",
                         run_chat(),
+                        abort_controller=abort_controller,
                     )
                 data = await run_chat()
                 return Response(content=data, media_type="application/json")

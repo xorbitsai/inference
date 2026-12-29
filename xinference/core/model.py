@@ -108,9 +108,11 @@ from .exceptions import (
     BatchRequestRedirect,
     InvalidModelRequestError,
     ModelNotReadyError,
+    PrefillRedirect,
     RequestIdConflictError,
     RequestQueueFullError,
 )
+from .large_prefill import PrefillRoute, chat_route
 from .model_generation import ModelGenerationMixin
 from .replica_load import (
     EngineLoad,
@@ -304,6 +306,11 @@ async def _admit_request(self, kwargs, keep_chat_reservation):
     reservation_id = kwargs.pop("_chat_reservation_id", None)
     preflight_reservation_id = None
     if reservation_id is not None and not keep_chat_reservation:
+        route = self.__dict__.get("_prefill_routes", {}).get(reservation_id)
+        if route is not None:
+            kwargs["_prefill_route"] = route
+        elif isinstance(reservation_id, str) and reservation_id.startswith("pr-"):
+            raise RequestQueueFullError("Expired prefill transfer")
         self.release_chat_reservation(reservation_id)
     elif (
         reservation_id is not None
@@ -369,6 +376,9 @@ async def _finalize_stream(stream: Any, finalize: Callable[[bool], None]):
             yield None
             async for item in stream:
                 yield item
+        except PrefillRedirect:
+            # The target will serve this request. No source failure occurred.
+            raise
         except Exception:
             failed = True
             raise
@@ -384,6 +394,9 @@ async def _finalize_stream(stream: Any, finalize: Callable[[bool], None]):
             yield None
             for item in stream:
                 yield item
+        except PrefillRedirect:
+            # The target will serve this request. No source failure occurred.
+            raise
         except Exception:
             failed = True
             raise
@@ -514,7 +527,7 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                             state.stream = self._generators[ret._uid]
                             state.entry_task = None
                             ret._xinference_stream_uid = ret._uid
-            except BatchRequestRedirect:
+            except (BatchRequestRedirect, PrefillRedirect):
                 redirected = True
                 raise
             except Exception:
@@ -890,6 +903,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if self.is_vllm_backend():
             self._xavier_config = xavier_config
             cast("VLLMBackend", self._model).set_xavier_config(xavier_config)
+            gate = getattr(self._model, "_prefill", None)
+            if gate is not None and _rep_id >= 0 and supervisor_address:
+                from ..model.llm.large_prefill import LargePrefillClient
+
+                gate._large_prefill = LargePrefillClient.for_replica(
+                    supervisor_address, replica_model_uid
+                )
             self._transfer_ref = None
         elif xavier_config and self.is_sglang_backend():
             from ..model.llm.sglang.core import SGLANGModel
@@ -2559,6 +2579,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
         start_time = time.time()
         response = None
+        route_ctx = chat_route.set(kwargs.pop("_prefill_route", None))
         handle_ctx = inference_diagnostics.mm_handle.set(
             raw_params.get("_mm_shadow_handle")
             if isinstance(raw_params, dict)
@@ -2603,6 +2624,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return response
             raise AttributeError(f"Model {self._model.model_spec} is not for chat.")
         finally:
+            chat_route.reset(route_ctx)
             inference_diagnostics.mm_handle.reset(handle_ctx)
             inference_diagnostics.current_chat.reset(token)
             await self._record_non_stream_completion_metrics(response, start_time)
@@ -3940,6 +3962,24 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def can_accept_chat_request(self) -> bool:
         return self._can_accept_chat_request()
 
+    def get_large_prefill_capacity(self) -> int:
+        """Bound redirects using the serving replica's local scheduler sample."""
+        if (
+            not self._can_accept_chat_request()
+            or self.__dict__.get("_serving_generation") is not None
+        ):
+            return 0
+        gate = getattr(self._model, "_prefill", None)
+        if gate is None or getattr(gate, "_large_prefill", None) is None:
+            return 0
+        slots = gate.large_prefill_capacity()
+        capacity = self._model.get_max_concurrent_requests()
+        limit = (
+            min(self._request_limits, capacity) if capacity else self._request_limits
+        )
+        # Keep one slot for regular arrivals between measurements.
+        return int(max(0, min(slots, limit - _count_replica_work(self) - 1)))
+
     async def get_chat_prefill_load(
         self, *, include_timings: bool = False
     ) -> tuple[
@@ -3972,6 +4012,33 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             return await render(messages, config)
         return None
 
+    async def reserve_reroutable_chat(
+        self, pair: tuple, prefix: str, reservation_id: str
+    ) -> bool:
+        if not await self.reserve_chat_request(reservation_id):
+            return False
+        self.__dict__.setdefault("_prefill_routes", {})[reservation_id] = PrefillRoute(
+            pair, prefix, reservation_id
+        )
+        return True
+
+    async def reserve_prefill_transfer(
+        self, reservation_id: str, deadline: float
+    ) -> bool:
+        # Recheck pressure in the same loop turn as the actual reservation.
+        if not self.get_large_prefill_capacity():
+            return False
+        gate = self._model._prefill
+        if gate._large_prefill.reselect is None:
+            return False
+        remaining = min(deadline - time.time(), gate.policy.timeout_ms / 1000)
+        if remaining <= 0 or not await self.reserve_chat_request(reservation_id):
+            return False
+        self.__dict__.setdefault("_prefill_routes", {})[reservation_id] = PrefillRoute(
+            deadline=time.monotonic() + remaining
+        )
+        return True
+
     async def reserve_chat_request(self, reservation_id: str) -> bool:
         if reservation_id in self._chat_reservations:
             return True
@@ -3984,6 +4051,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         return True
 
     def release_chat_reservation(self, reservation_id: str) -> None:
+        self.__dict__.get("_prefill_routes", {}).pop(reservation_id, None)
         timer = self._chat_reservations.pop(reservation_id, None)
         if timer is not None:
             self._chat_preflight_reservations.discard(reservation_id)
