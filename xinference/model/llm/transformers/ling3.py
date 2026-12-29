@@ -8,6 +8,7 @@ from ....types import (
 )
 from ...utils import allow_trust_remote_code
 from ..llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
+from ..utils import normalize_stop_sequences
 from .core import PytorchChatModel, register_non_default_model
 from .direct_chat import PytorchDirectChatMixin
 
@@ -62,10 +63,9 @@ class Ling3PytorchChatModel(PytorchDirectChatMixin, PytorchChatModel):
             )
         if "repetition_penalty" in generate_config:
             kwargs["repetition_penalty"] = generate_config["repetition_penalty"]
-        if generate_config.get("stop"):
-            kwargs.update(
-                stop_strings=generate_config["stop"], tokenizer=self._tokenizer
-            )
+        stops = normalize_stop_sequences(generate_config.get("stop"))
+        if stops:
+            kwargs.update(stop_strings=stops, tokenizer=self._tokenizer)
         return kwargs
 
     def build_streaming_iter(

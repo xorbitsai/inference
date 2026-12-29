@@ -2483,6 +2483,28 @@ def get_stop_token_ids_from_config_file(model_path: str) -> Optional[List[int]]:
         return None
 
 
+def normalize_stop_sequences(
+    stop: Optional[Union[str, List[str]]],
+) -> List[str]:
+    """Normalize an OpenAI ``stop`` value to non-empty stop strings."""
+    if isinstance(stop, str):
+        return [stop] if stop else []
+    if isinstance(stop, list):
+        return [item for item in stop if isinstance(item, str) and item]
+    return []
+
+
+def strip_empty_stop_strings(
+    stop: Optional[Union[str, List[str]]],
+) -> Optional[Union[str, List[str]]]:
+    """Drop empty stop strings while keeping a non-empty string as a string."""
+    if isinstance(stop, str):
+        return stop if stop else []
+    if isinstance(stop, list):
+        return [item for item in stop if item != ""]
+    return stop
+
+
 def normalize_response_format(
     response_format: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
