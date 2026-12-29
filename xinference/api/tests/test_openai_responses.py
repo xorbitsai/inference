@@ -824,6 +824,33 @@ def _assert_output_item_history(
 
 
 @pytest.mark.asyncio
+async def test_stream_preserves_many_deltas_and_completed_items():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    reasoning = ["why ", "文"] * 128
+    text = ["a", "\r", "\n", "🙂"] * 64 + ["tail"]
+    arguments = ['{"q":"', *["xy"] * 257, '"}']
+    chunks = [{"choices": [{"delta": {"reasoning_content": p}}]} for p in reasoning]
+    chunks.extend(_text_chunk(p) for p in text)
+    chunks.extend(_tool_chunk(_call_fragment("a", p, "f")) for p in arguments)
+    events = await _collect(chunks, req)
+
+    output = _assert_output_item_history(
+        events, ["reasoning", "message", "function_call"]
+    )
+    for kind, parts in [
+        ("reasoning_text", reasoning),
+        ("output_text", text),
+        ("function_call_arguments", arguments),
+    ]:
+        assert [
+            e["delta"] for e in events if e["type"] == f"response.{kind}.delta"
+        ] == parts
+    assert output[0]["content"][0]["text"] == "".join(reasoning)
+    assert output[1]["content"][0]["text"] == "".join(text)
+    assert output[2]["arguments"] == "".join(arguments)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "order,finish_reason,ready_before_eof",
     [

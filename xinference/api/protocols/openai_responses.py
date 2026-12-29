@@ -687,6 +687,26 @@ def chat_to_response(chat: Dict[str, Any], req: ResponsesRequest) -> Dict[str, A
     )
 
 
+class _DeltaBuffer:
+    """Join each delta at most twice without retaining a string per token."""
+
+    def __init__(self) -> None:
+        self._blocks: List[str] = []
+        self._pending: List[str] = []
+
+    def append(self, delta: str) -> None:
+        self._pending.append(delta)
+        if len(self._pending) == 128:
+            self._blocks.append("".join(self._pending))
+            self._pending.clear()
+
+    def finish(self) -> str:
+        text = "".join(self._blocks + self._pending)
+        self._blocks.clear()
+        self._pending.clear()
+        return text
+
+
 async def responses_stream_events(
     chunks: AsyncIterator[Dict[str, Any]], req: ResponsesRequest
 ) -> AsyncIterator[Dict[str, str]]:
@@ -738,7 +758,7 @@ async def responses_stream_events(
         else:
             item = _message_item(f"msg_{uuid.uuid4().hex}", None, "in_progress")
             part = _text_part("")
-        active = {"kind": kind, "item": item, "index": index, "text": ""}
+        active = {"kind": kind, "item": item, "index": index, "text": _DeltaBuffer()}
         return [
             event("response.output_item.added", output_index=index, item=item),
             event(
@@ -754,7 +774,7 @@ async def responses_stream_events(
         nonlocal active
         if active is None:
             return []
-        kind, index, text = active["kind"], active["index"], active["text"]
+        kind, index, text = active["kind"], active["index"], active["text"].finish()
         item_id = active["item"]["id"]
         if kind == "reasoning":
             item = _reasoning_item(item_id, text, "completed")
@@ -797,7 +817,7 @@ async def responses_stream_events(
             events += close_active()
             events += open_item(kind)
         assert active is not None
-        active["text"] += delta
+        active["text"].append(delta)
         name = (
             "response.reasoning_text.delta"
             if kind == "reasoning"
@@ -833,7 +853,7 @@ async def responses_stream_events(
                 "call_id": upstream_id or f"call_{uuid.uuid4().hex}",
                 "upstream_id": upstream_id,
                 "name": function.get("name") or "",
-                "arguments": "",
+                "arguments": _DeltaBuffer(),
             }
             calls.append(state)
             item = _call_item(
@@ -860,7 +880,7 @@ async def responses_stream_events(
         if delta is not None and not isinstance(delta, str):
             delta = json.dumps(delta, ensure_ascii=False)
         if delta:
-            state["arguments"] += delta
+            state["arguments"].append(delta)
             if state["name"] not in req.custom_tools:
                 events.append(
                     event(
@@ -880,7 +900,7 @@ async def responses_stream_events(
                 state["item_id"],
                 state["call_id"],
                 state["name"],
-                state["arguments"] or "{}",
+                state["arguments"].finish() or "{}",
                 "completed",
             )
             if item["type"] == "function_call":
