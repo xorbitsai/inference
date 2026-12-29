@@ -798,6 +798,68 @@ async def test_token_router_feature_disabled_hides_cluster_and_virtual_models(
     assert resolution["error_code"] == "TOKEN_ROUTER_DISABLED"
 
 
+@pytest.mark.asyncio
+async def test_xl_prefill_metrics_snapshot_starts_at_zero_and_drops_stale_pairs(
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from xinference.core import metrics
+
+    pair = SupervisorActor._build_replica_info(2)
+    supervisor = SimpleNamespace(
+        control_address="local",
+        _expire_worker_model_gpu_memory=lambda: None,
+        _uptime=None,
+        _worker_status={},
+        _worker_address_to_worker={},
+        _worker_model_gpu_memory={},
+        _unexpected_down_replicas={},
+        _model_uid_to_replica_info={"m": pair},
+        _token_router_orchestration=SimpleNamespace(
+            list_nodes=lambda **kwargs: [],
+            list_assignments=list,
+            list_tokenizer_asset_bindings=list,
+        ),
+        _token_router_store=FakeRouterStore([]),
+        _token_router_registry=FakeRouterRegistry({}),
+    )
+    guard = SimpleNamespace(get_instance_info=AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        supervisor_module.xo, "actor_ref", AsyncMock(return_value=guard)
+    )
+    models = {"m": {"model_name": "demo", "model_type": "LLM", "model_engine": "vLLM"}}
+    gauge = metrics.xl_prefill_routing_events
+    labels = {"model_uid": "m", "model_name": "demo", "event": "initial_redirect"}
+    snapshot = await SupervisorActor.get_cluster_metrics_data(supervisor)
+    pair.large_prefill_events["initial_redirect"] += 1
+    metrics.update_cluster_metrics(snapshot, models)
+    for event in ("initial_redirect", "probe_error", "probe_full", "probe_available"):
+        assert gauge.get({**labels, "event": event}) == 0
+    metrics.update_cluster_metrics(
+        await SupervisorActor.get_cluster_metrics_data(supervisor), models
+    )
+    assert gauge.get(labels) == 1
+    for spec in (
+        {"model_type": "embedding", "model_engine": "vLLM"},
+        {"model_type": "audio"},
+        {"model_type": "LLM"},
+        {"model_type": "LLM", "model_engine": "SGLang"},
+    ):
+        metrics.update_cluster_metrics(snapshot, {"m": {"model_name": "demo", **spec}})
+        with pytest.raises(KeyError):
+            gauge.get(labels)
+    metrics.update_cluster_metrics(snapshot, models)
+    assert gauge.get(labels) == 0
+    pair.active_replica_ids.pop()
+    metrics.update_cluster_metrics(
+        await SupervisorActor.get_cluster_metrics_data(supervisor), models
+    )
+    with pytest.raises(KeyError):
+        gauge.get(labels)
+    metrics.update_cluster_metrics({}, {})
+
+
 def test_models_loaded_total_drops_a_type_with_no_loaded_models():
     from xinference.core import metrics
 

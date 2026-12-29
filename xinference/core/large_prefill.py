@@ -12,6 +12,32 @@ LEASE_SECONDS = 3.0
 SAMPLE_SECONDS = 0.9
 
 
+# Export only this bounded set of numeric fields, never per-request keys.
+XL_PREFILL_FIELDS = {
+    "active": "Admitted XL prefills still awaiting first output.",
+    "started": "XL prefills admitted since replica start.",
+    "first_outputs": "Admitted XL prefills reaching first output since replica start.",
+    "reselect_attempts": "Peer reservation RPCs counted at completion, including failures.",
+    "reselect_timeouts": "Peer reservation RPCs that timed out.",
+    "reselect_errors": "Peer reservation RPCs failing for a reason other than timeout.",
+    "reselect_rpc_seconds": "Cumulative source time in peer reservation RPCs, including failures.",
+    "reselect_redirects": "Source waiters withdrawn for an actual redirect.",
+    "redirect_log_dropped": "Source redirect diagnostics dropped at enqueue time.",
+    "target_arrivals": "Peer reservations consumed by incoming chats.",
+    "handoff_seconds": "Cumulative target reservation to arrival time, overlapping the RPC.",
+    "target_admissions": "Transferred requests admitted on the target.",
+    "target_wait_seconds": "Cumulative local admission wait on the target, excluding source wait.",
+    "target_first_outputs": "Transferred requests reaching first output on the target.",
+    "blocked_actor": "Capacity checks blocked by actor headroom or lifecycle.",
+    "blocked_engine_queue": "Capacity checks blocked by queued engine requests.",
+    "blocked_engine_capacity": "Capacity checks blocked by running engine requests.",
+    "blocked_kv": "Capacity checks blocked by high KV cache usage.",
+    "blocked_pending": "Capacity checks blocked by pending prefill work.",
+    "blocked_slow": "Capacity checks blocked by slow short requests.",
+    "blocked_unknown": "Capacity checks without usable engine capacity or KV data.",
+}
+
+
 def spare_slots(
     waiting: int,
     running: int,
@@ -19,29 +45,39 @@ def spare_slots(
     peak_kv: Optional[float],
     pending: int,
     slow: bool,
+    *,
+    stats: Optional[dict[str, float]] = None,
 ) -> int:
-    """Limit additional arrivals before the next measurement, never native work."""
-    if (
-        slow
-        or waiting
-        or not capacity
-        or peak_kv is None
-        or not 0 <= peak_kv < 0.85
-        or not 0 <= running < capacity * 0.75
-        or not 0 <= pending < 32768
-    ):
-        return 0
-    return min(capacity - running, 1 if pending >= 16384 or peak_kv >= 0.75 else 2)
+    """Classify each blocked capacity check once, in guard order."""
+    if slow:
+        reason = "blocked_slow"
+    elif waiting:
+        reason = "blocked_engine_queue"
+    elif not capacity or peak_kv is None or not 0 <= peak_kv <= 1:
+        reason = "blocked_unknown"
+    elif peak_kv >= 0.85:
+        reason = "blocked_kv"
+    elif not 0 <= running < capacity * 0.75:
+        reason = "blocked_engine_capacity"
+    elif not 0 <= pending < 32768:
+        reason = "blocked_pending"
+    else:
+        return min(capacity - running, 1 if pending >= 16384 or peak_kv >= 0.75 else 2)
+    if stats is not None:
+        stats[reason] = stats.get(reason, 0) + 1
+    return 0
 
 
 @dataclass(frozen=True)
 class PrefillRoute:
     # Source authorization is issued only by the original ranker. On the
-    # destination, just the local monotonic deadline survives the handoff.
+    # destination, both timestamps are local monotonic times.
     pair: tuple = ()
     prefix: str = ""
     reservation: str = ""
     deadline: Optional[float] = None
+    reserved_at: Optional[float] = None
+    handoff_seconds: Optional[float] = None
 
 
 chat_route: ContextVar[Optional[PrefillRoute]] = ContextVar("chat_route", default=None)

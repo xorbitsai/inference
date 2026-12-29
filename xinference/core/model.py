@@ -26,6 +26,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import copy_context
+from dataclasses import replace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -308,6 +309,16 @@ async def _admit_request(self, kwargs, keep_chat_reservation):
     if reservation_id is not None and not keep_chat_reservation:
         route = self.__dict__.get("_prefill_routes", {}).get(reservation_id)
         if route is not None:
+            if route.reserved_at is not None:
+                # Stop the destination's local clock at reservation consumption,
+                # before any metrics RPC, capacity failure or chat validation.
+                handoff = time.monotonic() - route.reserved_at
+                route = replace(route, handoff_seconds=handoff)
+                gate = getattr(self._model, "_prefill", None)
+                stats = getattr(gate, "xl_stats", None)
+                if stats is not None:
+                    stats["target_arrivals"] += 1
+                    stats["handoff_seconds"] += handoff
             kwargs["_prefill_route"] = route
         elif isinstance(reservation_id, str) and reservation_id.startswith("pr-"):
             raise RequestQueueFullError("Expired prefill transfer")
@@ -1005,8 +1016,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 except StopAsyncIteration:
                     await self.__xoscar_destroy_generator__(generator_uid)
                     raise Exception("StopIteration") from None
-                except Exception:
-                    logger.exception("Failed to read generator %s", generator_uid)
+                except Exception as exc:
+                    if not isinstance(exc, PrefillRedirect):
+                        logger.exception("Failed to read generator %s", generator_uid)
                     await self.__xoscar_destroy_generator__(generator_uid)
                     raise
             try:
@@ -1875,7 +1887,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if diagnostics is not None:
                 diagnostics.finish()
         except OutOfMemoryError as ex:
+            if diagnostics is not None:
+                diagnostics.interrupted(ex)
             await self._handle_oom_error(ex)
+        except BaseException as exc:
+            if diagnostics is not None:
+                diagnostics.interrupted(exc)
+            raise
         finally:
             if close_on_exit or getattr(self._model, "realtime_native_async", False):
                 # Closing an Actor stream while suspended at yield must abort
@@ -2538,7 +2556,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     @request_limit
     @xo.generator
-    @log_async(logger=logger, own_result=True)
+    @log_async(
+        logger=logger,
+        own_result=True,
+        is_expected_exception=lambda exc, *_args, **_kwargs: isinstance(
+            exc, PrefillRedirect
+        ),
+    )
     async def chat(self, messages: List[Dict], *args, **kwargs):
         from ..request_priority import CHAT_PRIORITY_HINT
 
@@ -2579,7 +2603,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
         start_time = time.time()
         response = None
-        route_ctx = chat_route.set(kwargs.pop("_prefill_route", None))
+        route = kwargs.pop("_prefill_route", None)
+        route_ctx = chat_route.set(route)
         handle_ctx = inference_diagnostics.mm_handle.set(
             raw_params.get("_mm_shadow_handle")
             if isinstance(raw_params, dict)
@@ -2595,6 +2620,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         try:
             diagnostics = inference_diagnostics.current_chat.get()
             if diagnostics is not None:
+                if (
+                    isinstance(route, PrefillRoute)
+                    and route.handoff_seconds is not None
+                ):
+                    diagnostics.fields["xl_handoff_ms"] = round(
+                        route.handoff_seconds * 1000, 3
+                    )
                 diagnostics.routing = self._routing_timings
                 diagnostics.concurrency = self._serve_count
             # Directly delegate to model, let model decide how to handle (batching or not)
@@ -2623,6 +2655,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 )
                 return response
             raise AttributeError(f"Model {self._model.model_spec} is not for chat.")
+        except BaseException as exc:
+            if diagnostics is not None:
+                diagnostics.interrupted(exc)
+            raise
         finally:
             chat_route.reset(route_ctx)
             inference_diagnostics.mm_handle.reset(handle_ctx)
@@ -3586,6 +3622,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         samples = read() if callable(read) else []
         prefill = ModelActor.get_prefill_metrics(self)
         if prefill is not None:
+            # Keep XL counters out of the per-request routing probe payload.
+            if ModelActor.is_vllm_backend(self):
+                gate = getattr(self._model, "_prefill", None)
+                if gate is not None:
+                    prefill = {**prefill, **gate.xl_metrics()}
             # A single admission queue spans all engine cores.
             samples = [*samples, {"engine_index": -1, "fresh": True, **prefill}]
         return self._serve_count, samples
@@ -3616,6 +3657,16 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if snapshot is None:
             return
         serve_count, samples = snapshot
+        if target is not None:
+            # The public actor still handles peer probes after replacement.
+            # Its cumulative count survives changes of serving generation.
+            gate = getattr(self._model, "_prefill", None)
+            if gate is not None and getattr(gate, "_large_prefill", None) is not None:
+                replica = next((s for s in samples if s["engine_index"] == -1), None)
+                if replica is None:
+                    replica = {"engine_index": -1, "fresh": True}
+                    samples.append(replica)
+                replica["xl_prefill_blocked_actor"] = gate.xl_stats["blocked_actor"]
 
         # Only the public actor writes these series. Its index inventory
         # survives replacement pool exits, and its sequential writes prevent
@@ -3962,15 +4013,16 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def can_accept_chat_request(self) -> bool:
         return self._can_accept_chat_request()
 
-    def get_large_prefill_capacity(self) -> int:
-        """Bound redirects using the serving replica's local scheduler sample."""
+    def get_large_prefill_capacity(self) -> Optional[int]:
+        """Return spare slots, or None if this replica cannot report capacity."""
+        gate = getattr(self._model, "_prefill", None)
+        if gate is None or getattr(gate, "_large_prefill", None) is None:
+            return None
         if (
             not self._can_accept_chat_request()
             or self.__dict__.get("_serving_generation") is not None
         ):
-            return 0
-        gate = getattr(self._model, "_prefill", None)
-        if gate is None or getattr(gate, "_large_prefill", None) is None:
+            gate.xl_stats["blocked_actor"] += 1
             return 0
         slots = gate.large_prefill_capacity()
         capacity = cast("VLLMBackend", self._model).get_max_concurrent_requests()
@@ -3978,7 +4030,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             min(self._request_limits, capacity) if capacity else self._request_limits
         )
         # Keep one slot for regular arrivals between measurements.
-        return int(max(0, min(slots, limit - _count_replica_work(self) - 1)))
+        available = int(max(0, min(slots, limit - _count_replica_work(self) - 1)))
+        if slots and not available:
+            gate.xl_stats["blocked_actor"] += 1
+        return available
 
     async def get_chat_prefill_load(
         self, *, include_timings: bool = False
@@ -4038,8 +4093,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         remaining = min(deadline - time.time(), gate.policy.timeout_ms / 1000)
         if remaining <= 0 or not await self.reserve_chat_request(reservation_id):
             return False
+        reserved_at = time.monotonic()
         self.__dict__.setdefault("_prefill_routes", {})[reservation_id] = PrefillRoute(
-            deadline=time.monotonic() + remaining
+            deadline=reserved_at + remaining, reserved_at=reserved_at
         )
         return True
 

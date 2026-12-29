@@ -4250,6 +4250,7 @@ class VLLMModel(WeightCachedModel, LLM):
             )
             return self._track_engine_request(request_id, stream)
 
+        diagnostics = inference_diagnostics.current_chat.get()
         admission = getattr(self, "_prefill", None)
         if admission is None:
             results_generator = submit()
@@ -4375,6 +4376,8 @@ class VLLMModel(WeightCachedModel, LLM):
             route = chat_route.get()
             if route is not None and not prompt_dict.get("multi_modal_data"):
                 schedule = partial(schedule, route=route)
+            if diagnostics is not None:
+                schedule = partial(schedule, diagnostics=diagnostics)
             results_generator = schedule(
                 request_id,
                 count,
@@ -4396,7 +4399,6 @@ class VLLMModel(WeightCachedModel, LLM):
                     else b""
                 ),
             )
-        diagnostics = inference_diagnostics.current_chat.get()
 
         async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
             previous_texts = [""] * sanitized_generate_config["n"]
