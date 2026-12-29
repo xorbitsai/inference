@@ -2323,8 +2323,10 @@ async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
         ("vLLM", 2, {"xavier_cache_backend": "native", "xavier_cache_bytes": 8192}),
         ("SGLang", 1, {}),
         ("TRT-LLM", 2, {"xavier_cache_bytes": 16384}),
+    ]
+    + [
         (
-            "SGLang",
+            engine,
             2,
             {
                 "xavier_cache_backend": "lmcache",
@@ -2332,7 +2334,8 @@ async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
                     cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
                 ),
             },
-        ),
+        )
+        for engine in ("SGLang", "TRT-LLM")
     ],
 )
 async def test_xavier_replica_handoff(
@@ -2361,24 +2364,38 @@ async def test_xavier_replica_handoff(
         await supervisor.launch_builtin_model(**kwargs)
     assert not actors
     provider.SUPPORTS_XAVIER_SCALE_IN = True
-    if engine == "TRT-LLM":
-        invalid = dict(kwargs)
-        invalid.pop("xavier_cache_bytes")
-        invalid.update(
-            xavier_cache_backend="lmcache",
+    if engine == "TRT-LLM" and options.get("xavier_cache_backend") == "lmcache":
+        invalid = dict(
+            kwargs,
             xavier_cache_backend_config=dict(
-                cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+                l2_backend="mooncake",
+                storage_bytes=32768,
+                mooncake_config=dict(
+                    local_hostname="host",
+                    metadata_server="m",
+                    master_server_addr="a",
+                    protocol="tcp",
+                ),
             ),
         )
-        with pytest.raises(ValueError, match="requires native Xavier"):
+        with pytest.raises(ValueError, match="filesystem L2"):
             await supervisor.launch_builtin_model(**invalid)
         assert not actors
     await supervisor.launch_builtin_model(**kwargs)
     lmcache = options.get("xavier_cache_backend") == "lmcache"
     assert "XavierCacheActor" not in actors
     if lmcache:
-        cache = actors["XavierHistoryCacheActor"]
+        cache = actors[
+            "TRTLMCacheActor" if engine == "TRT-LLM" else "XavierHistoryCacheActor"
+        ]
         cache.enable_scale_in.assert_awaited_once()
+        backend = cache.constructor_kwargs["cache_backend"]
+        assert backend["name"] == "lmcache" and backend["namespace"]
+        assert backend["config"] == {
+            **options["xavier_cache_backend_config"],
+            "read_timeout": 30.0,
+        }
+        assert "capacity_bytes" not in cache.constructor_kwargs
         expected = options["xavier_cache_backend_config"]["cpu_bytes"]
     else:
         cache = actors[

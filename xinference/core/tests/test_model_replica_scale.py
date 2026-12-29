@@ -2945,6 +2945,7 @@ async def test_scale_up_recommits_xavier_service_after_launch_or_rollback(failur
         ("native_scale_in", "vLLM", "SGLang"),
         ("native_scale_in", "SGLang", "vLLM"),
         ("native_scale_in", "TRT-LLM", "vLLM"),
+        ("autoscaling_lmcache", "TRT-LLM", "vLLM"),
     ],
 )
 async def test_scale_up_reuses_the_deployments_cache_actor(flag, engine, other):
