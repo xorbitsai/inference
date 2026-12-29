@@ -2842,6 +2842,9 @@ class MLXChatModel(MLXModel, ChatModelMixin):
         )
 
         full_prompt = self._prepare_reasoning_prompt(full_prompt, generate_config)
+        chat_template_kwargs = with_prompt_reasoning(
+            chat_template_kwargs, full_prompt, self.reasoning_parser
+        )
 
         def prepare_prefixes() -> Tuple[Optional[List[int]], Optional[int]]:
             tokens = (
@@ -2923,11 +2926,7 @@ class MLXChatModel(MLXModel, ChatModelMixin):
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_chunks = self._async_to_tool_completion_chunks(
-                    _log_streaming_chunks(),
-                    with_prompt_reasoning(
-                        stream_ctx, full_prompt, self.reasoning_parser
-                    ),
-                    tools,
+                    _log_streaming_chunks(), stream_ctx, tools
                 )
                 return (
                     single_tool_stream(result_chunks)
@@ -2944,23 +2943,16 @@ class MLXChatModel(MLXModel, ChatModelMixin):
                 c, "__aiter__"
             ), "async_generate should return Completion for non-streaming"
             c = cast(Completion, c)
+            chat_context_var.set(chat_template_kwargs)
             transfer = cast(Dict[str, Any], c).get("_pd_kv_transfer_params")
             if transfer:
                 result = self._to_chat_completion(c, self.reasoning_parser)
                 cast(Dict[str, Any], result)["_pd_kv_transfer_params"] = transfer
                 return result
             if tools:
-                token = chat_context_var.set(
-                    with_prompt_reasoning(
-                        chat_template_kwargs, full_prompt, self.reasoning_parser
-                    )
+                result = self._post_process_completion(
+                    self.model_family, self.model_uid, c, tools
                 )
-                try:
-                    result = self._post_process_completion(
-                        self.model_family, self.model_uid, c, tools
-                    )
-                finally:
-                    chat_context_var.reset(token)
                 return single_tool_completion(result) if parallel is False else result
             return self._to_chat_completion(c, self.reasoning_parser)
 
@@ -3869,6 +3861,9 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             chat_template_kwargs,
             generate_config,
         ) = self._prepare_chat_inputs(messages, generate_config)
+        chat_template_kwargs = with_prompt_reasoning(
+            chat_template_kwargs, inputs, self.reasoning_parser
+        )
         generate_config = self._sanitize_generate_config(generate_config)
         generate_config["_mlx_structured_thinking"] = bool(
             chat_template_kwargs.get("enable_thinking")
@@ -3908,9 +3903,7 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_chunks = self._to_tool_completion_chunks(
-                    _log_streaming_chunks(),
-                    with_prompt_reasoning(stream_ctx, inputs, self.reasoning_parser),
-                    tools,
+                    _log_streaming_chunks(), stream_ctx, tools
                 )
                 return (
                     single_tool_chunks(result_chunks)
@@ -3923,17 +3916,10 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         else:
             c = self.generate(inputs, generate_config)
             assert not isinstance(c, Iterator)
+            chat_context_var.set(chat_template_kwargs)
             if tools:
-                token = chat_context_var.set(
-                    with_prompt_reasoning(
-                        chat_template_kwargs, inputs, self.reasoning_parser
-                    )
+                result = self._post_process_completion(
+                    self.model_family, self.model_uid, c, tools
                 )
-                try:
-                    result = self._post_process_completion(
-                        self.model_family, self.model_uid, c, tools
-                    )
-                finally:
-                    chat_context_var.reset(token)
                 return single_tool_completion(result) if parallel is False else result
             return self._to_chat_completion(c, self.reasoning_parser)

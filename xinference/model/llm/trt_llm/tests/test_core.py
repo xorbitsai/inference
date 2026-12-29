@@ -64,7 +64,9 @@ class Engine:
         self.tokenizer = SimpleNamespace(
             encode=lambda prompt, **kwargs: list(range(len(prompt))),
             chat_template="template",
-            apply_chat_template=lambda messages, **kwargs: "hi",
+            apply_chat_template=lambda messages, **kwargs: (
+                "hi<think>" if kwargs.get("enable_thinking") else "hi"
+            ),
         )
 
     def generate_async(self, tokens, params, streaming):
@@ -609,7 +611,7 @@ async def test_request_thinking_overrides_do_not_mutate_parser(
 ):
     model._enable_thinking = launch_thinking
     model.prepare_parse_reasoning_content(True, launch_thinking)
-    render = Mock(return_value="hi")
+    render = Mock(side_effect=model._tokenizer.apply_chat_template)
     monkeypatch.setattr(model._tokenizer, "apply_chat_template", render)
     context = {"enable_thinking": not launch_thinking}
     config = {"stream": stream, "chat_template_kwargs": context}

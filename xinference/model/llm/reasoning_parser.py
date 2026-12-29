@@ -25,6 +25,11 @@ from . import muse_logprobs
 logger = logging.getLogger(__name__)
 
 
+# Whether the rendered prompt ends inside an open reasoning block. Absent or None
+# when the prompt text is not known.
+PROMPT_OPENS_REASONING_CONTEXT_KEY = "_prompt_opens_reasoning"
+
+
 class ReasoningParser:
     """Reasoning parser for reasoning model."""
 
@@ -132,6 +137,13 @@ class ReasoningParser:
         """Split reasoning on complete markers, releasing unfinished text at the end."""
         previous_text = previous_texts[-1]
         current_text = previous_texts[-1] = previous_text + text
+        if self._model_opens_reasoning():
+            if not finished and self._may_open_reasoning(current_text):
+                return ChatCompletionChunkDelta(content="")
+            if not self._opens_reasoning(current_text):
+                if self._may_open_reasoning(previous_text):
+                    text = current_text
+                return ChatCompletionChunkDelta(content=text, reasoning_content=None)
         if self.reasoning_end_tag not in previous_text:
             markers = (self.reasoning_start_tag, self.reasoning_end_tag)
             previous_text = self._hold_partial_marker(previous_text, markers)
@@ -262,6 +274,26 @@ class ReasoningParser:
                 delta["content"] = None
                 return self._log_streaming_result(previous_text, delta_text, delta)
 
+    def _model_opens_reasoning(self) -> bool:
+        """Return whether reasoning needs a start tag in the output.
+
+        A hybrid model can answer without reasoning. Its output starts inside
+        reasoning only when the prompt opened it.
+        """
+        from .core import chat_context_var
+
+        if not (self.reasoning_start_tag and self.reasoning_end_tag):
+            return False
+        opened = chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY)
+        return opened is False and not self.auto_insert_start_tag
+
+    def _opens_reasoning(self, text: str) -> bool:
+        return text.lstrip().startswith(self.reasoning_start_tag.strip())
+
+    def _may_open_reasoning(self, text: str) -> bool:
+        """Return whether ``text`` is only the first piece of a start tag."""
+        return self.reasoning_start_tag.strip().startswith(text.lstrip())
+
     def _log_streaming_result(
         self, previous_text: str, delta_text: str, delta: ChatCompletionChunkDelta
     ) -> ChatCompletionChunkDelta:
@@ -280,6 +312,11 @@ class ReasoningParser:
         """
         if not isinstance(model_output, str):
             model_output = model_output["text"]
+        if self._model_opens_reasoning() and not (
+            self._opens_reasoning(model_output)
+            or self.reasoning_end_tag in model_output
+        ):
+            return None, model_output
         # DeepSeek R1 doesn't generate <think> now.
         # Thus we assume the reasoning content is always at the start.
         # Ref https://huggingface.co/deepseek-ai/DeepSeek-R1/commit/8a58a132790c9935686eb97f042afa8013451c9f
@@ -341,6 +378,7 @@ class ReasoningParser:
         return self.auto_insert_start_tag or (
             self.reasoning_start_tag == "<think>"
             and chat_context_var.get({}).get("reasoning_content", False)
+            and not self._model_opens_reasoning()
         )
 
     def _create_chat_completion_chunk(
@@ -777,6 +815,10 @@ class KimiK3ReasoningParser(ReasoningParser):
             (cls.RESPONSE_OPEN, cls.RESPONSE_CLOSE, cls.MESSAGE_CLOSE),
         )
 
+    def _model_opens_reasoning(self) -> bool:
+        # The channels are always unwrapped, with or without reasoning.
+        return False
+
     def extract_reasoning_content(
         self, model_output: Union[str, CompletionChoice]
     ) -> Tuple[Optional[str], Optional[str]]:
@@ -846,6 +888,10 @@ class MuseReasoningParser(ReasoningParser):
             enable_thinking=True,
             auto_insert_start_tag=False,
         )
+
+    def _model_opens_reasoning(self) -> bool:
+        # The channels are always unwrapped, with or without reasoning.
+        return False
 
     def for_request(self, tools=None) -> "MuseReasoningParser":
         if bool(tools) == self._preserve_tools:

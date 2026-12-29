@@ -1547,8 +1547,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         (parser.reasoning_end_tag, "<｜tool▁output▁end｜>")
                     ):
                         context["enable_thinking"] = False
-                if req.tools and self.tool_parser:
-                    context = with_prompt_reasoning(context, req.full_prompt, parser)
+                context = with_prompt_reasoning(context, req.full_prompt, parser)
                 token = chat_context_var.set(context)
                 try:
                     if req.stream:
