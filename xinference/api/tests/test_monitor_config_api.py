@@ -365,13 +365,25 @@ async def test_bundled_dashboard_defaults_and_explicit_clears(
 
 
 @pytest.mark.asyncio
-async def test_get_ui_config_reports_disabled_token_router(mock_request, monkeypatch):
+async def test_get_ui_config_reports_disabled_token_router(
+    mock_request, store, monkeypatch
+):
     monkeypatch.setattr(admin, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
     monkeypatch.setenv("XINFERENCE_GRAFANA_BUNDLED", "1")
     monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
 
-    response = await admin.get_ui_config(request=mock_request)
-
-    assert _json_body(response)["token_router_enabled"] is False
-    tabs = _json_body(response)["grafana_dashboards_configured"]
+    ui = _json_body(await admin.get_ui_config(mock_request))
+    settings = _json_body(await admin.get_monitor_config(mock_request))
+    assert ui["token_router_enabled"] is False
+    tabs = ui["grafana_dashboards_configured"]
+    assert settings["grafana_dashboards_configured"] == tabs
     assert "token_router" not in tabs and "gpu" in tabs
+
+    store.update(
+        {"grafana_url": "https://external.example", "dashboard_token_router": "custom"}
+    )
+    for endpoint in (admin.get_ui_config, admin.get_monitor_config):
+        assert (
+            "token_router"
+            in _json_body(await endpoint(mock_request))["grafana_dashboards_configured"]
+        )

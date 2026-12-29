@@ -26,6 +26,7 @@ for (const key of Reflect.ownKeys(dom.window)) {
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
 const config = {
   grafana_bundled: true,
+  token_router_enabled: false,
   grafana_url: '/grafana',
   grafana_dashboards: { overview: 'overview', gpu: 'gpu' },
   grafana_dashboards_configured: ['overview', 'gpu'],
@@ -75,7 +76,7 @@ test('renewal recovers an expired iframe session without reloading a healthy das
   assert.notEqual(host.querySelector('iframe'), frame);
 });
 
-test('bundled settings save only dashboard choices and the canonical URL', async (t) => {
+test('bundled settings omit disabled Token Router and preserve its stored UID', async (t) => {
   t.mock.method(request, 'get', async () => ({
     ...config,
     grafana_url: '/grafana/',
@@ -87,6 +88,7 @@ test('bundled settings save only dashboard choices and the canonical URL', async
   const root = createRoot(document.createElement('div'));
   t.after(async () => act(async () => root.unmount()));
   await act(async () => root.render(<MonitorConfigDialog open onOpenChange={() => {}} />));
+  assert.ok(!document.body.textContent?.includes('monitorCenter.tab.tokenRouter'));
   const button = Array.from(document.querySelectorAll('button')).find(
     (b) => b.textContent === 'monitorCenter.config.save'
   );
@@ -97,7 +99,6 @@ test('bundled settings save only dashboard choices and the canonical URL', async
       overview: 'overview',
       gpu: 'gpu',
       model_load: '',
-      token_router: '',
       llm_slo: '',
       host: '',
       security: '',

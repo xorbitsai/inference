@@ -14,6 +14,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MONITOR_DASHBOARD_TABS } from '@/constants/monitor';
+import { useGlobal } from '@/contexts/global-context';
 import { useI18n } from '@/contexts/i18n-context';
 import request from '@/lib/request';
 import { cn } from '@/lib/utils';
@@ -51,12 +52,17 @@ const EMPTY_FORM: FormState = {
 
 export function MonitorConfigDialog({ open, onOpenChange, onSaved }: MonitorConfigDialogProps) {
   const { t } = useI18n();
+  const { clusterUIConfig } = useGlobal();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [form, setForm] = useState<FormState>({ ...EMPTY_FORM });
   const [bundledUrl, setBundledUrl] = useState('');
   const bundled = !!bundledUrl && form.grafana_url.replace(/\/+$/, '') === bundledUrl;
+  const editableTabs =
+    bundled && clusterUIConfig.token_router_enabled === false
+      ? MONITOR_DASHBOARD_TABS.filter((tab) => tab.key !== 'token_router')
+      : MONITOR_DASHBOARD_TABS;
   const [dashboards, setDashboards] = useState<Record<string, string>>({});
   const [sources, setSources] = useState<Record<string, string>>({});
   const [test, setTest] = useState<{ status: 'idle' | 'testing' | 'ok' | 'fail'; msg?: string }>({
@@ -122,12 +128,9 @@ export function MonitorConfigDialog({ open, onOpenChange, onSaved }: MonitorConf
   async function handleSave() {
     setSaving(true);
     try {
-      // Submit every dashboard key explicitly: enabled tabs send their UID,
-      // disabled tabs send an empty string so the backend overwrites any stale
-      // DB value and the tab falls back to "default" (not configured). This
-      // keeps the configured set stable across an unchanged save.
+      // Submit explicit clears, but preserve UIDs hidden by feature flags.
       const payloadDashboards: Record<string, string> = {};
-      for (const tab of MONITOR_DASHBOARD_TABS) {
+      for (const tab of editableTabs) {
         payloadDashboards[tab.key] = dashboards[tab.key]?.trim() ?? '';
       }
       await request.put('/v1/cluster/monitor_config', {
@@ -256,7 +259,7 @@ export function MonitorConfigDialog({ open, onOpenChange, onSaved }: MonitorConf
                 {t('monitorCenter.config.dashboards')}
               </Label>
               <div className="space-y-2">
-                {MONITOR_DASHBOARD_TABS.map((tab) => (
+                {editableTabs.map((tab) => (
                   <div key={tab.key} className="flex items-center gap-2">
                     <Label className="w-24 shrink-0 text-xs text-muted-foreground">
                       {t(tab.labelKey)}

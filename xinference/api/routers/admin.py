@@ -23,6 +23,7 @@ from ...constants import XINFERENCE_TOKEN_ROUTER_ENABLED
 from ...core.monitor_config_store import (
     BUNDLED_DASHBOARD_UIDS,
     GRAFANA_PATH,
+    MonitorConfigStore,
     bundled_grafana_enabled,
 )
 from ...core.rpc_context import actor_call
@@ -778,14 +779,18 @@ async def get_progress(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _configured_dashboard_keys(store: MonitorConfigStore, bundled: bool) -> list[str]:
+    tabs = store.get_configured_dashboard_keys()
+    if bundled and not XINFERENCE_TOKEN_ROUTER_ENABLED:
+        return [key for key in tabs if key != "token_router"]
+    return tabs
+
+
 async def get_ui_config(request: Request) -> JSONResponse:
     store = request.app.state.monitor_config_store
     mon = store.get_all()
     dashboards = store.get_dashboards()
     bundled = bundled_grafana_enabled(mon["grafana_url"])
-    tabs = store.get_configured_dashboard_keys()
-    if bundled and not XINFERENCE_TOKEN_ROUTER_ENABLED:
-        tabs = [key for key in tabs if key != "token_router"]
 
     return JSONResponse(
         content={
@@ -800,7 +805,7 @@ async def get_ui_config(request: Request) -> JSONResponse:
             ),
             "grafana_dashboard_uid": dashboards.get("overview", "xinference-overview"),
             "grafana_dashboards": dashboards,
-            "grafana_dashboards_configured": tabs,
+            "grafana_dashboards_configured": _configured_dashboard_keys(store, bundled),
             "cluster_name": "" if bundled else mon["cluster_name"],
             "es_enabled": bool(os.environ.get("XINFERENCE_ES_URL", "")),
             "auth_advanced": os.environ.get("XINFERENCE_AUTH_ADVANCED", "true").lower()
@@ -838,7 +843,9 @@ async def get_monitor_config(request: Request) -> JSONResponse:
             "grafana_alert_datasource": all_cfg["grafana_alert_datasource"],
             "cluster_name": all_cfg["cluster_name"],
             "grafana_dashboards": dashboards,
-            "grafana_dashboards_configured": store.get_configured_dashboard_keys(),
+            "grafana_dashboards_configured": _configured_dashboard_keys(
+                store, bundled_grafana_enabled(all_cfg["grafana_url"])
+            ),
             "sources": sources,
         }
     )

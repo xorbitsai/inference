@@ -121,6 +121,42 @@ def test_monitor_session_and_live_permissions(monitor):
     assert browser.post(session, headers=headers).status_code == 403
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/grafana/admin",
+        "/grafana/api/%2E%2E/admin",
+        "/grafana/api/folder%5Cfile",
+    ],
+)
+def test_proxy_rejects_invalid_get_paths_before_forwarding(monitor, path):
+    browser, headers, _, _, requests = monitor
+    assert (
+        browser.post("/v1/cluster/monitor_session", headers=headers).status_code == 204
+    )
+    requests.clear()
+    assert browser.get(path).status_code == 404
+    assert not requests
+
+
+def test_monitor_session_expires_on_server(monitor, monkeypatch):
+    browser, headers, _, _, requests = monitor
+    # Advance only Fernet's clock so the client still sends the original cookie.
+    now = 1_800_000_000
+    monkeypatch.setattr("cryptography.fernet.time", SimpleNamespace(time=lambda: now))
+    response = browser.post("/v1/cluster/monitor_session", headers=headers)
+    assert response.status_code == 204
+    assert "Max-Age=120" in response.headers["set-cookie"]
+    now += 120
+    assert browser.get("/grafana/api/search").status_code == 200
+    requests.clear()
+    now += 1
+    expired = browser.get("/grafana/api/search")
+    assert grafana.SESSION_COOKIE in expired.request.headers["cookie"]
+    assert expired.status_code == 401
+    assert not requests
+
+
 def test_monitor_session_logout(monitor):
     browser, headers, auth, uid, _ = monitor
     assert (
