@@ -26,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 
@@ -125,6 +126,32 @@ def test_mlx_whisper_decodes_complete_upload(
         expected["batch_size"] = 3
     state.decoder.assert_called_once_with(str(state.paths[0]), **expected)
     assert not state.paths[0].exists()
+
+
+def test_mlx_whisper_word_timestamps(mlx_whisper_decoder):
+    state = mlx_whisper_decoder
+    # Word times are NumPy floats, except where the decoder cuts a word that
+    # runs into a pause back to its segment boundary, which is a plain float.
+    words = [
+        {"word": " hello", "start": np.float64(0.0), "end": np.float64(0.4)},
+        {"word": " world", "start": np.float64(0.4), "end": 1.2},
+        {"word": " again", "start": 2.0, "end": np.float64(2.5)},
+    ]
+    state.decoder.side_effect = None
+    state.decoder.return_value = {
+        "text": " hello world again",
+        "language": "en",
+        "segments": [{"words": words[:2]}, {"words": words[2:]}],
+    }
+    result = state.model.transcriptions(
+        _wav_upload(1600),
+        response_format="verbose_json",
+        timestamp_granularities=["word"],
+    )
+    assert result["words"] == words
+    assert result["duration"] == 2.5
+    for word in result["words"]:
+        assert type(word["start"]) is type(word["end"]) is float
 
 
 def test_mlx_whisper_cleans_upload_on_decoder_failure(mlx_whisper_decoder):
