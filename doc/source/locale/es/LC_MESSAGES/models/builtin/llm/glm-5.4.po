@@ -52,90 +52,93 @@ msgid "The model virtual environment installs source revisions from `vLLM PR 772
 msgstr ""
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:22
-msgid "If the worker already runs a compatible build such as ``vllm/vllm-openai:glm54`` or ``lmsysorg/sglang:glm-5.4``, install ``qwen-omni-utils`` for vLLM or ``qwen-vl-utils!=0.0.9`` for SGLang and pass ``--disable-virtual-env`` to ``xinference launch``. Xinference checks for ``GlmLoopForConditionalGeneration`` in the engine registry. See the `vLLM recipe <https://recipes.vllm.ai/zai-org/GLM-5.4>`__ and `SGLang recipe <https://docs.sglang.io/cookbook/autoregressive/GLM/GLM-5.4>`__ for hardware and installation instructions."
+msgid "On workers with limited RAM, set ``MAX_JOBS=2`` and ``NVCC_THREADS=1`` before starting the worker to limit parallel compilation of vLLM. Set ``CUDA_HOME`` to the CUDA toolkit directory and add ``$CUDA_HOME/bin`` to ``PATH``."
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:31
+#: doc/source/models/builtin/llm/glm-5.4.rst:26
+msgid "If the worker already runs a compatible build such as ``vllm/vllm-openai:glm54`` or ``lmsysorg/sglang:glm-5.4``, install ``qwen-omni-utils`` and ``audioread`` for vLLM or ``qwen-vl-utils!=0.0.9`` for SGLang and pass ``--disable-virtual-env`` to ``xinference launch``. Xinference checks for ``GlmLoopForConditionalGeneration`` in the engine registry. See the `vLLM recipe <https://recipes.vllm.ai/zai-org/GLM-5.4>`__ and `SGLang recipe <https://docs.sglang.io/cookbook/autoregressive/GLM/GLM-5.4>`__ for hardware and installation instructions."
+msgstr ""
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:35
 msgid "Choose ``pytorch`` with ``none`` for BF16, or ``fp8`` with ``FP8`` or ``MXFP8`` for the corresponding quantized checkpoint."
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:36
+#: doc/source/models/builtin/llm/glm-5.4.rst:40
 msgid "Specifications"
 msgstr "Specifications"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:40
+#: doc/source/models/builtin/llm/glm-5.4.rst:44
 msgid "Model Spec 1 (pytorch, 754 Billion)"
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:42
+#: doc/source/models/builtin/llm/glm-5.4.rst:46
 msgid "**Model Format:** pytorch"
 msgstr "**Model Format:** pytorch"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:43
-#: doc/source/models/builtin/llm/glm-5.4.rst:59
-#: doc/source/models/builtin/llm/glm-5.4.rst:75
+#: doc/source/models/builtin/llm/glm-5.4.rst:47
+#: doc/source/models/builtin/llm/glm-5.4.rst:63
+#: doc/source/models/builtin/llm/glm-5.4.rst:79
 msgid "**Model Size (in billions):** 754"
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:44
+#: doc/source/models/builtin/llm/glm-5.4.rst:48
 msgid "**Quantizations:** none"
 msgstr "**Quantizations:** none"
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:45
-#: doc/source/models/builtin/llm/glm-5.4.rst:61
-#: doc/source/models/builtin/llm/glm-5.4.rst:77
-msgid "**Engines**: vLLM, SGLang"
-msgstr ""
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:46
-msgid "**Model ID:** zai-org/GLM-5.4-BF16"
-msgstr ""
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:47
-msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-BF16>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-BF16>`__"
-msgstr ""
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:49
 #: doc/source/models/builtin/llm/glm-5.4.rst:65
 #: doc/source/models/builtin/llm/glm-5.4.rst:81
+msgid "**Engines**: vLLM, SGLang"
+msgstr ""
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:50
+msgid "**Model ID:** zai-org/GLM-5.4-BF16"
+msgstr ""
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:51
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-BF16>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-BF16>`__"
+msgstr ""
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:53
+#: doc/source/models/builtin/llm/glm-5.4.rst:69
+#: doc/source/models/builtin/llm/glm-5.4.rst:85
 #, python-brace-format
 msgid "Execute the following command to launch the model, remember to replace ``${quantization}`` with your chosen quantization method from the options listed above::"
 msgstr "Execute the following command to launch the model, remember to replace ``${quantization}`` with your chosen quantization method from the options listed above::"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:56
+#: doc/source/models/builtin/llm/glm-5.4.rst:60
 msgid "Model Spec 2 (fp8, 754 Billion)"
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:58
-#: doc/source/models/builtin/llm/glm-5.4.rst:74
+#: doc/source/models/builtin/llm/glm-5.4.rst:62
+#: doc/source/models/builtin/llm/glm-5.4.rst:78
 msgid "**Model Format:** fp8"
 msgstr "**Model Format:** fp8"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:60
+#: doc/source/models/builtin/llm/glm-5.4.rst:64
 msgid "**Quantizations:** FP8"
 msgstr "**Quantizations:** FP8"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:62
+#: doc/source/models/builtin/llm/glm-5.4.rst:66
 msgid "**Model ID:** zai-org/GLM-5.4-FP8"
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:63
+#: doc/source/models/builtin/llm/glm-5.4.rst:67
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-FP8>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-FP8>`__"
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:72
+#: doc/source/models/builtin/llm/glm-5.4.rst:76
 msgid "Model Spec 3 (fp8, 754 Billion)"
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:76
+#: doc/source/models/builtin/llm/glm-5.4.rst:80
 msgid "**Quantizations:** MXFP8"
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:78
+#: doc/source/models/builtin/llm/glm-5.4.rst:82
 msgid "**Model ID:** zai-org/GLM-5.4"
 msgstr ""
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:79
+#: doc/source/models/builtin/llm/glm-5.4.rst:83
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4>`__"
 msgstr ""
-

@@ -40,6 +40,8 @@ def test_glm54(monkeypatch, hub, fmt, quant, suffix):
             package.startswith(f"{engine} @ git+https://github.com/")
             for package in family.virtualenv.packages
         )
+    # qwen_omni_utils imports audioread even for image-only requests.
+    assert 'audioread ; #engine# == "vllm"' in family.virtualenv.packages
     assert set(family.virtualenv.online_only_engines) == {"sglang", "vllm"}
     assert PytorchChatModel.match_json(family, spec, quant)[0] is False
     assert all(

@@ -174,7 +174,8 @@
         "sglang @ git+https://github.com/sgl-project/sglang.git@d02244e9373bc948a5e4ae218b7f9c2c0b087240#subdirectory=python ; #engine# == \"sglang\"",
         "#system_numpy# ; #engine# == \"vllm\"",
         "qwen-vl-utils!=0.0.9 ; #engine# == \"sglang\"",
-        "qwen-omni-utils ; #engine# == \"vllm\""
+        "qwen-omni-utils ; #engine# == \"vllm\"",
+        "audioread ; #engine# == \"vllm\""
       ],
       "online_only_engines": {
         "vllm": {

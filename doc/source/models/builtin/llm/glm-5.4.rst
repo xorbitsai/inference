@@ -19,9 +19,13 @@ The model virtual environment installs source revisions from
 for the selected engine. These are development builds. Allow access to GitHub
 and install Git and the CUDA build toolchain before launching.
 
+On workers with limited RAM, set ``MAX_JOBS=2`` and ``NVCC_THREADS=1`` before
+starting the worker to limit parallel compilation of vLLM. Set ``CUDA_HOME``
+to the CUDA toolkit directory and add ``$CUDA_HOME/bin`` to ``PATH``.
+
 If the worker already runs a compatible build such as
 ``vllm/vllm-openai:glm54`` or ``lmsysorg/sglang:glm-5.4``, install
-``qwen-omni-utils`` for vLLM or ``qwen-vl-utils!=0.0.9`` for SGLang and pass
+``qwen-omni-utils`` and ``audioread`` for vLLM or ``qwen-vl-utils!=0.0.9`` for SGLang and pass
 ``--disable-virtual-env`` to ``xinference launch``. Xinference checks for
 ``GlmLoopForConditionalGeneration`` in the engine registry. See the
 `vLLM recipe <https://recipes.vllm.ai/zai-org/GLM-5.4>`__ and
@@ -82,4 +86,3 @@ Execute the following command to launch the model, remember to replace ``${quant
 chosen quantization method from the options listed above::
 
    xinference launch --model-engine ${engine} --model-name glm-5.4 --size-in-billions 754 --model-format fp8 --quantization ${quantization}
-
