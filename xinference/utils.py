@@ -231,4 +231,3 @@ def make_hashable(obj):
     else:
         # Assume it's already hashable (int, str, float, bool, None, etc.)
         return obj
-        
