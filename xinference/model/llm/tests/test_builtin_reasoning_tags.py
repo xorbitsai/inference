@@ -13,7 +13,7 @@
 # limitations under the License.
 # CI: linux
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import pytest
 
@@ -29,6 +29,7 @@ def _parse_builtin_output(
     texts: List[str],
     streaming: bool,
     enable_thinking: bool = True,
+    chat_template_kwargs: Optional[dict] = None,
 ) -> Tuple[str, str]:
     family = match_llm(
         model_name,
@@ -45,6 +46,14 @@ def _parse_builtin_output(
     parser = model.reasoning_parser
     assert parser is not None
     ctx = {"enable_thinking": parser.enable_thinking, "reasoning_content": True}
+    if chat_template_kwargs is not None:
+        ctx = model._get_chat_template_kwargs_from_generate_config(
+            {"chat_template_kwargs": chat_template_kwargs}, parser
+        )
+        prompt = model.get_full_context(
+            [{"role": "user", "content": "hello"}], family.chat_template, **ctx
+        )
+        assert prompt.endswith(f"{family.reasoning_start_tag}\n")
     token = chat_context_var.set(ctx)
     try:
         assert parser.check_content_parser()
@@ -166,5 +175,20 @@ def test_minimax_m27_always_thinks(streaming: bool) -> None:
             streaming,
             enable_thinking=False,
         )
+    assert reasoning.strip() == "analysis"
+    assert content == "answer"
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
+@pytest.mark.parametrize("switch", ["enable_thinking", "thinking"])
+def test_minimax_m27_request_cannot_disable_thinking(
+    switch: str, streaming: bool
+) -> None:
+    reasoning, content = _parse_builtin_output(
+        "MiniMax-M2.7",
+        ["analysis", "</think>", "answer"],
+        streaming,
+        chat_template_kwargs={switch: False},
+    )
     assert reasoning.strip() == "analysis"
     assert content == "answer"
