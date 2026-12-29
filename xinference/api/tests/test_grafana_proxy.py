@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -141,16 +142,19 @@ def test_proxy_rejects_invalid_get_paths_before_forwarding(monitor, path):
 
 def test_monitor_session_expires_on_server(monitor, monkeypatch):
     browser, headers, _, _, requests = monitor
-    # Advance only Fernet's clock so the client still sends the original cookie.
-    now = 1_800_000_000
-    monkeypatch.setattr("cryptography.fernet.time", SimpleNamespace(time=lambda: now))
     response = browser.post("/v1/cluster/monitor_session", headers=headers)
     assert response.status_code == 204
     assert "Max-Age=120" in response.headers["set-cookie"]
-    now += 120
+
+    # Use the proxy's TTL and the real issue time without advancing the browser clock.
+    def decrypt_at_age(self: Fernet, token: bytes, ttl: int) -> bytes:
+        return self.decrypt_at_time(token, ttl, self.extract_timestamp(token) + age)
+
+    age = 120
+    monkeypatch.setattr(Fernet, "decrypt", decrypt_at_age)
     assert browser.get("/grafana/api/search").status_code == 200
     requests.clear()
-    now += 1
+    age = 121
     expired = browser.get("/grafana/api/search")
     assert grafana.SESSION_COOKIE in expired.request.headers["cookie"]
     assert expired.status_code == 401
