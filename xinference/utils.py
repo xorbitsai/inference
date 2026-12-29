@@ -184,6 +184,22 @@ def _pip_config_value(raw_value: str) -> str:
     return value.strip("'\"")
 
 
+def _sorted_deterministically(items):
+    """Sort hashable items, tolerating mutually incomparable types.
+
+    Plain ``sorted`` raises ``TypeError`` for mixed-type keys/elements
+    such as ``{1: "a", "b": 2}`` or ``{1, "a", None}``. Fall back to
+    ordering by ``repr`` for those, which is deterministic for the
+    scalar/container values ``make_hashable`` produces. Comparable
+    items keep their natural order, so existing results are unchanged.
+    """
+    items = list(items)
+    try:
+        return sorted(items)
+    except TypeError:
+        return sorted(items, key=repr)
+
+
 def make_hashable(obj):
     """
     Recursively convert an object into a hashable form.
@@ -207,10 +223,13 @@ def make_hashable(obj):
         return tuple(make_hashable(o) for o in obj)
     elif isinstance(obj, dict):
         # Sort by key to ensure consistent ordering
-        return tuple(sorted((k, make_hashable(v)) for k, v in obj.items()))
+        return tuple(
+            _sorted_deterministically((k, make_hashable(v)) for k, v in obj.items())
+        )
     elif isinstance(obj, set):
         # Sort elements for deterministic output
-        return tuple(sorted(make_hashable(o) for o in obj))
+        return tuple(_sorted_deterministically(make_hashable(o) for o in obj))
     else:
         # Assume it's already hashable (int, str, float, bool, None, etc.)
         return obj
+        
