@@ -17,8 +17,26 @@
 import pytest
 from PIL import Image
 
+from xinference.core.exceptions import InvalidModelRequestError
+
 from .. import utils
-from ..utils import MAX_IMAGE_SEED, handle_image_result, resolve_image_seed_list
+from ..utils import (
+    MAX_IMAGE_SEED,
+    handle_image_result,
+    parse_image_size,
+    resolve_image_seed_list,
+)
+
+
+@pytest.mark.parametrize("size, expected", [("512x768", (512, 768)), ("1024*1024", (1024, 1024))])
+def test_parse_image_size_accepts_positive_dimensions(size, expected):
+    assert parse_image_size(size) == expected
+
+
+@pytest.mark.parametrize("size", ["0x0", "0x512", "512x0", "abc", "512", None])
+def test_parse_image_size_rejects_invalid_dimensions(size):
+    with pytest.raises(InvalidModelRequestError):
+        parse_image_size(size)
 
 
 def test_resolve_image_seed_list_preserves_and_pads_seeds():
