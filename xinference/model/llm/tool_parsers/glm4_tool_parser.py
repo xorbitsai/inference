@@ -46,6 +46,25 @@ class Glm4ToolParser(ToolParser):
             return result
         return function_call_str
 
+    @staticmethod
+    def _parse_call_dict(payload: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
+        if not isinstance(payload, dict):
+            return None
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip() or "arguments" not in payload:
+            return None
+        raw_arguments = payload["arguments"]
+        if isinstance(raw_arguments, dict):
+            return name, raw_arguments
+        if isinstance(raw_arguments, str):
+            try:
+                arguments = json.loads(raw_arguments)
+            except (json.JSONDecodeError, TypeError):
+                return None
+            if isinstance(arguments, dict):
+                return name, arguments
+        return None
+
     def extract_tool_calls(
         self, model_output: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
@@ -73,23 +92,12 @@ class Glm4ToolParser(ToolParser):
             >>> print(result)
             [(None, 'get_weather', {'location': 'Beijing'})]
         """
-        try:
-            if isinstance(model_output, dict):
-                try:
-                    return [
-                        (
-                            None,
-                            model_output["name"],
-                            json.loads(model_output["arguments"]),
-                        )
-                    ]
-                except Exception:
-                    return [(None, model_output["name"], model_output["arguments"])]
-        except KeyError:
+        if isinstance(model_output, dict):
+            call = self._parse_call_dict(model_output)
+            if call is not None:
+                return [(None, call[0], call[1])]
             logger.error("Can't parse glm output: %s", model_output)
-            return [(str(model_output), None, None)]
-        else:
-            return [(str(model_output), None, None)]
+        return [(str(model_output), None, None)]
 
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str
@@ -106,18 +114,10 @@ class Glm4ToolParser(ToolParser):
             current_text (str): Current accumulated text.
             delta_text (str): New text delta in this chunk.
         """
-        try:
-            if isinstance(current_text, dict):
-                try:
-                    return (
-                        None,
-                        current_text["name"],
-                        json.loads(current_text["arguments"]),
-                    )
-                except Exception:
-                    return (None, current_text["name"], current_text["arguments"])
-        except KeyError:
+        if isinstance(current_text, dict):
+            call = self._parse_call_dict(current_text)
+            if call is not None:
+                return (None, call[0], call[1])
             logger.error("Can't parse glm output: %s", current_text)
             return (str(current_text), None, None)
-        else:
-            return (delta_text, None, None)
+        return (delta_text, None, None)

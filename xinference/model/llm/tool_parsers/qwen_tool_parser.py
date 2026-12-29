@@ -431,6 +431,16 @@ class QwenToolParser(ToolParser):
             return None
         return text[held:]
 
+    @staticmethod
+    def _validate_json_call(parsed: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
+        if not isinstance(parsed, dict):
+            return None
+        name = parsed.get("name")
+        arguments = parsed.get("arguments")
+        if isinstance(name, str) and name.strip() and isinstance(arguments, dict):
+            return name, arguments
+        return None
+
     def extract_tool_calls(
         self, model_output: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
@@ -486,12 +496,13 @@ class QwenToolParser(ToolParser):
                             results.append(res)
                             continue
                     res = json.loads(parsed_json, strict=False)
-                    # Validate that we have the required fields
-                    if "name" in res and "arguments" in res:
-                        results.append((None, res["name"], res["arguments"]))
+                    call = self._validate_json_call(res)
+                    if call is not None:
+                        results.append((None, call[0], call[1]))
                     else:
                         logger.warning(
-                            "Invalid tool call format, missing required fields: %s", res
+                            "Invalid tool call format, expected object with non-empty string name and dict arguments: %s",
+                            res,
                         )
                         results.append((function_call, None, None))
                 except Exception as e:
@@ -621,10 +632,17 @@ class QwenToolParser(ToolParser):
                                 )
                                 continue
                         parsed_json = json.loads(function_call, strict=False)
+                        call = self._validate_json_call(parsed_json)
+                        if call is None:
+                            logger.warning(
+                                "Skipping malformed Qwen streaming tool call: %s",
+                                function_call,
+                            )
+                            continue
                         completed_events[block_end] = (
                             None,
-                            parsed_json["name"],
-                            parsed_json["arguments"],
+                            call[0],
+                            call[1],
                             tool_call_index,
                         )
                     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:

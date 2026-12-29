@@ -1255,3 +1255,63 @@ def test_streaming_prose_after_tool_call_checks_only_new_and_held_text(monkeypat
         content, checked = stream([call, "Resume."] + chunks(run))
         assert content == "Resume." + run
         assert checked <= 3 * size + 64
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "[1, 2]",
+        '"plain"',
+        "42",
+        "null",
+        '{"name": 123, "arguments": {}}',
+        '{"name": true, "arguments": {}}',
+        '{"name": "", "arguments": {}}',
+        '{"name": "   ", "arguments": {}}',
+        '{"name": "f", "arguments": "not-a-dict"}',
+        '{"name": "f", "arguments": [1, 2]}',
+        '{"name": "f", "arguments": null}',
+        '{"name": "f", "arguments": 42}',
+        '{"name": "f", "arguments": true}',
+        '{"name": "f", "arguments": "{\\"a\\": 1}"}',
+    ],
+)
+def test_invalid_json_tool_call_fields_are_rejected(payload):
+    from ...utils import ChatModelMixin
+
+    parser = QwenToolParser()
+    text = f"<tool_call>{payload}</tool_call>"
+    assert parser.extract_tool_calls(text) == [(text, None, None)]
+    assert parser.extract_tool_calls_streaming([""], text, text) is None
+
+    sibling = text + '<tool_call>{"name": "good", "arguments": {"x": 1}}</tool_call>'
+    assert parser.extract_tool_calls(sibling) == [
+        (text, None, None),
+        (None, "good", {"x": 1}),
+    ]
+    assert parser.extract_tool_calls_streaming([""], sibling, sibling) == (
+        None,
+        "good",
+        {"x": 1},
+        1,
+    )
+
+    model = ChatModelMixin()
+    model.tool_parser = QwenToolParser()
+    model.reasoning_parser = None
+    model.model_family = None
+    model.model_uid = "test-model"
+    choice = model._post_process_completion(
+        None,
+        "test-model",
+        {
+            "id": "test",
+            "object": "text_completion",
+            "created": 0,
+            "model": "test-model",
+            "choices": [{"index": 0, "text": text, "finish_reason": "stop"}],
+        },
+    )["choices"][0]
+    assert choice["message"]["tool_calls"] == []
+    assert choice["message"]["content"] == text
+    assert choice["finish_reason"] == "stop"
