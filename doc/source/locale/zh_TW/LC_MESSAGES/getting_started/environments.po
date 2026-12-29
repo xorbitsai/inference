@@ -799,3 +799,7 @@ msgstr "本機目標沿用 ``local_first`` 的備援規則。Xinference 會略�
 #: ../../source/getting_started/environments.rst:647
 msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
 msgstr "一旦請求可能已送達服務供應商，Xinference 就會停止切換目標。這包括 HTTP 錯誤、寫入或讀取逾時及串流回應中斷。"
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "請求包含 ``logit_bias`` 時，``fallback`` 仍會依設定的順序選擇目標。選到外部目標時，Xinference 會原樣轉送此參數。選到本機模型時，Xinference 會回傳 HTTP 501，並停止嘗試後續目標。"

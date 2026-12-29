@@ -418,6 +418,115 @@ def ordered(*uids, **options):
     }
 
 
+async def test_ordered_replacement_at_target_limit_and_delete(routing):
+    _, app, _, _ = routing
+    path = ROUTES + "/smart-chat"
+    async with client_for(app) as client:
+        config = ordered(
+            "local", UID, allow_external=True, fallback_on_overload=True, enabled=False
+        )
+        created = await client.post(ROUTES, json=config)
+        assert created.status_code == 201
+        stale = {"revision": created.json()["revision"]}
+        replacement = ordered(*(f"model-{i}" for i in range(8)), **stale)
+        updated = await client.put(path, json=replacement)
+        assert updated.status_code == 200
+        saved = updated.json()
+        assert saved["targets"] == replacement["targets"]
+        assert saved["enabled"] is True
+        assert saved["allow_external"] is False
+        assert saved["fallback_on_overload"] is False
+        assert (await client.put(path, json=replacement)).status_code == 409
+        assert (await client.delete(path, params=stale)).status_code == 409
+        assert (await client.get(ROUTES)).json()["data"] == [saved]
+        current = {"revision": saved["revision"]}
+        assert (await client.delete(path, params=current)).status_code == 200
+        assert (await client.get(ROUTES)).json()["data"] == []
+
+
+async def test_ordered_edit_during_selection_stops_before_next_local(routing):
+    api, app, supervisor, _ = routing
+    async with client_for(app) as client:
+        config = ordered("loading", "local", UID, allow_external=True)
+        created = await client.post(ROUTES, json=config)
+        assert created.status_code == 201
+
+        async def edit(*args, **kwargs):
+            replacement = ordered(
+                "loading", "other", revision=created.json()["revision"]
+            )
+            updated = await client.put(ROUTES + "/smart-chat", json=replacement)
+            assert updated.status_code == 200
+            raise ModelNotReadyError("loading")
+
+        supervisor.get_chat_model.side_effect = edit
+        assert (await client.post(CHAT, json=PAYLOAD)).status_code == 409
+        supervisor.get_chat_model.assert_awaited_once()
+        api._gateway_client.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reason", ["missing", "loading", "mid_chain_overload"])
+async def test_ordered_logit_bias_reaches_external_after_local_fallback(
+    routing, reason
+):
+    api, app, supervisor, local = routing
+    targets = ["local", UID]
+    if reason == "missing":
+        supervisor.list_models.return_value = {}
+        supervisor.get_chat_model.side_effect = ValueError("missing")
+    elif reason == "loading":
+        supervisor.get_chat_model.side_effect = ModelNotReadyError("loading")
+    else:
+        targets.insert(0, "loading")
+        supervisor.get_chat_model.side_effect = [
+            ModelNotReadyError("loading"),
+            (local, False),
+        ]
+        local.can_accept_chat_request.return_value = False
+    config = ordered(
+        *targets,
+        allow_external=True,
+        fallback_on_overload=reason == "mid_chain_overload",
+    )
+    api._gateway_client.send.return_value = httpx.Response(
+        200, stream=httpx.ByteStream(b'{"choices":[]}')
+    )
+    async with client_for(app) as client:
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        payload = {**PAYLOAD, "logit_bias": {"10": 1}}
+        result = await client.post(CHAT, json=payload)
+        assert result.status_code == 200, result.text
+        assert [
+            c.args[0] for c in supervisor.get_chat_model.await_args_list
+        ] == targets[:-1]
+        if reason == "mid_chain_overload":
+            local.can_accept_chat_request.assert_awaited_once()
+        local.chat.assert_not_awaited()
+        api._gateway_client.send.assert_awaited_once()
+        sent = api._gateway_client.send.await_args.args[0]
+        assert json.loads(sent.content)["logit_bias"] == payload["logit_bias"]
+
+
+@pytest.mark.parametrize(
+    "route_config", [ROUTE, ordered("local", UID, allow_external=True)]
+)
+async def test_logit_bias_never_bypasses_available_local(routing, route_config):
+    api, app, supervisor, local = routing
+    supervisor.get_chat_model.return_value = (local, True)
+    async with client_for(app) as client:
+        assert (await client.post(ROUTES, json=route_config)).status_code == 201
+        result = await client.post(CHAT, json={**PAYLOAD, "logit_bias": {"10": 1}})
+        assert result.status_code == 501
+        if route_config["strategy"] == "fallback":
+            supervisor.get_chat_model.assert_awaited_once()
+            reservation = supervisor.get_chat_model.await_args.args[2]
+            local.release_chat_reservation.assert_awaited_once_with(reservation)
+        else:
+            supervisor.get_chat_model.assert_not_awaited()
+        local.chat.assert_not_awaited()
+        api._gateway_client.send.assert_not_awaited()
+
+
 async def test_ordered_local_configuration_and_dispatch(routing):
     api, app, supervisor, local = routing
     config = ordered("loading", "local", "unused")

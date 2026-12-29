@@ -7502,7 +7502,11 @@ class RESTfulAPI(CancelMixin):
             if isinstance(target, Response):
                 return target
             model_uid = target
-        if body.logit_bias is not None:
+        # Ordered fallback may still reach a provider that accepts logit_bias.
+        # Keep the early rejection for direct local calls and local_first.
+        if body.logit_bias is not None and (
+            route is None or route.strategy != "fallback"
+        ):
             raise HTTPException(status_code=501, detail="Not implemented")
         try:
             expanded_messages = await expand_chat_pdfs(messages)
@@ -7743,6 +7747,11 @@ class RESTfulAPI(CancelMixin):
                     model_uid, route is not None and bool(remaining)
                 )
                 if selected is not None:
+                    # An unsupported option must never cause external dispatch.
+                    if body.logit_bias is not None:
+                        raise HTTPException(
+                            501, "Local chat does not support logit_bias"
+                        )
                     model, reserved, routed_metadata = selected
                     break
                 assert route is not None

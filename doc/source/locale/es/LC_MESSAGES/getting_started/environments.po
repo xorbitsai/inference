@@ -894,3 +894,7 @@ msgstr "Los destinos locales siguen las mismas reglas de conmutación que ``loca
 #: ../../source/getting_started/environments.rst:647
 msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
 msgstr "En cuanto exista la posibilidad de que la solicitud haya llegado al proveedor, Xinference deja de cambiar de destino. Esto incluye errores HTTP, tiempos de espera agotados al escribir o leer e interrupciones de la transmisión."
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "En las solicitudes con ``logit_bias``, ``fallback`` sigue el orden configurado. Xinference reenvía el parámetro sin cambios al destino externo seleccionado. Si selecciona un modelo local, devuelve HTTP 501 y se detiene."

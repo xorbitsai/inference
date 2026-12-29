@@ -646,3 +646,7 @@ a connection or obtain one from the pool.
 
 Once a request may have reached a provider, Xinference stops switching targets.
 This includes HTTP errors, write or read timeouts and interrupted streams.
+
+For requests with ``logit_bias``, ``fallback`` follows the configured order.
+Xinference forwards the parameter unchanged to a selected external target.
+If it selects a local model, it returns HTTP 501 and stops.

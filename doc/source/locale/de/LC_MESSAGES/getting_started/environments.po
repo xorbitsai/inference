@@ -889,3 +889,7 @@ msgstr "Für lokale Ziele gelten dieselben Fallback-Regeln wie für ``local_firs
 #: ../../source/getting_started/environments.rst:647
 msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
 msgstr "Sobald eine Anfrage den Anbieter erreicht haben könnte, wechselt Xinference das Ziel nicht mehr. Das gilt auch für HTTP-Fehler, Zeitüberschreitungen beim Schreiben oder Lesen und unterbrochene Streams."
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "Bei Anfragen mit ``logit_bias`` hält sich ``fallback`` an die konfigurierte Reihenfolge. Xinference leitet den Parameter unverändert an ein ausgewähltes externes Ziel weiter. Wenn Xinference ein lokales Modell auswählt, gibt es HTTP 501 zurück und beendet die Verarbeitung."

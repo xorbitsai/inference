@@ -817,3 +817,7 @@ msgstr "로컬 대상에는 ``local_first`` 와 동일한 대체 규칙이 적�
 #: ../../source/getting_started/environments.rst:647
 msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
 msgstr "요청이 제공업체에 도달했을 가능성이 있으면 Xinference는 대상 전환을 중단합니다. 여기에는 HTTP 오류, 쓰기 또는 읽기 시간 초과, 스트림 중단이 포함됩니다."
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "``logit_bias`` 가 포함된 요청에도 ``fallback`` 은 설정된 순서를 따릅니다. Xinference는 외부 대상을 선택하면 매개변수를 그대로 전달합니다. 로컬 모델을 선택하면 HTTP 501을 반환하고 처리를 중단합니다."
