@@ -195,8 +195,8 @@ def test_scale_in_batches_only_misses_and_reserves_all_pages(
     scheduler._executor.collective_rpc.return_value = [True]
     scheduler.kv_cache_manager = Mock()
     pool = scheduler.kv_cache_manager.block_pool
-    pool.hash_block_size = 16
-    keys = [i.to_bytes(8, "big") for i in range(4100)]
+    scheduler._group_sizes = {0: 16}
+    keys = [i.to_bytes(8, "big") + bytes(4) for i in range(4100)]
     blocks = [
         SimpleNamespace(block_hash=key, block_id=i, block_hash_num_tokens=16, ref_cnt=0)
         for i, key in enumerate(keys)
@@ -260,6 +260,187 @@ def test_scale_in_batches_only_misses_and_reserves_all_pages(
         [4095],
         [4096, 4099],
     ]
+
+
+def test_scale_in_sparse_group_boundaries(monkeypatch):
+    scale_in = _scale_in_module()
+    import torch
+    from vllm.v1.kv_cache_interface import KVCacheGroupSpec, SparseCacheRole
+    from vllm.v1.kv_offload.base import make_offload_key
+
+    common = dict(num_kv_heads=1, head_size=128, dtype=torch.uint8)
+    window = scale_in.SlidingWindowMLASpec(block_size=32, sliding_window=128, **common)
+    scratch = scale_in.CircularBufferSpec(block_size=8, **common)
+    mla = scale_in.MLAAttentionSpec(block_size=64, tokens_per_state=2, **common)
+    cfg = SimpleNamespace(
+        kv_cache_groups=[
+            KVCacheGroupSpec([name], spec)
+            for name, spec in [
+                ("state", scratch),
+                ("window", window),
+                ("compressed", mla),
+            ]
+        ]
+    )
+    arch = "DeepseekV41ForCausalLM"
+    sizes = scale_in._handoff_groups(arch, cfg, 32)
+    assert sizes == {1: 32, 2: 64}
+    with pytest.raises(ValueError, match="full-attention"):
+        scale_in._handoff_groups("Qwen3ForCausalLM", cfg, 32)
+    cfg.kv_cache_groups[1].kv_cache_spec = scale_in.SlidingWindowMLASpec(
+        block_size=32, sliding_window=128, bounded_replay=True, **common
+    )
+    assert scale_in._handoff_groups(arch, cfg, 64) == {2: 64}
+
+    glm = SimpleNamespace(
+        kv_cache_groups=[
+            KVCacheGroupSpec(
+                ["mla"], scale_in.MLAAttentionSpec(block_size=64, **common)
+            ),
+            KVCacheGroupSpec(
+                ["index"],
+                scale_in.MLAAttentionSpec(
+                    block_size=64, cache_role=SparseCacheRole.INDEXER, **common
+                ),
+            ),
+        ]
+    )
+    assert scale_in._handoff_groups("GlmMoeDsaForCausalLM", glm, 32) == {0: 64, 1: 64}
+    glm.kv_cache_groups[1].host_resident = True
+    with pytest.raises(ValueError, match="Unsupported sparse"):
+        scale_in._handoff_groups("GlmMoeDsaForCausalLM", glm, 32)
+
+    # The same prefix has two different group keys. A partial compressed
+    # page also ends on a hash boundary, but cannot back a 64-token hit.
+    keys = [make_offload_key(b"prefix", i) for i in sizes]
+    blocks = [
+        SimpleNamespace(block_id=i, block_hash=key, block_hash_num_tokens=n, ref_cnt=0)
+        for i, key, n in [
+            (4, keys[1], 64),
+            (3, keys[0], 64),
+            (5, make_offload_key(b"tail", 2), 96),
+        ]
+    ]
+    scheduler = scale_in.ScaleInScheduler.__new__(scale_in.ScaleInScheduler)
+    scheduler.has_requests = lambda: False
+    scheduler._group_sizes = sizes
+    scheduler.kv_cache_manager = Mock()
+    pool = scheduler.kv_cache_manager.block_pool
+    pool.blocks = [None, *blocks]
+    pool.free_block_queue.get_all_free_blocks.return_value = blocks
+    scheduler.connector = MagicMock()
+    scheduler._executor = Mock()
+    scheduler._executor.collective_rpc.return_value = [True, True]
+    manager = scheduler.connector.scheduler.manager
+    tier = Mock(spec=scale_in.XavierOffloadTier, scale_in_batch_size=2)
+    manager.secondary_tiers = [tier]
+    tier.scale_in_missing.side_effect = lambda batch, _: batch
+    primary = manager.primary_tier
+    primary._num_chunks = 2
+    primary.prepare_write.side_effect = lambda batch, _: Mock(keys_to_store=batch)
+    scheduler._handoff("lease", float("inf"))
+    tier.scale_in_prepare.assert_called_once_with(keys, "lease", float("inf"))
+    tier.scale_in_confirm.assert_called_once_with(keys, "lease", float("inf"))
+    assert [
+        (c.kwargs["args"][0], c.kwargs["args"][2])
+        for c in scheduler._executor.collective_rpc.call_args_list
+    ] == [([3], 1), ([4], 2)]
+
+    tier.scale_in_confirm.reset_mock()
+    scheduler._executor.collective_rpc.side_effect = [[True, True], [True, False]]
+    with pytest.raises(RuntimeError, match="copy every GPU shard"):
+        scheduler._handoff("lease", float("inf"))
+    tier.scale_in_confirm.assert_not_called()
+
+    # The connector omits group 0. Its compact pointer index for group 2 is 1.
+    worker = Mock()
+    worker.spec.config.groups = [SimpleNamespace(group_id=g) for g in sizes]
+    worker.worker.get_finished.return_value = [SimpleNamespace(job_id=-1, success=True)]
+    monkeypatch.setattr(
+        scale_in,
+        "get_kv_transfer_group",
+        lambda: SimpleNamespace(connector_worker=worker),
+    )
+    pointers = Mock()
+    monkeypatch.setattr(scale_in, "resolve_device_pointers", pointers)
+    assert scale_in._copy_to_cpu(None, [4], Mock(), 2)
+    assert pointers.call_args.args[0].group_sizes == [0, 1]
+    assert not scale_in._copy_to_cpu(None, [4], Mock(), 0)
+
+
+@pytest.mark.parametrize(
+    "architecture", ["GlmMoeDsaForCausalLM", "DeepseekV41ForCausalLM"]
+)
+def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
+    scale_in = _scale_in_module()
+    from vllm.v1.kv_offload.config import OffloadingConfig, OffloadingGroupConfig
+    from vllm.v1.kv_offload.factory import OffloadingSpecFactory
+
+    def rank():
+        extra = dict(
+            secondary_tiers=[dict(model_hash="same")], cpu_bytes_to_use=1 << 20
+        )
+        return SimpleNamespace(
+            kv_transfer_config=SimpleNamespace(kv_connector_extra_config=extra),
+            model_config=SimpleNamespace(architecture=architecture),
+        )
+
+    def config(v, stage):
+        width, layers = stage
+        return OffloadingConfig(
+            groups=(OffloadingGroupConfig(64, layers, 0),),
+            worker_kv_bytes_per_block=width,
+            enable_kv_cache_events=False,
+            extra_config=v.kv_transfer_config.kv_connector_extra_config,
+            engine_id="test",
+            model=SimpleNamespace(max_model_len=0),
+            cache=SimpleNamespace(tokens_per_hash=64, blocks_per_chunk=1),
+            parallel=SimpleNamespace(world_size=2),
+        )
+
+    executor = scale_in.ScaleInMultiprocExecutor.__new__(
+        scale_in.ScaleInMultiprocExecutor
+    )
+    workers = [SimpleNamespace(), SimpleNamespace()]
+
+    def initialize(stages):
+        # Workers build their connector during parent initialization.
+        width = max(size for size, _ in stages)
+        for worker, stage in zip([executor, *workers], [stages[0], *stages]):
+            original = config(worker.vllm_config, stage)
+            assert original.extra_config["spec_name"] == "PaddedTieringSpec"
+            assert original.extra_config["xavier_slot_bytes"] == width
+            spec = OffloadingSpecFactory.create_spec(original)
+            assert spec.cpu_page_size_per_worker == width
+            assert spec.num_chunks == 5
+            assert original.worker_kv_bytes_per_block == stage[0]
+
+    parent = Mock(side_effect=initialize)
+    monkeypatch.setattr(scale_in.MultiprocExecutor, "initialize_from_config", parent)
+    monkeypatch.setattr(scale_in, "build_offloading_config", config)
+    executor.collective_rpc = Mock(
+        side_effect=lambda fn, args: [fn(worker, *args) for worker in workers]
+    )
+
+    def layout_hash(stages):
+        for worker in [executor, *workers]:
+            worker.vllm_config = rank()
+        executor.initialize_from_config(stages)
+        extra = executor.vllm_config.kv_transfer_config.kv_connector_extra_config
+        return extra["secondary_tiers"][0]["model_hash"]
+
+    first = (57600, ("mla.0", "index.0"))
+    second = (99072, ("mla.1", "index.1"))
+    with pytest.raises(ValueError, match="prefix-cacheable KV layers"):
+        layout_hash([(first[0], ()), second])
+    executor.collective_rpc.assert_not_called()
+    parent.assert_not_called()
+
+    identity = layout_hash([first, second])
+    parent.assert_called_once_with([first, second])
+    assert layout_hash([first, second]) == identity
+    assert layout_hash([first, (second[0] - 256, second[1])]) != identity
+    assert layout_hash([first, (second[0], ("mla.1", "index.2"))]) != identity
 
 
 def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):

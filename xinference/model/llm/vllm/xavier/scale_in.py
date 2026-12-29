@@ -4,6 +4,7 @@
 
 import json
 import time
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
@@ -18,14 +19,23 @@ from vllm.v1.core.sched.interface import PauseState
 from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.executor.multiproc_executor import MultiprocExecutor
 from vllm.v1.executor.uniproc_executor import UniProcExecutor
-from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig
-from vllm.v1.kv_offload.base import GPULoadStoreSpec, ReqContext
+from vllm.v1.kv_cache_interface import (
+    CircularBufferSpec,
+    FullAttentionSpec,
+    KVCacheConfig,
+    MLAAttentionSpec,
+    SlidingWindowMLASpec,
+)
+from vllm.v1.kv_offload.base import GPULoadStoreSpec, ReqContext, get_offload_group_idx
 from vllm.v1.kv_offload.cpu.common import CPULoadStoreSpec
 from vllm.v1.kv_offload.pointer_utils import resolve_device_pointers
+from vllm.v1.kv_offload.tiering.spec import TieringOffloadingSpec
 
+from ...xavier.contract import fingerprint_metadata
 from .offload_tier import XavierOffloadTier
 
 logger = init_logger("vllm.xavier.scale_in")
+_SPARSE_MODELS = ("DeepseekV41ForCausalLM", "GlmMoeDsaForCausalLM")
 _COPY_JOB = -1  # Native scheduler job IDs are nonnegative.
 _executors: WeakValueDictionary[int, Any] = WeakValueDictionary()
 
@@ -48,15 +58,63 @@ class _RegisterExecutor:
         )
 
 
+class PaddedTieringSpec(TieringOffloadingSpec):
+    """Give each PP rank a disjoint slot in the same CPU row."""
+
+    def __init__(self, config):
+        width = config.extra_config["xavier_slot_bytes"]
+        if not 0 < config.worker_kv_bytes_per_block <= width:
+            raise ValueError("Invalid Xavier pipeline KV slot width")
+        super().__init__(replace(config, worker_kv_bytes_per_block=width))
+
+
+def _set_slot_width(worker, width: int) -> None:
+    worker.vllm_config.kv_transfer_config.kv_connector_extra_config.update(
+        spec_name=PaddedTieringSpec.__name__,
+        spec_module_path=__name__,
+        xavier_slot_bytes=width,
+    )
+
+
 class ScaleInMultiprocExecutor(_RegisterExecutor, MultiprocExecutor):
     def initialize_from_config(self, kv_cache_configs: list[KVCacheConfig]) -> None:
-        # vLLM aligns whole rows but computes each rank's offset from its
-        # own unaligned width. Check the projected allocations before attach.
-        widths = {
-            build_offloading_config(self.vllm_config, config).worker_kv_bytes_per_block
-            for config in kv_cache_configs
-        }
-        if len(widths) != 1 or 0 in widths:
+        sparse = self.vllm_config.model_config.architecture in _SPARSE_MODELS
+        configs = []
+        for rank, cache in enumerate(kv_cache_configs):
+            config = build_offloading_config(self.vllm_config, cache)
+            # vLLM preserves global group IDs even on stages with no local
+            # layers in those groups. Scratch space can still give them width.
+            if sparse and not any(group.layer_names for group in config.groups):
+                raise ValueError(
+                    "Xavier sparse handoff requires prefix-cacheable KV layers "
+                    f"on every pipeline stage. Rank {rank} has none."
+                )
+            configs.append(config)
+        widths = {config.worker_kv_bytes_per_block for config in configs}
+        if sparse and 0 not in widths:
+            # The scheduler sees only the first stage. Include every stage's
+            # indexer and compressed KV placement in the shared cache identity.
+            extra = self.vllm_config.kv_transfer_config.kv_connector_extra_config
+            (tier,) = extra["secondary_tiers"]
+            tier["model_hash"] = fingerprint_metadata(
+                {
+                    "model": tier["model_hash"],
+                    "ranks": [
+                        (
+                            config.worker_kv_bytes_per_block,
+                            [asdict(g) for g in config.groups],
+                        )
+                        for config in configs
+                    ],
+                }
+            )
+            if len(widths) > 1:
+                # vLLM computes rank offsets from the unaligned local width.
+                # Pad only staging slots, never the GPU allocation or its strides.
+                width = max(widths)
+                _set_slot_width(self, width)
+                self.collective_rpc(_set_slot_width, args=(width,))
+        elif len(widths) != 1 or 0 in widths:
             raise ValueError(
                 "Xavier handoff requires equal KV bytes per block on every rank"
             )
@@ -67,12 +125,21 @@ class ScaleInUniProcExecutor(_RegisterExecutor, UniProcExecutor):
     pass
 
 
-def _copy_to_cpu(worker, block_ids: list[int], slots: CPULoadStoreSpec) -> bool:
+def _copy_to_cpu(
+    worker, block_ids: list[int], slots: CPULoadStoreSpec, group_id: int
+) -> bool:
     connector = get_kv_transfer_group().connector_worker
     if not connector._is_store_writer:
         return True
     store = connector.worker
-    spec = GPULoadStoreSpec(block_ids, group_sizes=[len(block_ids)], block_indices=[0])
+    # Scratch groups are omitted from the connector's compact pointer table.
+    groups = connector.spec.config.groups
+    sizes = [len(block_ids) if g.group_id == group_id else 0 for g in groups]
+    if sum(sizes) != len(block_ids):
+        return False
+    spec = GPULoadStoreSpec(
+        block_ids, group_sizes=sizes, block_indices=[0] * len(groups)
+    )
     pointers = resolve_device_pointers(spec, connector._kv_caches)
     if not store.submit_store(_COPY_JOB, pointers, slots):
         return False
@@ -81,20 +148,62 @@ def _copy_to_cpu(worker, block_ids: list[int], slots: CPULoadStoreSpec) -> bool:
     return len(results) == 1 and results[0].job_id == _COPY_JOB and results[0].success
 
 
-class ScaleInScheduler(Scheduler):
-    def __init__(self, *, vllm_config, kv_cache_config, **kwargs):
-        groups = kv_cache_config.kv_cache_groups
+def _handoff_groups(
+    architecture: str, cache: KVCacheConfig, hash_size: int
+) -> dict[int, int]:
+    groups = cache.kv_cache_groups
+    if architecture not in _SPARSE_MODELS:
         if (
             len(groups) != 1
             or not isinstance(groups[0].kv_cache_spec, FullAttentionSpec)
             or groups[0].kv_cache_spec.sliding_window is not None
             or groups[0].kv_cache_spec.attention_chunk_size is not None
-            or groups[0].kv_cache_spec.block_size != kwargs["hash_block_size"]
+            or groups[0].kv_cache_spec.block_size != hash_size
         ):
             raise ValueError(
                 "Xavier handoff requires one full-attention KV group "
                 "with matching cache and hash block sizes"
             )
+        return {0: hash_size}
+
+    v41 = architecture == "DeepseekV41ForCausalLM"
+    sizes = {}
+    has_mla = False
+    for group_id, group in enumerate(groups):
+        spec = group.kv_cache_spec
+        # vLLM rebuilds the bounded SWA window on a hit. Compressor
+        # scratch buffers also have no reusable prefix hash.
+        if (
+            v41
+            and isinstance(spec, (CircularBufferSpec, SlidingWindowMLASpec))
+            and not spec.prefix_cacheable
+        ):
+            continue
+        if type(spec) is MLAAttentionSpec:
+            if spec.sliding_window is not None or spec.attention_chunk_size is not None:
+                raise ValueError("Unsupported sparse Xavier handoff group")
+            has_mla = True
+        elif not (v41 and type(spec) is SlidingWindowMLASpec):
+            raise ValueError("Unsupported sparse Xavier handoff group")
+        if (
+            not group.enable_kv_transfer
+            or group.host_resident
+            or spec.block_size % hash_size
+        ):
+            raise ValueError("Unsupported sparse Xavier handoff group")
+        sizes[group_id] = spec.block_size
+    if not has_mla:
+        raise ValueError("Missing MLA prefix group for Xavier handoff")
+    return sizes
+
+
+class ScaleInScheduler(Scheduler):
+    def __init__(self, *, vllm_config, kv_cache_config, **kwargs):
+        self._group_sizes = _handoff_groups(
+            vllm_config.model_config.architecture,
+            kv_cache_config,
+            kwargs["hash_block_size"],
+        )
         super().__init__(
             vllm_config=vllm_config, kv_cache_config=kv_cache_config, **kwargs
         )
@@ -130,23 +239,24 @@ class ScaleInScheduler(Scheduler):
         if not isinstance(tier, XavierOffloadTier):
             raise RuntimeError("Replica cache handoff requires the Xavier offload tier")
 
-        # BlockHashWithGroupId and OffloadKey both append the same four-byte
-        # group index. With one full-attention group and one block per chunk,
-        # each indexed GPU block maps directly to a native offload chunk.
         pool = self.kv_cache_manager.block_pool
         blocks = pool.free_block_queue.get_all_free_blocks()
         if len(blocks) != len(pool.blocks) - 1 or any(
             block.ref_cnt for block in blocks
         ):
             raise RuntimeError("Cannot hand off replica KV with blocks still in use")
-        entries = {
-            block.block_hash: block.block_id
-            for block in blocks
-            if block.block_hash
-            and block.block_hash_num_tokens
-            and block.block_hash_num_tokens % pool.hash_block_size == 0
-        }
-        keys = list(entries)
+        # BlockHashWithGroupId and OffloadKey both use the last hash
+        # of a complete group block followed by its original group ID.
+        entries: dict[int, dict[bytes, int]] = {i: {} for i in self._group_sizes}
+        for block in blocks:
+            key = block.block_hash
+            if key and block.block_hash_num_tokens:
+                group_id = get_offload_group_idx(key)
+                if group_id not in entries:
+                    raise RuntimeError(f"Unexpected Xavier KV group {group_id}")
+                if block.block_hash_num_tokens % self._group_sizes[group_id] == 0:
+                    entries[group_id][key] = block.block_id
+        keys = [key for group in entries.values() for key in group]
         if not keys:
             return
 
@@ -159,16 +269,20 @@ class ScaleInScheduler(Scheduler):
                 tier.scale_in_prepare(keys, lease, deadline)
                 # Presence checks transfer hashes only. Keep CPU staging
                 # bounded separately for the blocks that actually need a copy.
-                for offset in range(0, len(keys), 4096):
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("Replica KV handoff timed out")
-                    missing = tier.scale_in_missing(
-                        keys[offset : offset + 4096], deadline
-                    )
-                    for start in range(0, len(missing), batch_size):
-                        batch = missing[start : start + batch_size]
-                        self._publish(primary, tier, context, batch, entries, deadline)
-                        published += len(batch)
+                for group_id, group in entries.items():
+                    group_keys = list(group)
+                    for offset in range(0, len(group), 4096):
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Replica KV handoff timed out")
+                        missing = tier.scale_in_missing(
+                            group_keys[offset : offset + 4096], deadline
+                        )
+                        for start in range(0, len(missing), batch_size):
+                            batch = missing[start : start + batch_size]
+                            self._publish(
+                                primary, tier, context, batch, group, group_id, deadline
+                            )
+                            published += len(batch)
                 tier.scale_in_confirm(keys, lease, deadline)
             finally:
                 primary.on_request_finished(context)
@@ -178,7 +292,7 @@ class ScaleInScheduler(Scheduler):
             published,
         )
 
-    def _publish(self, primary, tier, context, keys, entries, deadline):
+    def _publish(self, primary, tier, context, keys, entries, group_id, deadline):
         if time.monotonic() >= deadline:
             raise TimeoutError("Replica KV handoff timed out")
         store = primary.prepare_write(keys, context)
@@ -192,7 +306,7 @@ class ScaleInScheduler(Scheduler):
                     self._executor.collective_rpc(
                         _copy_to_cpu,
                         timeout=max(0.0, deadline - time.monotonic()),
-                        args=(block_ids, store.store_spec),
+                        args=(block_ids, store.store_spec, group_id),
                     )
                 )
             except Exception as exc:
