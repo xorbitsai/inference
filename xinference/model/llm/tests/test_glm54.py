@@ -35,11 +35,14 @@ def test_glm54(monkeypatch, hub, fmt, quant, suffix):
     assert spec.model_metadata.config_source == (
         f"https://{domain}/{spec.model_id}/resolve/{branch}/config.json"
     )
-    for engine in ("vllm", "sglang", "transformers"):
-        assert any(
-            package.startswith(f"{engine} @ git+https://github.com/")
-            for package in family.virtualenv.packages
-        )
+    assert {
+        "vllm @ git+https://github.com/vllm-project/vllm.git@"
+        'f7cfc345b990792972fa1fbde2c08fbc2e52ae18 ; #engine# == "vllm"',
+        "sglang @ git+https://github.com/sgl-project/sglang.git@"
+        'd02244e9373bc948a5e4ae218b7f9c2c0b087240#subdirectory=python ; #engine# == "sglang"',
+        "transformers @ git+https://github.com/huggingface/transformers.git@"
+        'c9a275744daae829fea9af9917d3342a50f50fb3 ; #engine# == "Transformers"',
+    } <= set(family.virtualenv.packages)
     # qwen_omni_utils imports audioread even for image-only requests.
     assert 'audioread ; #engine# == "vllm"' in family.virtualenv.packages
     assert set(family.virtualenv.online_only_engines) == {
@@ -292,3 +295,77 @@ def test_glm54_render_preserves_message_reasoning(flag):
     model._model = SimpleNamespace(device="cpu")
     assert model.build_inputs_from_messages(messages, config) == expected
     assert config["chat_template_kwargs"]["reasoning_content"] is flag
+
+
+@pytest.mark.parametrize("engine", ["vLLM", "SGLang", "Transformers"])
+def test_glm54_launch_preflight(monkeypatch, engine):
+    from ...utils import virtualenv_discovery_var
+    from .. import llm_family
+    from ..cache_manager import LLMCacheManager
+    from ..core import create_llm_model_instance
+    from ..transformers.multimodal import glm_loop
+
+    module, cls = {
+        "vLLM": (vl, vl.VLLMMultiModel),
+        "SGLang": (sg, sg.SGLANGVisionModel),
+        "Transformers": (glm_loop, glm_loop.GlmLoopModel),
+    }[engine]
+    family = match_llm("glm-5.4", "pytorch", 754, "none")
+    # Simulate an adapter registered while on-demand installation was enabled.
+    monkeypatch.setattr(
+        llm_family, "check_engine_by_spec_parameters", lambda *args: cls
+    )
+    monkeypatch.setattr(
+        LLMCacheManager, "cache", lambda self: pytest.fail("download started")
+    )
+    monkeypatch.setattr(module, "_glm54_runtime_error", lambda: "missing GLM Loop")
+    with pytest.raises(ValueError, match="missing GLM Loop"):
+        create_llm_model_instance(
+            "test", "glm-5.4", engine, "pytorch", 754, "none", enable_virtual_env=False
+        )
+    token = virtualenv_discovery_var.set(True)
+    try:
+        cls.validate_launch(family)
+        virtualenv_discovery_var.set(False)
+        monkeypatch.setattr(module, "_glm54_runtime_error", lambda: None)
+        cls.validate_launch(family)
+    finally:
+        virtualenv_discovery_var.reset(token)
+
+
+def test_glm54_transformers_discovery(monkeypatch):
+    from ...utils import get_engine_params_by_name
+    from ..llm_family import LLM_ENGINES, SUPPORTED_ENGINES
+    from ..transformers.multimodal.glm_loop import GlmLoopModel
+
+    monkeypatch.setitem(SUPPORTED_ENGINES, "Transformers", [GlmLoopModel])
+    monkeypatch.setitem(
+        LLM_ENGINES["glm-5.4"], "Transformers", [{"llm_class": GlmLoopModel}]
+    )
+    runtime = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "transformers", runtime)
+    monkeypatch.setattr(GlmLoopModel, "check_lib", lambda: True)
+    with pytest.raises(ValueError, match="GlmLoopForConditionalGeneration"):
+        object.__new__(GlmLoopModel).load()
+    params = get_engine_params_by_name("LLM", "glm-5.4", enable_virtual_env=False)
+    assert not isinstance(params.get("Transformers"), list)
+    runtime.GlmLoopForConditionalGeneration = object
+    params = get_engine_params_by_name("LLM", "glm-5.4", enable_virtual_env=False)
+    assert isinstance(params["Transformers"], list)
+
+
+def test_glm54_forced_tools(monkeypatch):
+    model = object.__new__(vl.VLLMMultiModel)
+    model.model_family = match_llm("glm-5.4", "pytorch", 754, "none")
+    model.prepare_parse_reasoning_content(True, True)
+    monkeypatch.setattr(model, "_validate_forced_tools", lambda config: None)
+    tool = {"type": "function", "function": {"name": "lookup"}}
+    for choice in ("required", tool):
+        config = {"tools": [tool], "tool_choice": choice}
+        assert model._uses_openai_forced_tools(config)
+        prepared = model._prepare_openai_forced_tool_config(config)
+        assert prepared["_structured_reasoning"] is True
+        assert prepared["chat_template_kwargs"]["enable_thinking"] is True
+    assert not model._uses_openai_forced_tools({"tool_choice": "auto"})
+    with pytest.raises(ValueError, match="declared tool"):
+        model._prepare_openai_forced_tool_config({"tools": [], "tool_choice": tool})

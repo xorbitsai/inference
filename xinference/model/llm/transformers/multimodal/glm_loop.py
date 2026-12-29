@@ -11,14 +11,26 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import Dict, List, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import torch
 
+from ....utils import virtual_env_allows_missing_engine
 from ...llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
 from ...utils import _decode_image
 from ..core import register_non_default_model
 from .glm4_1v import Glm4_1VModel
+
+
+def _glm54_runtime_error() -> Optional[str]:
+    try:
+        from transformers import GlmLoopForConditionalGeneration  # noqa: F401
+    except (ImportError, RuntimeError, OSError) as exc:
+        return (
+            "GLM-5.4 requires Transformers with GlmLoopForConditionalGeneration. "
+            f"Enable the model virtual environment or install a compatible build. {exc}"
+        )
+    return None
 
 
 @register_transformer
@@ -32,7 +44,24 @@ class GlmLoopModel(Glm4_1VModel):
             return False, "Expected a GLM Loop checkpoint"
         if model_spec.model_format != "pytorch" or quantization not in (None, "none"):
             return False, "GLM-5.4 Transformers requires the BF16 checkpoint"
+        if not virtual_env_allows_missing_engine():
+            error = _glm54_runtime_error()
+            if error:
+                return False, error
         return True
+
+    @classmethod
+    def validate_launch(cls, llm_family: LLMFamilyV2) -> None:
+        if not virtual_env_allows_missing_engine():
+            error = _glm54_runtime_error()
+            if error:
+                raise ValueError(error)
+
+    def load(self) -> None:
+        error = _glm54_runtime_error()
+        if error:
+            raise ValueError(error)
+        super().load()
 
     def build_inputs_from_messages(self, messages: List[Dict], generate_config: Dict):
         # AutoProcessor renders directly, bypassing ChatModelMixin.get_full_context.

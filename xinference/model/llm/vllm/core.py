@@ -825,7 +825,7 @@ class VLLMModel(WeightCachedModel, LLM):
             raise ValueError(
                 "Forced tool choice cannot be combined with " + ", ".join(conflicts)
             )
-        # GLM-5.3 always opens a reasoning block. DeepSeek defaults to no
+        # GLM-5.3 and GLM-5.4 always start with reasoning. DeepSeek defaults to no
         # thinking for forced calls unless an explicit control requests it.
         context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
@@ -835,7 +835,7 @@ class VLLMModel(WeightCachedModel, LLM):
         thinking = context.get("enable_thinking", context.get("thinking"))
         if thinking is None and effort is not None:
             thinking = getattr(parser, "enable_thinking", False)
-        enabled = self._model_family_name() == "glm-5.3" or (
+        enabled = self._model_family_name() in ("glm-5.3", "glm-5.4") or (
             thinking is True and effort != "none"
         )
         # The tool-call schema is applied after reasoning ends. Reject missing
@@ -5130,6 +5130,13 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         error = muse_python_error(llm_family)
         if error:
             raise ValueError(error)
+        if (
+            llm_family.has_architecture("GlmLoopForConditionalGeneration")
+            and not _virtual_env_allows_missing_vllm()
+        ):
+            error = _glm54_runtime_error()
+            if error:
+                raise ValueError(error)
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             if not _virtual_env_allows_missing_vllm():
                 error = _qwen4_runtime_error()

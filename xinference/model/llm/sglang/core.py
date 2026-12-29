@@ -2514,6 +2514,13 @@ class SGLANGVisionModel(SGLANGModel):
         if error:
             raise ValueError(error)
         super().validate_launch(llm_family)
+        if (
+            llm_family.has_architecture("GlmLoopForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            error = _glm54_runtime_error()
+            if error:
+                raise ValueError(error)
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             if not cls._is_linux() or not cls._has_cuda_device():
                 raise ValueError("Qwen4's SGLang backend requires Linux with CUDA")

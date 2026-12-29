@@ -2393,15 +2393,27 @@ async def test_deepseek_v41_forced_tools_thinking(
 @pytest.mark.parametrize(
     "runtime", ["ready", "hidden", "no-parser", "early-constraints"]
 )
-async def test_glm53_forced_tool_choice(monkeypatch, stream, named, history, runtime):
+@pytest.mark.parametrize("family", ["glm-5.3", "glm-5.4"])
+async def test_glm5_forced_tool_choice(
+    monkeypatch, stream, named, history, runtime, family, tmp_path
+):
     from ...model.llm.vllm import core as vllm_core
 
-    family = "glm-5.3"
     api, model = _build_mock_chat_api(
         monkeypatch, {"model_family": family, "model_engine": "vLLM"}
     )
     model.is_vllm_backend.return_value = True
-    backend = object.__new__(vllm_core.VLLMChatModel)
+    backend = object.__new__(
+        vllm_core.VLLMMultiModel if family == "glm-5.4" else vllm_core.VLLMChatModel
+    )
+    if family == "glm-5.4":
+        backend.model_path = str(tmp_path)
+        media = SimpleNamespace(
+            process_vision_info=lambda *a, **kw: (None, None, {}),
+            process_audio_info=None,
+            process_mm_info=None,
+        )
+        monkeypatch.setitem(sys.modules, "qwen_omni_utils", media)
     backend.model_uid = family
     backend.model_family = next(
         f for f in vllm_core.BUILTIN_LLM_FAMILIES if f.model_name == family
@@ -2424,6 +2436,8 @@ async def test_glm53_forced_tool_choice(monkeypatch, stream, named, history, run
     model.prepare_reasoning_request.side_effect = preflight
 
     async def generate(prompt, config, tools, request_id=None):
+        if isinstance(prompt, dict):
+            prompt = prompt["prompt"]
         assert not tools and not config["stream"]
         if history:
             assert "<|assistant|><think></think>Berlin." in prompt
@@ -2489,6 +2503,8 @@ async def test_glm53_forced_tool_choice(monkeypatch, stream, named, history, run
             "stream": stream,
         }
     )
+    # Multimodal preprocessing yields while the disconnect listener is active.
+    request.receive = asyncio.Event().wait
     request.is_disconnected = AsyncMock(return_value=False)
     if runtime in {"no-parser", "early-constraints"}:
         with pytest.raises(HTTPException, match="reasoning boundary") as exc:
