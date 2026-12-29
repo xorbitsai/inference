@@ -23,7 +23,7 @@ from typing import (
 
 from ...core.exceptions import PrefillRedirect, RequestQueueFullError
 from ...core.large_prefill import XL_PREFILL_FIELDS, PrefillRoute
-from ...inference_diagnostics import ChatDiagnostics, engine_timings, record
+from ...inference_diagnostics import ChatDiagnostics, engine_timings, record_redirect
 from .large_prefill import (
     XL_TOKENS,
     LargePrefillClient,
@@ -88,6 +88,14 @@ def uncached_input_tokens(total: int, cached: int) -> int:
     if type(cached) is not int or not 0 <= cached <= total:
         return total
     return total - cached
+
+
+def _prefill_class(total: int, uncached: int, long_tokens: int) -> str:
+    if uncached >= XL_TOKENS:
+        return "xl"
+    if uncached >= long_tokens:
+        return "long_cold"
+    return "long_hot" if total >= long_tokens else "short"
 
 
 @dataclass(frozen=True)
@@ -720,7 +728,12 @@ class PrefillAdmission:
         """Hold a claim until first output. A repriced multimodal retry yields None."""
         started = time.monotonic() if queued_at is None else queued_at
         local_started = started
+        cost = uncached_input_tokens(tokens, resident)
         if diagnostics is not None:
+            diagnostics.prefill_started = local_started
+            diagnostics.fields["admission_class"] = _prefill_class(
+                tokens, cost, self.policy.long_tokens
+            )
             diagnostics.fields.setdefault(
                 "xl_active_at_entry", self.xl_stats["active"] > 0
             )
@@ -731,7 +744,6 @@ class PrefillAdmission:
             if started >= expires:
                 raise RequestQueueFullError("Long prefill queue timed out")
             started = min(started, expires - self.policy.timeout_ms / 1000)
-        cost = uncached_input_tokens(tokens, resident)
         heavy = cost >= self.policy.long_tokens
         self.pending += cost
         if not heavy:
@@ -763,6 +775,7 @@ class PrefillAdmission:
 
         try:
             if heavy:
+                original_cost = cost
                 cost, extra = await self._acquire(
                     request_id,
                     started,
@@ -774,6 +787,10 @@ class PrefillAdmission:
                     route,
                 )
                 heavy = held = cost >= self.policy.long_tokens
+                if diagnostics is not None and cost != original_cost:
+                    diagnostics.fields["admission_class"] = _prefill_class(
+                        tokens, cost, self.policy.long_tokens
+                    )
                 if not heavy:
                     self.short_pending += 1
                     if on_reprice is not None:
@@ -819,6 +836,20 @@ class PrefillAdmission:
             ) -> None:
                 nonlocal decoding
                 if released:
+                    # Some vLLM streams report cache hits only in the final
+                    # usage. Correct the class without changing first-token time.
+                    if (
+                        finished
+                        and diagnostics is not None
+                        and "local_first_output_ms" in diagnostics.fields
+                        and type(total) is int
+                        and type(cached) is int
+                        and 0 <= cached <= total
+                    ):
+                        diagnostics.fields["prefill_cache_reported"] = True
+                        diagnostics.fields["prefill_class"] = _prefill_class(
+                            total, total - cached, self.policy.long_tokens
+                        )
                     if decoding and finished:
                         decoding = False
                         self._decoding -= 1
@@ -844,17 +875,13 @@ class PrefillAdmission:
                         fields["local_first_output_ms"] = round(
                             (now - local_started) * 1000, 3
                         )
-                        fields["prefill_cache_reported"] = (
-                            type(cached) is int and 0 <= cached <= total
+                        reported = type(cached) is int and 0 <= cached <= total
+                        fields["prefill_cache_reported"] = reported
+                        fields["prefill_class"] = _prefill_class(
+                            total,
+                            count if reported else max(0, total - (tokens - cost)),
+                            self.policy.long_tokens,
                         )
-                        if count >= XL_TOKENS:
-                            fields["prefill_class"] = "xl"
-                        elif actual_heavy:
-                            fields["prefill_class"] = "long_cold"
-                        elif total >= self.policy.long_tokens:
-                            fields["prefill_class"] = "long_hot"
-                        else:
-                            fields["prefill_class"] = "short"
                 if timed:
                     self.last_ttft["long" if actual_heavy else "short"] = now - started
                 if held:
@@ -891,15 +918,14 @@ class PrefillAdmission:
             yield observe
         except PrefillRedirect:
             # A withdrawn source never emits a successful engine record.
-            if diagnostics is not None:
-                record(
-                    "prefill_redirect",
-                    inference_id=diagnostics.key,
-                    replica=diagnostics.fields.get("replica"),
-                    local_admission_ms=round(
-                        (time.monotonic() - local_started) * 1000, 3
-                    ),
-                )
+            if diagnostics is not None and not record_redirect(
+                inference_id=diagnostics.key,
+                replica=diagnostics.fields.get("replica"),
+                xl_active_at_entry=diagnostics.fields["xl_active_at_entry"],
+                admission_class=diagnostics.fields["admission_class"],
+                local_admission_ms=round((time.monotonic() - local_started) * 1000, 3),
+            ):
+                self.xl_stats["redirect_log_dropped"] += 1
             raise
         finally:
             if decoding:

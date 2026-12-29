@@ -506,6 +506,44 @@ async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_prefill", [True, False])
+async def test_replacement_preserves_public_actor_capacity_rejections(has_prefill):
+    from ..llm.large_prefill import LargePrefillClient
+    from ..llm.prefill import PrefillAdmission, PrefillPolicy
+
+    actor, recorder = _actor([])
+    actor._request_limits = 8
+    gate = actor._model._prefill = PrefillAdmission(PrefillPolicy())
+    gate._large_prefill = LargePrefillClient(AsyncMock())
+
+    async def replacement():
+        samples = [_sample(0, True), _sample(1, True)]
+        if has_prefill:
+            samples.append(
+                {
+                    "engine_index": -1,
+                    "fresh": True,
+                    "xl_prefill_blocked_actor": 0,
+                    "xl_prefill_started": 2,
+                }
+            )
+        return 0, samples
+
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=replacement)
+    for _ in range(3):
+        assert actor.get_large_prefill_capacity() == 0
+    for _ in range(2):
+        await actor._export_scheduler_metrics()
+    assert [
+        (index, value)
+        for name, _, index, value in recorder.calls
+        if name == "vllm_xl_prefill_blocked_actor"
+    ] == [("replica", 3)] * 2
+    if has_prefill:
+        assert ("vllm_xl_prefill_started", "set", "replica", 2) in recorder.calls
+
+
+@pytest.mark.asyncio
 async def test_older_replacement_clears_missing_prefill_counters():
     actor, recorder = _actor([])
     actor._model.prefill_metrics = lambda: {"long_prefill_admissions": 5}

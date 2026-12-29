@@ -82,6 +82,8 @@ def test_reserve_regular_capacity(active, slots):
         ("key", 0),
         ("cached", 0),
         ("unreachable", 0),
+        ("missing", 0),
+        ("disabled", 0),
         ("full", 0),
         ("invalid", 0),
         ("replaced", 0),
@@ -105,6 +107,14 @@ async def test_xl_supervisor_selection(monkeypatch, kind, expected):
     probe = "probe_available"
     if kind == "unreachable":
         models[1].get_large_prefill_capacity.side_effect = TimeoutError()
+        probe = "probe_error"
+    elif kind in ("missing", "disabled"):
+        peer = _chat_actor(8)
+        if kind == "disabled":
+            peer._model._prefill = SimpleNamespace(_large_prefill=None)
+        models[1].get_large_prefill_capacity.side_effect = (
+            peer.get_large_prefill_capacity
+        )
         probe = "probe_error"
     elif kind == "invalid":
         models[1].get_large_prefill_capacity.return_value = True

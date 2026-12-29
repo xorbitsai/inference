@@ -215,8 +215,9 @@ model_unexpected_termination = Gauge(
 )
 xl_prefill_routing_events = Gauge(
     "xinference:xl_prefill_routing_events",
-    "Cumulative XL prefill peer probe outcomes and initial routing decisions "
-    "since model registration. Redirect decisions can precede a failed reservation.",
+    "Cumulative XL prefill probes and initial routing decisions since model "
+    "registration. Probe errors include unavailable or disabled peers. "
+    "Redirect decisions can precede a failed reservation.",
 )
 
 # Token Router Monitoring V2.1 control-plane metrics.  These are snapshots
@@ -758,7 +759,8 @@ def update_cluster_metrics(
         if (
             dist
             and "xl_prefill_events" in dist
-            and str(info.get("model_engine", "vllm")).lower() == "vllm"
+            and str(model_type).lower() == "llm"
+            and str(info.get("model_engine")).lower() == "vllm"
         ):
             # Publish a zero baseline before the first XL request.
             for event in (

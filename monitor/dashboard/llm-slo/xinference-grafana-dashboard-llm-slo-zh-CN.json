@@ -1375,6 +1375,50 @@
           "min": 0
         }
       }
+    },
+    {
+      "id": 410,
+      "title": "副本启动以来的累计值",
+      "description": "用于核对首次采集前发生的事件。副本替换后重新累计。丢弃的日志只表示诊断记录缺失，移交仍可成功。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 开始 · 副本 {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 首次输出 · 副本 {{replica_index}}",
+          "refId": "B"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 源端移交 · 副本 {{replica_index}}",
+          "refId": "C"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_redirect_log_dropped{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 改道日志丢弃 · 副本 {{replica_index}}",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 206
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
     }
   ],
   "refresh": "30s",

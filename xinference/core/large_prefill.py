@@ -17,11 +17,12 @@ XL_PREFILL_FIELDS = {
     "active": "Admitted XL prefills still awaiting first output.",
     "started": "XL prefills admitted since replica start.",
     "first_outputs": "Admitted XL prefills reaching first output since replica start.",
-    "reselect_attempts": "Peer reservation RPCs attempted by the source.",
+    "reselect_attempts": "Peer reservation RPCs counted at completion, including failures.",
     "reselect_timeouts": "Peer reservation RPCs that timed out.",
     "reselect_errors": "Peer reservation RPCs failing for a reason other than timeout.",
     "reselect_rpc_seconds": "Cumulative source time in peer reservation RPCs, including failures.",
     "reselect_redirects": "Source waiters withdrawn for an actual redirect.",
+    "redirect_log_dropped": "Source redirect diagnostics dropped at enqueue time.",
     "target_arrivals": "Peer reservations consumed by incoming chats.",
     "handoff_seconds": "Cumulative target reservation to arrival time, overlapping the RPC.",
     "target_admissions": "Transferred requests admitted on the target.",
@@ -76,6 +77,7 @@ class PrefillRoute:
     reservation: str = ""
     deadline: Optional[float] = None
     reserved_at: Optional[float] = None
+    handoff_seconds: Optional[float] = None
 
 
 chat_route: ContextVar[Optional[PrefillRoute]] = ContextVar("chat_route", default=None)

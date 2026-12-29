@@ -1375,6 +1375,50 @@
           "min": 0
         }
       }
+    },
+    {
+      "id": 410,
+      "title": "Replica totals since startup",
+      "description": "Use these snapshots to check events before the first scrape. Replacement resets the totals. Dropped logs are missing diagnostics, not failed handoffs.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Starts · replica {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · First outputs · replica {{replica_index}}",
+          "refId": "B"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Source handoffs · replica {{replica_index}}",
+          "refId": "C"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_redirect_log_dropped{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Dropped handoff logs · replica {{replica_index}}",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 206
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
     }
   ],
   "refresh": "30s",

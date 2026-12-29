@@ -89,7 +89,17 @@ def test_xl_prefill_panels_match_exported_fields_and_locales() -> None:
     assert all("$model_name" in expr for expr in expressions)
     fields = set(re.findall(r"xinference:vllm_xl_prefill_(\w+)", " ".join(expressions)))
     assert {"active", "reselect_redirects", "target_first_outputs"} <= fields
-    assert fields <= XL_PREFILL_FIELDS.keys()
+    assert fields == XL_PREFILL_FIELDS.keys()
+    # A first scrape of 1 followed by 1 looks like zero activity to increase().
+    totals = [t["expr"] for t in signatures[0][410]]
+    assert all("increase(" not in expr for expr in totals)
+    for field in (
+        "started",
+        "first_outputs",
+        "reselect_redirects",
+        "redirect_log_dropped",
+    ):
+        assert any(f"xinference:vllm_xl_prefill_{field}{{" in expr for expr in totals)
     assert any("xinference:xl_prefill_routing_events" in expr for expr in expressions)
     for expr in expressions:
         if " / " in expr:

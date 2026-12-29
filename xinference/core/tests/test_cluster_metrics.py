@@ -840,6 +840,17 @@ async def test_xl_prefill_metrics_snapshot_starts_at_zero_and_drops_stale_pairs(
         await SupervisorActor.get_cluster_metrics_data(supervisor), models
     )
     assert gauge.get(labels) == 1
+    for spec in (
+        {"model_type": "embedding", "model_engine": "vLLM"},
+        {"model_type": "audio"},
+        {"model_type": "LLM"},
+        {"model_type": "LLM", "model_engine": "SGLang"},
+    ):
+        metrics.update_cluster_metrics(snapshot, {"m": {"model_name": "demo", **spec}})
+        with pytest.raises(KeyError):
+            gauge.get(labels)
+    metrics.update_cluster_metrics(snapshot, models)
+    assert gauge.get(labels) == 0
     pair.active_replica_ids.pop()
     metrics.update_cluster_metrics(
         await SupervisorActor.get_cluster_metrics_data(supervisor), models

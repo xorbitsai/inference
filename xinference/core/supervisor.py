@@ -10257,6 +10257,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         except Exception:
             # Old workers and unavailable measurements preserve normal routing.
             slots = None
+        # A disabled or unsupported peer returns None. Only a valid zero
+        # means the peer actually checked capacity and refused the request.
         if type(slots) is not int or slots < 0:
             event = "probe_error"
             slots = 0

@@ -100,7 +100,6 @@ class LargePrefillClient:
     async def _offer(self, ticket, future, route, deadline, closed):
         rid = "pr-" + uuid.uuid4().hex
         started = time.monotonic()
-        self.rpc_stats["reselect_attempts"] += 1
         try:
             async with timeout(_RPC_SECONDS):
                 remaining = deadline - time.monotonic()
@@ -113,6 +112,8 @@ class LargePrefillClient:
             logger.debug("XL peer unavailable", exc_info=True)
             return
         finally:
+            # A scrape during the RPC must not split the count from its duration.
+            self.rpc_stats["reselect_attempts"] += 1
             self.rpc_stats["reselect_rpc_seconds"] += time.monotonic() - started
         if peer is not None:
             offer = PrefillRedirect(peer, rid)
