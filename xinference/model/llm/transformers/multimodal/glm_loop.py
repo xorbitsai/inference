@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import torch
 
+from .....core.exceptions import InvalidModelRequestError
 from ....utils import virtual_env_allows_missing_engine
 from ...llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
 from ...utils import _decode_image
@@ -42,6 +43,8 @@ class GlmLoopModel(Glm4_1VModel):
     ) -> Union[bool, Tuple[bool, str]]:
         if not model_family.has_architecture("GlmLoopForConditionalGeneration"):
             return False, "Expected a GLM Loop checkpoint"
+        if "vision" not in model_family.model_ability:
+            return False, "GLM-5.4 Transformers requires vision capability"
         if model_spec.model_format != "pytorch" or quantization not in (None, "none"):
             return False, "GLM-5.4 Transformers requires the BF16 checkpoint"
         if not virtual_env_allows_missing_engine():
@@ -124,16 +127,30 @@ class GlmLoopModel(Glm4_1VModel):
         for message in GlmLoopModel._normalize_tool_call_arguments_to_dict(messages):
             content = message.get("content")
             if isinstance(content, list):
-                content = [
-                    (
-                        {
-                            "type": "image",
-                            "image": _decode_image(part["image_url"]["url"]),
-                        }
-                        if part.get("type") == "image_url"
-                        else part
-                    )
-                    for part in content
-                ]
+                parts = []
+                for part in content:
+                    if (
+                        isinstance(part, dict)
+                        and part.get("type") == "text"
+                        and isinstance(part.get("text"), str)
+                    ):
+                        parts.append({"type": "text", "text": part["text"]})
+                    elif (
+                        isinstance(part, dict)
+                        and part.get("type") == "image_url"
+                        and isinstance(part.get("image_url"), dict)
+                        and isinstance(part["image_url"].get("url"), str)
+                    ):
+                        parts.append(
+                            {
+                                "type": "image",
+                                "image": _decode_image(part["image_url"]["url"]),
+                            }
+                        )
+                    else:
+                        raise InvalidModelRequestError(
+                            "GLM-5.4 Transformers requires text or image_url content parts"
+                        )
+                content = parts
             result.append({**message, "content": content or ""})
         return result

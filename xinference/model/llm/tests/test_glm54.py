@@ -1,5 +1,6 @@
 # CI: linux
 import base64
+import os
 import sys
 from io import BytesIO
 from types import SimpleNamespace
@@ -171,11 +172,16 @@ async def test_glm54_request(monkeypatch, cls, effort, flag, tmp_path):
             "reasoning_content": flag,
         },
     }
+    if cls is vl.VLLMMultiModel:
+        with pytest.raises(vl.InvalidModelRequestError, match="text only"):
+            await model._prepare_chat_inputs(messages, config)
+        messages[0]["content"] = "inspect"
+        media.process_vision_info = lambda *args, **kwargs: (None, None, {})
     result = await model._prepare_chat_inputs(messages, config)
     if cls is vl.VLLMMultiModel:
         inputs, passed, kwargs, params = result
         prompt = inputs["prompt"]
-        assert inputs["multi_modal_data"]["image"] == [image]
+        assert "multi_modal_data" not in inputs
         assert params["chat_template_kwargs"]["enable_thinking"] is True
     else:
         prompt, images, passed, kwargs, params = result
@@ -186,7 +192,8 @@ async def test_glm54_request(monkeypatch, cls, effort, flag, tmp_path):
     assert passed == tools
     assert kwargs["enable_thinking"] is True
     assert f"Reasoning Effort: {effort.title()}" in prompt
-    assert "<|image|>" in prompt and "lookup items" in prompt
+    assert ("<|image|>" in prompt) == (cls is sg.SGLANGVisionModel)
+    assert "lookup items" in prompt
     assert "<tool_response>found</tool_response>" in prompt
     assert prompt.endswith("<|assistant|><think>")
     call = prompt[
@@ -454,3 +461,80 @@ def test_glm54_tool_choice(stream, choice, nested):
     assert rendered["reasoning_effort"] == "high"
     assert config["tools"] == tools
     assert context.get("tools") == (tools if nested else None)
+
+
+def test_glm54_vllm_text_only(monkeypatch):
+    monkeypatch.setattr(vl, "VLLM_VERSION", version.parse("0.34.1rc1"))
+    family = match_llm("glm-5.4", "pytorch", 754, "none")
+    model = vl.VLLMMultiModel("glm54-test", family, "/models/test", {})
+    model._device_count = 1
+    limits = {"image": 0, "video": 0}
+    for config in ({}, {"limit_mm_per_prompt": '{"image":0}'}):
+        assert model._sanitize_model_config(config)["limit_mm_per_prompt"] == limits
+        assert model.get_limit_mm_per_prompt() == limits
+    for config in (
+        {"enable_mm_embeds": True},
+        {"limit_mm_per_prompt": {"image": 1}},
+        {"limit_mm_per_prompt": {"video": {"count": 1}}},
+    ):
+        with pytest.raises(ValueError, match="text only"):
+            model._sanitize_model_config(config)
+
+
+def test_glm54_transformers_vision():
+    from ..transformers.multimodal.glm_loop import GlmLoopModel
+
+    family = match_llm("glm-5.4", "pytorch", 754, "none").copy(deep=True)
+    family.model_ability = ["chat"]
+    assert GlmLoopModel.match_json(family, family.model_specs[0], "none")[0] is False
+    for part in (
+        {"type": "audio"},
+        {"type": "video_url"},
+        {"type": "image_url"},
+        {"type": "unknown"},
+    ):
+        with pytest.raises(vl.InvalidModelRequestError):
+            GlmLoopModel._get_processed_msgs([{"role": "user", "content": [part]}])
+
+
+def test_glm54_real_processor():
+    """Set GLM54_PROCESSOR_PATH to a local BF16 processor directory."""
+    path = os.environ.get("GLM54_PROCESSOR_PATH")
+    if not path:
+        pytest.skip("GLM-5.4 processor files not configured")
+    from PIL import Image
+    from transformers import AutoProcessor
+
+    from ..transformers.multimodal.glm_loop import GlmLoopModel
+
+    model = object.__new__(GlmLoopModel)
+    model._model = SimpleNamespace(device="cpu")
+    model._processor = AutoProcessor.from_pretrained(path, local_files_only=True)
+    model.model_family = match_llm("glm-5.4", "pytorch", 754, "none")
+    model.prepare_parse_reasoning_content(True, True)
+    buf = BytesIO()
+    Image.new("RGB", (224, 224)).save(buf, format="PNG")
+    url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": url}},
+            ],
+        }
+    ]
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "lookup items",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    batch = model.build_inputs_from_messages(messages, {"tools": tools})
+    assert batch["pixel_values"].numel() > 0
+    prompt = model._processor.tokenizer.decode(batch["input_ids"][0])
+    assert "lookup items" in prompt and "describe" in prompt

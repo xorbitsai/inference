@@ -5351,6 +5351,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     def _sanitize_model_config(
         self, model_config: Optional[VLLMModelConfig]
     ) -> VLLMModelConfig:
+        glm_loop = self.model_family.has_architecture("GlmLoopForConditionalGeneration")
         had_explicit_limit = bool(
             isinstance(model_config, dict)
             and "limit_mm_per_prompt" in model_config
@@ -5391,6 +5392,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     parsed_counts[key] = cast(int, count_value)
                 parsed_limit = copy.deepcopy(candidate)
             except Exception as e:  # noqa: BLE001
+                if glm_loop:
+                    raise ValueError("Invalid GLM-5.4 limit_mm_per_prompt") from e
                 logger.warning(
                     "Failed to parse limit_mm_per_prompt %r; using compatibility "
                     "fallback for request preflight: %s",
@@ -5398,6 +5401,18 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     e,
                 )
                 had_explicit_limit = False
+
+        if glm_loop:
+            # GLM Loop media preprocessing requires vLLM's Rust frontend.
+            if any((parsed_counts or {}).values()) or model_config.get(
+                "enable_mm_embeds"
+            ):
+                raise ValueError(
+                    "GLM-5.4 on vLLM supports text only. Use SGLang or Transformers for images."
+                )
+            self._explicit_limit_mm_per_prompt = {"image": 0, "video": 0}
+            model_config["limit_mm_per_prompt"] = {"image": 0, "video": 0}
+            return model_config
 
         self._explicit_limit_mm_per_prompt = (
             parsed_counts if had_explicit_limit else None
@@ -5560,6 +5575,16 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     async def _prepare_chat_inputs(
         self, messages: List[ChatCompletionMessage], generate_config: Optional[Dict]
     ):
+        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
+            for message in messages:
+                content = message.get("content")
+                if isinstance(content, list) and any(
+                    not isinstance(part, dict) or part.get("type") != "text"
+                    for part in content
+                ):
+                    raise InvalidModelRequestError(
+                        "GLM-5.4 on vLLM supports text only. Use SGLang or Transformers for images."
+                    )
         tools = (
             list(generate_config.pop("tools", None) or []) if generate_config else None
         )

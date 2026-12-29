@@ -21,127 +21,131 @@ msgstr ""
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:5
 msgid "glm-5.4"
-msgstr ""
+msgstr "glm-5.4"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:7
 msgid "**Context Length:** 1048576"
-msgstr "**Context Length:** 1048576"
+msgstr "**Lunghezza del contesto:** 1048576"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:8
 msgid "**Model Name:** glm-5.4"
-msgstr ""
+msgstr "**Nome del modello:** glm-5.4"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:9
 msgid "**Languages:** en, zh"
-msgstr "**Languages:** en, zh"
+msgstr "**Lingue:** en, zh"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:10
 msgid "**Abilities:** chat, vision, tools, reasoning"
-msgstr ""
+msgstr "**Funzionalità:** chat, visione, uso di strumenti, ragionamento"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:11
 msgid "**Description:** GLM-5.4 is a multimodal Loop Transformer for reasoning, coding and agentic tasks."
-msgstr ""
+msgstr "**Descrizione:** GLM-5.4 è un Loop Transformer multimodale per ragionamento, programmazione e attività degli agenti."
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:14
 msgid "Runtime requirements"
-msgstr ""
+msgstr "Requisiti di esecuzione"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:16
+msgid "In Xinference, vLLM supports text only. For image input, use SGLang or Transformers (BF16)."
+msgstr "In Xinference, vLLM supporta solo il testo. Per le immagini usare SGLang o Transformers (BF16)."
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:18
 msgid "The model virtual environment installs a pinned development build from `vLLM PR 77220 <https://github.com/vllm-project/vllm/pull/77220>`__, `SGLang PR 60922 <https://github.com/sgl-project/sglang/pull/60922>`__ or `Transformers PR 52355 <https://github.com/huggingface/transformers/pull/52355>`__. Transformers supports BF16 only. Install Git and allow access to GitHub. Building vLLM also requires a CUDA toolchain."
-msgstr ""
+msgstr "L’ambiente virtuale installa una versione di sviluppo specifica da `vLLM PR 77220 <https://github.com/vllm-project/vllm/pull/77220>`__, `SGLang PR 60922 <https://github.com/sgl-project/sglang/pull/60922>`__, `Transformers PR 52355 <https://github.com/huggingface/transformers/pull/52355>`__. Transformers supporta solo BF16. Servono Git e accesso a GitHub. Per compilare vLLM servono anche gli strumenti CUDA."
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:23
+#: doc/source/models/builtin/llm/glm-5.4.rst:25
 msgid "On workers with limited RAM, set ``MAX_JOBS=2`` and ``NVCC_THREADS=1`` before starting the worker to limit parallel compilation of vLLM. Set ``CUDA_HOME`` to the CUDA toolkit directory and add ``$CUDA_HOME/bin`` to ``PATH``."
-msgstr ""
+msgstr "Con poca RAM, impostare ``MAX_JOBS=2``, ``NVCC_THREADS=1`` prima di avviare il worker per limitare la compilazione parallela. Impostare ``CUDA_HOME`` sulla directory CUDA e aggiungere ``$CUDA_HOME/bin`` a ``PATH``."
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:27
+#: doc/source/models/builtin/llm/glm-5.4.rst:29
 msgid "If the worker already runs a compatible build such as ``vllm/vllm-openai:glm54`` or ``lmsysorg/sglang:glm-5.4``, install ``qwen-omni-utils`` and ``audioread`` for vLLM or ``qwen-vl-utils!=0.0.9`` for SGLang and pass ``--disable-virtual-env`` to ``xinference launch``. Xinference checks for ``GlmLoopForConditionalGeneration`` in the engine registry. See the `vLLM recipe <https://recipes.vllm.ai/zai-org/GLM-5.4>`__ and `SGLang recipe <https://docs.sglang.io/cookbook/autoregressive/GLM/GLM-5.4>`__ for hardware and installation instructions."
-msgstr ""
+msgstr "Con build compatibili come ``vllm/vllm-openai:glm54``, ``lmsysorg/sglang:glm-5.4``, installare ``qwen-omni-utils``, ``audioread`` per vLLM o ``qwen-vl-utils!=0.0.9`` per SGLang. Usare ``--disable-virtual-env`` con ``xinference launch``. Xinference verifica la registrazione di ``GlmLoopForConditionalGeneration``. Per hardware e installazione consultare `vLLM recipe <https://recipes.vllm.ai/zai-org/GLM-5.4>`__, `SGLang recipe <https://docs.sglang.io/cookbook/autoregressive/GLM/GLM-5.4>`__."
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:36
+#: doc/source/models/builtin/llm/glm-5.4.rst:38
 msgid "Choose ``pytorch`` with ``none`` for BF16, or ``fp8`` with ``FP8`` or ``MXFP8`` for the corresponding quantized checkpoint."
-msgstr ""
+msgstr "Per BF16 scegliere ``pytorch`` + ``none``. Per i modelli quantizzati scegliere ``fp8`` + ``FP8`` / ``MXFP8``."
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:41
+#: doc/source/models/builtin/llm/glm-5.4.rst:43
 msgid "Specifications"
-msgstr "Specifications"
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:45
-msgid "Model Spec 1 (pytorch, 754 Billion)"
-msgstr ""
+msgstr "Specifiche"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:47
-msgid "**Model Format:** pytorch"
-msgstr "**Model Format:** pytorch"
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:48
-#: doc/source/models/builtin/llm/glm-5.4.rst:64
-#: doc/source/models/builtin/llm/glm-5.4.rst:80
-msgid "**Model Size (in billions):** 754"
-msgstr ""
+msgid "Model Spec 1 (pytorch, 754 Billion)"
+msgstr "Variante 1 (pytorch, 754 miliardi)"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:49
-msgid "**Quantizations:** none"
-msgstr "**Quantizations:** none"
+msgid "**Model Format:** pytorch"
+msgstr "**Formato:** pytorch"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:50
-msgid "**Engines**: vLLM, Transformers, SGLang"
-msgstr ""
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:51
-msgid "**Model ID:** zai-org/GLM-5.4-BF16"
-msgstr ""
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:52
-msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-BF16>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-BF16>`__"
-msgstr ""
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:54
-#: doc/source/models/builtin/llm/glm-5.4.rst:70
-#: doc/source/models/builtin/llm/glm-5.4.rst:86
-#, python-brace-format
-msgid "Execute the following command to launch the model, remember to replace ``${quantization}`` with your chosen quantization method from the options listed above::"
-msgstr "Execute the following command to launch the model, remember to replace ``${quantization}`` with your chosen quantization method from the options listed above::"
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:61
-msgid "Model Spec 2 (fp8, 754 Billion)"
-msgstr ""
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:63
-#: doc/source/models/builtin/llm/glm-5.4.rst:79
-msgid "**Model Format:** fp8"
-msgstr "**Model Format:** fp8"
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:65
-msgid "**Quantizations:** FP8"
-msgstr "**Quantizations:** FP8"
-
 #: doc/source/models/builtin/llm/glm-5.4.rst:66
 #: doc/source/models/builtin/llm/glm-5.4.rst:82
-msgid "**Engines**: vLLM, SGLang"
-msgstr ""
+msgid "**Model Size (in billions):** 754"
+msgstr "**Dimensioni (miliardi):** 754"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:51
+msgid "**Quantizations:** none"
+msgstr "**Quantizzazione:** none"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:52
+msgid "**Engines**: vLLM, Transformers, SGLang"
+msgstr "**Motori**: vLLM, Transformers, SGLang"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:53
+msgid "**Model ID:** zai-org/GLM-5.4-BF16"
+msgstr "**ID modello:** zai-org/GLM-5.4-BF16"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:54
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-BF16>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-BF16>`__"
+msgstr "**Repository**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-BF16>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-BF16>`__"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:56
+#: doc/source/models/builtin/llm/glm-5.4.rst:72
+#: doc/source/models/builtin/llm/glm-5.4.rst:88
+#, python-brace-format
+msgid "Execute the following command to launch the model, remember to replace ``${quantization}`` with your chosen quantization method from the options listed above::"
+msgstr "Sostituire ``${quantization}`` con la quantizzazione scelta e avviare il modello con il comando seguente::"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:63
+msgid "Model Spec 2 (fp8, 754 Billion)"
+msgstr "Variante 2 (fp8, 754 miliardi)"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:65
+#: doc/source/models/builtin/llm/glm-5.4.rst:81
+msgid "**Model Format:** fp8"
+msgstr "**Formato:** fp8"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:67
-msgid "**Model ID:** zai-org/GLM-5.4-FP8"
-msgstr ""
+msgid "**Quantizations:** FP8"
+msgstr "**Quantizzazione:** FP8"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:68
+#: doc/source/models/builtin/llm/glm-5.4.rst:84
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**Motori**: vLLM, SGLang"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:69
+msgid "**Model ID:** zai-org/GLM-5.4-FP8"
+msgstr "**ID modello:** zai-org/GLM-5.4-FP8"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:70
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-FP8>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-FP8>`__"
-msgstr ""
+msgstr "**Repository**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-FP8>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-FP8>`__"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:77
+#: doc/source/models/builtin/llm/glm-5.4.rst:79
 msgid "Model Spec 3 (fp8, 754 Billion)"
-msgstr ""
-
-#: doc/source/models/builtin/llm/glm-5.4.rst:81
-msgid "**Quantizations:** MXFP8"
-msgstr ""
+msgstr "Variante 3 (fp8, 754 miliardi)"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:83
-msgid "**Model ID:** zai-org/GLM-5.4"
-msgstr ""
+msgid "**Quantizations:** MXFP8"
+msgstr "**Quantizzazione:** MXFP8"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:84
+#: doc/source/models/builtin/llm/glm-5.4.rst:85
+msgid "**Model ID:** zai-org/GLM-5.4"
+msgstr "**ID modello:** zai-org/GLM-5.4"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:86
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4>`__"
-msgstr ""
+msgstr "**Repository**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4>`__"
