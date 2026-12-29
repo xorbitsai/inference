@@ -1,0 +1,63 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-29 23:52+0800\n"
+"PO-Revision-Date: 2026-12-29 23:52+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: es\n"
+"Language-Team: es <LL@li.org>\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0 ? "
+"1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:5
+msgid "DT-OCR-1.0"
+msgstr "DT-OCR-1.0"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:7
+msgid "**Model Name:** DT-OCR-1.0"
+msgstr "**Nombre del modelo:** DT-OCR-1.0"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:8
+msgid "**Model Family:** ocr"
+msgstr "**Familia del modelo:** ocr"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:9
+msgid "**Abilities:** ocr"
+msgstr "**Capacidades:** ocr"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**ControlNet disponible:** Ninguno"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:13
+msgid "Specifications"
+msgstr "Especificaciones"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:15
+msgid "**Model ID:** inclusionAI/DT-OCR-1.0"
+msgstr "**ID del modelo:** inclusionAI/DT-OCR-1.0"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:17
+msgid "Choose one engine. Each uses a separate model environment. For FP32 inference on CPU, add ``--n-gpu none --device cpu`` to the Transformers command."
+msgstr "Elija un motor. Cada motor utiliza un entorno de modelo independiente. Para ejecutar la inferencia en FP32 en la CPU, añada ``--n-gpu none --device cpu`` al comando de Transformers."
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:28
+msgid "Xinference downloads DT-OCR from Hugging Face (``main``). The default ``task=\"document\"`` loads PP-DocLayoutV4 on first use and returns Markdown in reading order. Layout weights come from ModelScope (``master``) with Hugging Face (``main``) as a fallback. To reuse a local copy, launch with ``--layout_model_path /path/to/PP-DocLayoutV4``."
+msgstr "Xinference descarga DT-OCR desde Hugging Face (``main``). La tarea predeterminada ``task=\"document\"`` carga PP-DocLayoutV4 en el primer uso y devuelve Markdown en orden de lectura. Los pesos del modelo de análisis de diseño se descargan desde ModelScope (``master``) o, si no están disponibles, desde Hugging Face (``main``). Para reutilizar una copia local, inicie el modelo con ``--layout_model_path /path/to/PP-DocLayoutV4``."
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:34
+msgid "The model environment installs CPU PaddlePaddle. On Linux ARM64, install ``libopenblas0-pthread``. For GPU layout detection, use a separate environment with ``paddlepaddle-gpu==3.3.0`` in place of the CPU package. ``layout_device=\"auto\"`` selects a GPU when available and falls back to CPU."
+msgstr "El entorno del modelo instala PaddlePaddle para CPU. En Linux ARM64, instale ``libopenblas0-pthread``. Para detectar el diseño en la GPU, use un entorno independiente con ``paddlepaddle-gpu==3.3.0`` en lugar del paquete para CPU. ``layout_device=\"auto\"`` selecciona una GPU disponible y recurre a la CPU si es necesario."
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:39
+msgid "For cropped images, ``text``, ``table`` and ``formula`` skip layout detection and return text, HTML and LaTeX respectively. Set ``table_format=\"otsl\"`` for raw table output. ``max_new_tokens`` defaults to 16384 per region."
+msgstr "Para imágenes recortadas, ``text``, ``table`` y ``formula`` omiten la detección del diseño y devuelven texto, HTML y LaTeX, respectivamente. Defina ``table_format=\"otsl\"`` para obtener la salida original de la tabla. El valor predeterminado de ``max_new_tokens`` es 16384 por región."
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:52
+msgid "Install ``pypdfium2`` on the API server for PDF uploads. Page numbers start at 1. With ``return_dict=true``, each entry in ``pages`` contains ``page`` and ``result``. Each block in ``result.blocks`` includes its label, pixel coordinates, reading order and recognized content."
+msgstr "Para subir archivos PDF, instale ``pypdfium2`` en el servidor de la API. Las páginas se numeran a partir de 1. Con ``return_dict=true``, cada entrada de ``pages`` contiene ``page`` y ``result``. Cada bloque de ``result.blocks`` incluye su etiqueta, las coordenadas en píxeles, el orden de lectura y el contenido reconocido."
