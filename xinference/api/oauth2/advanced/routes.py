@@ -64,7 +64,10 @@ def _refresh_key_gauges(auth: AdvancedAuthService) -> None:
                         expired += 1
                         continue
                 except ValueError:
-                    pass
+                    # Unparseable expiry: the key is treated as expired
+                    # (see ApiKeyCache._build_entry), so count it that way.
+                    expired += 1
+                    continue
             active += 1
         _active_gauge.set({}, active)
         _expired_gauge.set({}, expired)
