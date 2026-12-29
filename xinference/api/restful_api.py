@@ -200,6 +200,8 @@ from .utils import get_request_route_path, require_chat_model, require_model
 logger = logging.getLogger(__name__)
 
 INFERENCE_ADMISSION_VERSION = 1
+# Anthropic model objects carry an RFC 3339 ``created_at``; local models have none.
+_ANTHROPIC_UNKNOWN_CREATED_AT = "1970-01-01T00:00:00Z"
 
 
 class _InferenceAdmissionReceiveError(Exception):
@@ -2967,13 +2969,22 @@ class RESTfulAPI(CancelMixin):
                     "id": model_id,
                     "object": "model",
                     "created": 0,
+                    "created_at": _ANTHROPIC_UNKNOWN_CREATED_AT,
                     "display_name": model_info.get("model_name", model_id),
-                    "type": model_info.get("model_type", "model"),
+                    "type": "model",
                     "max_tokens": model_info.get("context_length", 4096),
                 }
                 model_list.append(anthropic_model)
 
-            return JSONResponse(content=model_list)
+            # Anthropic's List Models returns a page object, not a bare array.
+            return JSONResponse(
+                content={
+                    "data": model_list,
+                    "first_id": model_list[0]["id"] if model_list else None,
+                    "last_id": model_list[-1]["id"] if model_list else None,
+                    "has_more": False,
+                }
+            )
         except Exception as e:
             logger.error(e, exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
@@ -2994,8 +3005,9 @@ class RESTfulAPI(CancelMixin):
                 "id": model_id,  # Return the original requested ID
                 "object": "model",
                 "created": 0,
+                "created_at": _ANTHROPIC_UNKNOWN_CREATED_AT,
                 "display_name": model_info.get("model_name", model_id),
-                "type": model_info.get("model_type", "model"),
+                "type": "model",
                 "max_tokens": model_info.get("context_length", 4096),
                 **model_info,
             }

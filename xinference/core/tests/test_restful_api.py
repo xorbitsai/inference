@@ -4341,12 +4341,33 @@ async def test_anthropic_list_models(anthropic_api, mock_supervisor, sample_mode
     assert response.status_code == 200
     data = json.loads(response.body.decode())
 
-    assert len(data) == 2
-    assert data[0]["id"] == "model1"
-    assert data[0]["object"] == "model"
-    assert data[0]["display_name"] == "claude-3-sonnet"
-    assert data[0]["type"] == "LLM"
-    assert data[0]["max_tokens"] == 8192
+    # Anthropic's List Models response is a page object.
+    assert data["has_more"] is False
+    assert data["first_id"] == "model1"
+    assert data["last_id"] == "model2"
+    models = data["data"]
+    assert len(models) == 2
+    assert models[0]["id"] == "model1"
+    assert models[0]["object"] == "model"
+    assert models[0]["display_name"] == "claude-3-sonnet"
+    assert models[0]["type"] == "model"
+    assert models[0]["created_at"] == "1970-01-01T00:00:00Z"
+    assert models[0]["max_tokens"] == 8192
+
+
+@pytest.mark.asyncio
+async def test_anthropic_list_models_empty(anthropic_api, mock_supervisor):
+    anthropic_api._get_supervisor_ref = AsyncMock(return_value=mock_supervisor)
+    mock_supervisor.list_models = AsyncMock(return_value={})
+
+    response = await anthropic_api.anthropic_list_models()
+
+    assert json.loads(response.body.decode()) == {
+        "data": [],
+        "first_id": None,
+        "last_id": None,
+        "has_more": False,
+    }
 
 
 @pytest.mark.asyncio
@@ -4366,7 +4387,8 @@ async def test_anthropic_get_model_found(anthropic_api, mock_supervisor, sample_
     assert data["id"] == "model1"
     assert data["object"] == "model"
     assert data["display_name"] == "claude-3-sonnet"
-    assert data["type"] == "LLM"
+    assert data["type"] == "model"
+    assert data["created_at"] == "1970-01-01T00:00:00Z"
     assert data["max_tokens"] == 8192
     assert data["model_name"] == "claude-3-sonnet"
 
@@ -4385,7 +4407,7 @@ async def test_anthropic_models_format_compatibility(
     data = json.loads(response.body.decode())
 
     # Verify Anthropic format
-    for model in data:
+    for model in data["data"]:
         # Required fields for Anthropic models API
         assert "id" in model
         assert "object" in model
@@ -4396,8 +4418,10 @@ async def test_anthropic_models_format_compatibility(
         assert "max_tokens" in model
 
         # Verify types
+        assert model["type"] == "model"
         assert isinstance(model["id"], str)
         assert isinstance(model["created"], int)
+        assert isinstance(model["created_at"], str)
         assert isinstance(model["display_name"], str)
         assert isinstance(model["type"], str)
         assert isinstance(model["max_tokens"], int)
