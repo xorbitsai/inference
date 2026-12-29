@@ -13,11 +13,12 @@ glm-5.4
 Runtime requirements
 ^^^^^^^^^^^^^^^^^^^^
 
-The model virtual environment installs source revisions from
-`vLLM PR 77220 <https://github.com/vllm-project/vllm/pull/77220>`__ and
-`SGLang PR 60922 <https://github.com/sgl-project/sglang/pull/60922>`__
-for the selected engine. These are development builds. Allow access to GitHub
-and install Git and the CUDA build toolchain before launching.
+The model virtual environment installs a pinned development build from
+`vLLM PR 77220 <https://github.com/vllm-project/vllm/pull/77220>`__,
+`SGLang PR 60922 <https://github.com/sgl-project/sglang/pull/60922>`__ or
+`Transformers PR 52355 <https://github.com/huggingface/transformers/pull/52355>`__.
+Transformers supports BF16 only. Install Git and allow access to GitHub.
+Building vLLM also requires a CUDA toolchain.
 
 On workers with limited RAM, set ``MAX_JOBS=2`` and ``NVCC_THREADS=1`` before
 starting the worker to limit parallel compilation of vLLM. Set ``CUDA_HOME``
@@ -46,7 +47,7 @@ Model Spec 1 (pytorch, 754 Billion)
 - **Model Format:** pytorch
 - **Model Size (in billions):** 754
 - **Quantizations:** none
-- **Engines**: vLLM, SGLang
+- **Engines**: vLLM, Transformers, SGLang
 - **Model ID:** zai-org/GLM-5.4-BF16
 - **Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-BF16>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-BF16>`__
 

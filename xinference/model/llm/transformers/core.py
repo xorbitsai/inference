@@ -1282,7 +1282,6 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
             return False, "Use vLLM or SGLang for Muse-Spark-Open"
         if llm_family.has_architecture(
-            "GlmLoopForConditionalGeneration",
             "KimiK3ForConditionalGeneration",
             "KimiK31ForConditionalGeneration",
         ):

@@ -35,17 +35,23 @@ def test_glm54(monkeypatch, hub, fmt, quant, suffix):
     assert spec.model_metadata.config_source == (
         f"https://{domain}/{spec.model_id}/resolve/{branch}/config.json"
     )
-    for engine in ("vllm", "sglang"):
+    for engine in ("vllm", "sglang", "transformers"):
         assert any(
             package.startswith(f"{engine} @ git+https://github.com/")
             for package in family.virtualenv.packages
         )
     # qwen_omni_utils imports audioread even for image-only requests.
     assert 'audioread ; #engine# == "vllm"' in family.virtualenv.packages
-    assert set(family.virtualenv.online_only_engines) == {"sglang", "vllm"}
+    assert set(family.virtualenv.online_only_engines) == {
+        "sglang",
+        "vllm",
+        "transformers",
+    }
     assert PytorchChatModel.match_json(family, spec, quant)[0] is False
     assert all(
-        package.endswith(('"vllm"', '"sglang"'))
+        package.endswith(
+            ('"vllm"', '"sglang"', '"MLX"', '"llama.cpp"', '"Transformers"')
+        )
         for package in family.virtualenv.packages
     )
     model = object.__new__(vl.VLLMMultiModel)
@@ -99,8 +105,11 @@ def test_glm54_runtime_registry(monkeypatch, cls, module):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cls", [vl.VLLMMultiModel, sg.SGLANGVisionModel])
 @pytest.mark.parametrize("effort", ["low", "high", "max"])
-async def test_glm54_request(monkeypatch, cls, effort, tmp_path):
+@pytest.mark.parametrize("flag", [True, False])
+async def test_glm54_request(monkeypatch, cls, effort, flag, tmp_path):
     from PIL import Image
+
+    from ..core import chat_context_var
 
     model = object.__new__(cls)
     model.model_path = str(tmp_path)
@@ -151,7 +160,11 @@ async def test_glm54_request(monkeypatch, cls, effort, tmp_path):
     ]
     config = {
         "tools": tools,
-        "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": effort},
+        "chat_template_kwargs": {
+            "enable_thinking": False,
+            "reasoning_effort": effort,
+            "reasoning_content": flag,
+        },
     }
     result = await model._prepare_chat_inputs(messages, config)
     if cls is vl.VLLMMultiModel:
@@ -162,6 +175,9 @@ async def test_glm54_request(monkeypatch, cls, effort, tmp_path):
     else:
         prompt, images, passed, kwargs, params = result
         assert images[0].startswith("data:image/jpeg;base64,")
+    assert kwargs["reasoning_content"] is flag
+    assert chat_context_var.get()["reasoning_content"] is flag
+    assert "<think>True</think>" not in prompt and "<think>False</think>" not in prompt
     assert passed == tools
     assert kwargs["enable_thinking"] is True
     assert f"Reasoning Effort: {effort.title()}" in prompt
@@ -185,3 +201,94 @@ async def test_glm54_request(monkeypatch, cls, effort, tmp_path):
         if event is not None:
             events.extend(event if isinstance(event, list) else [event])
     assert events == [(None, "lookup", {"count": 2})]
+
+
+def test_glm54_transformers_routing():
+    from ..llm_family import check_engine_by_spec_parameters_with_virtual_env as route
+    from ..transformers.multimodal.glm_loop import GlmLoopModel
+
+    assert route("Transformers", "glm-5.4", "pytorch", 754, "none") is GlmLoopModel
+    with pytest.raises(ValueError):
+        route("Transformers", "glm-5.4", "fp8", 754, "FP8")
+    with pytest.raises(ValueError):
+        route("vLLM", "glm-5.4", "ggufv2", 754, "Q4_K_M")
+
+
+def test_glm54_transformers_history(monkeypatch):
+    from ..transformers.multimodal import glm_loop
+
+    monkeypatch.setattr(glm_loop, "_decode_image", lambda url: url)
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "first"}},
+                {"type": "image_url", "image_url": {"url": "second"}},
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": '{"n":2}'},
+                }
+            ],
+        },
+        {"role": "tool", "content": "done"},
+    ]
+    processed = glm_loop.GlmLoopModel._get_processed_msgs(messages)
+    assert processed[0]["content"] == [
+        {"type": "text", "text": "describe"},
+        {"type": "image", "image": "first"},
+        {"type": "image", "image": "second"},
+    ]
+    assert processed[1]["tool_calls"][0]["function"]["arguments"] == {"n": 2}
+    assert messages[1]["tool_calls"][0]["function"]["arguments"] == '{"n":2}'
+
+
+def test_glm54_deferred_engines():
+    from ..llm_family import get_llm_family_by_name
+
+    family = get_llm_family_by_name("glm-5.4")
+    assert {spec.model_format for spec in family.model_specs} == {"pytorch", "fp8"}
+    assert '#mlx_dependencies# ; #engine# == "MLX"' in family.virtualenv.packages
+    assert (
+        '#llama_cpp_dependencies# ; #engine# == "llama.cpp"'
+        in family.virtualenv.packages
+    )
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_glm54_render_preserves_message_reasoning(flag):
+    from ..transformers.multimodal.glm_loop import GlmLoopModel
+
+    model = object.__new__(GlmLoopModel)
+    model.model_family = match_llm("glm-5.4", "pytorch", 754, "none")
+    model.prepare_parse_reasoning_content(True, True)
+    messages = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "answer", "reasoning_content": "history"},
+        {"role": "user", "content": "second"},
+        {"role": "assistant", "content": "reply"},
+        {"role": "user", "content": "third"},
+    ]
+    config = {"chat_template_kwargs": {"reasoning_content": flag}}
+    template = model.model_family.chat_template
+    expected = model.get_full_context(messages, template)
+    assert "<think>history</think>" in expected
+    assert (
+        model.get_full_context(messages, template, reasoning_content=flag) == expected
+    )
+
+    def render(turns, **kwargs):
+        assert "reasoning_content" not in kwargs
+        assert turns[1]["reasoning_content"] == "history"
+        return SimpleNamespace(to=lambda device: expected)
+
+    model._processor = SimpleNamespace(apply_chat_template=render)
+    model._model = SimpleNamespace(device="cpu")
+    assert model.build_inputs_from_messages(messages, config) == expected
+    assert config["chat_template_kwargs"]["reasoning_content"] is flag

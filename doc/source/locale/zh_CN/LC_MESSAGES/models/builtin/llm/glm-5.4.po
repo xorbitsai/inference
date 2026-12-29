@@ -48,97 +48,100 @@ msgid "Runtime requirements"
 msgstr "运行环境要求"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:16
-msgid "The model virtual environment installs source revisions from `vLLM PR 77220 <https://github.com/vllm-project/vllm/pull/77220>`__ and `SGLang PR 60922 <https://github.com/sgl-project/sglang/pull/60922>`__ for the selected engine. These are development builds. Allow access to GitHub and install Git and the CUDA build toolchain before launching."
-msgstr "模型虚拟环境会根据所选引擎安装固定版本的开发源码，来源为 `vLLM PR 77220 <https://github.com/vllm-project/vllm/pull/77220>`__ 或 `SGLang PR 60922 <https://github.com/sgl-project/sglang/pull/60922>`__ 。启动前请确保可访问 GitHub，并安装 Git 和 CUDA 编译工具链。"
+msgid "The model virtual environment installs a pinned development build from `vLLM PR 77220 <https://github.com/vllm-project/vllm/pull/77220>`__, `SGLang PR 60922 <https://github.com/sgl-project/sglang/pull/60922>`__ or `Transformers PR 52355 <https://github.com/huggingface/transformers/pull/52355>`__. Transformers supports BF16 only. Install Git and allow access to GitHub. Building vLLM also requires a CUDA toolchain."
+msgstr "模型虚拟环境根据所选引擎安装固定的开发版本，来源为 `vLLM PR 77220 <https://github.com/vllm-project/vllm/pull/77220>`__ 、`SGLang PR 60922 <https://github.com/sgl-project/sglang/pull/60922>`__ 或 `Transformers PR 52355 <https://github.com/huggingface/transformers/pull/52355>`__ 。Transformers 仅支持 BF16。请安装 Git 并确保可以访问 GitHub。编译 vLLM 还需要 CUDA 工具链。"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:22
+#: doc/source/models/builtin/llm/glm-5.4.rst:23
 msgid "On workers with limited RAM, set ``MAX_JOBS=2`` and ``NVCC_THREADS=1`` before starting the worker to limit parallel compilation of vLLM. Set ``CUDA_HOME`` to the CUDA toolkit directory and add ``$CUDA_HOME/bin`` to ``PATH``."
 msgstr "如果工作节点内存有限，请在启动前设置 ``MAX_JOBS=2`` 和 ``NVCC_THREADS=1``，限制 vLLM 的并行编译任务数。将 ``CUDA_HOME`` 设为 CUDA 工具链目录，并将 ``$CUDA_HOME/bin`` 加入 ``PATH``。"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:26
+#: doc/source/models/builtin/llm/glm-5.4.rst:27
 msgid "If the worker already runs a compatible build such as ``vllm/vllm-openai:glm54`` or ``lmsysorg/sglang:glm-5.4``, install ``qwen-omni-utils`` and ``audioread`` for vLLM or ``qwen-vl-utils!=0.0.9`` for SGLang and pass ``--disable-virtual-env`` to ``xinference launch``. Xinference checks for ``GlmLoopForConditionalGeneration`` in the engine registry. See the `vLLM recipe <https://recipes.vllm.ai/zai-org/GLM-5.4>`__ and `SGLang recipe <https://docs.sglang.io/cookbook/autoregressive/GLM/GLM-5.4>`__ for hardware and installation instructions."
 msgstr "如果工作节点已使用兼容构建（如 ``vllm/vllm-openai:glm54`` 或 ``lmsysorg/sglang:glm-5.4`` ），请为 vLLM 安装 ``qwen-omni-utils`` 和 ``audioread`` ，或为 SGLang 安装 ``qwen-vl-utils!=0.0.9`` ，并在 ``xinference launch`` 命令中加入 ``--disable-virtual-env`` 。Xinference 会检查引擎是否已注册 ``GlmLoopForConditionalGeneration`` 。硬件要求和安装步骤见 `vLLM 部署指南 <https://recipes.vllm.ai/zai-org/GLM-5.4>`__ 和 `SGLang 部署指南 <https://docs.sglang.io/cookbook/autoregressive/GLM/GLM-5.4>`__ 。"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:35
+#: doc/source/models/builtin/llm/glm-5.4.rst:36
 msgid "Choose ``pytorch`` with ``none`` for BF16, or ``fp8`` with ``FP8`` or ``MXFP8`` for the corresponding quantized checkpoint."
 msgstr "使用 BF16 权重时，选择 ``pytorch`` 格式和 ``none`` 量化选项。使用量化权重时，选择 ``fp8`` 格式和对应的 ``FP8`` 或 ``MXFP8`` 量化选项。"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:40
+#: doc/source/models/builtin/llm/glm-5.4.rst:41
 msgid "Specifications"
 msgstr "规格"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:44
+#: doc/source/models/builtin/llm/glm-5.4.rst:45
 msgid "Model Spec 1 (pytorch, 754 Billion)"
 msgstr "模型规格 1 (pytorch, 7540 亿参数)"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:46
+#: doc/source/models/builtin/llm/glm-5.4.rst:47
 msgid "**Model Format:** pytorch"
 msgstr "**模型格式:** pytorch"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:47
-#: doc/source/models/builtin/llm/glm-5.4.rst:63
-#: doc/source/models/builtin/llm/glm-5.4.rst:79
+#: doc/source/models/builtin/llm/glm-5.4.rst:48
+#: doc/source/models/builtin/llm/glm-5.4.rst:64
+#: doc/source/models/builtin/llm/glm-5.4.rst:80
 msgid "**Model Size (in billions):** 754"
 msgstr "**模型大小（十亿参数）:** 754"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:48
+#: doc/source/models/builtin/llm/glm-5.4.rst:49
 msgid "**Quantizations:** none"
 msgstr "**量化选项:** none"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:49
-#: doc/source/models/builtin/llm/glm-5.4.rst:65
-#: doc/source/models/builtin/llm/glm-5.4.rst:81
-msgid "**Engines**: vLLM, SGLang"
-msgstr "**推理引擎**: vLLM, SGLang"
-
 #: doc/source/models/builtin/llm/glm-5.4.rst:50
+msgid "**Engines**: vLLM, Transformers, SGLang"
+msgstr "**推理引擎**: vLLM, Transformers, SGLang"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:51
 msgid "**Model ID:** zai-org/GLM-5.4-BF16"
 msgstr "**模型 ID:** zai-org/GLM-5.4-BF16"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:51
+#: doc/source/models/builtin/llm/glm-5.4.rst:52
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-BF16>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-BF16>`__"
 msgstr "**模型仓库**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-BF16>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-BF16>`__"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:53
-#: doc/source/models/builtin/llm/glm-5.4.rst:69
-#: doc/source/models/builtin/llm/glm-5.4.rst:85
+#: doc/source/models/builtin/llm/glm-5.4.rst:54
+#: doc/source/models/builtin/llm/glm-5.4.rst:70
+#: doc/source/models/builtin/llm/glm-5.4.rst:86
 #, python-brace-format
 msgid "Execute the following command to launch the model, remember to replace ``${quantization}`` with your chosen quantization method from the options listed above::"
 msgstr "执行以下命令启动模型。请将 ``${quantization}`` 替换为上方列出的量化选项。"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:60
+#: doc/source/models/builtin/llm/glm-5.4.rst:61
 msgid "Model Spec 2 (fp8, 754 Billion)"
 msgstr "模型规格 2 (fp8, 7540 亿参数)"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:62
-#: doc/source/models/builtin/llm/glm-5.4.rst:78
+#: doc/source/models/builtin/llm/glm-5.4.rst:63
+#: doc/source/models/builtin/llm/glm-5.4.rst:79
 msgid "**Model Format:** fp8"
 msgstr "**模型格式:** fp8"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:64
+#: doc/source/models/builtin/llm/glm-5.4.rst:65
 msgid "**Quantizations:** FP8"
 msgstr "**量化选项:** FP8"
 
 #: doc/source/models/builtin/llm/glm-5.4.rst:66
+#: doc/source/models/builtin/llm/glm-5.4.rst:82
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**推理引擎**: vLLM, SGLang"
+
+#: doc/source/models/builtin/llm/glm-5.4.rst:67
 msgid "**Model ID:** zai-org/GLM-5.4-FP8"
 msgstr "**模型 ID:** zai-org/GLM-5.4-FP8"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:67
+#: doc/source/models/builtin/llm/glm-5.4.rst:68
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-FP8>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-FP8>`__"
 msgstr "**模型仓库**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4-FP8>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4-FP8>`__"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:76
+#: doc/source/models/builtin/llm/glm-5.4.rst:77
 msgid "Model Spec 3 (fp8, 754 Billion)"
 msgstr "模型规格 3 (fp8, 7540 亿参数)"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:80
+#: doc/source/models/builtin/llm/glm-5.4.rst:81
 msgid "**Quantizations:** MXFP8"
 msgstr "**量化选项:** MXFP8"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:82
+#: doc/source/models/builtin/llm/glm-5.4.rst:83
 msgid "**Model ID:** zai-org/GLM-5.4"
 msgstr "**模型 ID:** zai-org/GLM-5.4"
 
-#: doc/source/models/builtin/llm/glm-5.4.rst:83
+#: doc/source/models/builtin/llm/glm-5.4.rst:84
 msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4>`__"
 msgstr "**模型仓库**:  `Hugging Face <https://huggingface.co/zai-org/GLM-5.4>`__, `ModelScope <https://modelscope.cn/models/ZhipuAI/GLM-5.4>`__"

@@ -175,7 +175,14 @@
         "#system_numpy# ; #engine# == \"vllm\"",
         "qwen-vl-utils!=0.0.9 ; #engine# == \"sglang\"",
         "qwen-omni-utils ; #engine# == \"vllm\"",
-        "audioread ; #engine# == \"vllm\""
+        "audioread ; #engine# == \"vllm\"",
+        "transformers @ git+https://github.com/huggingface/transformers.git@c9a275744daae829fea9af9917d3342a50f50fb3 ; #engine# == \"Transformers\"",
+        "#system_numpy# ; #engine# == \"Transformers\"",
+        "accelerate ; #engine# == \"Transformers\"",
+        "torchvision ; #engine# == \"Transformers\"",
+        "pillow ; #engine# == \"Transformers\"",
+        "#mlx_dependencies# ; #engine# == \"MLX\"",
+        "#llama_cpp_dependencies# ; #engine# == \"llama.cpp\""
       ],
       "online_only_engines": {
         "vllm": {
@@ -183,6 +190,9 @@
         },
         "sglang": {
           "reason": "GLM-5.4 requires the pinned sglang source from GitHub. Use --disable-virtual-env with a preinstalled GLM Loop build."
+        },
+        "transformers": {
+          "reason": "The GLM-5.4 Transformers adapter requires a pinned GitHub source revision."
         }
       }
     },
