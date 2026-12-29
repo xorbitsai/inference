@@ -4557,6 +4557,36 @@ def test_glm_tool_history_uses_the_actual_family_template(name):
     assert messages == original
 
 
+@pytest.mark.parametrize("expose_reasoning", [False, True])
+def test_glm53_history_ignores_reasoning_output_flag(expose_reasoning):
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
+
+    from ..llm_family import BUILTIN_LLM_FAMILIES
+
+    model = ChatModelMixin()
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "glm-5.3"
+    )
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]")),
+        chat_template=model.model_family.chat_template,
+    )
+    messages = [
+        {"role": "user", "content": "First"},
+        {"role": "assistant", "content": "One", "reasoning_content": "Count"},
+        {"role": "user", "content": "Next"},
+        {"role": "assistant", "content": "Two"},
+        {"role": "user", "content": "Next"},
+    ]
+    # Use the tokenizer's template without a raw fallback.
+    prompt = model.get_full_context(
+        messages, None, tokenizer=tokenizer, reasoning_content=expose_reasoning
+    )
+    assert "<think>Count</think>One" in prompt
+    assert "<think></think>Two" in prompt
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("anthropic", [False, True])
 async def test_initial_prompt_usage_is_anthropic_only(anthropic):

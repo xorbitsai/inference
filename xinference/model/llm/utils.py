@@ -772,6 +772,12 @@ class ChatModelMixin:
             getattr(self.model_family, "model_family", None)
             or self.model_family.model_name
         )
+        # GLM-5.3 uses reasoning_content as text when rendering assistant history.
+        # Keep the boolean output flag out of the template's variable scope.
+        if family.lower() == "glm-5.3" and isinstance(
+            kwargs.get("reasoning_content"), bool
+        ):
+            kwargs.pop("reasoning_content")
         thinking_modes = {
             "baichuan-m2": {True: "on", False: "off"},
             "minimax-m3": {True: "enabled", False: "disabled"},
