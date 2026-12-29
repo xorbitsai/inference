@@ -30,6 +30,7 @@ from ..core import LLM, chat_context_var, parse_num_speculative_tokens
 from ..prefill import EnginePressure, PrefillMixin
 from ..utils import ChatModelMixin
 from .preparation import OFFLOAD_CHARS, OFFLOAD_MESSAGES, PromptExecutor
+from .streaming import coalesce_text
 from .support import match_model
 
 logger = logging.getLogger(__name__)
@@ -674,6 +675,50 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
 
         admission = self._admit_prefill(request_id, len(tokens), salt)
 
+        async def native_chunks(request, observe):
+            first = True
+            async for output in request:
+                if first and (
+                    getattr(output, "finished", False)
+                    or any(
+                        c.text_diff or len(getattr(c, "token_ids", ()))
+                        for c in output.outputs
+                    )
+                ):
+                    observe(len(tokens), getattr(output, "cached_tokens", None))
+                    first = False
+                if pd is not None:
+                    pd.check_import(pd_state)
+                chunk = CompletionChunk(
+                    id=request_id,
+                    object="text_completion",
+                    created=created,
+                    model=self.model_uid,
+                    choices=[
+                        dict(
+                            text=choice.text_diff,
+                            index=choice.index,
+                            logprobs=None,
+                            finish_reason=choice.finish_reason,
+                        )
+                        for choice in output.outputs
+                    ],
+                )
+                # The shared chat parser consumes text only before finish.
+                # A native terminal result may still contain generated text.
+                if any(
+                    c["text"] and c["finish_reason"] is not None
+                    for c in chunk["choices"]
+                ):
+                    yield {
+                        **chunk,
+                        "choices": [
+                            {**c, "finish_reason": None} for c in chunk["choices"]
+                        ],
+                    }
+                    chunk["choices"] = [{**c, "text": ""} for c in chunk["choices"]]
+                yield chunk
+
         async def stream():
             async with admission as observe:
                 request = None
@@ -681,50 +726,18 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                     if owns_prepared_state:
                         yield None  # Enter cleanup before transferring this stream.
                     request = start()
-                    first = True
-                    async for output in request:
-                        if first and (
-                            getattr(output, "finished", False)
-                            or any(
-                                c.text_diff or len(getattr(c, "token_ids", ()))
-                                for c in output.outputs
-                            )
-                        ):
-                            observe(len(tokens), getattr(output, "cached_tokens", None))
-                            first = False
-                        if pd is not None:
-                            pd.check_import(pd_state)
-                        chunk = CompletionChunk(
-                            id=request_id,
-                            object="text_completion",
-                            created=created,
-                            model=self.model_uid,
-                            choices=[
-                                dict(
-                                    text=choice.text_diff,
-                                    index=choice.index,
-                                    logprobs=None,
-                                    finish_reason=choice.finish_reason,
-                                )
-                                for choice in output.outputs
-                            ],
+                    chunks = native_chunks(request, observe)
+                    empty = getattr(getattr(request, "aqueue", None), "empty", None)
+                    if (
+                        pd is None
+                        and callable(empty)
+                        and not (
+                            self.reasoning_parser
+                            and self.reasoning_parser.check_content_parser()
                         )
-                        # The shared chat parser consumes text only before finish.
-                        # A native terminal result may still contain generated text.
-                        if any(
-                            c["text"] and c["finish_reason"] is not None
-                            for c in chunk["choices"]
-                        ):
-                            yield {
-                                **chunk,
-                                "choices": [
-                                    {**c, "finish_reason": None}
-                                    for c in chunk["choices"]
-                                ],
-                            }
-                            chunk["choices"] = [
-                                {**c, "text": ""} for c in chunk["choices"]
-                            ]
+                    ):
+                        chunks = coalesce_text(chunks, empty)
+                    async for chunk in chunks:
                         yield chunk
                     if (config.get("stream_options") or {}).get("include_usage"):
                         yield CompletionChunk(

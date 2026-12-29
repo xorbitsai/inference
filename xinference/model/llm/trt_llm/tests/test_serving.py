@@ -1,17 +1,18 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
-"""TRT request preparation without an engine install."""
+"""TRT request preparation and stream backpressure without an engine install."""
 
 import asyncio
 import threading
 from contextvars import ContextVar
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from .....core.replica_load import EngineLoad
-from .. import preparation
+from .. import preparation, streaming
 from . import test_core
 
 model = test_core.model
@@ -218,3 +219,110 @@ async def test_ordinary_xavier_does_not_build_unused_session_keys(model):
     model._xavier_cache_config = {"uid": "cache"}
     await model.async_generate("hi")
     assert len(model._engine.requests) == 1
+
+
+def buffered_request(model, monkeypatch, fragments):
+    req = test_core.Request(fragments)
+    req.aqueue = SimpleNamespace(empty=lambda: req.position == len(fragments))
+    monkeypatch.setattr(model._engine, "generate_async", lambda *args, **kw: req)
+    monkeypatch.setattr(streaming, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    return req
+
+
+@pytest.mark.parametrize("chat", [False, True])
+async def test_coalesce_only_ready_text_after_first(model, monkeypatch, chat):
+    req = buffered_request(model, monkeypatch, ("a", "b", "c", "d", "e"))
+    # No queued data after 'c'. Deliver 'bc' without pulling 'd'.
+    req.aqueue.empty = lambda: req.position in (3, 5)
+    config = {"stream": True, "stream_options": {"include_usage": True}}
+    if chat:
+        gen = await model.async_chat([{"role": "user", "content": "hi"}], config)
+    else:
+        gen = await model.async_generate("hi", config)
+    assert req.position == 0
+    first = await anext(gen)
+    assert req.position == 1
+    second = await anext(gen)
+    assert req.position == 3
+    chunks = [first, second, *[c async for c in gen]]
+    choices = [c["choices"][0] for c in chunks if c["choices"]]
+    assert [c["delta"]["content"] if chat else c["text"] for c in choices] == [
+        "a",
+        "bc",
+        "de",
+        "",
+    ]
+    assert [c["finish_reason"] for c in choices] == [None, None, None, "length"]
+    assert chunks[-1]["choices"] == []
+    assert chunks[-1]["usage"]["completion_tokens"] == 5
+    assert not model._requests
+
+
+async def test_coalesce_bounded_and_cancel(model, monkeypatch):
+    req = buffered_request(model, monkeypatch, ("x",) * 50)
+    gen = await model.async_generate("hi", {"stream": True})
+    await anext(gen)
+    delta = await anext(gen)
+    assert delta["choices"][0]["text"] == "x" * streaming._MAX_DELTAS
+    assert req.position == streaming._MAX_DELTAS + 1
+    await gen.aclose()
+    assert req.aborted and not model._requests
+
+
+async def test_coalesce_respects_size_and_time(model, monkeypatch):
+    large = "y" * streaming._MAX_CHARS
+    buffered_request(model, monkeypatch, ("x", "a", "b", "c", large, "z"))
+    clock = iter([0.0, 1.0, 2.0])
+    monkeypatch.setattr(streaming.time, "monotonic", lambda: next(clock))
+    gen = await model.async_generate("hi", {"stream": True})
+    assert [c["choices"][0]["text"] async for c in gen] == [
+        "x",
+        "ab",
+        "c",
+        large,
+        "z",
+        "",
+    ]
+
+
+async def test_coalesce_flushes_before_engine_failure(model, monkeypatch):
+    req = buffered_request(model, monkeypatch, ("x", "y", "z"))
+    original = test_core.Request.__anext__
+
+    async def fail(request):
+        if request.position == 2:
+            raise RuntimeError("engine failed")
+        return await original(request)
+
+    monkeypatch.setattr(test_core.Request, "__anext__", fail)
+    gen = await model.async_generate("hi", {"stream": True})
+    assert (await anext(gen))["choices"][0]["text"] == "x"
+    assert (await anext(gen))["choices"][0]["text"] == "y"
+    with pytest.raises(RuntimeError, match="engine failed"):
+        await anext(gen)
+    assert req.aborted and not model._requests
+
+
+async def test_chat_override_preserves_reasoning_boundaries(model, monkeypatch):
+    buffered_request(model, monkeypatch, ("a", "b", "c", "</think>answer"))
+    model.prepare_parse_reasoning_content(True, False)
+    gen = await model.async_chat(
+        [{"role": "user", "content": "hi"}],
+        {"stream": True, "chat_template_kwargs": {"enable_thinking": True}},
+    )
+    deltas = [c["choices"][0]["delta"] async for c in gen]
+    assert [d.get("reasoning_content") for d in deltas[:3]] == ["a", "b", "c"]
+    assert "".join(d.get("content") or "" for d in deltas) == "answer"
+
+
+@pytest.mark.parametrize("mode", ["reasoning", "no_queue", "idle"])
+async def test_unbuffered_and_reasoning_keep_event_boundaries(model, monkeypatch, mode):
+    req = buffered_request(model, monkeypatch, ("x", "y", "z"))
+    if mode == "reasoning":
+        model.prepare_parse_reasoning_content(True, True)
+    elif mode == "idle":
+        req.aqueue.empty = lambda: True
+    else:
+        del req.aqueue
+    gen = await model.async_generate("hi", {"stream": True})
+    assert [c["choices"][0]["text"] async for c in gen] == ["x", "y", "z", ""]
