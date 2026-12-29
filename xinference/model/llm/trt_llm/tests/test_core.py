@@ -6,7 +6,7 @@ import copy
 import json
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -155,6 +155,61 @@ def test_explicit_connector_cannot_replace_managed_transport(model, managed_conf
     )
     with pytest.raises(ValueError, match="manages kv_connector_config"):
         model.load()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["native_scale_in", "autoscaling_lmcache"])
+async def test_replica_handoff_config_and_idle_guard(model, monkeypatch, flag):
+    from .....core.model import ModelActor
+    from .. import scale_in, xavier
+
+    model.stop()
+    model.model_family.to_description = dict
+    cache = {"address": "worker:123", "uid": b"cache"}
+    if flag == "autoscaling_lmcache":
+        cache["read_timeout"] = 12.0
+    original = dict(cache)
+    ModelActor(
+        "supervisor",
+        "worker",
+        model,
+        "tiny-rep0",
+        xavier_config=dict(
+            cpu_prefix_cache=cache, scale_in_path="/tmp/launch", **{flag: True}
+        ),
+        replica_admission=dict(
+            concurrency_per_replica=2, queue_capacity=4, queue_timeout_ms=1000
+        ),
+    )
+    expected = dict(cache, uid="cache", scale_in_path="/tmp/launch")
+    assert model._model_config["_xavier_cache_config"] == expected
+    assert cache == original
+    preserve = AsyncMock()
+    monkeypatch.setattr(scale_in, "preserve", preserve)
+    with pytest.raises(RuntimeError, match="not idle"):
+        await model.preserve_replica_prefix_cache("lease")
+
+    monkeypatch.setattr(xavier, "configure_xavier", Mock())
+    model.load()
+    model._retiring_requests["cancelled"] = Request()
+    with pytest.raises(RuntimeError, match="not idle"):
+        await model.preserve_replica_prefix_cache("lease")
+    preserve.assert_not_awaited()
+    model._retiring_requests["cancelled"].finished = True
+    await model.preserve_replica_prefix_cache("lease")
+    preserve.assert_awaited_once_with(expected, "lease")
+
+
+@pytest.mark.parametrize("transport", ["_xavier_cache_config", "_nixl_config"])
+def test_replica_handoff_rejects_other_transports(model, transport):
+    with pytest.raises(ValueError, match="shared Xavier"):
+        model.set_xavier_config({})
+    model._model_config[transport] = {"uid": "existing"}
+    if transport == "_xavier_cache_config":
+        with pytest.raises(ValueError, match="shared Xavier"):
+            model.set_xavier_config({"native_scale_in": True})
+    with pytest.raises(ValueError, match="ordinary replicas"):
+        model.enable_engine_load_reporting()
 
 
 @pytest.mark.asyncio
@@ -914,3 +969,55 @@ async def test_stream_diagnostics_read_native_reuse_without_a_usage_chunk(
     assert all(chunk["choices"] for chunk in chunks)
     assert sample.fields["cached_tokens"] == 1
     assert sample.fields["output_tokens"] == 3
+
+
+@pytest.mark.asyncio
+async def test_prefill_before_native_submission_and_cache_isolation(model, monkeypatch):
+    class SaltEngine(Engine):
+        def generate_async(self, tokens, params, streaming, cache_salt=None):
+            self.salt = cache_salt
+            request = super().generate_async(tokens, params, streaming)
+            request.prompt_token_ids = tokens
+            request.cached_tokens = len(tokens) - 1
+            return request
+
+    monkeypatch.setattr(sys.modules["tensorrt_llm"], "LLM", SaltEngine)
+    model.stop()
+    model._model_config["max_batch_size"] = 1
+    model.load()
+    assert model.supports_cache_salt
+    assert model.prefill_metrics() is not None
+    model._init_prefill({"prefill_admission": {"long_tokens": 5}})
+    stream = await model.async_generate(
+        "abcdefgh", {"stream": True, "cache_salt": "private"}, "long"
+    )
+    assert not model._engine.requests
+    async with model._admit_prefill("busy", 10, "busy"):
+        task = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        assert not model._engine.requests
+        assert model.prefill_metrics()["pending_prefill_tokens"] == 18
+        assert await model.abort_request("long") == "DONE"
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not model._engine.requests
+        await model.async_generate("ok")
+    stream = await model.async_generate(
+        "abcdefgh", {"stream": True, "cache_salt": "private"}, "long"
+    )
+    await anext(stream)
+    assert model._engine.salt == "private"
+    assert model.prefill_metrics()["long_prefill_reclassified_short"] == 1
+    assert model.prefill_metrics()["pending_prefill_tokens"] == 0
+    assert "long" in model._requests
+    await stream.aclose()
+    assert not model._requests and model._engine.requests[-1].aborted
+
+    model.stop()
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "1.4.0rc3")
+    model._model_config["kv_connector_config"] = {"connector": "lmcache-mp"}
+    model.load()
+    assert not model.supports_cache_salt
+    with pytest.raises(ValueError, match="cache_salt"):
+        await model.async_generate("ok", {"cache_salt": "private"})
+    assert not model._engine.requests

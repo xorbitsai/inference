@@ -66,6 +66,20 @@ msgstr "初始化一個大語言模型並且與之對話："
 msgid "Xinference Client"
 msgstr "Xinference Client"
 
+#: ../../source/user_guide/client_api.rst:81
+msgid ""
+"On HTTP failures, synchronous and asynchronous ``chat`` (before streaming "
+"begins), ``list_models``, ``get_model``, and ``describe_model`` raise "
+"``xinference.client.restful.XinferenceAPIError``, a ``RuntimeError`` "
+"subclass. Read ``status_code``, ``code``, and "
+"``headers.get(\"Retry-After\")`` to handle throttling."
+msgstr ""
+"HTTP 請求失敗時，同步與非同步 ``chat`` 呼叫（串流開始前）、"
+"``list_models``、``get_model`` 與 ``describe_model`` 會拋出 "
+"``xinference.client.restful.XinferenceAPIError``，它是 ``RuntimeError`` "
+"的子類別。讀取 ``status_code``、``code`` 和 "
+"``headers.get(\"Retry-After\")`` 以處理限流。"
+
 #: ../../source/user_guide/client_api.rst:65
 #: ../../source/user_guide/client_api.rst:215
 #: ../../source/user_guide/client_api.rst:278

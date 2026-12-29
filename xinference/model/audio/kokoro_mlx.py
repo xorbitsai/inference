@@ -14,7 +14,6 @@
 
 import logging
 import os.path
-from io import BytesIO
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
@@ -79,9 +78,7 @@ class KokoroMLXModel(MLXModelThreadMixin):
         stream: bool = False,
         **kwargs,
     ):
-        import soundfile
-
-        from .utils import apply_mlx_audio_seed
+        from .utils import apply_mlx_audio_seed, encode_soundfile_audio
 
         if stream:
             raise Exception("Kokoro does not support stream mode.")
@@ -104,13 +101,4 @@ class KokoroMLXModel(MLXModelThreadMixin):
         results = list(generator)
         audio = np.concatenate([r[2] for r in results])
         # Save the generated audio
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out,
-                "w",
-                24000,
-                1,
-                format=response_format.upper(),
-            ) as f:
-                f.write(audio[0])
-            return out.getvalue()
+        return encode_soundfile_audio(audio[0], 24000, response_format)

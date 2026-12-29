@@ -177,7 +177,8 @@ def _local_read_owners(actor) -> list:
     owner = getattr(actor, "_local_read_buffer_v1", None)
     shards = getattr(actor, "_local_read_shard_buffers_v1", None) or {}
     second = getattr(actor, "_local_prefetch_buffer_v1", None)
-    return [slot for slot in (owner, second) if slot is not None] + list(
+    foreground = getattr(actor, "_foreground_read_buffer_v1", None)
+    return [slot for slot in (owner, second, foreground) if slot is not None] + list(
         shards.values()
     )
 
@@ -350,6 +351,7 @@ class TransferActor(
                 read_buffer.close()
             self._local_read_buffer_v1 = None
             self._local_prefetch_buffer_v1 = None
+            self._foreground_read_buffer_v1 = None
             self.__dict__.pop("_packed_receipts_v1", None)
             self.__dict__.pop("_local_read_shard_buffers_v1", None)
             executor = self.__dict__.pop("_shard_stage_pool_v1", None)
@@ -408,6 +410,16 @@ class TransferActor(
                 namespace=backend.get("namespace", ""),
                 schema=self._kv_schema_v1[1] if self._kv_schema_v1 else None,
             )
+
+    def get_admission_groups_v1(self):
+        shards = getattr(self, "_admission_groups_v1", {})
+        size = getattr(self, "_kv_schema_num_shards_v1", 1)
+        # The scheduler may register a merged schema in addition to the TP workers.
+        required = range(size) if size > 1 else (None,)
+        groups = {shards.get(i) for i in required}
+        if self._kv_schema_v1 and len(groups) == 1:
+            return next(iter(groups))
+        return None
 
     def get_snapshot_block_size_v1(self) -> Optional[int]:
         """Use the registered layout, which can differ from cache_config."""
@@ -613,6 +625,7 @@ class TransferActor(
         cache_dtype: str,
         shard: Optional[int] = None,
         num_shards: int = 1,
+        admission_groups: Optional[Tuple[int, ...]] = None,
     ):
         """Register a KV schema; True once the replica's schema is complete.
 
@@ -620,6 +633,10 @@ class TransferActor(
         replica has no schema: the snapshot backend may not exist yet, and
         workers must neither stage nor publish.
         """
+        if admission_groups:
+            self.__dict__.setdefault("_admission_groups_v1", {})[shard] = tuple(
+                admission_groups
+            )
         schema = (block_size, dict(layers), cache_dtype)
         if shard is not None and num_shards > 1:
             shards = self.__dict__.setdefault("_kv_schema_shards_v1", {})
@@ -854,6 +871,25 @@ class TransferActor(
             )
         if self._snapshot_store is not None:
             self._snapshot_store.release_consumer(rank)
+
+    async def reserve_snapshot_load_v1(self, lease, transfers):
+        """Return reservation success and eligibility for same-host restore."""
+        from ...xavier.transport import get_transport_host
+
+        # A rank can disappear between lookup and reservation. Let the
+        # existing reservation path handle stale ranks and roll back leases.
+        if not await self.reserve_remote_blocks_v1(lease, transfers):
+            return False, False
+        try:
+            host = get_transport_host(self._rank_address)
+            local = bool(host) and all(
+                get_transport_host(self._world_addresses[rank]) == host
+                for rank in transfers
+            )
+        except (LookupError, TypeError, ValueError):
+            # Unknown placement must not lose an already acquired lease.
+            local = False
+        return True, local
 
     async def reserve_remote_blocks_v1(self, lease, transfers):
         local_rank = getattr(self, "_rank", None)
@@ -1465,14 +1501,26 @@ class TransferActor(
                     shards.pop((shard, slot, ()), None)
             return None
 
-    async def get_packed_read_metadata_v1(self, *, prefetch: bool = False):
-        """Lazily reserve two independent TP=1 slots, including their headers."""
+    async def get_packed_read_metadata_v1(
+        self, *, prefetch: bool = False, foreground: bool = False
+    ):
+        """Reserve TP=1 slots lazily, including a single mixed-batch lane."""
         if sys.platform != "linux" or getattr(self, "_local_reads_closing_v1", False):
             return None
         from ...xavier.backends.torch.local_read import SharedReadBuffer
-        from ...xavier.backends.torch.request_transfer import MAX_SHARED_BUFFER_BYTES
+        from ...xavier.backends.torch.request_transfer import (
+            MAX_REQUEST_BYTES,
+            MAX_SHARED_BUFFER_BYTES,
+        )
 
-        attr = "_local_prefetch_buffer_v1" if prefetch else "_local_read_buffer_v1"
+        if foreground:
+            # Both ordinary slots may be leased by an asynchronous restore.
+            # One layer batch suffices for a concurrent synchronous read.
+            attr = "_foreground_read_buffer_v1"
+            capacity = MAX_REQUEST_BYTES
+        else:
+            attr = "_local_prefetch_buffer_v1" if prefetch else "_local_read_buffer_v1"
+            capacity = MAX_SHARED_BUFFER_BYTES // 2 - mmap.PAGESIZE
         owner = getattr(self, attr, None)
         if owner is None:
             # Reserving tmpfs pages can take milliseconds. Coalesce first-use
@@ -1485,7 +1533,7 @@ class TransferActor(
                     try:
                         slot = await asyncio.to_thread(
                             SharedReadBuffer,
-                            capacity=MAX_SHARED_BUFFER_BYTES // 2 - mmap.PAGESIZE,
+                            capacity=capacity,
                             reserve=True,
                         )
                     except OSError:
@@ -1617,6 +1665,8 @@ class TransferActor(
         return packed
 
     def _retire_local_read_buffer_v1(self, owner):
+        if getattr(self, "_foreground_read_buffer_v1", None) is owner:
+            self._foreground_read_buffer_v1 = None
         if getattr(self, "_local_prefetch_buffer_v1", None) is owner:
             self._local_prefetch_buffer_v1 = None
         if getattr(self, "_local_read_buffer_v1", None) is owner:

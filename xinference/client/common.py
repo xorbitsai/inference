@@ -34,6 +34,14 @@ def is_http_url(value: str) -> bool:
     return value.lower().startswith(("http://", "https://"))
 
 
+def iter_image_form_fields(params: dict[str, Any]) -> Iterator[tuple[str, str]]:
+    """Send one multipart field per prompt, preserving order and duplicates."""
+    for key, value in params.items():
+        if value is not None:
+            for item in value if isinstance(value, list) else (value,):
+                yield key, str(item)
+
+
 def read_file_input(value: Union[str, bytes]) -> bytes:
     """Return the bytes of an upload given as a local file path or as bytes."""
     if isinstance(value, str):

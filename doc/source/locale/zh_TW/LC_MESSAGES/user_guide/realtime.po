@@ -62,20 +62,11 @@ msgstr ""
 "``completed`` 的 ``session.closed``。"
 
 #: user_guide/realtime.rst:36
-msgid ""
-"Only connection initialization uses Actor routing. Media and results use an "
-"authenticated persistent connection to the model process. Configure "
-"``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST``"
-" when the Worker address is unsuitable. Keep internal ports on a trusted "
-"private network or encrypted tunnel; this endpoint does not provide TLS "
-"itself. Browser origins are rejected unless listed in "
-"``XINFERENCE_REALTIME_ALLOWED_ORIGINS``; browser-native ticket "
-"authentication is not implemented."
-msgstr ""
-"僅連線初始化透過 Actor 路由，媒體與結果透過經驗證的持續連線進入模型程序。Worker 位址不適用時，設定 "
-"``XINFERENCE_REALTIME_BIND_HOST`` 與 "
-"``XINFERENCE_REALTIME_ADVERTISE_HOST``。內部連接埠須位於可信任私有網路或加密通道，此端點本身不提供 "
-"TLS。瀏覽器來源預設拒絕，須列入 ``XINFERENCE_REALTIME_ALLOWED_ORIGINS``；尚未實作瀏覽器原生票證驗證。"
+msgid "Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. The Web UI uses the same origin by default. Set ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` to restrict browsers to an explicit list of origins."
+msgstr "僅連線初始化透過 Actor 路由，媒體與結果透過經驗證的持續連線進入模型程序。Worker 位址不適用時，設定 ``XINFERENCE_REALTIME_BIND_HOST`` 與 ``XINFERENCE_REALTIME_ADVERTISE_HOST``。內部連接埠須位於可信任私有網路或加密通道，此端點本身不提供 TLS。網頁介面預設使用同源連線。設定 ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` 可將瀏覽器限制在指定的來源清單中。"
+
+msgid "To test voice interaction, open **Running Models**, select a full-duplex model and click **Start voice chat**. Use HTTPS or localhost. Speak while the model replies. The panel shows sent and received audio durations and enables text input and explicit interruption only when supported. End the call to release the microphone."
+msgstr "在 **執行模型** 中開啟全雙工模型，按一下 **開始語音對話**。請使用 HTTPS 或本機位址。在模型回答時繼續說話。面板顯示收發音訊時長，並依模型能力啟用文字追加和手動打斷。結束通話即可釋放麥克風。"
 
 #: user_guide/realtime.rst:38
 msgid ""
@@ -304,3 +295,91 @@ msgstr "將 ``chunk_size_ms`` 設為 80–2000 毫秒（預設為 160），或�
 #: user_guide/realtime.rst:169
 msgid "Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true."
 msgstr "每次 ``output`` 的 ``data.sentences`` 包含累計確認的文字片段，``data.partial`` 僅包含尚未確認的尾端文字。每次更新時請取代上一份快照。傳送 ``input.end`` 處理剩餘音訊，待 ``data.is_final`` 為真時讀取僅回傳一次的完整 ``data.text``。"
+
+msgid "Native full-duplex inference"
+msgstr "原生全雙工推論"
+
+msgid "On Apple Silicon, install the upstream MLX engine in the worker environment. AmphionLive processes 80 ms units and returns 48 kHz audio. Use ``talker_backend=\"none\"`` for text output only. On CUDA, MiniCPM-o processes one second of audio with the latest still image and video frame and returns 24 kHz audio."
+msgstr "在 Apple 晶片上，請在 Worker 環境安裝上游 MLX 引擎。AmphionLive 每次處理 80 毫秒，傳回 48 kHz 音訊。只需要文字輸出時可設定 ``talker_backend=\"none\"``。在 CUDA 上，MiniCPM-o 每次處理一秒音訊以及最新的靜態圖片與視訊影格，傳回 24 kHz 音訊。"
+
+msgid "The Python client sends the following start event on ``connect(instructions=\"Keep answers brief.\")``. Wait for ``session.started`` and read ``capabilities``. Keep sending binary mono PCM16 at 16 kHz, including silence, while reading output concurrently. The probe uses silence unless you supply ``--wav``."
+msgstr "呼叫 ``connect(instructions=\"Keep answers brief.\")`` 時，Python 用戶端會傳送以下啟動事件。等待 ``session.started`` 並讀取 ``capabilities``。讀取輸出的同時，持續傳送 16 kHz 單聲道 PCM16 二進位音訊，包含靜音片段。測試程式預設使用靜音，可用 ``--wav`` 提供錄音。"
+
+msgid "Queue text and instruction updates before the next audio unit. The model chooses when to respond. For an immediate stop, send ``response.interrupt`` before the correction. Clear playback on ``response.interrupted`` or ``yielded=true``. The server discards queued input, pending calls and stale output, retains model history and applies the native interruption on the next unit."
+msgstr "在下一個音訊單元前送出文字和指令更新。模型自行決定何時回應。若要立即停止，請先傳送 ``response.interrupt`` 再傳送更正內容。收到 ``response.interrupted`` 或 ``yielded=true`` 時清空播放佇列。明確中斷會捨棄佇列中的輸入、未完成的呼叫與過期輸出，保留模型歷史，並在下一單元執行原生中斷。"
+
+msgid "MiniCPM-o accepts ``input.image`` and ``input.video`` with a base64 JPEG or PNG in ``data`` (one frame per message, 64 KiB including JSON, up to 2,073,600 pixels). Each ``output.data`` of type ``inference.step`` carries a text delta in ``text`` and optional base64 PCM16 in ``audio``. Use ``output_audio_rate`` for playback. Send ``input.end`` after the last reply to flush a partial unit, or ``session.cancel`` to abort."
+msgstr "MiniCPM-o 支援 ``input.image`` 和 ``input.video``，在 ``data`` 傳入 base64 編碼的 JPEG 或 PNG，每則訊息一個影格，含 JSON 最多 64 KiB，最多 2,073,600 像素。類型為 ``inference.step`` 的 ``output.data`` 在 ``text`` 傳回新增文字，``audio`` 可包含 base64 編碼的 PCM16。按 ``output_audio_rate`` 播放。最後一次回應後傳送 ``input.end`` 處理不足一個單元的輸入，或用 ``session.cancel`` 取消。"
+
+msgid "For AmphionLive, set ``mode`` to ``delegation`` for native tools or ``qa`` for conversation. Set ``language`` to ``en`` or ``zh`` at session start. Optional ``barge_in_ms`` forces a yield after sustained overlapping speech (0 disables this override). Validate each ``tool_calls`` entry against your allowlist. Run tools asynchronously on the client and return each ``call_id`` once. Audio continues during execution."
+msgstr "使用 AmphionLive 時，將 ``mode`` 設為 ``delegation`` 啟用原生工具，或設為 ``qa`` 進行對話。啟動時將 ``language`` 設為 ``en`` 或 ``zh``。可用 ``barge_in_ms`` 指定重疊說話持續多久後強制讓出發言權，0 表示停用。依允許清單檢查每個 ``tool_calls`` 項目，在用戶端非同步執行工具，每個 ``call_id`` 只回傳一次結果。執行期間音訊串流持續傳輸。"
+
+msgid "Look for ``full_duplex`` in ``GET /v1/models/families``. Each session lasts up to 30 minutes by default. The model listens while speaking. Ordinary chat models with ``stream=True`` only stream output."
+msgstr "在 ``GET /v1/models/families`` 中尋找 ``full_duplex``。每個工作階段預設最長 30 分鐘。模型能邊說邊聽。一般聊天模型的 ``stream=True`` 僅提供串流輸出。"
+
+#, python-brace-format
+msgid "For full-duplex-only models, use ``/v1/models/{model_uid}/realtime``. Both completion endpoints return HTTP 400. If ``capabilities.tools`` is true, use the SDK or WebSocket API to return tool results. The voice chat panel closes these sessions before microphone capture. On SGLang-Omni, ``input.rejected`` with reason ``audio_timeout`` means the text was dropped while waiting for audio processing. The session stays open."
+msgstr "僅支援全雙工的模型請使用 ``/v1/models/{model_uid}/realtime``。兩個補全端點都會回傳 HTTP 400。若 ``capabilities.tools`` 為真，請透過 SDK 或 WebSocket API 回傳工具結果。語音對話面板會在啟用麥克風前關閉這類工作階段。在 SGLang-Omni 上，若收到原因為 ``audio_timeout`` 的 ``input.rejected``，表示等待音訊處理逾時，這筆文字已捨棄，工作階段仍維持連線。"
+
+msgid "SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica."
+msgstr "SGLang-Omni 和 vLLM-Omni 預設使用引擎的原生工作階段容量。啟動時可用 ``max_sessions`` 指定每個副本的並行工作階段數。SGLang-Omni 會據此配置管線資源，vLLM-Omni 需要相容的預設組態。例如，兩張 GPU 都能負荷且沒有更低的請求數或 Worker 限制時，``replica=2, max_sessions=8`` 最多允許 16 路工作階段。新通話會跳過已滿的副本。每路通話始終由原來的副本處理。"
+
+msgid "Linux GPU deployment"
+msgstr "在 Linux GPU 上部署"
+
+msgid "Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference starts the native scheduler and shares it across sessions. Scale with replicas. Sharding a session across workers and disaggregated prefill/decode are unsupported."
+msgstr "使用 Python 3.12 與配備 CUDA 的 Worker。每個副本選擇一個引擎。Xinference 啟動原生排程器，供多個工作階段共用。透過增加副本擴充容量。不支援將同一工作階段拆分至多個 Worker 或分離預填與解碼。"
+
+msgid "**vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``."
+msgstr "**vLLM-Omni** + **MiniCPM-o-4.5** — 音訊、文字、圖片、影片、``response.interrupt``."
+
+msgid "**SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``."
+msgstr "**SGLang-Omni** + **MiniCPM-o-4.5** — 音訊、圖片、影片、``response.interrupt``."
+
+msgid "**SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode=\"delegation\"`` and ``language=\"zh\"`` at launch for Chinese tool calls."
+msgstr "**SGLang-Omni** + **AmphionLive-1.0** — 音訊、文字和語音中斷。若要使用中文呼叫工具，啟動模型時請設定 ``mode=\"delegation\"`` 和 ``language=\"zh\"``。"
+
+msgid "Both engines accept instructions only at session start. Read ``session.started.capabilities`` before sending controls. Consume output concurrently. Text, audio, tool calls and ``unit_done`` receipts can arrive separately. Stop playback on ``response.interrupted``, ``yielded=true`` or ``playback=\"stop\"``."
+msgstr "兩個引擎都只在工作階段開始時接受指令。傳送控制事件前請讀取 ``session.started.capabilities``。傳送輸入時也要讀取輸出。文字、音訊、工具呼叫與 ``unit_done`` 回條可能分開傳送。收到 ``response.interrupted``、``yielded=true`` 或 ``playback=\"stop\"`` 時停止播放。"
+
+msgid "With ``input_clock=\"audio\"`` and ``text_trigger=\"audio_or_input_end\"``, queued text takes effect on the next audio unit or at ``input.end``. If text is the first input, send ``initial_text_silence_ms`` of silent PCM before it (2000 ms for AmphionLive)."
+msgstr "當 ``input_clock=\"audio\"`` 且 ``text_trigger=\"audio_or_input_end\"`` 時，模型會在收到下一個音訊單元或 ``input.end`` 時處理佇列中的文字。如果第一筆輸入是文字，請先傳送 ``initial_text_silence_ms`` 毫秒的靜音 PCM（AmphionLive 為 2000 毫秒）。"
+
+msgid "For MiniCPM-o on SGLang-Omni, pass ``n_gpu=2`` and ``stage_gpus={\"perception\": 1, \"talker\": 1}`` to place perception and the talker on the second GPU visible to the replica. Other stages stay on the first GPU. Optional ``speech={\"dtype\": \"float16\"}`` and ``mps=\"off\"`` settings control speech precision and CUDA MPS."
+msgstr "在 SGLang-Omni 上執行 MiniCPM-o 時，可傳入 ``n_gpu=2`` 和 ``stage_gpus={\"perception\": 1, \"talker\": 1}``，將感知和語音生成階段放到副本可見的第二張 GPU 上。其餘階段仍在第一張 GPU 上。可用 ``speech={\"dtype\": \"float16\"}`` 和 ``mps=\"off\"`` 分別設定語音解碼精度和 CUDA MPS。"
+
+msgid "Set ``cuda_ipc_pool_size_mb`` to limit the CUDA IPC buffer pool size in MiB per sending stage."
+msgstr "可用 ``cuda_ipc_pool_size_mb`` 設定每個傳送階段的 CUDA IPC 緩衝池大小，單位為 MiB。"
+
+msgid "For AmphionLive, export the matching 1.7B, 4B or 9B bundle on the worker. Include ``serena_en_ref_16k.wav`` in the voices directory. The Thinker weights alone are insufficient."
+msgstr "使用 AmphionLive 時，在 Worker 上匯出對應的 1.7B、4B 或 9B 服務套件。語音目錄需包含 ``serena_en_ref_16k.wav``。只有 Thinker 權重無法啟動服務。"
+
+msgid "Increase ``max_sessions`` only after measuring latency under load. Keep ``--concurrency`` within the configured capacity. The probe expects a spoken question in a 16 kHz mono PCM16 WAV file and checks for audio before input ends."
+msgstr "在負載下測量延遲後再提高 ``max_sessions``。``--concurrency`` 不應超過設定容量。測試程式需要含有口頭提問的 16 kHz 單聲道 PCM16 WAV 錄音，並會檢查輸入結束前是否有音訊回傳。"
+
+msgid "MLX and Transformers"
+msgstr "MLX 與 Transformers"
+
+msgid "For a single GPU, SGLang-Omni also supports the official MiniCPM-o 4.5 GPTQ checkpoint. Only the language model uses 4-bit weights. The speech and vision modules keep their original weights."
+msgstr "使用單張 GPU 部署時，SGLang-Omni 也支援官方 MiniCPM-o 4.5 GPTQ 權重。只有語言模型使用 4 位元量化，語音和視覺模組保留原始權重。"
+
+msgid "For MiniCPM-o on SGLang-Omni, set ``sampling={\"force_listen_count\": 1}`` at launch to require only one second of listening at the start of a call. The engine defaults to three seconds. The model still decides when to reply."
+msgstr "在 SGLang-Omni 上啟動 MiniCPM-o 時，設定 ``sampling={\"force_listen_count\": 1}`` 可將通話開始時強制只聽的時間從預設的 3 秒縮短至 1 秒。何時回應仍由模型決定。"
+
+msgid "For MiniCPM-o on vLLM-Omni, set ``replica=1, n_gpu=2`` to run the Thinker on GPU 0 and share GPU 1 between the Talker and Code2Wav. With ``n_gpu=3`` each stage has its own GPU. The preset admits up to 16 sessions. Measure how many maintain real-time audio on your hardware."
+msgstr "在 vLLM-Omni 上執行 MiniCPM-o 時，設定 ``replica=1, n_gpu=2``，讓 Thinker 使用 GPU 0，Talker 和 Code2Wav 共用 GPU 1。設定 ``n_gpu=3`` 時，每個階段各用一張卡。預設組態最多接受 16 個工作階段。請在實際硬體上測量能維持即時語音的並行數。"
+
+msgid "OpenBMB MiniCPM-o 4.5 and GPTQ lack native tool tokens. With a compatible fine-tune such as Realtime-Venus-Omni, check ``session.started.capabilities.tool_names``. SGLang-Omni can emit ``delegate`` with a ``task`` string. Validate the task in your application and return ``tool.result`` with the original ``call_id`` while streaming audio. The vLLM-Omni preset has no tools. Neither engine accepts custom function declarations for this model."
+msgstr "OpenBMB MiniCPM-o 4.5 原版和 GPTQ 均缺少原生工具標記。對於 Realtime-Venus-Omni 等相容的微調權重，請檢查 ``session.started.capabilities.tool_names``。SGLang-Omni 可以發出帶有 ``task`` 字串的 ``delegate`` 呼叫。應用程式應驗證任務，並在持續傳輸音訊的同時以原本的 ``call_id`` 回傳 ``tool.result``。vLLM-Omni 預設組態不支援工具。兩個引擎都不接受為此模型自訂函式宣告。"
+
+msgid "Use two idle GPUs on one worker for ``--compare-gpus``. The probe launches and removes a temporary 9B replica for each engine in sequence, using the same unquantized weights and recording. After warmup it reports P50 and P95 times to first audio and unit receipt, plus the percentage of receipts taking longer than one audio unit. To test ``delegate``, record a request for the current UTC time."
+msgstr "使用 ``--compare-gpus`` 時，請選擇同一工作節點上的兩張閒置 GPU。測試程式使用相同的未量化權重和錄音，依序為每個引擎啟動並移除暫時的 9B 副本。暖機後，它會回報首段音訊和每個音訊單元回執的 P50、P95 延遲，以及回執耗時超過一個音訊單元時長的比例。若要測試 ``delegate``，請錄製一段查詢目前 UTC 時間的語音。"
+
+msgid "For SGLang-Omni, ``stage_kv_cache_bytes={\"thinker\": 3221225472}`` sets a shared 3 GiB Thinker KV pool instead of reserving a full context per session. You can also set a byte limit for ``talker``. A smaller pool limits the total active context. Test long calls before increasing concurrency."
+msgstr "在 SGLang-Omni 中，``stage_kv_cache_bytes={\"thinker\": 3221225472}`` 讓所有工作階段共用 3 GiB 的 Thinker KV 快取，避免為每個工作階段預留完整上下文。也可以用位元組設定 ``talker`` 上限。較小的快取會限制使用中的上下文總量。提高並行數前請測試長時間通話。"
+
+msgid "On vLLM-Omni, use ``stage_overrides`` to limit context, batch size and KV memory on the Thinker (``\"0\"``) or Talker (``\"1\"``). Smaller batches can reduce peak memory during warmup. These limits apply to every session on the replica."
+msgstr "在 vLLM-Omni 上，可以使用 ``stage_overrides`` 限制 Thinker（``\"0\"``）或 Talker（``\"1\"``）的上下文長度、批次大小和 KV 快取。較小的批次可以降低暖機時的顯示記憶體峰值。這些限制適用於該副本的所有工作階段。"
+
+msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
+msgstr "此範例讓所有通話共用 1.25 GiB 的 KV 快取池，並停用 Thinker 的 CUDA Graph。在兩張 RTX 3090 Ti 上，16 路並行語音通話通過了 15 秒測試，但在 60 秒測試中逾時。請依實際通話時長測試後再設定並行上限。"

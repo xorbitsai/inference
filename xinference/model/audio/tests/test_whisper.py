@@ -26,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 
@@ -125,6 +126,32 @@ def test_mlx_whisper_decodes_complete_upload(
         expected["batch_size"] = 3
     state.decoder.assert_called_once_with(str(state.paths[0]), **expected)
     assert not state.paths[0].exists()
+
+
+def test_mlx_whisper_word_timestamps(mlx_whisper_decoder):
+    state = mlx_whisper_decoder
+    # Word times are NumPy floats, except where the decoder cuts a word that
+    # runs into a pause back to its segment boundary, which is a plain float.
+    words = [
+        {"word": " hello", "start": np.float64(0.0), "end": np.float64(0.4)},
+        {"word": " world", "start": np.float64(0.4), "end": 1.2},
+        {"word": " again", "start": 2.0, "end": np.float64(2.5)},
+    ]
+    state.decoder.side_effect = None
+    state.decoder.return_value = {
+        "text": " hello world again",
+        "language": "en",
+        "segments": [{"words": words[:2]}, {"words": words[2:]}],
+    }
+    result = state.model.transcriptions(
+        _wav_upload(1600),
+        response_format="verbose_json",
+        timestamp_granularities=["word"],
+    )
+    assert result["words"] == words
+    assert result["duration"] == 2.5
+    for word in result["words"]:
+        assert type(word["start"]) is type(word["end"]) is float
 
 
 def test_mlx_whisper_cleans_upload_on_decoder_failure(mlx_whisper_decoder):
@@ -300,6 +327,89 @@ def test_whisper_transcription_language(batched, multilingual, language, expecte
         generate.assert_called_once_with(b"audio", **expected)
 
 
+def _multilingual_whisper(generate, lang_to_id=None):
+    from ..whisper import WhisperModel
+
+    model = WhisperModel("test", "/unused", SimpleNamespace(multilingual=True))
+    generation_config = SimpleNamespace(is_multilingual=True)
+    if lang_to_id is not None:
+        generation_config.lang_to_id = lang_to_id
+
+    def pipeline(audio, generate_kwargs):
+        return generate(audio, **generate_kwargs)
+
+    model._model = Mock(wraps=pipeline, generation_config=generation_config)
+    return model
+
+
+@pytest.mark.parametrize("batched", [False, True], ids=["sync", "batched"])
+@pytest.mark.parametrize("task", ["transcriptions", "translations"])
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("", None),
+        ("  ", None),
+        ("Chinese", "Chinese"),
+        ("zh", "zh"),
+        ("<|zh|>", "<|zh|>"),
+        ("<|ZH|>", "<|ZH|>"),
+        ("xx", "error"),
+        ("zh-CN", "error"),
+        ("<|chinese|>", "error"),
+        ("<|english|>", "error"),
+    ],
+)
+def test_whisper_multilingual_language_checked(batched, task, language, expected):
+    from ....core.exceptions import InvalidModelRequestError
+
+    generate = Mock(return_value={"text": "hello"})
+    model = _multilingual_whisper(generate)
+
+    def call():
+        if batched:
+            method = getattr(model, f"async_{task}")
+            return asyncio.run(method(b"audio", language=language))
+        return getattr(model, task)(b"audio", language=language)
+
+    if expected == "error":
+        with pytest.raises(InvalidModelRequestError, match="Unsupported Whisper"):
+            call()
+        generate.assert_not_called()
+        return
+    assert call() == {"text": "hello"}
+    generate_kwargs = generate.call_args.kwargs
+    assert generate_kwargs.get("language") == expected
+
+
+@pytest.mark.parametrize(
+    "language, accepted",
+    [
+        ("Chinese", True),
+        ("zh", True),
+        ("<|zh|>", True),
+        ("<|ZH|>", True),
+        ("English", True),
+        ("<|chinese|>", False),
+        ("German", False),
+        ("de", False),
+        ("<|de|>", False),
+    ],
+)
+def test_whisper_language_checked_against_checkpoint(language, accepted):
+    from ....core.exceptions import InvalidModelRequestError
+
+    generate = Mock(return_value={"text": "hello"})
+    model = _multilingual_whisper(generate, lang_to_id={"<|en|>": 1, "<|zh|>": 2})
+
+    if not accepted:
+        with pytest.raises(InvalidModelRequestError, match="Unsupported Whisper"):
+            model.transcriptions(b"audio", language=language)
+        generate.assert_not_called()
+        return
+    assert model.transcriptions(b"audio", language=language) == {"text": "hello"}
+    assert generate.call_args.kwargs["language"] == language
+
+
 def _language_model(monkeypatch, detected):
     import numpy as np
     import torch
@@ -318,7 +428,8 @@ def _language_model(monkeypatch, detected):
 
     backend = SimpleNamespace(
         generation_config=SimpleNamespace(
-            is_multilingual=True, lang_to_id={"<|en|>": 3, "<|zh|>": 4}
+            is_multilingual=True,
+            lang_to_id={"<|en|>": 3, "<|zh|>": 4, "<|de|>": 5},
         ),
         device="cpu",
         dtype=torch.float32,

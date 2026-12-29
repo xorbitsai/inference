@@ -717,6 +717,27 @@ def test_namespaced_tools_round_trip():
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_reject_ambiguous_tool_names(responses_effort, reverse):
+    post, model, _ = responses_effort
+    function = {"type": "function", "name": "files__read"}
+    namespace = {
+        "type": "namespace",
+        "name": "files",
+        "tools": [{"type": "custom", "name": "read"}],
+    }
+    response = await post(
+        tools=[namespace, function] if reverse else [function, namespace],
+        tool_choice={"type": "allowed_tools", "mode": "auto", "tools": [function]},
+    )
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["param"] == "tools"
+    assert "files__read" in error["message"]
+    assert not model.calls
+
+
 def test_custom_input_given_as_json_string_and_item_reference():
     req = parse_responses_request({"model": "m", "input": "x", "tools": CODEX_TOOLS})
     response = chat_to_response(
@@ -800,6 +821,33 @@ def _assert_output_item_history(
     assert [event["item"] for event in done] == output
     assert [event["sequence_number"] for event in events] == list(range(len(events)))
     return output
+
+
+@pytest.mark.asyncio
+async def test_stream_preserves_many_deltas_and_completed_items():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    reasoning = ["why ", "文"] * 128
+    text = ["a", "\r", "\n", "🙂"] * 64 + ["tail"]
+    arguments = ['{"q":"', *["xy"] * 257, '"}']
+    chunks = [{"choices": [{"delta": {"reasoning_content": p}}]} for p in reasoning]
+    chunks.extend(_text_chunk(p) for p in text)
+    chunks.extend(_tool_chunk(_call_fragment("a", p, "f")) for p in arguments)
+    events = await _collect(chunks, req)
+
+    output = _assert_output_item_history(
+        events, ["reasoning", "message", "function_call"]
+    )
+    for kind, parts in [
+        ("reasoning_text", reasoning),
+        ("output_text", text),
+        ("function_call_arguments", arguments),
+    ]:
+        assert [
+            e["delta"] for e in events if e["type"] == f"response.{kind}.delta"
+        ] == parts
+    assert output[0]["content"][0]["text"] == "".join(reasoning)
+    assert output[1]["content"][0]["text"] == "".join(text)
+    assert output[2]["arguments"] == "".join(arguments)
 
 
 @pytest.mark.asyncio
@@ -1010,10 +1058,21 @@ async def test_interleaved_custom_call_keeps_its_type_and_input():
         ],
         req,
     )
-    custom, function = events[-1]["response"]["output"]
-    assert custom["type"] == "custom_tool_call"
+    custom, function = _assert_output_item_history(
+        events, ["custom_tool_call", "function_call"]
+    )
     assert custom["call_id"] == "a"
     assert custom["input"] == "one\ntwo"
+    deltas = [e for e in events if e["type"] == "response.custom_tool_call_input.delta"]
+    done = [e for e in events if e["type"] == "response.custom_tool_call_input.done"]
+    assert "".join(e["delta"] for e in deltas) == custom["input"]
+    assert [e["input"] for e in done] == [custom["input"]]
+    for event in deltas + done:
+        assert event["item_id"] == custom["id"]
+        assert event["output_index"] == 0
+    closed = next(e for e in events if e["type"] == "response.output_item.done")
+    assert deltas[-1]["sequence_number"] < done[0]["sequence_number"]
+    assert done[0]["sequence_number"] < closed["sequence_number"]
     assert function["call_id"] == "b"
     assert function["arguments"] == '{"command":["ls"]}'
     assert [
@@ -1021,6 +1080,23 @@ async def test_interleaved_custom_call_keeps_its_type_and_input():
         for e in events
         if e["type"] == "response.function_call_arguments.delta"
     ] == ['{"command":[', '"ls"]}']
+
+
+@pytest.mark.asyncio
+async def test_empty_custom_input_still_emits_done():
+    req = parse_responses_request(
+        {"model": "m", "input": "x", "stream": True, "tools": CODEX_TOOLS}
+    )
+    events = await _collect(
+        [_tool_chunk(_call_fragment("a", '{"input":""}', "apply_patch"))], req
+    )
+    (custom,) = _assert_output_item_history(events, ["custom_tool_call"])
+    inputs = [
+        e for e in events if e["type"].startswith("response.custom_tool_call_input.")
+    ]
+    assert [e["type"] for e in inputs] == ["response.custom_tool_call_input.done"]
+    assert inputs[0]["input"] == custom["input"] == ""
+    assert inputs[0]["item_id"] == custom["id"]
 
 
 @pytest.mark.asyncio

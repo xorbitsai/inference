@@ -50,6 +50,23 @@ def stage(r, key):
     r.store.publish([key], {"K"})
 
 
+def _connect_snapshot_peers(monkeypatch, source, dest):
+    async def copy(buffers, refs):
+        refs[0].copy_(buffers[0])
+
+    monkeypatch.setattr(xo, "copy_to", copy)
+    peer = SimpleNamespace(
+        gpu_snapshot_locations_v1=AsyncMock(side_effect=source.locations),
+        send_gpu_request_v1=AsyncMock(side_effect=source.send),
+    )
+    actor_ref = AsyncMock(return_value=peer)
+    monkeypatch.setattr(xo, "actor_ref", actor_ref)
+    dest.actor.read_request_blocks_v1 = AsyncMock(
+        side_effect=lambda rank, reads: pack_reads(source.store, reads)
+    )
+    return actor_ref
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("small_slab", [False, True])
 @pytest.mark.parametrize("actor_uid", ["vllm-transfer-actor", "adapter-transfer"])
@@ -66,19 +83,7 @@ async def test_mixed_tier_load_preserves_bits_and_destinations(
     stage(source, 2)
     assert source.store.tiers == {1: "cpu", 2: "gpu"}
 
-    async def copy(buffers, refs):
-        refs[0].copy_(buffers[0])
-
-    monkeypatch.setattr(xo, "copy_to", copy)
-    peer = SimpleNamespace(
-        gpu_snapshot_locations_v1=AsyncMock(side_effect=source.locations),
-        send_gpu_request_v1=AsyncMock(side_effect=source.send),
-    )
-    actor_ref = AsyncMock(return_value=peer)
-    monkeypatch.setattr(xo, "actor_ref", actor_ref)
-    dest.actor.read_request_blocks_v1 = AsyncMock(
-        side_effect=lambda rank, reads: pack_reads(source.store, reads)
-    )
+    actor_ref = _connect_snapshot_peers(monkeypatch, source, dest)
     await dest.run(dest.load, {0: {"K": {1: 5, 2: 3}}})
     actor_ref.assert_awaited_once_with(address="source", uid=f"{actor_uid}-0")
     assert dest.caches["K"][[5, 3]].tolist() == [[1, -1], [2, -2]]
@@ -86,6 +91,81 @@ async def test_mixed_tier_load_preserves_bits_and_destinations(
     assert dest.metrics["gpu_batches"] == dest.metrics["cpu_batches"] == 1
     assert source.metrics["useful_bytes"] == 4
     assert source.metrics["wire_bytes"] == 16
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+async def test_load_reuses_ordered_destination_indices_across_slabs(
+    monkeypatch, device
+):
+    if device.startswith("cuda") and not torch.cuda.is_available():
+        pytest.skip("CUDA required for GPU scatter")
+    source, dest = runtime(monkeypatch), runtime(monkeypatch)
+    dest.device = torch.device(device)
+    dest.recv_buffer = dest.recv_buffer.to(device)
+    dest.recv_refs[dest.slab_bytes] = dest.recv_buffer
+    keys = [1, 2, 3, 4]
+    values = {
+        name: torch.arange(8, dtype=torch.bfloat16).reshape(4, 2) + offset
+        for name, offset in (("A", 0), ("B", 10), ("C", 20))
+    }
+    dest.caches = {
+        name: torch.zeros(8, 2, dtype=torch.bfloat16, device=device) for name in values
+    }
+    # Two keys per tier and two layers per slab. A and C share an index
+    # across slabs, while B uses the same slots in the opposite order.
+    block_bytes = sum(value[0].nbytes for value in values.values())
+    source.store = TieredKVSnapshotStore(2, 2 * block_bytes, block_bytes, source.device)
+    source.store.stage_blocks(keys, values)
+    source.store.publish(keys, set(values))
+
+    _connect_snapshot_peers(monkeypatch, source, dest)
+
+    created = []
+    tensor = torch.tensor
+
+    def record(data, *args, **kwargs):
+        result = tensor(data, *args, **kwargs)
+        if result.dtype == torch.long:
+            if dest.device.type == "cuda":
+                assert result.is_pinned()
+            created.append(tuple(data))
+        return result
+
+    monkeypatch.setattr(torch, "tensor", record)
+    slots = {"A": [5, 3, 6, 1], "B": [3, 5, 1, 6], "C": [5, 3, 6, 1]}
+    layers = {name: dict(zip(keys, ids)) for name, ids in slots.items()}
+    for _ in range(2):
+        created.clear()
+        await dest.run(dest.load, {0: layers})
+        assert sorted(created) == [(1, 6), (3, 5), (5, 3), (6, 1)]
+        for name, ids in slots.items():
+            assert torch.equal(dest.caches[name][ids].cpu(), values[name])
+    assert dest.metrics["gpu_batches"] == dest.metrics["cpu_batches"] == 4
+
+
+@pytest.mark.asyncio
+async def test_failed_load_releases_previous_slab_indices(monkeypatch):
+    import weakref
+
+    source, dest = runtime(monkeypatch), runtime(monkeypatch)
+    stage(source, 1)
+    peer = _connect_snapshot_peers(monkeypatch, source, dest).return_value
+    peer.send_gpu_request_v1.side_effect = [None, RuntimeError("second slab failed")]
+    indices = []
+    setitem = torch.Tensor.__setitem__
+
+    def scatter(cache, index, blocks):
+        if cache is dest.caches["K"]:
+            indices.append(weakref.ref(index))
+        setitem(cache, index, blocks)
+
+    monkeypatch.setattr(torch.Tensor, "__setitem__", scatter)
+    # Five destination rows require two slabs. Keep the traceback alive.
+    with pytest.raises(RuntimeError, match="second slab failed") as error:
+        await dest.load_requests([{0: {"K": {1: i}}} for i in range(5)])
+    assert error.value.__traceback__ is not None
+    assert len(indices) == 1 and indices[0]() is None
 
 
 @pytest.mark.asyncio

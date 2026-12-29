@@ -417,14 +417,14 @@ msgstr ""
 msgid ""
 "With SGLang weight retention enabled, Xinference prepares a replacement model "
 "process while the current engine keeps serving. The replacement shares "
-"compatible cached weights and builds its own KV cache and CUDA graphs. New "
+"compatible cached weights and builds its own CUDA graphs. New "
 "requests switch only after loading and a health check succeed; existing "
 "requests, including streams, finish on their original engine. Failed "
 "preparation leaves the current engine serving. The model UID and GPU "
 "reservation stay the same. Terminating the model releases its processes and "
 "cached weights."
 msgstr "SGLang "
-"保留权重时，Xinference 会在原引擎继续服务的同时准备新的模型进程。新进程共享兼容的缓存权重，并创建自己的 KV 缓存和 CUDA "
+"保留权重时，Xinference 会在原引擎继续服务的同时准备新的模型进程。新进程共享兼容的缓存权重，并创建自己的 CUDA "
 "Graph。只有加载和健康检查成功后，新请求才切换过去；已有请求（包括流式请求）仍由原引擎完成。准备失败时，原引擎继续服务。模型 UID 和 GPU "
 "预留保持不变。终止模型会释放相关进程和缓存权重。"
 
@@ -449,8 +449,8 @@ msgstr ""
 "秒，最大 3600 秒）。切换成功后，已有请求在原引擎上执行完毕。"
 
 #: ../../user_guide/launch.rst:425
-msgid "SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
-msgstr "SGLang 支持修改 ``max_running_requests``、``max_prefill_tokens``、``context_length``、``chunked_prefill_size``、``mem_fraction_static``、``disable_cuda_graph``、``cuda_graph_max_bs_decode``、``cuda_graph_max_bs_prefill`` 和 ``schedule_conservativeness``。"
+msgid "When SGLang shares only weights, you can change ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
+msgstr "使用独立 KV 缓存时，SGLang 支持修改 ``max_running_requests``、``max_prefill_tokens``、``context_length``、``chunked_prefill_size``、``mem_fraction_static``、``disable_cuda_graph``、``cuda_graph_max_bs_decode``、``cuda_graph_max_bs_prefill`` 和 ``schedule_conservativeness``。"
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:528
 msgid ""
@@ -574,14 +574,13 @@ msgstr "``GET /v1/model_favorites`` 返回当前认证账号收藏的模型名�
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:500
 msgid ""
-"With SGLang, each engine needs its own KV cache and CUDA graphs during the switch."
-" Reserve enough GPU memory for both engines. "
+"When SGLang shares only weights, reserve GPU memory for both KV caches and both sets of CUDA graphs. "
 "Before starting a replacement, Xinference checks free memory while "
 "preserving the current engine's configured budget, and rejects insufficient "
 "memory or unavailable driver process accounting. Both Xinference "
 "environments, and the version that originally launched the model, must "
 "support seamless model replacement."
-msgstr "使用 SGLang 时，切换期间两个引擎各自需要独立的 KV 缓存和 CUDA Graph。请为两个引擎预留足够的 GPU 显存。两个 Xinference"
+msgstr "SGLang 仅共享权重时，请为两个引擎分别预留 KV 缓存和 CUDA Graph 所需的显存。两个 Xinference"
 " 环境以及最初启动模型的版本，都必须支持模型无中断替换。 启动替代引擎前，Xinference "
 "会检查空闲显存，并为原引擎保留配置的显存预算；显存不足或无法获取驱动进程显存信息时会拒绝操作。"
 
@@ -590,12 +589,12 @@ msgid ""
 "To change the model environment, set ``python_executable`` to an installed "
 "absolute Python path on the Worker machine. The target must already contain "
 "Xinference and the model engine; packages are not installed by reload. "
-"Compatible engine and PyTorch versions reuse the retained weights. With SGLang, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With vLLM, Xinference rejects version mismatches before stopping the current engine."
+"Compatible engine and PyTorch versions reuse the retained weights. When SGLang shares only weights, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With vLLM, Xinference rejects version mismatches before stopping the current engine."
 " In the Web UI, use "
 "**Reconfigure / upgrade model** in the running model's detail view."
 msgstr ""
 "要更换模型环境，将 ``python_executable`` 设置为 Worker 机器上已安装的 Python 绝对路径。目标环境必须预先安装 "
-"Xinference 和模型引擎；重新加载不会安装软件包。兼容的引擎和 PyTorch 版本会复用保留的权重。使用 SGLang 时，不同版本使用独立的权重缓存，需要额外的 GPU 显存。上游兼容性检查仍然启用。使用 vLLM 时，若版本不一致，Xinference 会在停止原引擎前拒绝升级。"
+"Xinference 和模型引擎；重新加载不会安装软件包。兼容的引擎和 PyTorch 版本会复用保留的权重。使用独立 KV 缓存时，SGLang 的不同版本使用独立的权重缓存，需要额外的 GPU 显存。上游兼容性检查仍然启用。使用 vLLM 时，若版本不一致，Xinference 会在停止原引擎前拒绝升级。"
 "在 Web 界面中，进入运行中模型的详情页，使用 **重新配置 / 升级模型**。"
 
 #: ../source/user_guide/launch.rst:502
@@ -911,12 +910,64 @@ msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_
 msgstr "每个副本通过 ``xinference:vllm_long_prefill_queue_timeouts`` 记录准入排队超时次数。``xinference:vllm_long_prefill_reclassified_short`` 统计按长请求准入，但根据 vLLM 报告的缓存命中量计算，实际未缓存输入少于 ``long_tokens`` 的请求数。"
 
 #: ../../source/user_guide/launch.rst:533
+msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
+msgstr "对于缓存估算已核实的长多模态提示词，设置 ``XINFERENCE_MM_PREFILL_ADMISSION=1``，并在 ``prefill_admission`` 下用正整数指定预算。以下可选预算默认关闭。每个副本按先进先出顺序从 ``mm_hot_inflight_tokens`` 中为热请求分配额度。冷热请求竞争时，``mm_inflight_tokens`` 为额外放行冷请求设置总工作量软上限，也用作默认的热请求预算。等待较久的冷请求仍可获得执行机会。可用 ``mm_replay_tokens`` 估算每次命中的回放量，最多按实际命中的 token 数计算。"
+
+#: ../../source/user_guide/launch.rst:535
+msgid "vLLM’s native scheduler handles batching and prefill chunking. Xinference releases the full reservation when the engine returns the first output token or the request ends, whichever comes first."
+msgstr "vLLM 原生调度器负责组批和预填充分块。引擎返回首个输出 token 时，Xinference 会释放该请求占用的全部在途额度。如果请求在此之前结束，则在结束时释放。"
+
+#: ../../source/user_guide/launch.rst:537
+msgid "Set ``mm_hot_wait_ms`` to a positive integer to give hot requests a shared deadline for yielding to cold requests and waiting for budget. It runs in milliseconds from the start of admission. After expiry, requests may temporarily exceed the budget but still count against it. Cache rechecks and event loop delays can add time. The queue timeout still applies."
+msgstr "将 ``mm_hot_wait_ms`` 设为正整数，让热请求给冷请求让行和等待预算共用一个截止时间，从准入开始按毫秒计时。到期后可暂时超出预算，超出部分仍计入在途工作量。缓存复核和事件循环调度可能增加耗时，排队超时限制仍然有效。"
+
+#: ../../source/user_guide/launch.rst:539
+msgid "``mm_hot_overflow_tokens`` is off by default and requires a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "``mm_hot_overflow_tokens`` 默认关闭。使用前需先通过 ``mm_hot_inflight_tokens`` 或 ``mm_inflight_tokens`` 设置预算。"
+
+#: ../../source/user_guide/launch.rst:541
+msgid "Set ``mm_hot_overflow_tokens`` to a positive integer to cap the extra in-flight tokens available to hot requests after ``mm_hot_wait_ms`` expires. Requests that do not fit wait in FIFO order until capacity frees up or the queue times out. A single oversized request at the head can proceed when no hot work is in flight."
+msgstr "将 ``mm_hot_overflow_tokens`` 设为正整数，限制 ``mm_hot_wait_ms`` 到期后热请求在预算之外可占用的在途 token 数。额度不足的请求按先进先出顺序等待，直到有可用额度或排队超时。没有在途热请求时，队首单条请求即使超过上限也可单独放行。"
+
+#: ../../source/user_guide/launch.rst:543
+msgid "Multimodal admission also offers two independent CPU optimizations. Both are off by default."
+msgstr "多模态准入还提供两项可独立启用的 CPU 优化，默认均关闭。"
+
+#: ../../source/user_guide/launch.rst:545
+msgid "Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing."
+msgstr "设置 ``mm_share_preflight=1`` 后，同一副本上的并发 DeepSeek-V4.1 请求可共享正在进行的预检计数。每个请求只能有一条用户消息，内容为纯文本和一张内嵌图片。消息和配置必须完全相同，包括非空的 ``cache_salt``。使用工具、LoRA 或自定义模板时不共享。"
+
+#: ../../source/user_guide/launch.rst:547
+msgid "With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt."
+msgstr "设置 ``mm_reuse_token_ids=1`` 后，如果渲染后的提示词、分词器和相关选项均未变，准入时可复用本次请求预检得到的文本 token ID，估算工作量时少做一次分词。vLLM 仍接收原始提示词。"
+
+#: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "可用 ``max_long`` 限制同时执行的长请求预填充数，默认未设置。如果 ``request_limits`` 或副本并发配置将单副本限制为 N 个请求（N ≥ 2），执行和排队中的长请求预填充合计最多 ``N - 1`` 个，为短请求保留一个名额。超出上限的长请求会被立即拒绝。N = 1 时仍可执行一个长请求。"
 
 #: ../../source/user_guide/launch.rst:535
 msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
 msgstr "短请求可绕过队列。将 ``prefill_admission`` 设为 ``false`` 可关闭准入控制。在 Supervisor 上设置 ``XINFERENCE_PREFILL_ROUTING=0`` 可关闭负载路由。以下示例手动指定批次预算。"
+
+#: ../../source/user_guide/launch.rst:569
+msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
+msgstr "长提示词准入（SGLang, TRT-LLM, MLX）"
+
+#: ../../source/user_guide/launch.rst:572
+msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks for reusable prefixes before admitting batch and serial requests. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
+msgstr "普通文本副本默认启用 ``prefill_admission``，随处理进度逐步增加可放行的未缓存 token 数。短请求可以绕过队列。MLX 会在批处理和串行请求准入前检查可复用的前缀。SGLang 和 TRT-LLM 起初按全部输入计量，收到引擎返回的缓存命中量后再修正。这两个引擎的非流式请求会占用名额直至完成。预填充与解码分离的副本不参与。"
+
+#: ../../source/user_guide/launch.rst:574
+msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
+msgstr "MLX 开启连续批处理后，执行中和排队中的长预填充请求合计最多 ``batch_size - 1`` 个。``batch_size`` 至少为 2 时会为短请求预留一个名额。``batch_size`` 为 1 时可以执行一个长请求。达到上限后，即使 ``queue_capacity`` 还有余量，新的长请求也会立即收到 HTTP 429。"
+
+#: ../../source/user_guide/launch.rst:576
+msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
+msgstr "只有启用副本负载上报时，SGLang 才会根据引擎队列长度调整准入。SGLang 和 TRT-LLM 的原生请求优先级在准入后生效，高优先级请求也可能在准入队列中等待超时。"
+
+#: ../../source/user_guide/launch.rst:578
+msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
+msgstr "这些引擎共用 ``xinference:vllm_*`` 指标。可按 ``engine`` 和 ``engine_index=\"replica\"`` 筛选。``pending_prefill_tokens`` 表示待处理的 token 数，``waiting_long_prefills`` 表示等待准入的长请求数，``long_prefill_queue_timeouts`` 表示准入超时次数。由于这些引擎未上报原生队列等待时间，``long_prefill_engine_queue_*`` 始终为零。"
 
 #: ../../source/user_guide/launch.rst:726
 msgid "vLLM in-place upgrades always reuse a shared GPU KV pool. At launch, vLLM selects a common block count across TP/PP ranks. Xinference allocates the corresponding bytes for each rank. vLLM keeps its default CUDA Graph and scheduling behavior unless you set ``enforce_eager`` or ``async_scheduling`` at launch. Upgrading a Worker cannot add a pool to a running model. Relaunch that model once on a supported configuration. To set an upper limit per GPU, set ``kv_cache_memory_bytes`` to a positive multiple of 1024. Without a shared pool, the upgrade fails and the current engine keeps serving. Engine replacement requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0 and a text model with full attention, full and sliding-window attention, dense DeepSeek V2/V3 MLA, or full attention with aligned Gated DeltaNet checkpoints. For Qwen3.5, use ``language_model_only=True``. For sparse MLA, DeepSeek-V4.1-Flash and GLM-5.3 can reuse complete prefixes with their index keys on compatible GPUs. Keep the default KV data type. vLLM rebuilds request-local state. Unaligned recurrent states remain unsupported. Use one Worker per replica. The native launcher requires TP × PP distinct visible CUDA devices. The old and new engines share these devices. Keep TP, PP, the model and the PyTorch and vLLM versions unchanged. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. To keep CUDA Graph or asynchronous scheduling across an upgrade, the target Xinference build must support that mode with shared KV, even when the handoff protocol matches. Both Xinference builds must also support the model's KV layout, including any mix of full and sliding-window attention. Shared KV workers ignore ``VLLM_ENABLE_STARTUP_PLAN`` so each launch respects its current memory budget. With the ``binary`` cache format, compatible shared-KV engines can reuse compiled code across upgrades. With ``unpacked``, each generation uses a separate cache directory. Only batch limits (``max_num_seqs``, ``max_num_batched_tokens``) and supported parser settings can change. For attention models with TP or PP greater than one, upgrades also preserve Xavier CPU snapshots, including those stored in LMCache. P/D, direct GPU transfers, autoscaling, adapters, speculative decoding and custom KV connectors are unsupported."
@@ -941,3 +992,33 @@ msgstr "启动时，请在每张 GPU 上为 KV 缓存预留所需显存，直至
 #: ../../source/user_guide/launch.rst:730
 msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
 msgstr "重载成功后，``kv_cache_ranks`` 表示参与的 rank 数。``kv_cache_reused_blocks`` 只统计新请求切换到新引擎时导入的完整前缀块。旧引擎退出时，新引擎还可能恢复更多前缀块，这些块不计入该数值。"
+
+#: ../../source/user_guide/launch.rst:707
+msgid "Before switching the first replica, Xinference checks the target Python environment for every replica that needs a new engine. It also checks available GPU memory unless the replica must wait for another engine to retire or cannot confirm that its own previous engine has retired. In those cases, the Worker checks memory at launch after the wait. If preflight fails, all replicas keep their original engines and the reload status omits ``restored``. Upgrade any Worker that lacks preflight support before retrying. Preflight reserves no GPU memory. Each Worker checks both the environment and memory at launch, so a rollout can still stop after some replicas have switched."
+msgstr "切换第一个副本前，Xinference 会检查所有需要更换引擎的副本的目标 Python 环境和可用显存。如果某个副本需要等待其他引擎退出，或无法确认自己的上一个引擎已退出，Worker 会将该副本的显存检查推迟到等待结束、启动新引擎之前。预检失败时，所有副本都保留原引擎，升级状态中不会返回 ``restored`` 字段。如果有 Worker 不支持预检，请先升级这些 Worker 再重试。预检不会预留显存。每个 Worker 在启动新引擎前都会检查环境和显存，因此升级仍可能在部分副本切换后停止。"
+
+#: ../../source/user_guide/launch.rst:680
+msgid "When a model process crashes, the Worker can reuse the replica's retained weights on the same GPUs if the cache is healthy and the restart budget allows it. Recovery rebuilds the KV cache and interrupts in-flight requests. Terminating the replica or exhausting its restart budget releases the retained weights. If the Worker cannot confirm that the old processes have exited, it keeps the affected GPUs reserved and retries cleanup. After a Worker handoff, the new Worker continues cleanup."
+msgstr "模型进程崩溃后，如果缓存正常且仍有重试机会，Worker 可以在原 GPU 上复用该副本保留的权重。恢复时会重建 KV 缓存，正在处理的请求会中断。终止副本或用尽重试次数后，系统会释放保留的权重。如果无法确认旧进程已退出，Worker 会保留相关 GPU 的占用并重试清理。Worker 交接后，新 Worker 会继续清理。"
+
+#: user_guide/launch.rst
+msgid ""
+"On Linux with NVIDIA GPUs, SGLang 0.5.23 automatically shares the GPU KV pool "
+"for retained full-attention Qwen2, Qwen3 and Llama text models with FP16 or BF16"
+" KV. This uses the Python radix tree, supports fixed TP/PP and Xavier HiCache, "
+"and requires matching SGLang, PyTorch and KV protocol versions. Each engine "
+"still needs its own CUDA graphs and HiCache host memory. The upgrade fails if "
+"half the available pool cannot hold one maximum-length request (``max_req_len``)"
+" plus one extra KV page. If the pool is too small even when idle, relaunch the "
+"model with a smaller ``context_length`` or a larger KV pool. During the switch, "
+"SGLang may pause and recompute concurrent long requests. You can change "
+"``max_running_requests``, ``max_prefill_tokens``, ``chunked_prefill_size``, "
+"``schedule_conservativeness``."
+msgstr ""
+"在配备 NVIDIA GPU 的 Linux 上，SGLang 0.5.23 为保留权重、使用全注意力和 FP16 或 BF16 KV 的 "
+"Qwen2、Qwen3 和 Llama 文本模型自动共享 GPU KV 池。该功能使用 Python 基数树，支持固定的 TP/PP 和 Xavier "
+"HiCache，要求 SGLang、PyTorch 和 KV 协议版本一致。每个引擎仍需独立的 CUDA Graph 和 HiCache 主机内存。如果可用 "
+"KV 池的一半放不下一个最大长度的请求（``max_req_len``）和一个额外的 KV 页，升级就会失败。若空闲时容量仍不足，请减小 "
+"``context_length`` 或增大 KV 池后重新启动模型。切换期间，SGLang 可能会暂停并重新计算并发的长请求。可修改 "
+"``max_running_requests``, ``max_prefill_tokens``, ``chunked_prefill_size``, "
+"``schedule_conservativeness``。"

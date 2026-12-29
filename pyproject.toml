@@ -91,6 +91,7 @@ xinference-reset-auth-password = "xinference.api.oauth2.advanced.reset_password:
 xinference_navidc_ocr = "xinference.thirdparty.navidc_ocr:register"
 
 [project.entry-points."sglang.srt.plugins"]
+xinference_kv_handoff = "xinference.model.llm.sglang.kv_handoff:register"
 xinference_xavier = "xinference.model.llm.sglang.xavier.plugin:register"
 xinference_reasoning = "xinference.model.llm.sglang.reasoning:register"
 

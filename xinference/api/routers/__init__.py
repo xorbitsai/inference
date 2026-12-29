@@ -14,6 +14,7 @@ from . import (
     audio,
     benchmarks,
     embeddings,
+    generation_tasks,
     images,
     launch_history,
     llm,
@@ -49,6 +50,7 @@ def register_all_routes(api: RESTfulAPI) -> None:
     rerank.register_routes(api)
     audio.register_routes(api)
     realtime.register_routes(api)
+    generation_tasks.register_routes(api)
     images.register_routes(api)
     videos.register_routes(api)
     meshes.register_routes(api)

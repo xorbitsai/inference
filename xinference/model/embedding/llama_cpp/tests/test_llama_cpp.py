@@ -236,3 +236,47 @@ async def test_reports_native_deferred_work_with_single_embedding_call(monkeypat
         monotonic += 0.5
         assert await model.get_engine_load() == (7, 0.5, 1)
     assert await model.get_engine_load() == (0, 0.0, 0)
+
+
+class _RecordingLlamaCppServer:
+    def __init__(self):
+        self.requests = []
+
+    def handle_embeddings(self, data):
+        self.requests.append(data)
+        return {
+            "object": "list",
+            "model": data.get("model", "mock"),
+            "data": [
+                {"object": "embedding", "index": i, "embedding": [0.0] * 1024}
+                for i, _ in enumerate(data["input"])
+            ],
+            "usage": {"prompt_tokens": 1, "total_tokens": 1},
+        }
+
+
+@pytest.mark.parametrize("dimensions", [256, 2048, 0, "1024", 1024.0, True])
+def test_embedding_model_rejects_unsupported_request_dimensions(dimensions):
+    from xoscar.batch import _ExtensibleWrapper
+
+    from .....core.exceptions import InvalidModelRequestError
+    from ....batch import BatchRequestError
+
+    model = XllamaCppEmbeddingModel("mock", "/unused", TEST_MODEL_SPEC)
+    model._llm = _RecordingLlamaCppServer()
+    model._executor = _InlineExecutor()
+
+    # llama.cpp has no dimensions option, so the request would silently get
+    # full-size vectors. Reject it for this caller only.
+    bad, same, plain = model._func.batch(
+        _ExtensibleWrapper.delay("hello", dimensions=dimensions),
+        _ExtensibleWrapper.delay("hi", dimensions=1024),
+        _ExtensibleWrapper.delay("hey"),
+    )
+
+    assert isinstance(bad, BatchRequestError)
+    assert isinstance(bad.error, InvalidModelRequestError)
+    assert "dimensions" in str(bad.error)
+    for result in (same, plain):
+        assert [len(row["embedding"]) for row in result["data"]] == [1024]
+    assert sorted(r["input"] for r in model._llm.requests) == [["hey"], ["hi"]]

@@ -81,6 +81,16 @@ class ModelMetadata(BaseModel):
         """
         architecture_type = None
         vision = config.get("vision_config")
+        if isinstance(vision, dict) and "MuseSparkForConditionalGeneration" in (
+            config.get("architectures") or []
+        ):
+            # Muse folds patches after the vision encoder.
+            vision = {
+                **vision,
+                "spatial_merge_size": vision.get(
+                    "merge_size", vision.get("spatial_merge_size", 1)
+                ),
+            }
         for nested in (
             "thinker_config",
             "language_config",

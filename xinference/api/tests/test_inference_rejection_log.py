@@ -189,6 +189,37 @@ async def test_chat_template_kwargs_rejection_is_tagged(monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("path", [CHAT, "/v1/completions"])
+async def test_duplex_only_model_rejected_before_dispatch(
+    monkeypatch, caplog, stream, path
+):
+    api = _api(monkeypatch)
+    supervisor = await api._get_supervisor_ref()
+    model = supervisor.get_model.return_value
+    supervisor.describe_model.return_value = {
+        "model_ability": ["full_duplex", "vision"]
+    }
+    if path == CHAT:
+        handler, body = api.create_chat_completion, _chat_body(stream=stream)
+    else:
+        handler, body = api.create_completion, {
+            "model": "m",
+            "prompt": SENTINEL,
+            "stream": stream,
+        }
+    response = await _post(_app(path, handler), path, body)
+    assert response.status_code == 400
+    assert "/realtime" in response.json()["detail"]
+    assert [_fields(record)["reason"] for record in _rejections(caplog)] == [
+        "full_duplex_only"
+    ]
+    model.chat.assert_not_awaited()
+    model.generate.assert_not_awaited()
+    api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_value_error_detail_is_not_logged_by_the_rejection_line(
     monkeypatch, caplog
 ):

@@ -410,6 +410,7 @@ class PytorchModelConfig(TypedDict, total=False):
     max_padding_ratio: NotRequired[float]
     kv_cache_block_size: NotRequired[int]
     enable_decode_cache: NotRequired[bool]
+    enable_direct_prefill: NotRequired[bool]
     enable_prefix_cache: NotRequired[bool]
     enable_lpm_scheduling: NotRequired[bool]
     enable_overlap_scheduling: NotRequired[bool]

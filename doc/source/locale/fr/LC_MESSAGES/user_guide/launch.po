@@ -416,7 +416,7 @@ msgstr ""
 msgid ""
 "With SGLang weight retention enabled, Xinference prepares a replacement model "
 "process while the current engine keeps serving. The replacement shares "
-"compatible cached weights and builds its own KV cache and CUDA graphs. New "
+"compatible cached weights and builds its own CUDA graphs. New "
 "requests switch only after loading and a health check succeed; existing "
 "requests, including streams, finish on their original engine. Failed "
 "preparation leaves the current engine serving. The model UID and GPU "
@@ -426,7 +426,7 @@ msgstr ""
 "Lorsque la conservation des poids est activée pour SGLang, Xinference prépare un "
 "processus de remplacement pendant que le moteur actuel continue à traiter "
 "les requêtes. Le remplacement partage les poids compatibles en cache et crée"
-" son propre cache KV et ses graphes CUDA. Les nouvelles requêtes ne "
+" ses propres graphes CUDA. Les nouvelles requêtes ne "
 "basculent qu’après le chargement et un contrôle de santé réussis ; les "
 "requêtes existantes, y compris les flux, se terminent sur leur moteur "
 "d’origine. Un échec de préparation laisse le moteur actuel en service. L’UID"
@@ -458,8 +458,8 @@ msgstr ""
 "(300 secondes par défaut, maximum 3600). Une fois le basculement réussi, les requêtes en cours se terminent sur le moteur initial."
 
 #: ../../user_guide/launch.rst:425
-msgid "SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
-msgstr "SGLang permet de modifier ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` et ``schedule_conservativeness``."
+msgid "When SGLang shares only weights, you can change ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``."
+msgstr "Avec des caches KV distincts, SGLang permet de modifier ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` et ``schedule_conservativeness``."
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:528
 msgid ""
@@ -606,15 +606,14 @@ msgstr "``GET /v1/model_favorites`` renvoie les noms de modèles du compte authe
 
 #: ../../../Users/xuyeqin/.codex/worktrees/worker-handoff/inference/doc/source/user_guide/launch.rst:500
 msgid ""
-"With SGLang, each engine needs its own KV cache and CUDA graphs during the switch."
-" Reserve enough GPU memory for both engines. "
+"When SGLang shares only weights, reserve GPU memory for both KV caches and both sets of CUDA graphs. "
 "Before starting a replacement, Xinference checks free memory while "
 "preserving the current engine's configured budget, and rejects insufficient "
 "memory or unavailable driver process accounting. Both Xinference "
 "environments, and the version that originally launched the model, must "
 "support seamless model replacement."
 msgstr "Avec "
-"SGLang, chaque moteur a besoin de son propre cache KV et de ses propres graphes CUDA pendant le basculement."
+"des caches KV distincts dans SGLang, chaque moteur a besoin de son propre cache KV et de ses propres graphes CUDA pendant le basculement."
 " Réservez assez de mémoire"
 " GPU pour les deux moteurs. Les deux environnements Xinference et la version"
 " ayant lancé le modèle doivent prendre en charge le remplacement sans "
@@ -628,7 +627,7 @@ msgid ""
 "To change the model environment, set ``python_executable`` to an installed "
 "absolute Python path on the Worker machine. The target must already contain "
 "Xinference and the model engine; packages are not installed by reload. "
-"Compatible engine and PyTorch versions reuse the retained weights. With SGLang, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With vLLM, Xinference rejects version mismatches before stopping the current engine."
+"Compatible engine and PyTorch versions reuse the retained weights. When SGLang shares only weights, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With vLLM, Xinference rejects version mismatches before stopping the current engine."
 " In the Web UI, use "
 "**Reconfigure / upgrade model** in the running model's detail view."
 msgstr ""
@@ -636,7 +635,7 @@ msgstr ""
 "chemin Python absolu installé sur la machine Worker. Xinference et le moteur"
 " doivent déjà y être installés ; le rechargement n’installe aucun paquet. "
 "Des versions compatibles du moteur et de PyTorch réutilisent les poids "
-"conservés. Avec SGLang, des versions différentes utilisent un cache de poids séparé et demandent davantage de mémoire GPU. Les contrôles de compatibilité du moteur restent actifs. Avec vLLM, Xinference rejette les écarts de version avant d’arrêter le moteur actuel."
+"conservés. Avec des caches KV distincts dans SGLang, des versions différentes utilisent un cache de poids séparé et demandent davantage de mémoire GPU. Les contrôles de compatibilité du moteur restent actifs. Avec vLLM, Xinference rejette les écarts de version avant d’arrêter le moteur actuel."
 " Dans l’interface web, utilisez **Reconfigurer / "
 "mettre à niveau le modèle** dans les détails du modèle actif."
 
@@ -1009,12 +1008,64 @@ msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_
 msgstr "Chaque réplica enregistre dans ``xinference:vllm_long_prefill_queue_timeouts`` le nombre de requêtes dont le délai d’attente avant admission a expiré. ``xinference:vllm_long_prefill_reclassified_short`` compte les requêtes admises comme longues pour lesquelles il restait moins de ``long_tokens`` jetons d’entrée après déduction des jetons en cache signalés par vLLM."
 
 #: ../../source/user_guide/launch.rst:533
+msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
+msgstr "Pour les prompts multimodaux longs dont les estimations de cache ont été vérifiées, activez ``XINFERENCE_MM_PREFILL_ADMISSION=1`` et indiquez des entiers positifs dans ``prefill_admission``. Ces budgets facultatifs sont désactivés par défaut. Chaque réplique admet les requêtes chaudes par ordre d’arrivée sur le budget ``mm_hot_inflight_tokens``. En cas de concurrence avec des requêtes chaudes, ``mm_inflight_tokens`` fixe une limite souple à la charge totale lors de l’admission de requêtes froides supplémentaires. Il fournit aussi le budget par défaut des requêtes chaudes. Les requêtes froides en attente depuis longtemps peuvent toujours progresser. Utilisez ``mm_replay_tokens`` pour estimer le nombre de jetons à retraiter par accès réussi au cache, dans la limite du nombre de jetons trouvés."
+
+#: ../../source/user_guide/launch.rst:535
+msgid "vLLM’s native scheduler handles batching and prefill chunking. Xinference releases the full reservation when the engine returns the first output token or the request ends, whichever comes first."
+msgstr "Le planificateur natif de vLLM regroupe les requêtes en lots et découpe le préremplissage en blocs. Xinference libère toute la réservation dès que le moteur renvoie le premier jeton de sortie ou que la requête se termine, selon le premier événement."
+
+#: ../../source/user_guide/launch.rst:537
+msgid "Set ``mm_hot_wait_ms`` to a positive integer to give hot requests a shared deadline for yielding to cold requests and waiting for budget. It runs in milliseconds from the start of admission. After expiry, requests may temporarily exceed the budget but still count against it. Cache rechecks and event loop delays can add time. The queue timeout still applies."
+msgstr "Définissez ``mm_hot_wait_ms`` sur un entier positif pour fixer un délai commun aux requêtes chaudes qui laissent passer les requêtes froides ou attendent du budget. Ce délai se mesure en millisecondes dès le début de l’admission. Une fois le délai écoulé, les requêtes peuvent temporairement dépasser le budget tout en restant comptabilisées. La revérification du cache et les retards de la boucle d’événements peuvent prolonger l’attente. Le délai maximal de la file reste applicable."
+
+#: ../../source/user_guide/launch.rst:539
+msgid "``mm_hot_overflow_tokens`` is off by default and requires a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``."
+msgstr "L’option ``mm_hot_overflow_tokens`` est désactivée par défaut et nécessite un budget défini avec ``mm_hot_inflight_tokens`` ou ``mm_inflight_tokens``."
+
+#: ../../source/user_guide/launch.rst:541
+msgid "Set ``mm_hot_overflow_tokens`` to a positive integer to cap the extra in-flight tokens available to hot requests after ``mm_hot_wait_ms`` expires. Requests that do not fit wait in FIFO order until capacity frees up or the queue times out. A single oversized request at the head can proceed when no hot work is in flight."
+msgstr "Définissez ``mm_hot_overflow_tokens`` sur un entier positif pour limiter le nombre de jetons supplémentaires que les requêtes chaudes peuvent avoir en cours de traitement après expiration de ``mm_hot_wait_ms``. Si la capacité est insuffisante, les requêtes attendent dans l’ordre FIFO jusqu’à ce que de la capacité se libère ou que le délai de la file expire. Si aucune requête chaude n’est en cours, celle en tête de file peut démarrer seule même si elle dépasse la limite."
+
+#: ../../source/user_guide/launch.rst:543
+msgid "Multimodal admission also offers two independent CPU optimizations. Both are off by default."
+msgstr "Le contrôle d’admission multimodal propose également deux optimisations CPU indépendantes. Toutes deux sont désactivées par défaut."
+
+#: ../../source/user_guide/launch.rst:545
+msgid "Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing."
+msgstr "Avec ``mm_share_preflight=1``, les requêtes DeepSeek-V4.1 simultanées sur une même réplique peuvent partager un comptage de tokens en cours. Chaque requête doit contenir un seul message utilisateur composé de texte brut et d’une seule image intégrée. Les messages et les paramètres doivent être identiques, y compris la valeur non vide de ``cache_salt``. Les outils, LoRA et les modèles de conversation personnalisés désactivent le partage."
+
+#: ../../source/user_guide/launch.rst:547
+msgid "With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt."
+msgstr "Avec ``mm_reuse_token_ids=1``, le contrôle d’admission peut réutiliser les identifiants des tokens de texte issus de la vérification préalable de la même requête si le prompt rendu, le tokenizer et les options restent identiques. L’estimation du travail évite ainsi une étape de tokenisation. vLLM reçoit toujours le prompt d’origine."
+
+#: ../../source/user_guide/launch.rst:533
 msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
 msgstr "Utilisez ``max_long`` pour limiter les préremplissages longs actifs. Cette option est désactivée par défaut. Si ``request_limits`` ou la limite de concurrence par réplique autorise N requêtes (N ≥ 2), les préremplissages longs actifs et en attente sont limités à ``N - 1`` au total. Une place reste disponible pour les requêtes courtes. Toute requête longue supplémentaire est immédiatement rejetée. Si N = 1, une requête longue peut s’exécuter."
 
 #: ../../source/user_guide/launch.rst:535
 msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
 msgstr "Les requêtes courtes évitent la file. Réglez ``prefill_admission`` sur ``false`` pour désactiver le contrôle d’admission et ``XINFERENCE_PREFILL_ROUTING=0`` sur le Supervisor pour désactiver le routage selon la charge. L’exemple modifie le budget du lot."
+
+#: ../../source/user_guide/launch.rst:569
+msgid "Long prompt admission (SGLang, TRT-LLM, MLX)"
+msgstr "Admission des longues requêtes (SGLang, TRT-LLM, MLX)"
+
+#: ../../source/user_guide/launch.rst:572
+msgid "Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks for reusable prefixes before admitting batch and serial requests. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded."
+msgstr "Les répliques de texte ordinaires activent ``prefill_admission`` par défaut. Elles admettent progressivement davantage de jetons non mis en cache à mesure que le traitement avance. Les requêtes courtes évitent la file. MLX vérifie les préfixes réutilisables avant d’admettre les requêtes par lots ou en série. SGLang et TRT-LLM comptent toute l’entrée, puis corrigent le coût lorsque le moteur signale les jetons en cache. Sur ces deux moteurs, les requêtes sans diffusion en continu occupent leur place jusqu’à la fin. Les répliques dédiées au préremplissage ou au décodage sont exclues."
+
+#: ../../source/user_guide/launch.rst:574
+msgid "With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room."
+msgstr "Avec le traitement continu par lots de MLX, le nombre total de préremplissages longs en cours ou en attente est limité à ``batch_size - 1``. Si ``batch_size`` vaut au moins 2, une place est réservée aux requêtes courtes. Si ``batch_size`` vaut 1, un préremplissage long peut s’exécuter. Les requêtes longues supplémentaires reçoivent immédiatement le code HTTP 429, même si ``queue_capacity`` laisse encore de la place."
+
+#: ../../source/user_guide/launch.rst:576
+msgid "SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue."
+msgstr "SGLang tient compte de la longueur de la file interne uniquement si les répliques signalent leur charge. SGLang et TRT-LLM appliquent la priorité native des requêtes après admission. Même les requêtes prioritaires peuvent dépasser le délai d’attente dans la file d’admission."
+
+#: ../../source/user_guide/launch.rst:578
+msgid "These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index=\"replica\"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times."
+msgstr "Ces moteurs partagent les jauges ``xinference:vllm_*``. Filtrez par ``engine`` et ``engine_index=\"replica\"``. ``pending_prefill_tokens`` indique les jetons en attente, ``waiting_long_prefills`` les requêtes longues en attente et ``long_prefill_queue_timeouts`` les dépassements du délai d’admission. ``long_prefill_engine_queue_*`` reste à zéro car ces moteurs ne signalent pas le temps passé dans la file interne."
 
 #: ../../source/user_guide/launch.rst:726
 msgid "vLLM in-place upgrades always reuse a shared GPU KV pool. At launch, vLLM selects a common block count across TP/PP ranks. Xinference allocates the corresponding bytes for each rank. vLLM keeps its default CUDA Graph and scheduling behavior unless you set ``enforce_eager`` or ``async_scheduling`` at launch. Upgrading a Worker cannot add a pool to a running model. Relaunch that model once on a supported configuration. To set an upper limit per GPU, set ``kv_cache_memory_bytes`` to a positive multiple of 1024. Without a shared pool, the upgrade fails and the current engine keeps serving. Engine replacement requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0 and a text model with full attention, full and sliding-window attention, dense DeepSeek V2/V3 MLA, or full attention with aligned Gated DeltaNet checkpoints. For Qwen3.5, use ``language_model_only=True``. For sparse MLA, DeepSeek-V4.1-Flash and GLM-5.3 can reuse complete prefixes with their index keys on compatible GPUs. Keep the default KV data type. vLLM rebuilds request-local state. Unaligned recurrent states remain unsupported. Use one Worker per replica. The native launcher requires TP × PP distinct visible CUDA devices. The old and new engines share these devices. Keep TP, PP, the model and the PyTorch and vLLM versions unchanged. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. To keep CUDA Graph or asynchronous scheduling across an upgrade, the target Xinference build must support that mode with shared KV, even when the handoff protocol matches. Both Xinference builds must also support the model's KV layout, including any mix of full and sliding-window attention. Shared KV workers ignore ``VLLM_ENABLE_STARTUP_PLAN`` so each launch respects its current memory budget. With the ``binary`` cache format, compatible shared-KV engines can reuse compiled code across upgrades. With ``unpacked``, each generation uses a separate cache directory. Only batch limits (``max_num_seqs``, ``max_num_batched_tokens``) and supported parser settings can change. For attention models with TP or PP greater than one, upgrades also preserve Xavier CPU snapshots, including those stored in LMCache. P/D, direct GPU transfers, autoscaling, adapters, speculative decoding and custom KV connectors are unsupported."
@@ -1039,3 +1090,39 @@ msgstr "Au démarrage, laissez libre sur chaque GPU la mémoire prévue pour le 
 #: ../../source/user_guide/launch.rst:730
 msgid "After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count."
 msgstr "Après un rechargement réussi, ``kv_cache_ranks`` indique le nombre de rangs participants. ``kv_cache_reused_blocks`` compte uniquement les blocs de préfixe complets importés lors du basculement des nouvelles requêtes vers le nouveau moteur. Le nouveau moteur peut récupérer des blocs supplémentaires à l’arrêt de l’ancien moteur. Ces blocs ne sont pas comptabilisés."
+
+#: ../../source/user_guide/launch.rst:707
+msgid "Before switching the first replica, Xinference checks the target Python environment for every replica that needs a new engine. It also checks available GPU memory unless the replica must wait for another engine to retire or cannot confirm that its own previous engine has retired. In those cases, the Worker checks memory at launch after the wait. If preflight fails, all replicas keep their original engines and the reload status omits ``restored``. Upgrade any Worker that lacks preflight support before retrying. Preflight reserves no GPU memory. Each Worker checks both the environment and memory at launch, so a rollout can still stop after some replicas have switched."
+msgstr "Avant de basculer la première réplique, Xinference vérifie l’environnement Python cible et la mémoire GPU disponible pour chaque réplique qui nécessite un nouveau moteur. Si une réplique doit attendre l’arrêt d’un autre moteur ou ne peut pas confirmer l’arrêt de son propre moteur précédent, le Worker ne vérifie la mémoire qu’après cette attente, juste avant le démarrage. Si une vérification préalable échoue, toutes les répliques conservent leur moteur initial et le statut du rechargement ne contient pas le champ ``restored``. Avant de réessayer, mettez à niveau les Workers qui ne prennent pas en charge ces vérifications. Les vérifications préalables ne réservent pas de mémoire GPU. Chaque Worker vérifie l’environnement et la mémoire au démarrage. Le déploiement peut donc encore s’arrêter après la bascule de certaines répliques."
+
+#: ../../source/user_guide/launch.rst:680
+msgid "When a model process crashes, the Worker can reuse the replica's retained weights on the same GPUs if the cache is healthy and the restart budget allows it. Recovery rebuilds the KV cache and interrupts in-flight requests. Terminating the replica or exhausting its restart budget releases the retained weights. If the Worker cannot confirm that the old processes have exited, it keeps the affected GPUs reserved and retries cleanup. After a Worker handoff, the new Worker continues cleanup."
+msgstr "Si un processus du modèle s’arrête inopinément, le Worker peut réutiliser les poids du réplica sur les mêmes GPU si le cache est intact et qu’il reste des tentatives de redémarrage. La récupération reconstruit le cache KV et interrompt les requêtes en cours. Les poids sont libérés à l’arrêt du réplica ou lorsque les tentatives de redémarrage sont épuisées. Si le Worker ne peut pas confirmer l’arrêt des anciens processus, il garde les GPU concernés en réserve et réessaie de libérer les ressources. En cas de transfert, le nouveau Worker poursuit cette opération."
+
+#: user_guide/launch.rst
+msgid ""
+"On Linux with NVIDIA GPUs, SGLang 0.5.23 automatically shares the GPU KV pool "
+"for retained full-attention Qwen2, Qwen3 and Llama text models with FP16 or BF16"
+" KV. This uses the Python radix tree, supports fixed TP/PP and Xavier HiCache, "
+"and requires matching SGLang, PyTorch and KV protocol versions. Each engine "
+"still needs its own CUDA graphs and HiCache host memory. The upgrade fails if "
+"half the available pool cannot hold one maximum-length request (``max_req_len``)"
+" plus one extra KV page. If the pool is too small even when idle, relaunch the "
+"model with a smaller ``context_length`` or a larger KV pool. During the switch, "
+"SGLang may pause and recompute concurrent long requests. You can change "
+"``max_running_requests``, ``max_prefill_tokens``, ``chunked_prefill_size``, "
+"``schedule_conservativeness``."
+msgstr ""
+"Sous Linux avec des GPU NVIDIA, SGLang 0.5.23 partage automatiquement le pool KV"
+" du GPU pour les modèles texte Qwen2, Qwen3 et Llama avec poids conservés, "
+"attention complète et KV en FP16 ou BF16. Ce mode utilise l’arbre radix Python, "
+"prend en charge un TP/PP fixe et Xavier HiCache et exige des versions identiques"
+" de SGLang, PyTorch et du protocole KV. Chaque moteur conserve ses propres "
+"graphes CUDA et sa mémoire hôte pour HiCache. La mise à niveau échoue si la "
+"moitié du pool disponible ne suffit pas pour une requête de longueur maximale "
+"(``max_req_len``) et une page KV supplémentaire. Si la capacité reste "
+"insuffisante au repos, relancez le modèle en réduisant ``context_length`` ou en "
+"augmentant la taille du pool KV. Pendant la transition, SGLang peut suspendre et"
+" recalculer les requêtes longues exécutées en parallèle. Vous pouvez modifier "
+"``max_running_requests``, ``max_prefill_tokens``, ``chunked_prefill_size``, "
+"``schedule_conservativeness``."

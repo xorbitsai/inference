@@ -78,6 +78,8 @@ Xinference Client
         generate_config={"max_tokens": 1024}
     )
 
+On HTTP failures, synchronous and asynchronous ``chat`` (before streaming begins), ``list_models``, ``get_model``, and ``describe_model`` raise ``xinference.client.restful.XinferenceAPIError``, a ``RuntimeError`` subclass. Read ``status_code``, ``code``, and ``headers.get("Retry-After")`` to handle throttling.
+
 OpenAI Client
 =============
 

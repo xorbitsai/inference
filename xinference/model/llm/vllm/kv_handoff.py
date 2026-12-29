@@ -75,6 +75,22 @@ def _cuda(result):
     return result[1] if len(result) > 1 else None
 
 
+def reset_retired_pool(root: Path) -> None:
+    """Discard a crashed owner's records only after all importers have left."""
+    import fcntl
+    import shutil
+
+    if not root.exists():
+        return
+    with ExitStack() as stack:
+        for handle in root.glob("*.ipc"):
+            lease = stack.enter_context(handle.open("rb"))
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # This private directory belongs to the retained daemon. No candidate
+        # can start until the new public actor is registered and ready.
+        shutil.rmtree(root)
+
+
 class KVPool:
     def __init__(self, root: Path, ranks: int):
         import torch

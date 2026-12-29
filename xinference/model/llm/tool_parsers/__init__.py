@@ -64,6 +64,7 @@ from . import (
     minicpm5_tool_parser,
     minimax_m3_tool_parser,
     minimax_tool_parser,
+    muse_tool_parser,
     qwen_tool_parser,
     seed_oss_tool_parser,
 )

@@ -11,7 +11,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import io
 import logging
 import os
 import tempfile
@@ -153,14 +152,9 @@ class Qwen3TTSModel:
 
     @staticmethod
     def _encode_audio(audio, sample_rate: int, response_format: str) -> bytes:
-        import soundfile
+        from .utils import encode_soundfile_audio
 
-        with io.BytesIO() as out:
-            with soundfile.SoundFile(
-                out, "w", sample_rate, 1, format=response_format.upper()
-            ) as audio_file:
-                audio_file.write(audio)
-            return out.getvalue()
+        return encode_soundfile_audio(audio, sample_rate, response_format)
 
     def _run_speech_batch(self, requests: List[dict]) -> List[Union[bytes, Exception]]:
         assert self._model is not None

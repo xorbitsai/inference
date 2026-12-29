@@ -475,6 +475,9 @@ async def test_cutover_keeps_stream_on_old_generation_and_new_calls_on_ready_gen
                 assert await target.generation_serve_count() == 0
                 assert await source.generation_serve_count() == 1
                 assert not retirement.done()
+                assert not await source.wait_for_generation_retirement(
+                    source.address, source.uid, check_only=True
+                )
                 assert not (await source.get_reload_status())["engine_stopped"]
                 with pytest.raises(asyncio.TimeoutError):
                     await source.begin_generation_reload("waiting", 0.01)
@@ -485,6 +488,9 @@ async def test_cutover_keeps_stream_on_old_generation_and_new_calls_on_ready_gen
                 await stream.destroy()
                 stream._gc_destroy = False
                 await asyncio.wait_for(retirement, 1)
+                assert await source.wait_for_generation_retirement(
+                    source.address, source.uid, check_only=True
+                )
                 assert (await source.get_reload_status())["engine_stopped"]
                 assert await source.chat() == "new"
                 await source.begin_generation_reload("second-upgrade", 1)
@@ -622,6 +628,7 @@ async def test_private_preparation_never_stops_public_engine(
     monkeypatch, failure, reused, handoff
 ):
     from .. import model_generation as module
+    from ..worker import WorkerActor
 
     monkeypatch.setenv("INHERITED_TEST_VARIABLE", "inherited" * 1000)
     snapshot = {
@@ -655,6 +662,9 @@ async def test_private_preparation_never_stops_public_engine(
             rollbacks.append((candidate, worker._main_pool.remove_sub_pool.await_count))
 
     anchor = SimpleNamespace(
+        address="anchor",
+        uid=b"model",
+        wait_for_generation_retirement=AsyncMock(return_value=True),
         model_generation_protocol=AsyncMock(return_value=1),
         export_model_generation=AsyncMock(return_value=snapshot),
         begin_generation_reload=AsyncMock(),
@@ -714,6 +724,12 @@ async def test_private_preparation_never_stops_public_engine(
     )
     monkeypatch.setattr(xo, "create_actor", AsyncMock(return_value=candidate))
     if failure:
+        if failure == "capacity":
+            # Legacy Supervisors omit the target patch and only probe the environment.
+            await WorkerActor.preflight_model_reload(worker, "model", None)
+            module.probe_environment.assert_awaited_once()
+            anchor.wait_for_generation_retirement.assert_not_awaited()
+            anchor.check_generation_capacity.assert_not_awaited()
         expected = (
             asyncio.CancelledError
             if failure == "cancel"
@@ -737,10 +753,20 @@ async def test_private_preparation_never_stops_public_engine(
         else:
             worker._append_sub_pool_protected.assert_not_called()
     else:
+        await module.preflight_model_generation(worker, "model", None, patch={})
+        anchor.begin_generation_reload.assert_not_awaited()
+        anchor.check_generation_capacity.assert_awaited_once_with({}, reused)
+        anchor.check_generation_capacity.reset_mock()
+        anchor.create_generation_cache.assert_not_awaited()
+        anchor.kv_overlap_operation.assert_not_awaited()
+        worker._append_sub_pool_protected.assert_not_awaited()
         assert (
             await replace_model_generation(worker, "model", {}, operation_id="job")
             is reused
         )
+        assert module.probe_environment.await_count == 2
+        assert anchor.export_model_generation.await_count == 2
+        anchor.check_generation_capacity.assert_awaited_once_with({}, reused)
         worker._main_pool.remove_sub_pool.assert_not_called()
         anchor.fail_generation_reload.assert_not_called()
         # After a prior upgrade, the active model's interpreter can differ
@@ -878,6 +904,7 @@ async def test_failed_candidate_cache_cleanup_survives_pool_and_status_errors(
 @pytest.mark.parametrize("failure", ["engine", "cache"])
 async def test_failed_retirement_retries_and_releases_only_unused_cache(failure):
     actor = ServingGeneration("current")
+    actor.address, actor.uid = "anchor", b"model"
     old = SimpleNamespace(
         uid=b"old",
         address="old-pool",
@@ -900,13 +927,22 @@ async def test_failed_retirement_retries_and_releases_only_unused_cache(failure)
     actor._retiring_generations = [old]
     actor._generation_caches = {"old-cache": cache}
     actor._generation_cache_leases = {b"old": "old-cache", b"new": "new-cache"}
-    await actor.retire_model_generation(old)
+    actor._start_generation_retirement(old)
+    await asyncio.gather(*actor._generation_retirement_tasks)
+    assert not actor._generation_retirement_tasks
     assert old in actor._retiring_generations
+    ready = await actor.wait_for_generation_retirement(
+        actor.address, actor.uid, check_only=True
+    )
+    assert ready is False
     if failure == "engine":
         cache.stop.assert_not_called()
     assert actor._generation_cache_leases[b"old"] == "old-cache"
     await actor.begin_generation_reload("retry", 1)
     assert not actor._retiring_generations
+    assert await actor.wait_for_generation_retirement(
+        actor.address, actor.uid, check_only=True
+    )
     assert actor._generation_cache_leases == {b"new": "new-cache"}
     assert cache.stop.call_count == (2 if failure == "cache" else 1)
 
@@ -1102,6 +1138,15 @@ def test_capacity_requires_shared_gpu_peer_retirement(monkeypatch, engine, reuse
         _check_generation_capacity(model, [], model._reload_config, reused)
     processes.pop(67891)
     _check_generation_capacity(model, [], model._reload_config, reused)
+    if engine == "sglang":
+        # The weight daemon can span PP stages even with native KV buffers.
+        model._weight_cache.config.update(tp_size=1, pp_size=2)
+        with pytest.raises(ValueError, match="every serving GPU"):
+            _check_generation_capacity(model, [], model._reload_config, reused)
+        snapshot = weight_cache._gpu_memory_snapshot()
+        snapshot[1] = snapshot[0]
+        monkeypatch.setattr(weight_cache, "_gpu_memory_snapshot", lambda: snapshot)
+        _check_generation_capacity(model, [], model._reload_config, reused)
 
 
 def test_capacity_refuses_unknown_driver_pid_namespace(monkeypatch):
@@ -1428,6 +1473,9 @@ class KVGeneration(ServingGeneration, CancelMixin):
             return {"blocks": 2, "target": payload}
         if operation == "accept":
             assert payload["target"] == self.name
+            if hasattr(self, "admission_gate"):
+                self.admission_entered.set()
+                await self.admission_gate.wait()
             if self.name == "reject":
                 raise ValueError("Invalid partition")
             return payload["blocks"]
@@ -1515,9 +1563,20 @@ async def test_kv_handoff_keeps_preflight_live_and_preserves_abort_window():
                     {"supports_thinking_budget": name == "new"},
                 ]
                 assert await source.chat(request_id="before") == name
-                await source.replace_kv_generation(
-                    candidate, name, "cache", current.uid
+                await candidate.hold_next_chat()
+                cutover = asyncio.ensure_future(
+                    source.replace_kv_generation(candidate, name, "cache", current.uid)
                 )
+                try:
+                    await asyncio.wait_for(candidate.wait_for_pending_chat(), 3)
+                    # The source has lent pages and the target has not committed.
+                    assert (
+                        await asyncio.wait_for(source.chat(request_id="during"), 3)
+                        == name
+                    )
+                finally:
+                    await candidate.release_pending_chat()
+                    await cutover
                 assert len([item async for item in stream]) == 9
                 await _release_model_stream(source, stream)
                 with pytest.raises(RequestIdConflictError, match="aborted"):
@@ -1696,9 +1755,12 @@ async def test_overlap_switches_before_old_stream_retires(reject):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fraction,kv,execution", [(0.9, 2, 2), (0.625, 6, 6)])
+@pytest.mark.parametrize(
+    "engine,fraction,kv,execution",
+    [("vllm", 0.9, 2, 2), ("vllm", 0.625, 6, 6), ("sglang", 0.9, 2, 2)],
+)
 async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
-    monkeypatch, tmp_path, fraction, kv, execution
+    monkeypatch, tmp_path, engine, fraction, kv, execution
 ):
     import os
 
@@ -1713,12 +1775,14 @@ async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
         gpu_memory_utilization=fraction,
         kv_cache_memory_bytes=kv * gib,
     )
+    if engine == "sglang":
+        config = dict(tp_size=2, pp_size=2, mem_fraction_static=fraction)
     anchor, target = KVGeneration("old"), KVGeneration("new")
     for actor in (anchor, target):
         actor._model._weight_cache = SimpleNamespace(
             process=SimpleNamespace(pid=12345), config=config
         )
-        actor._model._weight_cache_engine = "vllm"
+        actor._model._weight_cache_engine = engine
         actor._model._reload_config = config
         actor._model._kv_generation = tmp_path
     anchor._model._kv_pool = object()
@@ -1742,7 +1806,7 @@ async def test_overlap_capacity_counts_shared_pool_once_on_all_ranks(
             )
         message = ("check_generation_capacity", 0, (config, True), {})
         await anchor.__on_receive__(message)
-        if fraction == 0.9:
+        if engine == "vllm" and fraction == 0.9:
             # Two GiB of weights, two of KV and five of serving runtime.
             devices[3] = (
                 24 * gib,
@@ -2609,7 +2673,10 @@ async def test_kv_forwarded_iterator_in_transit_occupies_exactly_one_slot():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["dead", "retiring", "superseded", None])
-async def test_restore_rechecks_native_health_and_route_after_probe(failure):
+@pytest.mark.parametrize("engine", ["sglang", "vllm"])
+async def test_restore_rechecks_native_health_and_route_after_probe(
+    failure, engine, monkeypatch
+):
     actor = KVGeneration("old")
     actor._model._kv_retired = True
     actor._serve_count = 1
@@ -2627,9 +2694,19 @@ async def test_restore_rechecks_native_health_and_route_after_probe(failure):
         if failure == "superseded":
             actor._serving_generation = SimpleNamespace(uid=b"last", address="last")
 
-    actor._model._engine.check_health.side_effect = check_health
+    actor._model._weight_cache_engine = engine
+    health = actor._model._engine.check_health
+    if engine == "sglang":
+        health = actor._model.check_kv_health = AsyncMock()
+    health.side_effect = check_health
+    wait_for = AsyncMock(wraps=xo.wait_for)
+    monkeypatch.setattr(xo, "wait_for", wait_for)
     action = await actor.handle_generation_pool_exit("new")
-    actor._model._engine.check_health.assert_awaited_once()
+    health.assert_awaited_once()
+    if engine == "sglang":
+        from ...model.llm.sglang.kv_handoff import health_timeout
+
+        assert wait_for.await_args_list[0].kwargs["timeout"] > health_timeout()
     if failure:
         assert action == ("retiring" if failure == "superseded" else "recover")
         assert actor._serving_generation is not None and actor._model._kv_retired
@@ -2755,6 +2832,88 @@ async def test_failed_source_fence_is_not_reported_as_restored(forwarded):
         status = await anchor.get_reload_status()
         assert status["status"] == "error" and status["restored"] is False
         assert (await target.get_reload_status())["engine_stopped"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dead", [True, False])
+@pytest.mark.parametrize("stage", ["ready", "identity", "lend", "accept", "commit"])
+async def test_sglang_handoff_failure_checks_source_health(monkeypatch, dead, stage):
+    from ...model.llm.sglang import kv_handoff
+    from ...model.llm.weight_cache import ModelReloadError
+    from .. import model_generation
+    from .test_model_reload import make_actor, make_pipeline
+
+    source = make_actor()
+    source._model._weight_cache_engine = "sglang"
+    source._model._kv_handoff = True
+    source._model.check_kv_health = AsyncMock(
+        side_effect=ConnectionError("source unreachable") if dead else None
+    )
+    _, worker = make_pipeline(source)
+    uid = "test-replica"
+    ref = worker._model_uid_to_model[uid]
+    ref.model_generation_protocol = AsyncMock(return_value=1)
+    ref.begin_generation_reload = source.begin_generation_reload
+    ref.replace_kv_generation = source.replace_kv_generation
+    ref.fail_generation_reload = AsyncMock(side_effect=source.fail_generation_reload)
+    ref.kv_overlap_operation = source.kv_overlap_operation
+    ref.check_generation_capacity = AsyncMock()
+    snapshot = dict(
+        generation_uid=source.uid,
+        engine="sglang",
+        kv_source="old",
+        config={},
+        cache={"directory": "/cache"},
+    )
+    ref.export_model_generation = AsyncMock(return_value=snapshot)
+    del worker._replace_model_generation
+    worker._supervisor_address = "supervisor"
+    worker._model_uid_to_subpool_addresses = {}
+    worker._append_sub_pool_protected = AsyncMock(return_value="pool")
+    worker._main_pool = SimpleNamespace(remove_sub_pool=AsyncMock(), sub_processes={})
+    monkeypatch.setattr(
+        model_generation,
+        "_prepare_generation_environment",
+        AsyncMock(return_value=(sys.executable, {}, True)),
+    )
+    target = KVGeneration("target")
+    target.load = target.wait_for_load = AsyncMock()
+    monkeypatch.setattr(xo, "create_actor", AsyncMock(return_value=target))
+    error = ConnectionError("lost reply") if dead else RuntimeError("handoff rejected")
+    offer = {"target": target.name, "blocks": 2}
+    operate = AsyncMock(side_effect=[None, error if stage == "lend" else offer, None])
+    monkeypatch.setattr(kv_handoff, "operate", operate)
+    if stage == "ready":
+        target.generation_ready = AsyncMock(side_effect=error)
+    elif stage == "identity":
+        target.kv_overlap_operation = AsyncMock(side_effect=error)
+    elif stage == "accept":
+        target.kv_overlap_operation = AsyncMock(side_effect=[target.name, error])
+    elif stage == "commit":
+        source.commit_model_generation = AsyncMock(side_effect=error)
+    with pytest.raises(
+        ModelReloadError if dead else RuntimeError, match=str(error)
+    ) as exc:
+        await worker.reload_model(
+            uid, {"max_running_requests": 8}, 30, operation_id="job"
+        )
+    source._model.check_kv_health.assert_awaited_once()
+    assert target.stopped
+    assert source.get_reload_status()["restored"] is not dead
+    assert worker._model_uid_to_model_status[uid].model_state == (
+        "error" if dead else "ready"
+    )
+    operations = [call.args[1] for call in operate.await_args_list]
+    expected = ["reclaim"]  # Preflight clears any stale generation.
+    if stage not in ("ready", "identity"):
+        expected.append("lend")
+    if not dead:
+        expected.append("reclaim")
+    assert operations == expected
+    if dead:
+        assert exc.value.restored is False
+    else:
+        assert exc.value is error
 
 
 @pytest.mark.asyncio

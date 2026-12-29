@@ -27,6 +27,11 @@ from .exceptions import RequestIdConflictError
 
 logger = logging.getLogger(__name__)
 
+_FORWARDED_RETIREMENT_ERROR = (
+    "Retirement wait did not reach the original model actor; "
+    "restart the model with a supporting Xinference version"
+)
+
 # These messages operate on the stable address, rather than on the serving
 # generation. In particular, iterator messages and serving-slot releases from
 # streams accepted before cutover must still reach their original actor.
@@ -146,7 +151,7 @@ def _check_generation_capacity(model, caches, config, reused):
             # and NCCL. Use the serving rank's measured startup requirements.
             # The daemon's total footprint is an upper bound
             # on the IPC weights credited by vLLM.
-            startup = math.ceil(total * fraction) - weights
+            startup = math.ceil(total * fraction) - weights if engine == "vllm" else 0
             records = [
                 model._kv_generation / f"{pid}.startup"
                 for pid in engine_pids.intersection(processes)
@@ -193,13 +198,29 @@ def _check_generation_capacity(model, caches, config, reused):
     ranks = int(
         cache.config.get("tensor_parallel_size", cache.config.get("tp_size", 1))
     )
-    if handoff:
-        ranks *= int(cache.config.get("pipeline_parallel_size", 1))
+    # SGLang may have resolved a native KV layout after starting a TP x PP
+    # weight daemon. The weights still span every stage in that case.
+    if handoff or engine == "sglang":
+        ranks *= int(
+            cache.config.get("pipeline_parallel_size", cache.config.get("pp_size", 1))
+        )
     if checked != ranks:
         raise ValueError(
             "Cannot safely account for every serving GPU. Expose driver process "
             "memory accounting before replacing the model; the current engine remains serving."
         )
+
+
+def _generation_probe_timeout(model) -> float:
+    if (
+        getattr(model, "_kv_handoff", False)
+        and getattr(model, "_weight_cache_engine", None) == "sglang"
+    ):
+        from ..model.llm.sglang.kv_handoff import health_timeout
+
+        # Allow for aiohttp's whole-second rounding and actor RPC overhead.
+        return health_timeout() + 2
+    return 1
 
 
 class ModelGenerationMixin:
@@ -240,7 +261,16 @@ class ModelGenerationMixin:
                     pass
 
     kv_handoff_protocol = 5
+    sglang_kv_handoff_protocol = 1
     _kv_pending_replies = 0
+
+    @classmethod
+    def kv_protocol_for(cls, engine: str) -> int:
+        return (
+            cls.sglang_kv_handoff_protocol
+            if engine == "sglang"
+            else cls.kv_handoff_protocol
+        )
 
     def model_generation_protocol(self) -> int:
         return 1
@@ -659,7 +689,9 @@ class ModelGenerationMixin:
             **(
                 dict(
                     kv_source=model._kv_generation.name,
-                    kv_handoff_protocol=self.kv_handoff_protocol,
+                    kv_handoff_protocol=self.kv_protocol_for(
+                        model._weight_cache_engine
+                    ),
                 )
                 if handoff
                 else {}
@@ -730,6 +762,18 @@ class ModelGenerationMixin:
                 and key not in HOT_RELOAD_FIELDS
             }
         )
+        owner = self.__dict__.get("_weight_owner")
+        if owner is not None:
+            # The anchor only routes requests. Importing a candidate lease
+            # here would overwrite the serving SGLang socket environment.
+            return await owner.prepare(
+                snapshot["engine"],
+                snapshot["model_path"],
+                config,
+                python_executable,
+                environment,
+            )
+
         cache = WeightCacheDaemon(snapshot["engine"], snapshot["model_path"], config)
         try:
             await finish_before_cancelling(
@@ -756,9 +800,24 @@ class ModelGenerationMixin:
         )
 
     async def discard_generation_cache(self, directory):
-        cache = self.__dict__.get("_generation_caches", {}).pop(directory, None)
-        if cache is not None:
-            await asyncio.to_thread(cache.stop)
+        # A lost reply may leave a published engine using this directory.
+        if directory not in self.__dict__.get("_generation_cache_leases", {}).values():
+            await self._close_generation_cache(directory)
+
+    async def _close_generation_cache(self, directory):
+        owner = self.__dict__.get("_weight_owner")
+        initial = getattr(self.__dict__.get("_model"), "_weight_cache", None)
+        is_initial = initial is not None and str(initial.directory) == directory
+        if owner is not None:
+            await owner.discard(directory)
+        else:
+            caches = self.__dict__.get("_generation_caches", {})
+            cache = initial if is_initial else caches.get(directory)
+            if cache is not None:
+                await asyncio.to_thread(cache.stop)
+                caches.pop(directory, None)
+        if is_initial:
+            self._model._weight_cache = None
 
     async def kv_overlap_operation(self, operation, payload=None):
         model = self._get_weight_cached_model()
@@ -766,6 +825,10 @@ class ModelGenerationMixin:
             raise RuntimeError("KV handoff is disabled")
         if operation == "identity":
             return model._kv_generation.name
+        if getattr(model, "_weight_cache_engine", None) == "sglang":
+            from ..model.llm.sglang.kv_handoff import operate
+
+            return await operate(model, operation, payload)
         core = model._engine.engine_core
         call = core.call_utility_async
         if operation == "lend":
@@ -832,12 +895,14 @@ class ModelGenerationMixin:
             raise RuntimeError("Serving generation changed before KV handoff")
         # The unpublished peer has already warmed up against the null block.
         # Requests keep going to the original engine until the atomic commit.
-        await target.generation_ready()
-        successor = await target.kv_overlap_operation("identity")
-        lending = True
+        sglang = getattr(self._model, "_weight_cache_engine", None) == "sglang"
+        stage = "prepare"
         try:
+            await target.generation_ready()
+            successor = await target.kv_overlap_operation("identity")
+            stage = "lend"
             offer = await current.kv_overlap_operation("lend", successor)
-            lending = False
+            stage = "accept"
             count = await target.kv_overlap_operation("accept", offer)
             if count != offer["blocks"]:
                 raise RuntimeError("Incomplete KV overlap import")
@@ -848,23 +913,42 @@ class ModelGenerationMixin:
                 kv_cache_reused_blocks=count, kv_cache_ranks=self._model._device_count
             )
         except BaseException as exc:
+            if stage == "prepare" and not sglang:
+                raise
             if self.__dict__.get("_serving_generation") != target:
                 restored = getattr(exc, "restored", None)
-                if lending and previous is not None and restored is None:
-                    # A private lender can exit before it returns an engine
-                    # error. Probe that exact actor before claiming recovery.
+                source_error = None
+                if restored is None and (
+                    sglang or (stage == "lend" and previous is not None)
+                ):
+                    # SGLang's HTTP engine can die independently of the actor
+                    # at any point before publication, even after a valid offer.
                     try:
-                        await xo.wait_for(previous.generation_ready(), timeout=1)
+                        await xo.wait_for(
+                            current.generation_ready(),
+                            timeout=_generation_probe_timeout(self._model),
+                        )
                     except Exception:
                         restored = False
+                        if sglang and isinstance(exc, Exception):
+                            from ..model.llm.weight_cache import ModelReloadError
+
+                            source_error = ModelReloadError(
+                                f"Serving SGLang engine failed health check during KV handoff: {exc}",
+                                restored=False,
+                            )
                 if restored is False:
-                    self.fail_generation_reload(operation_id, str(exc), restored=False)
+                    self.fail_generation_reload(
+                        operation_id, str(source_error or exc), restored=False
+                    )
                 try:
                     # The Worker reclaims the partition after removing the
                     # unpublished pool, even if graceful shutdown fails.
                     await target.retire_generation_engine()
                 except Exception:
                     logger.exception("KV peer requires forced shutdown")
+                if source_error is not None:
+                    raise source_error from exc
             raise
 
     async def commit_model_generation(
@@ -942,18 +1026,16 @@ class ModelGenerationMixin:
 
     async def wait_for_generation_retirement(
         self, expected_address: str, expected_uid: bytes, check_only: bool = False
-    ) -> None:
-        """Keep later replicas from preparing until this replacement frees memory."""
+    ) -> Optional[bool]:
+        """Report readiness for a probe, or wait for retirement before launch."""
         # Older anchors may forward this new RPC to their serving generation.
         # Only the original actor owns the retirement tasks we must wait for.
         if (self.address, self.uid) != (expected_address, expected_uid):
-            raise RuntimeError(
-                "Retirement wait did not reach the original model actor; "
-                "restart the model with a supporting Xinference version"
-            )
-        if check_only:
-            return
+            raise RuntimeError(_FORWARDED_RETIREMENT_ERROR)
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
+        if check_only:
+            # Failed cleanup is retried by begin_generation_reload, not by preflight.
+            return not tasks and not self.__dict__.get("_retiring_generations")
         if tasks:
             # Replacement requests may finish without a deadline. Cancelling
             # the rollout must not cancel their generation's cleanup.
@@ -962,6 +1044,7 @@ class ModelGenerationMixin:
             raise RuntimeError(
                 "Previous engine cleanup failed; the current engine is still serving"
             )
+        return None
 
     async def handle_generation_pool_exit(self, address):
         """A failed candidate must not trigger recovery of a healthy engine."""
@@ -978,7 +1061,10 @@ class ModelGenerationMixin:
                 if key in started or key in failed:
                     continue
                 try:
-                    if getattr(self._model, "_kv_handoff", False):
+                    if (
+                        getattr(self._model, "_kv_handoff", False)
+                        or self.__dict__.get("_weight_owner") is not None
+                    ):
                         # An actor with a live iterator can already have lost
                         # its native engine. Only restore a healthy predecessor.
                         capacity = await xo.wait_for(
@@ -987,7 +1073,7 @@ class ModelGenerationMixin:
                                 if previous is None
                                 else previous.generation_ready()
                             ),
-                            timeout=1,
+                            timeout=_generation_probe_timeout(self._model),
                         )
                     count = (
                         self._serve_count
@@ -1087,19 +1173,7 @@ class ModelGenerationMixin:
             if directory and directory not in [
                 value for owner, value in leases.items() if owner != key
             ]:
-                caches = self.__dict__.get("_generation_caches", {})
-                cache = caches.get(directory)
-                if (
-                    cache is None
-                    and self._model._weight_cache is not None
-                    and str(self._model._weight_cache.directory) == directory
-                ):
-                    cache = self._model._weight_cache
-                if cache is not None:
-                    await asyncio.to_thread(cache.stop)
-                    caches.pop(directory, None)
-                    if cache is self._model._weight_cache:
-                        self._model._weight_cache = None
+                await self._close_generation_cache(directory)
             leases.pop(key, None)
             if previous is not None:
                 while True:
@@ -1134,7 +1208,10 @@ class ModelGenerationMixin:
         model = self._get_weight_cached_model()
         if getattr(model, "_kv_handoff", False):
             await asyncio.to_thread(model._weight_cache.client_config)
-            await model._engine.check_health()
+            if getattr(model, "_weight_cache_engine", None) == "sglang":
+                await model.check_kv_health()
+            else:
+                await model._engine.check_health()
             capacity = getattr(model, "get_max_concurrent_requests", None)
             return capacity() if capacity is not None else None
         model._weight_cache.client_config()
@@ -1211,11 +1288,17 @@ def build_generation_model(snapshot):
 
 
 async def probe_environment(executable: str, engine: str, env: Dict[str, str]):
+    protocol = (
+        "getattr(g,'sglang_kv_handoff_protocol',0) if "
+        "m.entry_points(group='sglang.srt.plugins',name='xinference_kv_handoff') else 0"
+        if engine == "sglang"
+        else "getattr(g,'kv_handoff_protocol',0)"
+    )
     script = (
         "import importlib.metadata as m, json; "
         "from xinference.core.model_generation import ModelGenerationMixin as g; "
         f"v={{p:m.version(p) for p in ['xinference','xoscar','torch',{engine!r}]}}; "
-        "v['kv_handoff_protocol']=getattr(g,'kv_handoff_protocol',0); "
+        f"v['kv_handoff_protocol']={protocol}; "
         "v['generation_protocol']=g.model_generation_protocol(None); print(json.dumps(v))"
     )
     if env.get("PYTHONSAFEPATH"):
@@ -1265,8 +1348,10 @@ async def _remove_unpublished_generation_pool(
 ) -> None:
     import psutil
 
+    from .weight_cache import weight_owners
     from .worker import _stop_reload_children
 
+    owner = weight_owners(worker).get(model_uid)
     parent = None
     children: list[Any] = []
     process = worker._main_pool.sub_processes.get(address)
@@ -1284,6 +1369,10 @@ async def _remove_unpublished_generation_pool(
         # concurrent termination can then capture the same owned identities.
         if children:
             await asyncio.to_thread(_stop_reload_children, children)
+        if owner is not None and parent is not None:
+            # A failed candidate can already map the weights before it has
+            # published its PID. Retain the parent as well as any late ranks.
+            owner.remember(address, [parent, *children])
         try:
             await worker._main_pool.remove_sub_pool(address, force=True)
         except KeyError:
@@ -1304,6 +1393,104 @@ async def _remove_unpublished_generation_pool(
                 pass
 
 
+async def _require_generation_protocol(anchor: Any) -> None:
+    try:
+        if await anchor.model_generation_protocol() != 1:
+            raise ValueError("Model does not support seamless replacement")
+    except AttributeError as error:
+        raise ValueError(
+            "The model was started without seamless replacement support; restart it once with a supporting Xinference version"
+        ) from error
+
+
+async def _prepare_generation_environment(
+    worker: Any,
+    model_uid: str,
+    snapshot: Dict[str, Any],
+    python_executable: Optional[str],
+) -> tuple[str, Dict[str, str], bool]:
+    _require_kv_source(snapshot)
+    env = dict(os.environ)
+    env.update(worker._model_uid_to_launch_args[model_uid].get("envs") or {})
+    env.update(snapshot["env"])
+    env["XINFERENCE_MODEL_UID"] = model_uid
+    executable = python_executable or snapshot["python_executable"]
+    if python_executable is not None or executable != sys.executable:
+        from .utils import build_subpool_envs_for_python
+
+        env = build_subpool_envs_for_python(env, executable)
+    else:
+        env["PATH"] = os.pathsep.join(
+            [os.path.dirname(executable), env.get("PATH", "")]
+        )
+    if python_executable is None:
+        env.update(snapshot.get("runtime_env", {}))
+    versions = await probe_environment(executable, snapshot["engine"], env)
+    reused = (
+        versions[snapshot["engine"]] == snapshot["engine_version"]
+        and versions["torch"] == snapshot["torch_version"]
+    )
+    if "kv_source" in snapshot:
+        engine = snapshot["engine"]
+        protocol = ModelGenerationMixin.kv_protocol_for(engine)
+        if (
+            not reused
+            or snapshot.get("kv_handoff_protocol") != protocol
+            or versions.get("kv_handoff_protocol") != protocol
+        ):
+            label = "SGLang" if engine == "sglang" else "vLLM"
+            raise ValueError(
+                f"KV handoff requires matching {label}, Torch and Xinference KV protocol versions "
+                f"(source {label} {snapshot['engine_version']}, Torch {snapshot['torch_version']}, "
+                f"KV protocol {snapshot.get('kv_handoff_protocol', 'missing')}, "
+                f"worker KV protocol {protocol}, target {label} {versions[engine]}, "
+                f"Torch {versions['torch']}, KV protocol {versions.get('kv_handoff_protocol', 'missing')})"
+            )
+    return executable, env, reused
+
+
+async def preflight_model_generation(
+    worker: Any,
+    model_uid: str,
+    python_executable: Optional[str],
+    *,
+    patch: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Check the serving generation without reserving any replacement resources."""
+    from .worker_relaunch import validate_relaunch_options
+
+    validate_relaunch_options(python_executable)
+    anchor = worker._model_uid_to_model[model_uid]
+    await _require_generation_protocol(anchor)
+    snapshot = await anchor.export_model_generation({})
+    _, _, reused = await _prepare_generation_environment(
+        worker, model_uid, snapshot, python_executable
+    )
+    if patch is None:
+        return
+    # Only the anchor knows if an earlier generation is still draining. Older
+    # anchors may lack the probe, forward it or return None. Launch still
+    # checks capacity after draining.
+    try:
+        retired = await anchor.wait_for_generation_retirement(
+            anchor.address, anchor.uid, check_only=True
+        )
+    except AttributeError as exc:
+        if "wait_for_generation_retirement" not in str(exc):
+            raise
+        return
+    except TypeError as exc:
+        if "unexpected keyword argument 'check_only'" not in str(exc):
+            raise
+        return
+    except RuntimeError as exc:
+        if _FORWARDED_RETIREMENT_ERROR not in str(exc):
+            raise
+        return
+    if retired is True:
+        await anchor.check_generation_capacity({**snapshot["config"], **patch}, reused)
+
+
 async def replace_model_generation(
     worker,
     model_uid,
@@ -1313,11 +1500,13 @@ async def replace_model_generation(
     drain_timeout=300,
 ):
     """Prepare privately and publish once at the stable model actor."""
+    from .lifecycle import finish_before_cancelling
     from .model import ModelGenerationActor
     from .worker_relaunch import validate_relaunch_options
 
     validate_relaunch_options(python_executable)
     anchor = worker._model_uid_to_model[model_uid]
+    owner = worker.__dict__.get("_weight_cache_owners", {}).get(model_uid)
     if operation_id is not None:
         current = await anchor.get_reload_status()
         if (
@@ -1325,13 +1514,7 @@ async def replace_model_generation(
             and current.get("status") == "ready"
         ):
             return current.get("weights_reused", False)
-    try:
-        if await anchor.model_generation_protocol() != 1:
-            raise ValueError("Model does not support seamless replacement")
-    except AttributeError as error:
-        raise ValueError(
-            "The model was started without seamless replacement support; restart it once with a supporting Xinference version"
-        ) from error
+    await _require_generation_protocol(anchor)
     operation_id = operation_id or uuid.uuid4().hex
     await anchor.begin_generation_reload(operation_id, drain_timeout)
     cache_directory: Optional[str] = None
@@ -1342,45 +1525,19 @@ async def replace_model_generation(
         # Retirement may restore another generation while begin waits. Read
         # its configuration only after that wait, and compare at publication.
         snapshot = await anchor.export_model_generation(patch)
-        _require_kv_source(snapshot)
+        executable, env, reused = await _prepare_generation_environment(
+            worker, model_uid, snapshot, python_executable
+        )
+        if owner is not None and (
+            owner.directory != snapshot["cache"]["directory"]
+            or not await owner.reusable(model_uid)
+        ):
+            raise RuntimeError("Serving weight cache is no longer available")
         source_generation_uid = snapshot["generation_uid"]
         if python_executable is not None:
             snapshot["model_python_executable"] = python_executable
-        env = dict(os.environ)
-        env.update(worker._model_uid_to_launch_args[model_uid].get("envs") or {})
-        env.update(snapshot["env"])
-        env["XINFERENCE_MODEL_UID"] = model_uid
-        executable = python_executable or snapshot["python_executable"]
-        if python_executable is not None or executable != sys.executable:
-            from .utils import build_subpool_envs_for_python
-
-            env = build_subpool_envs_for_python(env, executable)
-        else:
-            env["PATH"] = os.pathsep.join(
-                [os.path.dirname(executable), env.get("PATH", "")]
-            )
-        if python_executable is None:
-            env.update(snapshot.get("runtime_env", {}))
-        versions = await probe_environment(executable, snapshot["engine"], env)
-        reused = (
-            versions[snapshot["engine"]] == snapshot["engine_version"]
-            and versions["torch"] == snapshot["torch_version"]
-        )
         handoff = "kv_source" in snapshot
         if handoff:
-            protocol = ModelGenerationMixin.kv_handoff_protocol
-            if (
-                not reused
-                or snapshot.get("kv_handoff_protocol") != protocol
-                or versions.get("kv_handoff_protocol") != protocol
-            ):
-                raise ValueError(
-                    "KV handoff requires matching vLLM, Torch and Xinference KV protocol versions "
-                    f"(source vLLM {snapshot['engine_version']}, Torch {snapshot['torch_version']}, "
-                    f"KV protocol {snapshot.get('kv_handoff_protocol', 'missing')}, "
-                    f"worker KV protocol {protocol}, target vLLM {versions['vllm']}, "
-                    f"Torch {versions['torch']}, KV protocol {versions.get('kv_handoff_protocol', 'missing')})"
-                )
             # Know the candidate's identity even if its actor dies during load.
             snapshot["kv_target"] = uuid.uuid4().hex
             await anchor.kv_overlap_operation("reclaim")
@@ -1388,10 +1545,15 @@ async def replace_model_generation(
         if not reused:
             # Upstream checks include engine/kernel versions. A different
             # environment gets its own cache; never relax the IPC fingerprint.
-            snapshot["cache"] = await anchor.create_generation_cache(
-                snapshot, executable, env
-            )
-            cache_directory = snapshot["cache"]["directory"]
+            async def prepare_cache():
+                nonlocal cache_directory
+                snapshot["cache"] = await anchor.create_generation_cache(
+                    snapshot, executable, env
+                )
+                cache_directory = snapshot["cache"]["directory"]
+
+            # Record the exact directory before cancellation can run rollback.
+            await finish_before_cancelling(prepare_cache())
         cache = snapshot["cache"]
         if snapshot["engine"] == "sglang":
             env["SGLANG_WEIGHT_CACHE_SOCKET_TEMPLATE"] = os.path.join(
@@ -1423,14 +1585,32 @@ async def replace_model_generation(
         )
         await candidate.load()
         await candidate.wait_for_load()
+        if owner is not None:
+            process = worker._main_pool.sub_processes[address]
+            await asyncio.to_thread(owner.track, process, address)
         if worker._model_uid_to_model.get(model_uid) is not anchor:
             raise RuntimeError("Model ownership changed before replacement")
+
         # Commit is idempotent at the stable actor. Cancellation of the caller
         # must not tear down an engine whose route has already been published.
-        from .lifecycle import finish_before_cancelling
+        def confirm():
+            nonlocal committed
+            committed = True
+            if (
+                owner is not None
+                and worker._model_uid_to_model.get(model_uid) is anchor
+                and worker._weight_cache_owners.get(model_uid) is owner
+            ):
+                # Persist the interpreter and configuration with the matching
+                # weights even when the caller is cancelled after publication.
+                args = worker._model_uid_to_launch_args[model_uid]
+                args.update(patch)
+                if python_executable is not None:
+                    args["model_python_executable"] = python_executable
+                owner.directory = cache["directory"]
+                worker._persist_launch_args()
 
         async def publish():
-            nonlocal committed
             if handoff:
                 await anchor.replace_kv_generation(
                     candidate,
@@ -1446,7 +1626,7 @@ async def replace_model_generation(
                     cache["directory"],
                     source_generation_uid,
                 )
-            committed = True
+            confirm()
 
         commit_started = True
         await finish_before_cancelling(publish())
@@ -1467,10 +1647,11 @@ async def replace_model_generation(
                     status.get("operation_id") == operation_id
                     and status.get("restored") is False
                 )
-                committed = (
+                if (
                     status.get("operation_id") == operation_id
                     and status.get("status") == "ready"
-                )
+                ):
+                    confirm()
             except Exception:
                 # A lost commit response must never tear down a possibly
                 # published engine. Ownership stays with the public actor.
@@ -1481,6 +1662,8 @@ async def replace_model_generation(
         if not committed:
             if address is not None:
                 await _remove_unpublished_generation_pool(worker, model_uid, address)
+                if owner is not None:
+                    await asyncio.to_thread(owner.reap, address)
                 # A fatal fence stops the source before it lends any blocks.
                 # Never send another utility RPC to the failed EngineCore.
                 if handoff and not source_failed:

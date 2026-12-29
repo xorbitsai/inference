@@ -7,6 +7,13 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 
+def uses_replica_handoff(config: Optional[Mapping[str, Any]]) -> bool:
+    # Keep the original LMCache launch records readable across upgrades.
+    return bool(
+        config and (config.get("native_scale_in") or config.get("autoscaling_lmcache"))
+    )
+
+
 def normalize_cache_backend(
     backend: Optional[str], config: Optional[Mapping[str, Any]] = None
 ) -> tuple[str, dict]:

@@ -3,6 +3,8 @@ version: '3.8'
 # Settings shared by the supervisor and the workers. Not a service of its own.
 x-xinference: &xinference
   image: xprobe/xinference:latest
+  # Multi-GPU inference needs a larger shared memory segment.
+  shm_size: ${XINFERENCE_SHM_SIZE:-8gb}
   environment:
     # All supervisor and worker services inherit the same deployment secret.
     XOSCAR_AUTH_KEY: ${XOSCAR_AUTH_KEY:-}

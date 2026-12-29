@@ -12,13 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
-from io import BytesIO
+import os
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
 from ...device_utils import get_available_device, is_device_available
-from .kokoro import check_kokoro_speed
+from .kokoro import check_kokoro_speed, encode_kokoro_audio
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -61,6 +61,18 @@ class KokoroZHModel:
     def model_ability(self):
         return self._model_spec.model_ability
 
+    def _resolve_voice(self, voice: str) -> str:
+        # KPipeline downloads a bare voice name from the Hugging Face Hub;
+        # use the copy bundled with the model, like KokoroModel does, so
+        # ModelScope and offline deployments work.
+        if voice.endswith(".pt"):
+            return voice
+
+        local_voice = os.path.join(self._model_path, "voices", f"{voice}.pt")
+        if os.path.isfile(local_voice):
+            return local_voice
+        return voice
+
     def load(self):
         if self._device is None:
             self._device = get_available_device()
@@ -98,8 +110,6 @@ class KokoroZHModel:
     ):
         speed = check_kokoro_speed(speed)
 
-        import soundfile
-
         from .utils import apply_audio_seed
 
         if stream:
@@ -114,17 +124,8 @@ class KokoroZHModel:
         else:
             logger.info("Using voice: %s", voice)
         logger.info("Speech kwargs: %s", kwargs)
+        voice = self._resolve_voice(voice)
         generator = self._model(text=input, voice=voice, speed=speed, **kwargs)
         results = list(generator)
         audio = np.concatenate([r[2] for r in results])
-        # Save the generated audio
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out,
-                "w",
-                24000,
-                1,
-                format=response_format.upper(),
-            ) as f:
-                f.write(audio)
-            return out.getvalue()
+        return encode_kokoro_audio(audio, response_format)

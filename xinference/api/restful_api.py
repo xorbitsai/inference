@@ -383,6 +383,18 @@ async def _read_json_object(request: Request) -> dict:
     return body
 
 
+def _reject_duplex_only_completion(desc: Dict[str, Any]) -> None:
+    abilities = desc.get("model_ability") or ()
+    if "full_duplex" in abilities and not (
+        "chat" in abilities or "generate" in abilities
+    ):
+        raise InferenceRequestRejected(
+            400,
+            "This model requires a full-duplex session. Use WS /v1/models/{model_uid}/realtime.",
+            reason="full_duplex_only",
+        )
+
+
 async def _read_llm_request_body(request: Request) -> dict:
     try:
         raw_body = await request.json()
@@ -1571,6 +1583,39 @@ def _validate_replica(value: Any) -> int:
     return replica
 
 
+def _validate_envs(value: Any) -> Optional[Dict[str, str]]:
+    """Check the ``envs`` field of a launch payload."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid input. The `envs` field must be a JSON object "
+            "mapping variable names to values.",
+        )
+    for key, val in value.items():
+        if not isinstance(key, str) or not isinstance(val, str):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid input. The `envs` field must map string "
+                "variable names to string values.",
+            )
+    return value
+
+
+def _validate_virtual_env_packages(value: Any) -> Optional[List[str]]:
+    """Check the ``virtual_env_packages`` field of a launch payload."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid input. The `virtual_env_packages` field must be "
+            "a list of strings.",
+        )
+    return value
+
+
 def _validate_n_gpu(value: Any) -> Optional[Union[int, str]]:
     """Validate the ``n_gpu`` field from a JSON launch payload.
 
@@ -1621,6 +1666,41 @@ def _parse_replica_config(payload: dict) -> Optional[List[ReplicaConfig]]:
         )
 
 
+def _validate_gpu_idx(value: Any, replica: int) -> Optional[List[int]]:
+    """Validate the top-level ``gpu_idx`` field from a JSON launch payload.
+
+    GPU indices must be distinct within each replica's slice. Different
+    workers can use the same local indices.
+    """
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = [value]
+    if not isinstance(value, list) or any(
+        isinstance(index, bool) or not isinstance(index, int) or index < 0
+        for index in value
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid input. The `gpu_idx` field must be a non-negative "
+            "integer or a list of non-negative integers.",
+        )
+    if value:
+        size, remainder = divmod(len(value), replica)
+        if remainder:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid input. Allocated gpu must be a multiple of replica.",
+            )
+        for start in range(0, len(value), size):
+            if len(set(value[start : start + size])) != size:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid input. `gpu_idx` must be distinct within each replica.",
+                )
+    return value
+
+
 def _log_setup_required_notice(setup_token: str) -> None:
     """Show the operator's bootstrap secret only while initial setup is pending."""
     logger.warning(
@@ -1652,7 +1732,13 @@ class RESTfulAPI(CancelMixin):
         # this lifespan owns, keeping the pre-existing owner's policy intact.
         gc.collect()
         gc.freeze()
+        jobs = getattr(getattr(_app, "state", None), "generation_tasks", None)
         try:
+            if jobs is not None and (jobs.root / "tasks.db").is_file():
+                try:
+                    await jobs.start()
+                except Exception:
+                    logger.exception("Unable to initialize generation history")
             if not is_metrics_disabled():
                 self._cluster_metrics_task = asyncio.create_task(
                     self._cluster_metrics_update_loop(),
@@ -1660,6 +1746,8 @@ class RESTfulAPI(CancelMixin):
                 )
             yield
         finally:
+            if jobs is not None:
+                await jobs.close()
             if owns_gc_freeze:
                 gc.unfreeze()
             if getattr(self, "_benchmark_service", None) is not None:
@@ -1826,21 +1914,26 @@ class RESTfulAPI(CancelMixin):
         return self._advanced_auth_service is not None
 
     def _check_model_access(
-        self, request, model_uid: str, model_type: Optional[str] = None
+        self,
+        request,
+        model_uid: str,
+        model_type: Optional[str] = None,
+        *,
+        token: Optional[str] = None,
     ):
         if not self._advanced_auth_service:
             return
-        token = _request_credential(request)
-        if not token:
-            return
+        # An authenticated browser WebSocket can have no credential headers.
         entry = getattr(request.state, "authenticated_api_key", None)
-        allowed = (
-            entry.has_model_access(model_uid, model_type)
-            if entry is not None
-            else self._advanced_auth_service.validate_model_access(
+        if entry is not None:
+            allowed = entry.has_model_access(model_uid, model_type)
+        else:
+            token = token or _request_credential(request)
+            if not token:
+                return
+            allowed = self._advanced_auth_service.validate_model_access(
                 token, model_uid, model_type
             )
-        )
         if not allowed:
             request.state._audit_model_uid = model_uid
             request.state._audit_model_type = model_type or ""
@@ -2973,7 +3066,8 @@ class RESTfulAPI(CancelMixin):
         virtual_env_find_links = payload.get("virtual_env_find_links", None)
         virtual_env_index_url = payload.get("virtual_env_index_url", None)
         virtual_env_extra_index_urls = payload.get("virtual_env_extra_index_urls", None)
-        envs = payload.get("envs", None)
+        envs = _validate_envs(payload.get("envs", None))
+        virtual_env_packages = _validate_virtual_env_packages(virtual_env_packages)
         replica_config = _parse_replica_config(payload)
 
         exclude_keys = {
@@ -3017,14 +3111,7 @@ class RESTfulAPI(CancelMixin):
                 detail="Invalid input. Please specify the `model_engine` field.",
             )
 
-        if isinstance(gpu_idx, int):
-            gpu_idx = [gpu_idx]
-        if gpu_idx:
-            if len(gpu_idx) % replica:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Invalid input. Allocated gpu must be a multiple of replica.",
-                )
+        gpu_idx = _validate_gpu_idx(gpu_idx, replica)
 
         if peft_model_config is not None:
             try:
@@ -3553,6 +3640,16 @@ class RESTfulAPI(CancelMixin):
                             "entry for scale-up."
                         ),
                     )
+                if n_gpu is not None and n_gpu != "auto":
+                    # The placement in replica_config decides the GPU count, so
+                    # a separate n_gpu would be ignored without notice.
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "n_gpu cannot be used together with replica_config; "
+                            "set n_gpu in replica_config.devices instead."
+                        ),
+                    )
 
             results = await (await self._get_supervisor_ref()).add_model_replicas(
                 model_uid=model_uid,
@@ -3881,6 +3978,7 @@ class RESTfulAPI(CancelMixin):
         model_desc = await (await self._get_supervisor_ref()).describe_model(
             model_uid, selected_replica_uid=model.uid.decode()
         )
+        _reject_duplex_only_completion(model_desc)
         RESTfulAPI._apply_multiple_choice_count(
             kwargs,
             getattr(body, "n", None),
@@ -4796,15 +4894,15 @@ class RESTfulAPI(CancelMixin):
         )
 
     @staticmethod
-    def _needs_deepseek_forced_tool_preflight(
+    def _needs_vllm_forced_tool_preflight(
         desc: Dict[str, Any], kwargs: Dict[str, Any], is_vllm_backend: bool
     ) -> bool:
-        """Whether a request forces a DeepSeek V4.1 tool call on a vLLM engine."""
-        from ..model.llm.tool_controls import is_deepseek_v41_forced_tool_choice
+        """Whether vLLM will use constrained decoding for this tool choice."""
+        from ..model.llm.tool_controls import is_vllm_forced_tool_choice
 
         return RESTfulAPI._is_vllm_reasoning_backend(
             desc, is_vllm_backend
-        ) and is_deepseek_v41_forced_tool_choice(kwargs, desc.get("model_family"))
+        ) and is_vllm_forced_tool_choice(kwargs, desc.get("model_family"))
 
     @staticmethod
     def _load_reasoning_preflight(prepared: Any) -> Dict[str, Any]:
@@ -4826,7 +4924,7 @@ class RESTfulAPI(CancelMixin):
     async def _preflight_responses_forced_tools(
         self, request: Request, model: Any, model_uid: str, kwargs: Dict[str, Any]
     ) -> Union[Dict[str, Any], JSONResponse, None]:
-        """Run the DeepSeek V4.1 forced-tool preflight Chat Completions uses.
+        """Run the same forced-tool preflight as Chat Completions.
 
         Returns the prepared config, an error response, or None when the
         request does not need the preflight.
@@ -4840,7 +4938,7 @@ class RESTfulAPI(CancelMixin):
             desc = await supervisor_ref.describe_model(
                 model_uid, selected_replica_uid=model.uid.decode()
             )
-            if not self._needs_deepseek_forced_tool_preflight(
+            if not self._needs_vllm_forced_tool_preflight(
                 desc, kwargs, await model.is_vllm_backend()
             ):
                 return None
@@ -5211,6 +5309,11 @@ class RESTfulAPI(CancelMixin):
             ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        encoding_format = payload.get("encoding_format")
+        if encoding_format is not None and encoding_format not in ("float", "base64"):
+            raise HTTPException(
+                status_code=400, detail="encoding_format must be 'float' or 'base64'"
+            )
         model_uid = body.model
         self._set_trace_model(model_uid)
         self._set_trace_model_type("embedding")
@@ -5254,7 +5357,7 @@ class RESTfulAPI(CancelMixin):
             try:
                 kwargs["model_uid"] = model_uid
                 embedding = await model.create_embedding(embedding_input, **kwargs)
-                if payload.get("encoding_format") == "base64":
+                if encoding_format == "base64":
                     embedding = _encode_embeddings_base64(embedding)
                 return Response(embedding, media_type="application/json")
             except InvalidModelRequestError as e:
@@ -5499,6 +5602,11 @@ class RESTfulAPI(CancelMixin):
                 audio=await file.read(), model_uid=model_uid
             )
             return Response(content=embedding, media_type="application/json")
+        except (InvalidAudioInputError, InvalidModelRequestError) as e:
+            logger.warning(
+                "Invalid audio embedding request for model %s: %s", model_uid, e
+            )
+            raise HTTPException(status_code=400, detail=e.client_message) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -7261,6 +7369,7 @@ class RESTfulAPI(CancelMixin):
             await self._report_error_event(model_uid, str(e))
             raise HTTPException(status_code=500, detail=str(e))
 
+        _reject_duplex_only_completion(desc)
         from ..model.llm.reasoning_controls import (
             TEMPLATE_THINKING_BUDGET_FAMILIES,
             ReasoningEffortConfig,
@@ -7324,6 +7433,27 @@ class RESTfulAPI(CancelMixin):
                     reason="tool_messages_unsupported",
                 )
 
+        # Reject invalid Muse tools and response formats before opening the SSE response.
+        if (model_family or desc.get("model_name")) == "Muse-Spark-Open":
+            from ..model.llm.tool_parsers.muse_tool_parser import (
+                validate_muse_response_format,
+                validate_muse_tools,
+            )
+
+            try:
+                validate_muse_tools(kwargs)
+            except InvalidModelRequestError as exc:
+                raise InferenceRequestRejected(
+                    400, str(exc), reason="invalid_tools"
+                ) from exc
+
+            try:
+                validate_muse_response_format(dict(kwargs))
+            except InvalidModelRequestError as exc:
+                raise InferenceRequestRejected(
+                    400, str(exc), reason="invalid_response_format"
+                ) from exc
+
         # Reject misplaced ``system`` messages before entering the worker for
         # models whose chat template requires system-first ordering (Qwen3
         # family: Ornith-1.0-35B / qwen3.5 / qwen3.6). Placed before
@@ -7348,6 +7478,7 @@ class RESTfulAPI(CancelMixin):
                 reason="invalid_pdf_input",
             )
 
+        raw_kwargs.pop("_mm_shadow_handle", None)
         media_counts = {
             item_type: self._count_multimodal_items(messages or [], item_type)
             for item_type in ("image", "video", "audio")
@@ -7382,6 +7513,10 @@ class RESTfulAPI(CancelMixin):
                     preflight = self._handle_structured_preflight_error(operation_error)
                 else:
                     preflight = raw_preflight
+                    if "_mm_shadow_handle" in preflight:
+                        raw_kwargs["_mm_shadow_handle"] = preflight.pop(
+                            "_mm_shadow_handle"
+                        )
             except HTTPException:
                 raise
             except Exception as exc:
@@ -7445,7 +7580,7 @@ class RESTfulAPI(CancelMixin):
                 )
 
         if (
-            self._needs_deepseek_forced_tool_preflight(desc, kwargs, is_vllm_backend)
+            self._needs_vllm_forced_tool_preflight(desc, kwargs, is_vllm_backend)
             or (
                 controls_requested
                 and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
@@ -7917,7 +8052,13 @@ class RESTfulAPI(CancelMixin):
                 _rpc_correlation_id=get_model_request_id(request),
                 _rpc_operation_request_id=request_id,
             )
-            self._cancel_running_task(request_id, block_duration)
+            # Detached generations own their local invocation until the engine
+            # confirms cancellation. Other callers keep the existing API behavior.
+            if (
+                not getattr(request.state, "generation_abort", False)
+                or res.get("msg") == "DONE"
+            ):
+                self._cancel_running_task(request_id, block_duration)
             return JSONResponse(content=res)
         except Exception as e:
             logger.error(e, exc_info=True)
@@ -7960,6 +8101,10 @@ class RESTfulAPI(CancelMixin):
                 "guided_whitespace_pattern"
             )
         # Parse OpenAI extra_body
+        if raw_extra_body is not None and not isinstance(raw_extra_body, dict):
+            raise InferenceRequestRejected(
+                400, "extra_body must be an object", reason="extra_body"
+            )
         if raw_extra_body is not None:
             if raw_extra_body.get("guided_json"):
                 kwargs["guided_json"] = raw_extra_body.get("guided_json")

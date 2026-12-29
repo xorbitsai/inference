@@ -259,6 +259,10 @@ msgid "``enable_chunked_prefill`` (default ``true``): set to ``false`` to use th
 msgstr "``false`` に設定すると、従来のステップバッチングを使用します。"
 
 #: ../../source/user_guide/continuous_batching.rst:102
+msgid "``enable_direct_prefill`` (default ``true``) lets eligible single-request prefill chunks append directly to reserved KV storage. Set it to ``false`` if your model changes cached keys or values in place."
+msgstr "``enable_direct_prefill`` （デフォルトは ``true`` ）を有効にすると、条件を満たす単一リクエストのプリフィルチャンクを、事前に確保した KV キャッシュ領域に直接追記できます。モデルがキャッシュ内のキーまたは値をその場で書き換える場合は、 ``false`` に設定してください。"
+
+#: ../../source/user_guide/continuous_batching.rst:102
 msgid "``enable_decode_cache`` (default ``true``): keep a persistent dense decode cache so decode steps do not rebuild the batch cache every token (auto-disabled for sliding-window models; lower memory/latency trade-off only)."
 msgstr "永続的な密なデコードキャッシュを保持し、デコードの各ステップでバッチキャッシュを毎トークン再構築しないようにします（スライディングウィンドウモデルでは自動的に無効化。メモリ/レイテンシのトレードオフを軽減するのみ）。"
 

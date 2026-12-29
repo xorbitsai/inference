@@ -183,3 +183,46 @@ def test_kokoro_zh(setup):
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=True) as f:
             response.stream_to_file(f.name)
             assert os.stat(f.name).st_size > 0
+
+
+@pytest.mark.parametrize("model_cls", [KokoroModel, KokoroZHModel])
+def test_kokoro_pcm_returns_raw_s16le(tmp_path, model_cls):
+    import numpy as np
+
+    model = model_cls("kokoro", str(tmp_path), SimpleNamespace(model_ability=[]))
+    samples = np.array([0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5], dtype=np.float32)
+    model._model = lambda **kwargs: iter([(None, None, samples)])
+
+    audio = model.speech("hello", voice="voice.pt", response_format="pcm")
+
+    assert np.frombuffer(audio, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]
+
+
+def test_kokoro_mlx_pcm_returns_raw_s16le(tmp_path):
+    import numpy as np
+
+    from ..kokoro_mlx import KokoroMLXModel
+
+    model = KokoroMLXModel("kokoro", str(tmp_path), SimpleNamespace(model_ability=[]))
+    samples = np.array([[0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]], dtype=np.float32)
+    model._model = lambda **kwargs: iter([(None, None, samples)])
+
+    audio = model._speech("hello", voice="voice.pt", response_format="pcm")
+
+    assert np.frombuffer(audio, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]

@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# CI: linux
 
 import json
 from pathlib import Path
@@ -69,6 +70,25 @@ def test_token_router_dashboards_keep_localized_layout_and_promql_in_sync() -> N
             for target in targets:
                 assert not target["refId"].startswith("$")
                 assert target["refId"]
+
+
+def test_dashboard_panels_apply_the_cluster_variable() -> None:
+    # security-audit is left out: its $cluster options come from build_info, the
+    # only series there that has a cluster label without a scrape relabel rule.
+    for name in (
+        "gpu-resources",
+        "host-resources",
+        "llm-slo",
+        "model-load",
+        "overview",
+    ):
+        paths = sorted((_REPO_ROOT / "monitor/dashboard" / name).glob("*.json"))
+        assert len(paths) == 4
+        for path in paths:
+            for targets in _panel_signature(_load_json(path)).values():
+                for target in targets:
+                    if target["expr"]:
+                        assert "$cluster" in target["expr"], (path.name, target)
 
 
 def test_localized_alert_rules_keep_semantics_in_sync() -> None:

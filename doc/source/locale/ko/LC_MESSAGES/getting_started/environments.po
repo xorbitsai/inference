@@ -197,6 +197,50 @@ msgid ""
 "``IDLE_FIRST_LAUNCH_STRATEGY``."
 msgstr "복제본의 GPU 할당 전략입니다. 기본값은 ``IDLE_FIRST_LAUNCH_STRATEGY`` 입니다."
 
+#: ../../source/getting_started/environments.rst:245
+msgid "XINFERENCE_SCHEDULER_NUMA_AWARE"
+msgstr "XINFERENCE_SCHEDULER_NUMA_AWARE"
+
+#: ../../source/getting_started/environments.rst:247
+msgid "Set to 1 on the worker to prefer GPUs on the same NUMA node for equal loads on Linux with CUDA. The default is 0. Explicit GPU choices, per-rank NUMA mappings and CUDA device order overrides take precedence. With all four scheduler options off, the worker skips topology discovery and keeps the original placement rules. Binding alone does not change GPU selection."
+msgstr "CUDA를 사용하는 Linux 워커에서 1로 설정하면 부하가 같을 때 같은 NUMA 노드의 GPU를 우선합니다. 기본값은 0입니다. 명시적으로 지정한 GPU, 랭크별 NUMA 매핑 및 CUDA 장치 순서가 우선합니다. 네 가지 스케줄러 옵션을 모두 끄면 워커는 토폴로지 탐색을 건너뛰고 기존 배치 규칙을 유지합니다. 바인딩만 켜면 GPU 선택은 바뀌지 않습니다."
+
+#: ../../source/getting_started/environments.rst:249
+msgid "XINFERENCE_SCHEDULER_NUMA_BIND"
+msgstr "XINFERENCE_SCHEDULER_NUMA_BIND"
+
+#: ../../source/getting_started/environments.rst:251
+msgid "Set to 1 on the worker to bind eligible single-GPU models to nearby CPUs and prefer local memory. The default is 0. This requires a known Linux CUDA topology and skips multi-worker launches, vLLM and SGLang. Multi-GPU Transformers models also qualify when all visible GPUs belong to the same NUMA node."
+msgstr "워커에서 1로 설정하면 해당 단일 GPU 모델을 가까운 CPU에 바인딩하고 로컬 메모리를 우선합니다. 기본값은 0입니다. Linux CUDA 토폴로지를 확인할 수 있어야 하며 여러 워커에서 실행하거나 vLLM 또는 SGLang을 사용하면 건너뜁니다. 여러 GPU를 사용하는 Transformers 모델도 보이는 모든 GPU가 동일한 NUMA 노드에 속하면 적용 대상입니다."
+
+#: ../../source/getting_started/environments.rst:253
+msgid "XINFERENCE_SCHEDULER_XOSCAR_RANK_NUMA_BIND"
+msgstr "XINFERENCE_SCHEDULER_XOSCAR_RANK_NUMA_BIND"
+
+#: ../../source/getting_started/environments.rst:255
+msgid "Set to 1 on the worker to bind each Xinference-managed Xoscar rank to CPUs near its GPU and prefer local memory. This includes the vLLM Xoscar executor. Native vLLM and SGLang processes keep their own policies. Explicit engine NUMA settings take precedence. The default is 0."
+msgstr "워커에서 1로 설정하면 Xinference가 관리하는 각 Xoscar 랭크를 해당 GPU에 가까운 CPU에 바인딩하고 로컬 메모리를 우선합니다. vLLM Xoscar 실행기도 포함됩니다. 기본 vLLM 및 SGLang 프로세스는 자체 정책을 유지합니다. 명시적 엔진 NUMA 설정이 우선합니다. 기본값은 0입니다."
+
+#: ../../source/getting_started/environments.rst:257
+msgid "XINFERENCE_SCHEDULER_GPU_TOPOLOGY"
+msgstr "XINFERENCE_SCHEDULER_GPU_TOPOLOGY"
+
+#: ../../source/getting_started/environments.rst:259
+msgid "Set to 1 on the worker to query nvidia-smi at startup. For equally loaded GPU groups, prefer stronger NVLink or shorter PCIe paths, comparing the weakest links first, then NUMA locality. Missing data and large searches fall back to NUMA placement. The default is 0."
+msgstr "워커에서 1로 설정하면 시작 시 nvidia-smi를 조회합니다. 부하가 같은 GPU 그룹에서는 가장 약한 연결부터 비교하여 더 강한 NVLink 또는 더 짧은 PCIe 경로를 우선하고 다음으로 NUMA 근접성을 고려합니다. 데이터가 부족하거나 검색 규모가 크면 NUMA 배치로 돌아갑니다. 기본값은 0입니다."
+
+#: ../../source/getting_started/environments.rst:261
+msgid "With NUMA-aware or GPU topology placement, initial launches and batch scale-ups account for other replicas’ pinned GPUs on each worker. Shared GPUs count pending assignments toward load. Exclusive GPUs stay reserved. If workers disagree on the download source, the supervisor retries placement once without topology preferences."
+msgstr "NUMA 또는 GPU 토폴로지 기반 배치에서는 처음 시작하거나 여러 복제본을 추가할 때 워커별로 다른 복제본에 지정된 GPU를 고려합니다. 공유 GPU의 부하에는 대기 중인 할당도 포함하며 전용 GPU는 예약합니다. 다운로드 출처가 다르면 슈퍼바이저가 토폴로지 우선순위를 적용하지 않고 배치를 한 번 더 시도합니다."
+
+#: ../../source/getting_started/environments.rst:263
+msgid "On recovery, explicit assignments take priority. The worker stores previous automatic assignments separately in scheduler_placement.json. It can reuse available GPUs even after you disable placement or if topology discovery fails. Older workers can still read models.json."
+msgstr "복구 시 명시적 할당을 우선합니다. 워커는 자동 할당을 scheduler_placement.json에 별도로 저장하며 최적화를 끄거나 토폴로지 검색에 실패해도 사용 가능한 기존 GPU를 다시 사용할 수 있습니다. 이전 버전의 워커도 models.json을 읽을 수 있습니다."
+
+#: ../../source/getting_started/environments.rst:265
+msgid "For rolling upgrades, upgrade the supervisor first. When an older supervisor cannot report pending GPU reservations, an upgraded worker uses the original GPU selection rules for automatic single-worker launches. Worker handoff keeps matching placement history even when topology detection fails or placement is disabled."
+msgstr "롤링 업그레이드 시 슈퍼바이저를 먼저 업그레이드하세요. 이전 슈퍼바이저가 대기 중인 GPU 예약을 알릴 수 없으면 새 워커는 단일 워커 복제본에 기존 자동 선택 규칙을 적용합니다. 토폴로지 검색에 실패하거나 최적화를 꺼도 워커 인계 시 실제 할당과 일치하는 이력을 유지합니다."
+
 #: ../../source/getting_started/environments.rst:95
 msgid "XINFERENCE_MAX_CONCURRENT_LAUNCHES"
 msgstr "XINFERENCE_MAX_CONCURRENT_LAUNCHES"

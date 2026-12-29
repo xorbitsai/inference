@@ -373,7 +373,12 @@ def log_sync(logger, level=logging.DEBUG, log_exception=True):
 
 def prefill_routing_enabled(model_engine: Optional[str], policy: Any) -> bool:
     # CLI launch arguments can still contain a JSON-encoded boolean.
-    return (model_engine or "").lower() == "vllm" and not (
+    return (model_engine or "").lower() in {
+        "vllm",
+        "sglang",
+        "trt-llm",
+        "mlx",
+    } and not (
         policy is False or (isinstance(policy, str) and policy.strip() == "false")
     )
 

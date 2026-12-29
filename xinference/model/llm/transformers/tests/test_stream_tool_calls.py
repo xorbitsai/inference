@@ -45,7 +45,8 @@ def _model():
     model.model_family = _family()
     model.model_uid = "test-0"
     model.tool_parser = QwenToolParser()
-    model.reasoning_parser = None
+    # As load() does, also for families without reasoning tags.
+    model.prepare_parse_reasoning_content(False)
     return model
 
 

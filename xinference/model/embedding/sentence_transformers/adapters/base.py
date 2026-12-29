@@ -178,6 +178,10 @@ class SentenceTransformerAdapter:
 
     def prepare_encode_kwargs(self, kwargs: Dict[str, Any]) -> None:
         kwargs.pop("task", None)
+        # Also accept the singular spelling used by the vLLM engine.
+        if "normalize_embedding" in kwargs:
+            normalize = kwargs.pop("normalize_embedding")
+            kwargs.setdefault("normalize_embeddings", normalize)
         kwargs.setdefault("normalize_embeddings", True)
         if kwargs.get("return_sparse", False):
             raise InvalidModelRequestError(

@@ -28,6 +28,7 @@ from ..utils import ModelInstanceInfoMixin
 from .rerank_family import (
     check_engine_by_model_name_and_engine,
     check_engine_by_model_name_and_engine_with_virtual_env,
+    get_default_rerank_engine,
     match_rerank,
 )
 
@@ -303,13 +304,8 @@ def create_rerank_model_instance(
         quantization = model_family.model_specs[0].quantization
 
     if model_engine is None:
-        # unlike LLM and for compatibility,
-        # we use sentence_transformers as the default engine for all models,
-        # except GGUF specs which can only run on llama.cpp.
-        model_engine = (
-            "llama.cpp"
-            if model_family.model_specs[0].model_format == "ggufv2"
-            else "sentence_transformers"
+        model_engine = get_default_rerank_engine(
+            model_family.model_specs[0].model_format
         )
 
     if enable_virtual_env is None:

@@ -15,12 +15,13 @@ interface LanguageSwitcherProps {
 }
 
 export default function LanguageSwitcher({ className, iconClassName }: LanguageSwitcherProps) {
-  const { locale, setLocale } = useI18n();
+  const { locale, setLocale, t } = useI18n();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          aria-label={t('preferences.language')}
           className={cn('text-muted-foreground hover:text-foreground transition-colors', className)}
         >
           <Languages className={cn('h-5 w-5', iconClassName)} />

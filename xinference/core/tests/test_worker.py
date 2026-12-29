@@ -1728,6 +1728,173 @@ async def test_launch_wemm_omni_installs_default_engine_requirements(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type,model_name",
+    [("embedding", "bge-m3"), ("rerank", "bge-reranker-v2-m3")],
+)
+@pytest.mark.parametrize(
+    "model_format,quantization,model_engine,expected_engine,expected_package",
+    [
+        (None, None, None, "sentence_transformers", "sentence_transformers"),
+        ("ggufv2", None, None, "llama.cpp", "xllamacpp"),
+        (None, "Q4_K_M", None, "llama.cpp", "xllamacpp"),
+        (
+            None,
+            None,
+            "sentence_transformers",
+            "sentence_transformers",
+            "sentence_transformers",
+        ),
+    ],
+)
+async def test_launch_embedding_rerank_installs_default_engine_requirements(
+    tmp_path,
+    monkeypatch,
+    model_type,
+    model_name,
+    model_format,
+    quantization,
+    model_engine,
+    expected_engine,
+    expected_package,
+):
+    from ...model.core import create_model_instance
+
+    if model_type == "embedding":
+        from ...model.embedding import generate_engine_config_by_model_name
+        from ...model.embedding.embed_family import BUILTIN_EMBEDDING_MODELS as BUILTIN
+        from ...model.embedding.embed_family import EMBEDDING_ENGINES as ENGINES
+    else:
+        from ...model.rerank import generate_engine_config_by_model_name
+        from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS as BUILTIN
+        from ...model.rerank.rerank_family import RERANK_ENGINES as ENGINES
+
+    manager = DummyVirtualEnvManager()
+    manager.get_python_path = lambda: None
+    launch_args = {}
+    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    engines = {}
+    generate_engine_config_by_model_name(BUILTIN[model_name][0], engines)
+    monkeypatch.setitem(ENGINES, model_name, engines[model_name])
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_DIR", str(tmp_path))
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False)
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: {})
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: None)
+
+    def create_venv(enabled, name, path, cancel_event):
+        manager.env_path = path
+        Path(path).mkdir(parents=True)
+        return manager
+
+    async def download_model(**kwargs):
+        launch_args.update(kwargs["download_info"].payload)
+        model = create_model_instance(
+            kwargs["operation_uid"],
+            kwargs["model_type"],
+            kwargs["model_name"],
+            kwargs["model_engine"],
+            kwargs["model_format"],
+            quantization=kwargs["quantization"],
+            download_hub=kwargs["download_hub"],
+            model_path=kwargs["model_path"],
+            **kwargs["model_kwargs"],
+        )
+        return model, SimpleNamespace(cancelled=False)
+
+    class StopBeforeSubpool(Exception):
+        pass
+
+    worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    worker.address = "127.0.0.1:0"
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
+    monkeypatch.setattr(worker, "_create_virtual_env_manager", create_venv)
+    monkeypatch.setattr(worker, "_get_progressor", AsyncMock(return_value=Mock()))
+    monkeypatch.setattr(worker, "_download_model_files", download_model)
+    monkeypatch.setattr(
+        worker, "_spawn_subpool", AsyncMock(side_effect=StopBeforeSubpool)
+    )
+
+    with pytest.raises(StopBeforeSubpool):
+        await worker.launch_builtin_model(
+            model_uid=f"{model_type}-0",
+            model_name=model_name,
+            model_size_in_billions=None,
+            model_format=model_format,
+            quantization=quantization,
+            model_engine=model_engine,
+            model_type=model_type,
+            n_gpu=None,
+            download_hub="huggingface",
+            model_path=str(tmp_path),
+            enable_virtual_env=True,
+        )
+
+    [(packages, variables)] = manager.calls
+    assert any(package.startswith(expected_package) for package in packages)
+    assert variables["engine"] == variables["model_engine"] == expected_engine
+    assert launch_args["model_engine"] == expected_engine
+    assert Path(manager.env_path).parent == (
+        tmp_path / "v4" / model_name / expected_engine
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type,model_name",
+    [("embedding", "bge-m3"), ("rerank", "bge-reranker-v2-m3")],
+)
+async def test_launch_embedding_rerank_probes_hub_off_event_loop(
+    tmp_path, monkeypatch, model_type, model_name
+):
+    import inspect
+    import threading
+
+    from ...model import utils as model_utils
+
+    monkeypatch.setenv(model_utils.XINFERENCE_ENV_MODEL_SRC, "auto")
+    monkeypatch.setattr(model_utils, "_auto_detected_hub", None)
+    monkeypatch.setattr(model_utils, "_hf_offline_mode_enabled", lambda: False)
+    monkeypatch.setattr(model_utils, "_uses_environment_proxy", lambda url: False)
+    probe_threads = []
+
+    def probe(url, timeout):
+        probe_threads.append(threading.get_ident())
+        return True
+
+    monkeypatch.setattr(model_utils, "_is_hub_endpoint_reachable", probe)
+    captured = {}
+
+    class EarlyLaunchStop(Exception):
+        pass
+
+    def capture_launch_args(model_type, model_name, envs, launch_args):
+        captured["model_engine"] = launch_args["model_engine"]
+        raise EarlyLaunchStop
+
+    monkeypatch.setattr(
+        worker_module, "_inject_jina_v3_allocator_env", capture_launch_args
+    )
+    launch_builtin_model = inspect.unwrap(WorkerActor.launch_builtin_model)
+
+    with pytest.raises(EarlyLaunchStop):
+        await launch_builtin_model(
+            SimpleNamespace(),
+            model_uid=f"{model_type}-0",
+            model_name=model_name,
+            model_size_in_billions=None,
+            model_format=None,
+            quantization=None,
+            model_engine=None,
+            model_type=model_type,
+            model_path=str(tmp_path),
+        )
+
+    assert captured["model_engine"] == "sentence_transformers"
+    assert probe_threads
+    assert threading.get_ident() not in probe_threads
+
+
+@pytest.mark.asyncio
 async def test_launch_image_resolves_default_engine_before_virtualenv(monkeypatch):
     import inspect
 
@@ -6445,9 +6612,35 @@ async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
 
 
 @pytest.mark.asyncio
+async def test_scale_in_renewal_cancelled_as_rpc_completes(monkeypatch):
+    monkeypatch.setattr(worker_module, "_SCALE_IN_RENEW_INTERVAL", 0)
+    calls = []
+
+    async def renew(lease):
+        calls.append(lease)
+        if len(calls) > 1:
+            return False  # Bound the test if cancellation was lost.
+        # Cancel in the same event loop turn that xo.wait_for relays the reply.
+        asyncio.get_running_loop().call_soon(renewal.cancel)
+        return True
+
+    cache = SimpleNamespace(renew_scale_in=renew)
+    renewal = asyncio.create_task(worker_module._renew_scale_in_lease(cache, "lease"))
+    await asyncio.gather(renewal, return_exceptions=True)
+    assert calls == ["lease"]
+    assert renewal.cancelled()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("exited", [True, False])
-async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited):
+@pytest.mark.parametrize("ticketed", [True, False])
+async def test_scale_in_bounds_sibling_config_sync(
+    monkeypatch, tmp_path, exited, ticketed
+):
     from tempfile import TemporaryDirectory
+
+    from ..control_session import CONTROL_CONTEXT_KEY
+    from .test_control_session import command, setup_fence
 
     uid = "demo-rep1"
     donor = SimpleNamespace(returncode=None, pid=os.getpid())
@@ -6489,7 +6682,6 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
     worker._model_uid_to_launch_args[uid] = {"model_uid": uid}
     worker._gpu_to_model_uids[0].update({uid, "survivor"})
     worker._gpu_to_model_uids[1].add(uid)
-    token = worker.get_drain_replica_tokens({uid: target})[uid]
     cache = SimpleNamespace(
         release_scale_in=AsyncMock(), renew_scale_in=AsyncMock(return_value=True)
     )
@@ -6504,13 +6696,44 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
         update_instance_info=AsyncMock(side_effect=no_reply),
     )
     target.stop.side_effect = asyncio.TimeoutError
+    context = {}
+    if ticketed:
+        fence, authority = setup_fence()
+        worker._control_fence, worker._lifecycle = fence, fence.lifecycle
+        await worker.install_controller_session(authority.owner.to_dict())
+        context = {CONTROL_CONTEXT_KEY: command(authority.owner).to_dict()}
+        target.scale_in_registration = AsyncMock(return_value="registration")
+        renewed = asyncio.Event()
+
+        def renew(lease):
+            assert lease == "lease"
+            if stopping.is_set() and not child_exited.is_set():
+                renewed.set()
+            return True
+
+        cache.renew_scale_in.side_effect = renew
+        renew_loop = Mock(wraps=worker_module._renew_scale_in_lease)
+        monkeypatch.setattr(worker_module, "_renew_scale_in_lease", renew_loop)
+        monkeypatch.setattr(worker_module, "_SCALE_IN_RENEW_INTERVAL", 0.01)
+        ticket = await worker.reserve_scale_in_drain(
+            uid, target, "registration", **context
+        )
+        token = await worker.prepare_scale_in_handoff(
+            uid, target, ticket, cache, "lease", **context
+        )
+        renewal = worker._scale_in_drains[uid].renewal
+        capture.reset_mock()
+    else:
+        token = worker.get_drain_replica_tokens({uid: target})[uid]
     monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=cache))
     monkeypatch.setattr(xo, "destroy_actor", AsyncMock())
     monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
     monkeypatch.setattr(worker, "_remove_persisted_launch_args", lambda _: None)
     monkeypatch.setattr("xinference.core.worker._SCALE_IN_POOL_TIMEOUT", 0.01)
     terminate = asyncio.create_task(
-        worker.terminate_scaled_in_model(uid, token, "cache:1234", b"cache", "lease")
+        worker.terminate_scaled_in_model(
+            uid, token, "cache:1234", b"cache", "lease", **context
+        )
     )
     replacement = SimpleNamespace(returncode=None)
     try:
@@ -6521,19 +6744,28 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
             pool.sub_processes["target"] = replacement
             assert not terminate.done()
             cache.release_scale_in.assert_not_awaited()
-            cache.renew_scale_in.assert_awaited_once_with("lease")
             assert worker._drained_model_terminations[uid] == {uid: token}
-            assert await worker.reconcile_scaled_in_model(uid, token) == "retiring"
+            assert (
+                await worker.reconcile_scaled_in_model(uid, token, **context)
+                == "retiring"
+            )
             with pytest.raises(DrainReplicaChanged):
-                await worker.terminate_model(uid)
+                await worker.terminate_model(uid, **context)
             assert all(uid in worker._gpu_to_model_uids[dev] for dev in (0, 1))
         donor.returncode = -9
         assert await asyncio.to_thread(stopping.wait, 3)
-        capture.assert_called_once_with(donor)
+        if ticketed:
+            capture.assert_not_called()
+            # The pre-claim renewal predates the wait for the native child.
+            await asyncio.wait_for(renewed.wait(), 3)
+            renew_loop.assert_called_once_with(cache, "lease")
+            assert renewal is not None and not renewal.done()
+        else:
+            capture.assert_called_once_with(donor)
+            cache.renew_scale_in.assert_awaited_once_with("lease")
         assert marker.exists()
         assert not terminate.done() and uid in worker._drained_model_terminations
         assert all(uid in worker._gpu_to_model_uids[dev] for dev in (0, 1))
-        cache.renew_scale_in.assert_awaited_once_with("lease")
         cache.release_scale_in.assert_not_awaited()
     finally:
         child_exited.set()
@@ -6548,7 +6780,10 @@ async def test_scale_in_bounds_sibling_config_sync(monkeypatch, tmp_path, exited
     cache.release_scale_in.assert_awaited_once_with("lease")
     assert worker._gpu_to_model_uids == {0: {"survivor"}}
     assert worker.controller_resource_state(uid)["empty"]
-    assert await worker.reconcile_scaled_in_model(uid, token) == "retired"
+    assert await worker.reconcile_scaled_in_model(uid, token, **context) == "retired"
+    if ticketed:
+        await asyncio.wait_for(asyncio.gather(renewal, return_exceptions=True), 3)
+        assert renewal.cancelled()
     assert not worker._drained_model_terminations
     assert not worker._lifecycle._tasks
     if not exited:

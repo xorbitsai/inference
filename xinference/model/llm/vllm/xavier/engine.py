@@ -26,6 +26,7 @@ from vllm.engine.async_llm_engine import AsyncLLMEngine
 from vllm.usage.usage_lib import UsageContext
 
 from .....constants import XINFERENCE_CACHE_DIR
+from ...xavier.backends.config import uses_replica_handoff
 from ...xavier.contract import fingerprint_files, fingerprint_metadata
 from ..utils import get_vllm_config_hash
 from .transport import (
@@ -86,7 +87,7 @@ def _checkpoint_hashes(model_config: "ModelConfig") -> tuple[str, str]:
             )
             if not files:
                 raise ValueError(
-                    f"Autoscaled LMCache requires local model assets for {field}"
+                    f"Xavier handoff requires local model assets for {field}"
                 )
             digests[root] = fingerprint_files(
                 files,
@@ -144,7 +145,7 @@ class XavierEngine:
         )
 
     @classmethod
-    def _patch_autoscaling_lmcache_args(
+    def _patch_replica_handoff_args(
         cls, engine_args: AsyncEngineArgs, xavier_config: Dict[str, Any]
     ) -> None:
         from vllm.config import KVTransferConfig
@@ -154,7 +155,7 @@ class XavierEngine:
             "sha256_cbor",
         }:
             raise ValueError(
-                "Autoscaled LMCache requires sha256 or sha256_cbor prefix keys"
+                "Xavier handoff requires sha256 or sha256_cbor prefix keys"
             )
         if (
             getattr(engine_args, "enable_prefix_caching", None) is False
@@ -171,7 +172,7 @@ class XavierEngine:
             )
         ):
             raise ValueError(
-                "Autoscaled LMCache requires prefix caching and DP=PCP=DCP=1, "
+                "Xavier handoff requires prefix caching and DP=PCP=DCP=1, "
                 "without speculation or separate KV offloading or transfer"
             )
         # Let EngineCore complete queued offloads before releasing the CPU tier.
@@ -203,9 +204,10 @@ class XavierEngine:
             xavier_config["cpu_prefix_cache"],
             checkpoint_hashes=_checkpoint_hashes(model_config),
         )
-        connector["kv_connector_extra_config"]["xavier_scale_in_path"] = xavier_config[
-            "scale_in_path"
-        ]
+        extra = connector["kv_connector_extra_config"]
+        extra["xavier_scale_in_path"] = xavier_config["scale_in_path"]
+        if xavier_config.get("native_scale_in"):
+            extra["secondary_tiers"][0]["native_scale_in"] = True
         engine_args.kv_transfer_config = KVTransferConfig(
             **connector, kv_load_failure_policy="recompute"
         )
@@ -259,7 +261,8 @@ class XavierEngine:
                 "Xavier hybrid prefix sharing requires mamba_cache_mode=align"
             )
         engine_args.enable_prefix_caching = True
-        engine_args.mamba_cache_mode = "align"
+        if version.parse(VLLM_VERSION) < version.parse("0.35.0"):
+            engine_args.mamba_cache_mode = "align"
         connectors: list[dict[str, Any]] = []
         if gpu_prefix:
             if getattr(engine_args, "async_scheduling", None):
@@ -275,8 +278,10 @@ class XavierEngine:
                 and engine_args.max_num_inflight_kv_loads is None
             ):
                 engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
+            # Only the legacy group API uses the executor alignment hook.
             if (
-                getattr(engine_args, "prefix_match_unit", None) is None
+                version.parse(VLLM_VERSION) < version.parse("0.35.0")
+                and getattr(engine_args, "prefix_match_unit", None) is None
                 and getattr(engine_args, "nnodes", 1) == 1
             ):
                 backend = getattr(engine_args, "distributed_executor_backend", None)
@@ -347,8 +352,8 @@ class XavierEngine:
 
         if xavier_config is None:
             xavier_config = {}
-        if xavier_config.get("autoscaling_lmcache"):
-            cls._patch_autoscaling_lmcache_args(engine_args, xavier_config)
+        if uses_replica_handoff(xavier_config):
+            cls._patch_replica_handoff_args(engine_args, xavier_config)
             return
         xavier_config = dict(xavier_config)
         set_xavier_transport_backend(xavier_config, XAVIER_TRANSPORT_XAVIER)
@@ -461,7 +466,6 @@ class XavierEngine:
             )
         if (
             hasattr(engine_args, "max_num_inflight_kv_loads")
-            and engine_args.max_num_inflight_kv_loads is None
             and not tensor_parallel
             and not pipeline_parallel
             and role not in {"prefill", "decode"}
@@ -469,9 +473,27 @@ class XavierEngine:
             and not xavier_config.get("shared_prefix")
             and not xavier_config.get("heterogeneous")
         ):
-            # Ordinary CPU-snapshot replicas discover remote prefixes from the
-            # async KV queue instead of blocking the scheduler on the tracker.
-            engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
+            native_snapshots = (
+                sys.platform == "linux" and world_size > 2 and not use_lmcache
+            )
+            # Discovery can queue many probes, but bound actual receives
+            # before vLLM allocates destination blocks.
+            if engine_args.max_num_inflight_kv_loads is None:
+                engine_args.max_num_inflight_kv_loads = (
+                    1
+                    if native_snapshots
+                    and version.parse(VLLM_VERSION) >= version.parse("0.35.0")
+                    else _ASYNC_KV_QUEUE_ENABLED
+                )
+            if native_snapshots and engine_args.max_num_inflight_kv_loads == 1:
+                # Resolve once before spawning workers so all ranks of the
+                # engine inherit the same threshold via the connector config.
+                key = "XINFERENCE_XAVIER_ASYNC_SNAPSHOT_THRESHOLD_MIB"
+                value = os.environ.get(key)
+                if value is not None:
+                    if not value.strip().isdecimal():
+                        raise ValueError(f"{key} must be a non-negative integer in MiB")
+                    xavier_config["async_snapshot_threshold_bytes"] = int(value) << 20
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):
@@ -563,11 +585,11 @@ class XavierEngine:
             and version.parse(VLLM_VERSION) < version.parse("0.21.0")
         ):
             raise RuntimeError("Xavier GPU transfer requires vLLM >= 0.21.0")
-        if (xavier_config or {}).get("autoscaling_lmcache"):
+        if uses_replica_handoff(xavier_config):
             # vLLM 0.35 replaces FullAttentionSpec and the per-group KV API.
             installed = version.parse(VLLM_VERSION)
             if installed < version.parse("0.34.0") or installed.release[:2] != (0, 34):
-                raise ValueError("Autoscaled LMCache requires vLLM >= 0.34.0, < 0.35")
+                raise ValueError("Xavier handoff requires vLLM >= 0.34.0, < 0.35")
         if (
             xavier_config
             and xavier_config.get("cache_backend", {}).get("name") == "lmcache"

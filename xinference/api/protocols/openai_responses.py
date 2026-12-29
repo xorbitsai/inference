@@ -315,6 +315,7 @@ def _convert_tools(
     tools: List[Dict[str, Any]] = []
     custom: Set[str] = set()
     namespaced: Dict[str, tuple[str, str]] = {}
+    identities: Dict[str, tuple[Optional[str], str, str]] = {}
 
     def add(tool: Any, namespace: Optional[str] = None) -> None:
         if not isinstance(tool, dict):
@@ -327,6 +328,13 @@ def _convert_tools(
         if not isinstance(name, str) or not name:
             raise ResponsesProtocolError(f"{tool['type']} tools require a name")
         flat = _flat_name(namespace, name)
+        # Tool choices and returned calls can only refer to the flattened name.
+        identity = (namespace, name, tool["type"])
+        if identities.setdefault(flat, identity) != identity:
+            raise ResponsesProtocolError(
+                f"Multiple tools map to the same chat function name: {flat}",
+                param="tools",
+            )
         if namespace:
             namespaced[flat] = (namespace, name)
         if tool["type"] == "custom":
@@ -679,6 +687,26 @@ def chat_to_response(chat: Dict[str, Any], req: ResponsesRequest) -> Dict[str, A
     )
 
 
+class _DeltaBuffer:
+    """Join each delta at most twice without retaining a string per token."""
+
+    def __init__(self) -> None:
+        self._blocks: List[str] = []
+        self._pending: List[str] = []
+
+    def append(self, delta: str) -> None:
+        self._pending.append(delta)
+        if len(self._pending) == 128:
+            self._blocks.append("".join(self._pending))
+            self._pending.clear()
+
+    def finish(self) -> str:
+        text = "".join(self._blocks + self._pending)
+        self._blocks.clear()
+        self._pending.clear()
+        return text
+
+
 async def responses_stream_events(
     chunks: AsyncIterator[Dict[str, Any]], req: ResponsesRequest
 ) -> AsyncIterator[Dict[str, str]]:
@@ -730,7 +758,7 @@ async def responses_stream_events(
         else:
             item = _message_item(f"msg_{uuid.uuid4().hex}", None, "in_progress")
             part = _text_part("")
-        active = {"kind": kind, "item": item, "index": index, "text": ""}
+        active = {"kind": kind, "item": item, "index": index, "text": _DeltaBuffer()}
         return [
             event("response.output_item.added", output_index=index, item=item),
             event(
@@ -746,7 +774,7 @@ async def responses_stream_events(
         nonlocal active
         if active is None:
             return []
-        kind, index, text = active["kind"], active["index"], active["text"]
+        kind, index, text = active["kind"], active["index"], active["text"].finish()
         item_id = active["item"]["id"]
         if kind == "reasoning":
             item = _reasoning_item(item_id, text, "completed")
@@ -789,7 +817,7 @@ async def responses_stream_events(
             events += close_active()
             events += open_item(kind)
         assert active is not None
-        active["text"] += delta
+        active["text"].append(delta)
         name = (
             "response.reasoning_text.delta"
             if kind == "reasoning"
@@ -825,7 +853,7 @@ async def responses_stream_events(
                 "call_id": upstream_id or f"call_{uuid.uuid4().hex}",
                 "upstream_id": upstream_id,
                 "name": function.get("name") or "",
-                "arguments": "",
+                "arguments": _DeltaBuffer(),
             }
             calls.append(state)
             item = _call_item(
@@ -852,7 +880,7 @@ async def responses_stream_events(
         if delta is not None and not isinstance(delta, str):
             delta = json.dumps(delta, ensure_ascii=False)
         if delta:
-            state["arguments"] += delta
+            state["arguments"].append(delta)
             if state["name"] not in req.custom_tools:
                 events.append(
                     event(
@@ -872,7 +900,7 @@ async def responses_stream_events(
                 state["item_id"],
                 state["call_id"],
                 state["name"],
-                state["arguments"] or "{}",
+                state["arguments"].finish() or "{}",
                 "completed",
             )
             if item["type"] == "function_call":
@@ -883,6 +911,26 @@ async def responses_stream_events(
                         output_index=state["index"],
                         name=item["name"],
                         arguments=item["arguments"],
+                    )
+                )
+            else:
+                # Custom input is wrapped in JSON. Only the assembled arguments
+                # give us the decoded input, including escapes split across chunks.
+                if item["input"]:
+                    events.append(
+                        event(
+                            "response.custom_tool_call_input.delta",
+                            item_id=item["id"],
+                            output_index=state["index"],
+                            delta=item["input"],
+                        )
+                    )
+                events.append(
+                    event(
+                        "response.custom_tool_call_input.done",
+                        item_id=item["id"],
+                        output_index=state["index"],
+                        input=item["input"],
                     )
                 )
             output[state["index"]] = item
