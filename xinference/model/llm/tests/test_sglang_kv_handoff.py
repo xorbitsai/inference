@@ -522,18 +522,19 @@ def test_small_pool_falls_back_only_on_first_launch(
     assert not (target / "unsupported").exists()
 
 
+@pytest.mark.parametrize("slot", [0, 1])
 def test_paged_compressor_sentinel_and_peer_fallback(
-    tmp_path, monkeypatch, pool_factory_torch
+    tmp_path, monkeypatch, pool_factory_torch, slot
 ):
     torch = pool_factory_torch
-    source = generation(tmp_path, 0)
+    source = generation(tmp_path, slot)
     monkeypatch.setenv(kv_handoff.GENERATION, str(source))
 
     class Scores:
         def __getitem__(self, i):
             return SimpleNamespace(clear=self.kv_score[i].zero_)
 
-    def build(_, *, full_max_total_num_tokens):
+    def make_state():
         state = SimpleNamespace(
             request_scoped=False,
             swa_page_size=256,
@@ -547,11 +548,14 @@ def test_paged_compressor_sentinel_and_peer_fallback(
             )
 
         kv_layout._state_shapes(allocate, state, device="cpu")
+        return state
+
+    def build(_, *, full_max_total_num_tokens):
         return SimpleNamespace(
             full_size=full_max_total_num_tokens,
             page_size=256,
             start_layer=0,
-            layer_num=1,
+            layer_num=2,
             dtype=torch.uint8,
             _unified_kv=False,
             swa_req_ring_size=None,
@@ -562,11 +566,11 @@ def test_paged_compressor_sentinel_and_peer_fallback(
             kv_pools={},
             index_pools={},
             kv_layout=SimpleNamespace(name="v41"),
-            compression_ratios=[4],
+            compression_ratios=[4, 4],
             kv_source_layers=[],
             sliding_window=128,
-            compress_state_pools=[state],
-            indexer_compress_state_pools=[],
+            compress_state_pools=[make_state(), make_state()],
+            indexer_compress_state_pools=[None, make_state()],
         )
 
     # A peer that rejected its geometry unblocks ranks waiting in _map_pool.
@@ -575,13 +579,27 @@ def test_paged_compressor_sentinel_and_peer_fallback(
     assert not native.compress_state_pools[0].kv_score_buffer.kv_score.is_meta
     assert not (source / "0.ready").exists()
     (source / "unsupported").unlink()
-    # 17 two-row pages plus a sentinel and four private pages.
-    raw = torch.ones((35 + 4 * 2) * 8, dtype=torch.uint8)
+    # Each 256-byte aligned group holds 17 two-row pages, a sentinel
+    # and four private pages for the second writer.
+    guard = 4 * 2 * 8
+    size = 35 * 8 + guard
+    stride = (size + 255) // 256 * 256
+    raw = torch.ones(2 * stride + size, dtype=torch.uint8)
     monkeypatch.setattr(kv_rank, "_map_pool", lambda *_: raw)
     pool = kv_layout._build(build, None, full_max_total_num_tokens=4096)
+    manifest = json.loads((source / "0.ready").read_text())
+    assert [g[0] for g in manifest["groups"]] == [
+        "swa",
+        "state/0",
+        "state/1",
+        "index_state/1",
+    ]
+    states = [*pool.compress_state_pools, pool.indexer_compress_state_pools[1]]
+    for i, state in enumerate(states):
+        values = state.kv_score_buffer.kv_score
+        assert values.data_ptr() == raw.data_ptr() + i * stride + slot * guard
+        assert values[:-1].all() and not values[-1].any()
     scores = pool.compress_state_pools[0].kv_score_buffer
-    assert scores.kv_score.data_ptr() == raw.data_ptr()
-    assert scores.kv_score[:-1].all() and not scores.kv_score[-1].any()
     scores.kv_score = scores.kv_score[:-1]
     with pytest.raises(kv_rank.UnsupportedLayout, match="sentinel"):
         kv_layout._v41(kv_layout.Layout(pool._xinference_rank), pool)
@@ -967,6 +985,56 @@ def test_lend_reserves_strict_prefill_budget_on_both_sides(tmp_path, rank_schedu
     assert rank.reclaim(src, target.name) == {"peer": target.name}
     assert sorted(allocator.free_pages.tolist()) == before
     assert not core.root_node.children and not rank.pins and rank.held is None
+
+
+@pytest.mark.parametrize(
+    "before,shared,recovered,free,reserve",
+    [
+        # The surviving root moves to index 0. The recovered child must
+        # follow its own parent to index 1.
+        (
+            [(-1, [1]), (0, [2]), (-1, [0])],
+            [(-1, [0])],
+            [(-1, [1]), (1, [2])],
+            [],
+            [3, 4],
+        ),
+        # Truncating the middle edge must exclude its descendant.
+        ([(-1, [0]), (0, [1, 2, 3]), (1, [4])], [(-1, [0])], [(0, [1, 2])], [], [3, 4]),
+        # All roots evicted. Nothing remains for the sibling or next root.
+        (
+            [(-1, [0]), (0, [1]), (0, [2]), (-1, [3])],
+            [],
+            [(-1, [0]), (0, [1])],
+            [],
+            [2, 3],
+        ),
+        # Mild pressure leaves both a writable prefix and a free target page.
+        ([(-1, [0]), (0, [1])], [(-1, [0])], [(0, [1])], [4], [2, 3]),
+    ],
+)
+def test_recover_prefix_partitions(before, shared, recovered, free, reserve):
+    def entries(edges):
+        return [
+            [parent, [t for p in pages for t in (2 * p, 2 * p + 1)], "a", "salt", pages]
+            for parent, pages in edges
+        ]
+
+    # Four available pages after eviction, with two required by each engine.
+    offered = entries(shared)
+    pinned = [p for _, pages in shared for p in pages]
+    count = len(pinned) + 4
+    available = [p for p in range(count) if p not in pinned]
+    original = available.copy()
+    target, source = kv_rank.recover_prefixes(
+        entries(before), offered, available, minimum=2, page=2
+    )
+    assert offered == entries(shared + recovered)
+    assert (target, source) == (free, reserve)
+    writable = [p for edge in offered[len(shared) :] for p in edge[4]]
+    assert sorted(target + writable + source) == original
+    offer = dict(entries=offered, shared=len(shared), free=target, count=count, page=2)
+    assert kv_rank.validate_offer(offer, count, 2) == len(pinned) + len(writable)
 
 
 @pytest.mark.parametrize("outcome", ["accept", "rollback", "reject"])

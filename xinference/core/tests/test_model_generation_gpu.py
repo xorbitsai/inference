@@ -26,6 +26,7 @@ to exercise Xavier with LMCache and verify a read after clearing the GPU cache.
 Run test_gpu_sglang_kv_handoff for SGLang with and without Xavier HiCache.
 Use the [False] case for SGLang MLA and GLM DSA without Xavier. SGLang
 0.5.23 rejects PP > 1 for DeepSeek-V4.1 before creating its KV pools.
+Run test_gpu_sglang_ipc_block_fp8_projection to verify the native MLA weight split.
 For mixed full and sliding attention, point the same
 model path at Gemma-3-1B-IT. For dense MLA use DeepSeek-V2-Lite-Chat, and
 for aligned Gated DeltaNet use Qwen3.5-0.8B in language-only mode.
@@ -55,6 +56,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import psutil
@@ -245,6 +247,53 @@ async def test_gpu_sglang_kv_handoff(tmp_path, xavier):
         handoff=True,
         handoff_options={"enable_xavier": xavier},
     )
+
+
+@pytest.mark.skipif(
+    os.getenv("XINFERENCE_TEST_KV_HANDOFF") != "1",
+    reason="Requires SGLang 0.5.23 and a dedicated GPU",
+)
+@pytest.mark.parametrize(
+    "architecture", ["GlmMoeDsaForCausalLM", "DeepseekV3ForCausalLM"]
+)
+def test_gpu_sglang_ipc_block_fp8_projection(monkeypatch, architecture):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available() or torch.version.hip:
+        pytest.skip("Requires CUDA")
+    if pytest.importorskip("sglang").__version__.split("+")[0] != "0.5.23":
+        pytest.skip("Requires the SGLang 0.5.23 weight loader")
+
+    # Exercise the native dequantized projection path on every GPU generation.
+    monkeypatch.setenv("SGLANG_USE_DEEPGEMM_BMM", "0")
+    from sglang.srt.models.deepseek_common.deepseek_weight_loader import (
+        DeepseekV2WeightLoaderMixin,
+    )
+
+    from xinference.model.llm.sglang import kv_layout
+
+    model = type(architecture, (DeepseekV2WeightLoaderMixin,), {})()
+    model.quant_config = SimpleNamespace(weight_block_size=[128, 128])
+    weight = torch.ones((512, 512), device="cuda").to(torch.float8_e4m3fn)
+    scale = torch.arange(1, 17, device="cuda", dtype=torch.float32).view(4, 4)
+    attn = SimpleNamespace(
+        kv_b_proj=SimpleNamespace(weight=weight, weight_scale_inv=scale),
+        qk_nope_head_dim=128,
+        v_head_dim=128,
+        w_kc=None,
+        w_vc=None,
+        w_scale=None,
+    )
+    model.model = SimpleNamespace(
+        start_layer=1, end_layer=2, layers=[None, SimpleNamespace(self_attn=attn)]
+    )
+    kv_layout._load_weights(lambda _: model, None)
+    assert scale.format_ue8m0 is False
+    expected = (
+        scale.repeat_interleave(128, 0).repeat_interleave(128, 1).view(2, 256, 512)
+    )
+    torch.testing.assert_close(attn.w_kc.float(), expected[:, :128])
+    torch.testing.assert_close(attn.w_vc.float(), expected[:, 128:].transpose(1, 2))
+    assert weight.float().eq(1).all()
 
 
 async def _exercise_generation(
@@ -659,9 +708,22 @@ async def _exercise_generation(
                     "cached_tokens"
                 ] >= 512
 
+                if v41:
+                    # This setting changes the V4.1 pool geometry. Check
+                    # preflight separately from the bad-offer rollback below.
+                    invalid = await http.post(
+                        url, json={"model_config": {"max_running_requests": 8}}
+                    )
+                    assert invalid.status_code == 400, invalid.text
+                    assert "Unsupported reload parameters" in invalid.text
+                    forward = {"schedule_conservativeness": 0.8}
+                    reverse = {"schedule_conservativeness": 1.0}
+                else:
+                    forward = {"max_running_requests": 8}
+                    reverse = {"max_running_requests": 4}
                 marker = root / before["kv_source"] / "inject-bad-offer"
                 marker.touch()
-                upgrade = {"model_config": {"max_running_requests": 8}}
+                upgrade = {"model_config": forward}
                 if target_python:
                     upgrade["python_executable"] = target_python
                 for failed in (True, False):
@@ -727,9 +789,7 @@ async def _exercise_generation(
                     serving["python_executable"]
                     == report["installations"]["target"]["python"]
                 )
-                response = await http.post(
-                    url, json={"model_config": {"max_running_requests": 4}}
-                )
+                response = await http.post(url, json={"model_config": reverse})
                 response.raise_for_status()
                 result = await until(finish)
                 assert result["status"] == "ready", result
