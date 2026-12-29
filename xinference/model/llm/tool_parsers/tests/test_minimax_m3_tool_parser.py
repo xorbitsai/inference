@@ -406,6 +406,89 @@ def test_tool_call_rendered_by_the_m3_template_is_parsed(parser):
     assert parser.extract_tool_calls(prompt[start:end]) == [(None, "run", arguments)]
 
 
+# As Pydantic writes the schema of a tool that takes a list of models.
+TODO_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "write_todos",
+        "parameters": {
+            "type": "object",
+            "$defs": {
+                "Todo": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "content": {"type": "string"},
+                        "priority": {"type": "integer"},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                        "parent": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    },
+                }
+            },
+            "properties": {
+                "todos": {"type": "array", "items": {"$ref": "#/$defs/Todo"}},
+                "current": {"anyOf": [{"$ref": "#/$defs/Todo"}, {"type": "null"}]},
+                "labels": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
+                "order": {
+                    "type": "object",
+                    "properties": {"item": {"type": "string"}},
+                },
+            },
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        # Strings inside objects and arrays that look like other JSON values.
+        {
+            "todos": [
+                {"id": "1", "content": "true", "priority": 2, "tags": ["404", "a"]},
+                {"id": "007", "content": "  indented", "parent": "12"},
+            ]
+        },
+        {"current": {"id": "1", "priority": 1}, "labels": {"zip": "02139"}},
+        # Empty arrays and objects.
+        {"todos": [], "labels": {}},
+        {"todos": [{"id": "1", "tags": []}]},
+        # A property named "item" does not make its object an array.
+        {"order": {"item": "book"}},
+    ],
+)
+def test_nested_arguments_follow_the_schema(arguments):
+    model = _m3_model()
+    family = _m3_family()
+    model.model_family = family
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "write_todos", "arguments": json.dumps(arguments)},
+    }
+    prompt = model.get_full_context(
+        [
+            {"role": "user", "content": "Plan it"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": "done"},
+        ],
+        family.chat_template,
+        tools=[TODO_TOOL],
+    )
+    start = prompt.index(f'{NS}<tool_call>\n{NS}<invoke name="write_todos">')
+    end = prompt.index(f"{NS}</tool_call>", start) + len(f"{NS}</tool_call>")
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(prompt[start:end], "stop"), [TODO_TOOL]
+    )
+
+    (parsed,) = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(parsed["function"]["arguments"]) == arguments
+
+
 def _m3_model():
     from ...utils import ChatModelMixin
 

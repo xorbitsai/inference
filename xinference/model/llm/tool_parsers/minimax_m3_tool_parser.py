@@ -1,7 +1,7 @@
 import logging
 import re
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from xml.sax.saxutils import escape
 
 from . import register_tool_parser
@@ -62,29 +62,91 @@ class MiniMaxM3ToolParser(ToolParser):
             re.DOTALL,
         )
 
-    def _parse_param_value(self, value: str, name: Optional[str], key: str) -> Any:
+    def _parse_param_value(self, value: str, schema: Any, root: Any) -> Any:
         # A string value sits inline between the tags, so its whitespace is data.
-        if self._is_string_parameter(name, key):
+        if isinstance(schema, dict) and schema.get("type") == "string":
             return value
         value = value.strip()
         if not value:
+            # The template writes an empty list or object as an empty element.
+            types = self._non_null_types(schema)
+            if types == {"array"}:
+                return []
+            if types == {"object"}:
+                return {}
             return value
-        return self._decode_argument(name, key, value)
+        return self._decode_value(value, schema, root)
+
+    def _non_null_types(self, schema: Any) -> Set[str]:
+        return (self._schema_types(schema) or set()) - {"null"}
+
+    @staticmethod
+    def _resolve_schema(schema: Any, root: Any) -> Any:
+        """
+        Follow local ``$ref`` pointers and the only branch of a nullable union,
+        as Pydantic writes nested and ``Optional`` models.
+        """
+        for _ in range(16):
+            if not isinstance(schema, dict):
+                return None
+            ref = schema.get("$ref")
+            if isinstance(ref, str):
+                if not ref.startswith("#/"):
+                    return None
+                schema = root
+                for part in ref[2:].split("/"):
+                    part = part.replace("~1", "/").replace("~0", "~")
+                    schema = schema.get(part) if isinstance(schema, dict) else None
+                continue
+            options = schema.get("anyOf") or schema.get("oneOf")
+            if "type" in schema or not isinstance(options, list):
+                return schema
+            branches = [option for option in options if option != {"type": "null"}]
+            if len(branches) != 1 or not isinstance(branches[0], dict):
+                return schema
+            if "$ref" not in branches[0] and not (
+                branches[0].keys() & {"properties", "items", "additionalProperties"}
+            ):
+                # Keep the union of a plain value: it says that null is allowed.
+                return schema
+            schema = branches[0]
+        return None
+
+    def _child_schema(self, schema: Any, root: Any, key: Optional[str] = None) -> Any:
+        """Return the schema of an object's ``key``, or of an array's items."""
+        if not isinstance(schema, dict):
+            return None
+        if key is None:
+            child = schema.get("items")
+        else:
+            properties = schema.get("properties")
+            if isinstance(properties, dict) and key in properties:
+                child = properties[key]
+            else:
+                child = schema.get("additionalProperties")
+        return self._resolve_schema(child, root)
 
     def _parse_xml_element(
-        self, element: ET.Element, name: Optional[str] = None, key: str = ""
+        self, element: ET.Element, schema: Any = None, root: Any = None
     ) -> Any:
         children = list(element)
         if not children:
-            return self._parse_param_value(element.text or "", name, key)
+            return self._parse_param_value(element.text or "", schema, root)
 
-        if all(child.tag == "item" for child in children):
-            return [self._parse_xml_element(child) for child in children]
+        # An object can have a property named "item" as well.
+        is_object = self._non_null_types(schema) == {"object"}
+        if not is_object and all(child.tag == "item" for child in children):
+            item_schema = self._child_schema(schema, root)
+            return [
+                self._parse_xml_element(child, item_schema, root) for child in children
+            ]
 
         result: Dict[str, Any] = {}
         duplicate_tags = set()
         for child in children:
-            child_value = self._parse_xml_element(child)
+            child_value = self._parse_xml_element(
+                child, self._child_schema(schema, root, child.tag), root
+            )
             if child.tag not in result:
                 result[child.tag] = child_value
             elif child.tag in duplicate_tags:
@@ -208,13 +270,16 @@ class MiniMaxM3ToolParser(ToolParser):
             "&amp;",
             body,
         )
+        schema = self._parameters_schema(name)
         try:
             root = ET.fromstring(f"<root>{escaped_body}</root>")
         except ET.ParseError:
             # Keep compatibility with the legacy MiniMax parameter format if
             # the model emits text that is not valid nested XML.
             return {
-                key: self._parse_param_value(value, name, key)
+                key: self._parse_param_value(
+                    value, self._child_schema(schema, schema, key), schema
+                )
                 for key, value in self.param_regex.findall(body)
             }
 
@@ -225,7 +290,9 @@ class MiniMaxM3ToolParser(ToolParser):
                 key = element.attrib["name"]
             else:
                 key = element.tag
-            value = self._parse_xml_element(element, name, key)
+            value = self._parse_xml_element(
+                element, self._child_schema(schema, schema, key), schema
+            )
             if key not in args:
                 args[key] = value
             elif key in duplicate_keys:
