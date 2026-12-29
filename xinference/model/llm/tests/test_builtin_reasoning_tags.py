@@ -19,13 +19,16 @@ import pytest
 
 from ....types import Completion, CompletionChunk
 from ..core import chat_context_var
-from ..llm_family import match_llm
+from ..llm_family import BUILTIN_LLM_FAMILIES, match_llm
 from ..transformers.core import PytorchChatModel
 from ..utils import ChatModelMixin
 
 
 def _parse_builtin_output(
-    model_name: str, texts: List[str], streaming: bool
+    model_name: str,
+    texts: List[str],
+    streaming: bool,
+    enable_thinking: bool = True,
 ) -> Tuple[str, str]:
     family = match_llm(
         model_name,
@@ -36,10 +39,12 @@ def _parse_builtin_output(
     assert family is not None
     assert "reasoning" in family.model_ability
     model = PytorchChatModel("reasoning-tags", family, "unused")
-    model.prepare_parse_reasoning_content(reasoning_content=True, enable_thinking=True)
+    model.prepare_parse_reasoning_content(
+        reasoning_content=True, enable_thinking=enable_thinking
+    )
     parser = model.reasoning_parser
     assert parser is not None
-    ctx = {"enable_thinking": True, "reasoning_content": True}
+    ctx = {"enable_thinking": parser.enable_thinking, "reasoning_content": True}
     token = chat_context_var.set(ctx)
     try:
         assert parser.check_content_parser()
@@ -122,5 +127,44 @@ def test_builtin_reasoning_extraction(
     reasoning, content = _parse_builtin_output(
         model_name, [start_tag + "analysis", "</think>", "answer"], streaming
     )
+    assert reasoning.strip() == "analysis"
+    assert content == "answer"
+
+
+@pytest.mark.parametrize(
+    "family",
+    [
+        pytest.param(f, id=f.model_name)
+        for f in BUILTIN_LLM_FAMILIES
+        if "hybrid" in f.model_ability and f.reasoning_start_tag and f.chat_template
+    ],
+)
+def test_hybrid_templates_can_disable_thinking(family) -> None:
+    model = ChatModelMixin()
+    model.model_family = family  # type: ignore
+
+    def render(thinking: bool) -> str:
+        # The names that the API sets for the request-level switch.
+        return model.get_full_context(
+            [{"role": "user", "content": "hello"}],
+            family.chat_template,
+            enable_thinking=thinking,
+            thinking=thinking,
+        )
+
+    assert render(True) != render(False)
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
+def test_minimax_m27_always_thinks(streaming: bool) -> None:
+    # The template opens reasoning in every prompt, so launching the model with
+    # thinking disabled must not turn the reasoning into content.
+    with pytest.warns(UserWarning, match="cannot be disabled"):
+        reasoning, content = _parse_builtin_output(
+            "MiniMax-M2.7",
+            ["analysis", "</think>", "answer"],
+            streaming,
+            enable_thinking=False,
+        )
     assert reasoning.strip() == "analysis"
     assert content == "answer"
