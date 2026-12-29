@@ -1,10 +1,15 @@
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Pattern, Tuple
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser, request_tool_state_var
+from .abstract_tool_parser import (
+    ToolParser,
+    flush_with_finish_reason,
+    output_truncated_var,
+    request_tool_state_var,
+)
 from .argument_stream import ArgumentStart, tagged_string_start
 
 logger = logging.getLogger(__name__)
@@ -57,6 +62,135 @@ class KimiK3ToolParser(ToolParser):
             re.DOTALL,
         )
         self._attr_re = re.compile(r'(?P<key>\w+)="(?P<value>[^"]*)"')
+
+    _ARG_OPEN_TAG_RE = re.compile(
+        _OPEN + r"\s*argument\s+(?P<attrs>" + _TEXT_UNTIL_SEP + r")" + _SEP,
+        re.DOTALL,
+    )
+    _CALL_OPEN_TAG_RE = re.compile(
+        _OPEN + r"\s*call\s+(?P<attrs>" + _TEXT_UNTIL_SEP + r")" + _SEP,
+        re.DOTALL,
+    )
+    _NEXT_CALL_RE = re.compile(
+        r"\s*"
+        + _OPEN
+        + r"\s*call\s+(?P<call_attrs>"
+        + _TEXT_UNTIL_SEP
+        + r")"
+        + _SEP
+        + r"\s*"
+        + _OPEN
+        + r"\s*argument\s+(?P<arg_attrs>"
+        + _TEXT_UNTIL_SEP
+        + r")"
+        + _SEP,
+        re.DOTALL,
+    )
+    _NEXT_TOOLS_RE = re.compile(
+        r"\s*"
+        + _OPEN
+        + r"\s*tools\s*"
+        + _SEP
+        + r"\s*"
+        + _OPEN
+        + r"\s*call\s+(?P<call_attrs>"
+        + _TEXT_UNTIL_SEP
+        + r")"
+        + _SEP
+        + r"\s*"
+        + _OPEN
+        + r"\s*argument\s+(?P<arg_attrs>"
+        + _TEXT_UNTIL_SEP
+        + r")"
+        + _SEP,
+        re.DOTALL,
+    )
+
+    def _find_arg_open(
+        self, text: str, start: int, end: int
+    ) -> Optional[re.Match[str]]:
+        pos = start
+        while (match := self._ARG_OPEN_TAG_RE.search(text, pos, end)) is not None:
+            if self._attrs(match["attrs"]).get("key"):
+                return match
+            pos = match.end()
+        return None
+
+    def _matches_recovery(
+        self, pattern: Pattern[str], text: str, start: int, end: int
+    ) -> bool:
+        match = pattern.match(text, start, end)
+        if match is None:
+            return False
+        return bool(self._attrs(match["call_attrs"]).get("tool")) and bool(
+            self._attrs(match["arg_attrs"]).get("key")
+        )
+
+    def _find_outside_arguments(
+        self,
+        text: str,
+        marker: Pattern[str],
+        position: int,
+        end: Optional[int] = None,
+        *,
+        recovery: Optional[Pattern[str]] = None,
+        final: bool = False,
+    ) -> Optional[re.Match[str]]:
+        """Find ``marker`` outside ``<|open|>argument ...<|close|>argument<|sep|>``."""
+        limit_end = len(text) if end is None else end
+        found = marker.search(text, position, limit_end)
+        while found is not None:
+            opening = self._find_arg_open(text, position, found.start())
+            if opening is None:
+                return found
+            close = self._ARGUMENT_CLOSE.search(text, opening.end(), limit_end)
+            if close is None or close.start() > found.start():
+                recovery_limit = limit_end if close is None else close.start()
+                if recovery is not None and self._matches_recovery(
+                    recovery, text, found.end(), recovery_limit
+                ):
+                    return found
+                if close is None:
+                    return found if final and not output_truncated_var.get() else None
+            position = close.end()
+            if position > found.start():
+                found = marker.search(text, position, limit_end)
+        return None
+
+    def _iter_calls(
+        self,
+        text: str,
+        start: int = 0,
+        end: Optional[int] = None,
+        *,
+        final: bool = False,
+    ) -> Iterator[Tuple[int, int, str, str]]:
+        """Yield ``(start, end, attrs, body)`` for each complete call in range."""
+        limit = len(text) if end is None else end
+        position = start
+        while (
+            opener := self._CALL_OPEN_TAG_RE.search(text, position, limit)
+        ) is not None:
+            if not self._attrs(opener["attrs"]).get("tool"):
+                position = opener.end()
+                continue
+            close = self._find_outside_arguments(
+                text,
+                self._CALL_CLOSE,
+                opener.end(),
+                limit,
+                recovery=self._NEXT_CALL_RE,
+                final=final,
+            )
+            if close is None:
+                return
+            yield (
+                opener.start(),
+                close.end(),
+                opener["attrs"],
+                text[opener.end() : close.start()],
+            )
+            position = close.end()
 
     def _attrs(self, text: str) -> Dict[str, str]:
         return {
@@ -118,7 +252,7 @@ class KimiK3ToolParser(ToolParser):
         return content[len(held) :] or None
 
     def _parse(
-        self, model_output: str, hold: bool = True
+        self, model_output: str, hold: bool = True, final: bool = False
     ) -> Tuple[str, List[Tuple[str, Dict[str, Any]]]]:
         tools_match = self._tools_open_re.search(model_output)
         before_tools = (
@@ -129,15 +263,22 @@ class KimiK3ToolParser(ToolParser):
             return content, []
 
         start = tools_match.end()
-        close_match = self._tools_close_re.search(model_output, start)
-        section = (
-            model_output[start : close_match.start()]
-            if close_match
-            else model_output[start:]
+        close_match = self._find_outside_arguments(
+            model_output,
+            self._tools_close_re,
+            start,
+            recovery=self._NEXT_TOOLS_RE,
+            final=final,
         )
+        section_end = close_match.start() if close_match else len(model_output)
         calls = []
-        for match in self._call_re.finditer(section):
-            call = self._decode_call(match["attrs"], match["body"])
+        for _, _, attrs, body in self._iter_calls(
+            model_output,
+            start,
+            section_end,
+            final=final or close_match is not None,
+        ):
+            call = self._decode_call(attrs, body)
             if call is not None:
                 calls.append(call)
         return content, calls
@@ -147,7 +288,7 @@ class KimiK3ToolParser(ToolParser):
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
         try:
             # The output is complete, so nothing is held back.
-            content, calls = self._parse(model_output, hold=False)
+            content, calls = self._parse(model_output, hold=False, final=True)
             result: List[
                 Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]
             ] = []
@@ -182,11 +323,20 @@ class KimiK3ToolParser(ToolParser):
             body = state.get("kimi_body", state["kimi_cursor"])
         else:
             wrapper = self._tools_open_re.search(text)
-            if wrapper is None or self._tools_close_re.search(text, wrapper.end()):
+            if (
+                wrapper is None
+                or self._find_outside_arguments(
+                    text,
+                    self._tools_close_re,
+                    wrapper.end(),
+                    recovery=self._NEXT_TOOLS_RE,
+                )
+                is not None
+            ):
                 return None
             body = wrapper.end()
-            for close in self._CALL_CLOSE.finditer(text, body):
-                body = close.end()
+            for _, call_end, _, _ in self._iter_calls(text, body):
+                body = call_end
         match = self._CALL_OPEN.match(text, body)
         if match is None:
             return None
@@ -286,34 +436,72 @@ class KimiK3ToolParser(ToolParser):
         if boundary == -1:
             return []
         state["kimi_scan"] = boundary + len(sep)
+        body = state.get("kimi_body", state["kimi_cursor"])
+        tools_close = self._find_outside_arguments(
+            text,
+            self._tools_close_re,
+            state["kimi_cursor"],
+            recovery=self._NEXT_TOOLS_RE,
+        )
+        limit = tools_close.start() if tools_close is not None else len(text)
         closed = False
-        for match in self._CALL_CLOSE.finditer(text, scan):
-            state["kimi_body"] = match.end()
+        for _, call_end, _, _ in self._iter_calls(text, body, limit):
+            state["kimi_body"] = call_end
             state.pop("kimi_fields", None)
             closed = True
-        if not closed and not self._tools_close_re.search(text, scan):
+        if not closed and tools_close is None:
             return []
         return self._advance_calls(text, state, skip=skip)
 
     def _advance_calls(
-        self, text: str, state: Dict[str, Any], *, skip: int = 0
+        self,
+        text: str,
+        state: Dict[str, Any],
+        *,
+        skip: int = 0,
+        final: bool = False,
     ) -> List[Any]:
         """Consume only complete XTML calls, retaining an unfinished sibling."""
         start = state["kimi_cursor"]
-        close = self._tools_close_re.search(text, start)
-        end = close.start() if close else len(text)
+        close = self._find_outside_arguments(
+            text,
+            self._tools_close_re,
+            start,
+            recovery=self._NEXT_TOOLS_RE,
+            final=final,
+        )
+        end = close.start() if close is not None else len(text)
         events = []
-        for match in self._call_re.finditer(text, start, end):
-            state["kimi_cursor"] = match.end()
-            call = self._decode_call(match["attrs"], match["body"])
+        for _, call_end, attrs, body in self._iter_calls(
+            text, start, end, final=final or close is not None
+        ):
+            state["kimi_cursor"] = call_end
+            call = self._decode_call(attrs, body)
             if call is not None:
                 index = state["kimi_index"]
                 if index >= skip:
                     events.append((None, *call, index))
                 state["kimi_index"] += 1
-        if close:
+        if close is not None:
             state["kimi_done"] = True
         return events
+
+    @flush_with_finish_reason
+    def flush_streaming_tool_calls(self, text: str) -> List[Any]:
+        """Return calls held back because an unclosed argument hid their end."""
+        state = request_tool_state_var.get()
+        if state is not None and "kimi_cursor" in state:
+            if state.get("kimi_done"):
+                return []
+            return self._advance_calls(text, state, final=True)
+        _, previous_calls = self._parse(text, hold=False, final=False)
+        _, current_calls = self._parse(text, hold=False, final=True)
+        return [
+            (None, name, arguments, index)
+            for index, (name, arguments) in enumerate(
+                current_calls[len(previous_calls) :], start=len(previous_calls)
+            )
+        ]
 
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str
