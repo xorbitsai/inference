@@ -569,6 +569,10 @@ msgstr ""
 "MoE, MiniMax M2, GPT-OSS, Hunyuan, EXAONE, Nemotron, SeedOSS, Starcoder2 "
 "が含まれます。微調整モデルやカスタムモデルにも同じ判定を適用します。"
 
+#: ../../source/user_guide/backends.rst:340
+msgid "On ordinary TRT-LLM 1.2.1 replicas, Xinference uses CUDA graph padding for decode batches of 33 to 128 requests with the default attention and sampling backends. This can increase throughput at the cost of extra GPU memory during warmup. Set ``cuda_graph_config={}`` to use TRT's defaults or ``cuda_graph_config=None`` to disable graphs. Explicit graph settings, speculative decoding, KV connectors, and separate prefill and decode replicas keep their existing behavior."
+msgstr "TRT-LLM 1.2.1 の通常のレプリカでデフォルトのアテンションとサンプリングのバックエンドを使用する場合、Xinference は 33～128 件のリクエストを含むデコードバッチに CUDA グラフのパディングを適用します。スループットの向上が見込めますが、ウォームアップ時に追加の GPU メモリが必要になる場合があります。TRT のデフォルト設定を使うには ``cuda_graph_config={}`` を、グラフを無効にするには ``cuda_graph_config=None`` を指定します。グラフ設定を明示した場合、投機的デコード、KV コネクタ、プリフィルとデコードを分離したレプリカの動作は従来どおりです。"
+
 #: ../../source/user_guide/backends.rst:344
 msgid ""
 "The example launches two independent replicas with a shared 512 MiB "

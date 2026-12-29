@@ -337,6 +337,8 @@ The default extra pins ``tensorrt-llm==1.2.1``. Newer versions require an explic
 
 Ordinary replicas accept ``pytorch``, ``fp8`` and ``fp4`` checkpoints, with quantization inferred from the checkpoint configuration. This includes compatible ModelOpt exports and native FP8 block-scaled or MXFP4 weights. Use ModelOpt exports for AWQ; generic Hugging Face AWQ/GPTQ, bitsandbytes, GGUF and MLX checkpoint formats are not supported by this PyTorch loader. TRT validates the checkpoint recipe and GPU kernel requirements at startup. Ordinary replicas accept ``dtype="auto"``, ``"float16"`` or ``"bfloat16"``. With ``tensorrt-llm>=1.4.0rc3,<1.5``, ``tensor_parallel_size`` defaults to the number of GPUs allocated to the replica, and TRT starts one MPI worker per rank; older versions require TP=1. PP=CP=1 always applies. Shared caching and P/D have the additional constraints below.
 
+On ordinary TRT-LLM 1.2.1 replicas, Xinference uses CUDA graph padding for decode batches of 33 to 128 requests with the default attention and sampling backends. This can increase throughput at the cost of extra GPU memory during warmup. Set ``cuda_graph_config={}`` to use TRT's defaults or ``cuda_graph_config=None`` to disable graphs. Explicit graph settings, speculative decoding, KV connectors, and separate prefill and decode replicas keep their existing behavior.
+
 The example launches two independent replicas with a shared 512 MiB Xavier CPU cache. Each replica uses one GPU. Install TRT-LLM in a compatible CUDA environment and set ``enable_virtual_env=False``, or use a per-model virtual environment with matching dependencies. With TP=1, TRT's worker runs directly in the Xinference model process. Qwen3 weights and KV pages use BF16.
 
 .. code-block:: python

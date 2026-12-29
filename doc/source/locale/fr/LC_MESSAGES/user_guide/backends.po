@@ -607,6 +607,10 @@ msgstr ""
 "modèles affinés et personnalisés utilisent la même sélection par "
 "architecture."
 
+#: ../../source/user_guide/backends.rst:340
+msgid "On ordinary TRT-LLM 1.2.1 replicas, Xinference uses CUDA graph padding for decode batches of 33 to 128 requests with the default attention and sampling backends. This can increase throughput at the cost of extra GPU memory during warmup. Set ``cuda_graph_config={}`` to use TRT's defaults or ``cuda_graph_config=None`` to disable graphs. Explicit graph settings, speculative decoding, KV connectors, and separate prefill and decode replicas keep their existing behavior."
+msgstr "Sur les réplicas ordinaires de TRT-LLM 1.2.1 utilisant les moteurs d’attention et d’échantillonnage par défaut, Xinference complète les lots de décodage de 33 à 128 requêtes pour utiliser les graphes CUDA. Le débit peut augmenter au prix d’une consommation supplémentaire de mémoire GPU lors du préchauffage. Utilisez ``cuda_graph_config={}`` pour conserver les paramètres par défaut de TRT ou ``cuda_graph_config=None`` pour désactiver les graphes. Les paramètres explicites des graphes, le décodage spéculatif, les connecteurs KV et les réplicas séparés de préremplissage et de décodage conservent leur comportement habituel."
+
 #: ../../source/user_guide/backends.rst:344
 msgid ""
 "The example launches two independent replicas with a shared 512 MiB "
