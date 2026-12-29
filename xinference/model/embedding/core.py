@@ -881,6 +881,9 @@ def create_embedding_model_instance(
     model_family = match_embedding(model_name, model_format, quantization, download_hub)
 
     spec = model_family.model_specs[0]
+    if model_format:
+        # Use the registered spelling for the case-insensitively matched format.
+        model_format = spec.model_format
     is_wemm_omni = is_wemm_omni_model(model_name)
     if is_wemm_omni:
         model_format = spec.model_format

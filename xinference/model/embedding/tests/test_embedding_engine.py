@@ -100,6 +100,10 @@ def test_virtualenv_marker_engine_is_still_accepted_and_cached():
         (None, None, None, "sentence_transformers"),
         ("ggufv2", "Q8_0", "llama.cpp", "llama.cpp"),
         ("pytorch", None, "vllm", "vllm"),
+        ("GGUFv2", "Q8_0", None, "llama.cpp"),
+        ("GGUFv2", "Q8_0", "llama.cpp", "llama.cpp"),
+        ("PyTorch", None, None, "sentence_transformers"),
+        ("PyTorch", None, "vllm", "vllm"),
     ],
 )
 def test_embedding_engine_uses_matched_spec_default(
@@ -140,6 +144,8 @@ def test_embedding_engine_uses_matched_spec_default(
     cache.assert_called_once_with()
     assert isinstance(model, classes[expected_engine])
     assert model.model_family.model_engine == expected_engine
+    if model_format:
+        assert model.model_family.model_specs[0].model_format == model_format.lower()
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])
