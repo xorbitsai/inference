@@ -101,8 +101,9 @@ def _feed_argument_stream(text: str, chunk_size: int):
             tools=tools,
         ):
             d = out["choices"][0]["delta"]
-            if d.get("content"):
-                contents.append(d["content"])
+            content = d.get("content")
+            if content:
+                contents.append(content)
             for call in d.get("tool_calls") or []:
                 idx = call["index"]
                 entry = calls.setdefault(idx, {"name": "", "arguments": ""})
