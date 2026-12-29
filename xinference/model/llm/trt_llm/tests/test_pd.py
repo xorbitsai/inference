@@ -99,6 +99,23 @@ def xavier_decode(model, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_late_stream_close_does_not_release_replacement_handoff(xavier_decode):
+    model, transfer = xavier_decode
+    config = {"stream": True, "_pd_kv_transfer_params": transfer}
+    old = await model.async_generate("hi", config, "same")
+    model.stop()
+    model.load()
+    model._pd = TRTLLMPD("decode", "xavier")
+    current = await model.async_generate("hi", config, "same")
+    try:
+        await old.aclose()
+        assert "same" in model._pd.active
+    finally:
+        await current.aclose()
+    assert not model._pd.active
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["async_generate", "async_chat"])
 @pytest.mark.parametrize("close", ["aclose", "destroy_wrapper"])
 async def test_unstarted_xavier_stream_releases_prepared_state(
