@@ -99,14 +99,19 @@ msgstr "Xinference-Start Healthcheck-Timeout (Sekunden). Standardwert ist 10."
 msgid "XINFERENCE_DISABLE_HEALTH_CHECK"
 msgstr "XINFERENCE_DISABLE_HEALTH_CHECK"
 
-#: ../../source/getting_started/environments.rst:43
+#: ../../source/getting_started/environments.rst:138
 msgid ""
-"Xinference will automatically report health check at Xinference startup. "
-"Setting this environment to 1 can disable health check."
+"Set this variable to 1 to disable health checks and periodic resource "
+"reports. Administrators can still select registered workers for replica "
+"placement in the Web UI. Without a report, the UI shows the GPU count "
+"recorded at registration but cannot show live utilization."
 msgstr ""
-"Xinference meldet beim Start automatisch den Status der "
-"Gesundheitsprüfung. Durch Setzen dieser Umgebungsvariable auf 1 kann die "
-"Gesundheitsprüfung deaktiviert werden."
+"Setzen Sie diese Variable auf 1, um Zustandsprüfungen und regelmäßige "
+"Ressourcenberichte zu deaktivieren. Administratoren können in der "
+"Weboberfläche weiterhin registrierte Worker für die Platzierung von "
+"Replikaten auswählen. Ohne Bericht zeigt die Oberfläche die bei der "
+"Registrierung erfasste Anzahl der GPUs an. Die aktuelle Auslastung ist dann "
+"nicht verfügbar."
 
 #: ../../source/getting_started/environments.rst:47
 msgid "XINFERENCE_DISABLE_METRICS"
