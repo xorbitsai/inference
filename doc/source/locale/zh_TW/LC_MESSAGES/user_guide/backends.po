@@ -558,6 +558,10 @@ msgstr ""
 " Gemma3, Phi3, DeepSeek, GLM MoE, MiniMax M2, GPT-OSS, Hunyuan, EXAONE, "
 "Nemotron, SeedOSS, Starcoder2。微調模型與自訂模型使用相同的架構比對規則。"
 
+#: ../../source/user_guide/backends.rst:340
+msgid "On ordinary TRT-LLM 1.2.1 replicas, Xinference uses CUDA graph padding for decode batches of 33 to 128 requests with the default attention and sampling backends. This can increase throughput at the cost of extra GPU memory during warmup. Set ``cuda_graph_config={}`` to use TRT's defaults or ``cuda_graph_config=None`` to disable graphs. Explicit graph settings, speculative decoding, KV connectors, and separate prefill and decode replicas keep their existing behavior."
+msgstr "使用預設的注意力與取樣後端時，Xinference 會在 TRT-LLM 1.2.1 的一般副本上，為包含 33 到 128 個請求的解碼批次啟用 CUDA 圖填補。這可提高吞吐量，但預熱時可能需要額外的 GPU 記憶體。設定 ``cuda_graph_config={}`` 可使用 TRT 的預設值，設定 ``cuda_graph_config=None`` 可停用 CUDA 圖。明確指定的圖設定、推測解碼、KV 連接器及預填充與解碼分離的副本均維持原有行為。"
+
 #: ../../source/user_guide/backends.rst:344
 msgid ""
 "The example launches two independent replicas with a shared 512 MiB "
