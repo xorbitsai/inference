@@ -32,7 +32,7 @@
         "model_src": {
           "huggingface": {
             "model_id": "Qwen/Qwen3-Embedding-8B-GGUF",
-            "model_revision": "e7cad3531ff6c346352edc899d1cf5f63e616b05",
+            "model_revision": "69d0e58a13e463cd99a9b83e3f5fee7c10265fab",
             "quantizations": [
               "Q4_K_M",
               "Q5_0",
