@@ -414,6 +414,7 @@ TODO_TOOL = {
         "parameters": {
             "type": "object",
             "$defs": {
+                "Color": {"type": "string", "enum": ["red", "blue"]},
                 "Todo": {
                     "type": "object",
                     "properties": {
@@ -423,11 +424,12 @@ TODO_TOOL = {
                         "tags": {"type": "array", "items": {"type": "string"}},
                         "parent": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                     },
-                }
+                },
             },
             "properties": {
                 "todos": {"type": "array", "items": {"$ref": "#/$defs/Todo"}},
                 "current": {"anyOf": [{"$ref": "#/$defs/Todo"}, {"type": "null"}]},
+                "color": {"anyOf": [{"$ref": "#/$defs/Color"}, {"type": "null"}]},
                 "labels": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
@@ -487,6 +489,36 @@ def test_nested_arguments_follow_the_schema(arguments):
 
     (parsed,) = result["choices"][0]["message"]["tool_calls"]
     assert json.loads(parsed["function"]["arguments"]) == arguments
+
+
+@pytest.mark.parametrize(
+    "markup, expected",
+    [
+        ("<color>null</color>", {"color": None}),
+        ("<color>red</color>", {"color": "red"}),
+        ("<current>null</current>", {"current": None}),
+        (
+            "<todos><item><parent>null</parent></item></todos>",
+            {"todos": [{"parent": None}]},
+        ),
+    ],
+)
+def test_references_in_a_nullable_union_keep_null(markup, expected):
+    # Pydantic writes the schema of ``Color | None`` as such a union.
+    markup = markup.replace("<", f"{NS}<")
+    output = (
+        f'{NS}<tool_call>\n{NS}<invoke name="write_todos">{markup}'
+        f"{NS}</invoke>\n{NS}</tool_call>"
+    )
+    model = _m3_model()
+    model.model_family = _m3_family()
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(output, "stop"), [TODO_TOOL]
+    )
+
+    (parsed,) = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(parsed["function"]["arguments"]) == expected
 
 
 def _m3_model():

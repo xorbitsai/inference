@@ -63,6 +63,7 @@ class MiniMaxM3ToolParser(ToolParser):
         )
 
     def _parse_param_value(self, value: str, schema: Any, root: Any) -> Any:
+        schema = self._resolve_schema(schema, root)
         # A string value sits inline between the tags, so its whitespace is data.
         if isinstance(schema, dict) and schema.get("type") == "string":
             return value
@@ -81,50 +82,54 @@ class MiniMaxM3ToolParser(ToolParser):
         return (self._schema_types(schema) or set()) - {"null"}
 
     @staticmethod
-    def _resolve_schema(schema: Any, root: Any) -> Any:
-        """
-        Follow local ``$ref`` pointers and the only branch of a nullable union,
-        as Pydantic writes nested and ``Optional`` models.
-        """
+    def _follow_refs(schema: Any, root: Any) -> Any:
+        """Follow local ``$ref`` pointers."""
         for _ in range(16):
-            if not isinstance(schema, dict):
+            ref = schema.get("$ref") if isinstance(schema, dict) else None
+            if not isinstance(ref, str):
+                return schema
+            if not ref.startswith("#/"):
                 return None
-            ref = schema.get("$ref")
-            if isinstance(ref, str):
-                if not ref.startswith("#/"):
-                    return None
-                schema = root
-                for part in ref[2:].split("/"):
-                    part = part.replace("~1", "/").replace("~0", "~")
-                    schema = schema.get(part) if isinstance(schema, dict) else None
-                continue
-            options = schema.get("anyOf") or schema.get("oneOf")
-            if "type" in schema or not isinstance(options, list):
-                return schema
-            branches = [option for option in options if option != {"type": "null"}]
-            if len(branches) != 1 or not isinstance(branches[0], dict):
-                return schema
-            if "$ref" not in branches[0] and not (
-                branches[0].keys() & {"properties", "items", "additionalProperties"}
-            ):
-                # Keep the union of a plain value: it says that null is allowed.
-                return schema
-            schema = branches[0]
+            schema = root
+            for part in ref[2:].split("/"):
+                part = part.replace("~1", "/").replace("~0", "~")
+                schema = schema.get(part) if isinstance(schema, dict) else None
         return None
+
+    def _resolve_schema(self, schema: Any, root: Any) -> Any:
+        """
+        Resolve the references of a schema and of the branches of its union, as
+        Pydantic writes nested and ``Optional`` types. The union itself is kept,
+        because it says that null is allowed.
+        """
+        schema = self._follow_refs(schema, root)
+        for key in ("anyOf", "oneOf"):
+            options = schema.get(key) if isinstance(schema, dict) else None
+            if isinstance(options, list):
+                options = [self._follow_refs(option, root) for option in options]
+                schema = {**schema, key: options}
+        return schema
 
     def _child_schema(self, schema: Any, root: Any, key: Optional[str] = None) -> Any:
         """Return the schema of an object's ``key``, or of an array's items."""
-        if not isinstance(schema, dict):
-            return None
+        for _ in range(16):
+            schema = self._resolve_schema(schema, root)
+            if not isinstance(schema, dict):
+                return None
+            options = schema.get("anyOf") or schema.get("oneOf")
+            if "type" in schema or not isinstance(options, list):
+                break
+            # A value with children is not null, so it follows the other branch.
+            options = [option for option in options if option != {"type": "null"}]
+            if len(options) != 1:
+                break
+            schema = options[0]
         if key is None:
-            child = schema.get("items")
-        else:
-            properties = schema.get("properties")
-            if isinstance(properties, dict) and key in properties:
-                child = properties[key]
-            else:
-                child = schema.get("additionalProperties")
-        return self._resolve_schema(child, root)
+            return schema.get("items")
+        properties = schema.get("properties")
+        if isinstance(properties, dict) and key in properties:
+            return properties[key]
+        return schema.get("additionalProperties")
 
     def _parse_xml_element(
         self, element: ET.Element, schema: Any = None, root: Any = None
@@ -134,7 +139,8 @@ class MiniMaxM3ToolParser(ToolParser):
             return self._parse_param_value(element.text or "", schema, root)
 
         # An object can have a property named "item" as well.
-        is_object = self._non_null_types(schema) == {"object"}
+        types = self._non_null_types(self._resolve_schema(schema, root))
+        is_object = types == {"object"}
         if not is_object and all(child.tag == "item" for child in children):
             item_schema = self._child_schema(schema, root)
             return [
