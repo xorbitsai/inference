@@ -54,6 +54,10 @@ def parse_image_size(size: str) -> Tuple[int, int]:
         width, height = map(int, re.split(r"[^\d]+", size))
     except (TypeError, ValueError):
         raise InvalidModelRequestError(f"Invalid image size: {size!r}") from None
+if width <= 0 or height <= 0:
+        # Match the modular adapter's validator: a zero dimension is a
+        # client error (400), not a pipeline failure (500).
+        raise InvalidModelRequestError(f"Invalid image size: {size!r}")
     return width, height
 
 
