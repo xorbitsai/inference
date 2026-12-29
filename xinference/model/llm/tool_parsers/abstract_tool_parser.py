@@ -765,10 +765,8 @@ def find_outside_tagged_values(
     ``final`` when the value never ends, except when the output was cut off at
     the token limit (``output_truncated_var``).
     """
-    while True:
-        found = text.find(marker, position)
-        if found == -1:
-            return -1
+    found = text.find(marker, position)
+    while found != -1:
         opening = text.find(value_start, position, found)
         if opening == -1:
             return found
@@ -781,6 +779,9 @@ def find_outside_tagged_values(
             if end == -1:
                 return found if final and not output_truncated_var.get() else -1
         position = end + len(value_end)
+        if position > found:
+            found = text.find(marker, position)
+    return -1
 
 
 # The available body of a JSON string, including its closing quote if present.

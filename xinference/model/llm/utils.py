@@ -66,6 +66,7 @@ from .reasoning_parser import MuseReasoningParser, ReasoningParser
 from .tool_controls import is_deepseek_v41_family
 from .tool_parsers.abstract_tool_parser import (
     ToolArgumentsDelta,
+    output_truncated_var,
     prompt_opens_reasoning_var,
     request_tool_state_var,
     request_tools_var,
@@ -1996,12 +1997,16 @@ class ChatModelMixin:
             not reasoning_stripped
             and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
         )
+        truncated_token = output_truncated_var.set(
+            choice.get("finish_reason") == "length"
+        )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
                 tool_result = self.tool_parser.extract_tool_calls(c)
             else:
                 tool_result = self.tool_parser.extract_tool_calls(text)
         finally:
+            output_truncated_var.reset(truncated_token)
             prompt_opens_reasoning_var.reset(prompt_reasoning_token)
             request_tools_var.reset(token)
 

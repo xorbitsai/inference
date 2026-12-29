@@ -36,6 +36,8 @@ class SeedOssToolParser(MiniMaxToolParser):
             r"<parameter=([^>\s]+)>(.*?)</parameter>", re.DOTALL
         )
 
+    _INVOKE_START = "<function="
     _INVOKE_END = "</function>"
+    _PARAMETER_START = "<parameter="
     _INVOKE_OPEN = re.compile(r"\s*<function=([^>\s]+)>")
     _PARAMETER_OPEN = re.compile(r"\s*<parameter=(?P<key>[^>\s]+)>")
