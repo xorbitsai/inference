@@ -875,3 +875,23 @@ msgstr "Rotta non valida, consenso mancante o alias di riserva sconosciuto"
 #: ../../source/getting_started/environments.rst:622
 msgid "Route storage, ownership check or fallback unavailable"
 msgstr "Archivio delle rotte, verifica della proprietà o modello di riserva non disponibile"
+
+#: ../../source/getting_started/environments.rst:625
+msgid "Ordered chat fallback"
+msgstr "Fallback sequenziale per la chat"
+
+#: ../../source/getting_started/environments.rst:628
+msgid "Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local model UIDs and enabled external aliases. Set ``allow_external`` to ``true`` if any target is external."
+msgstr "Usa ``fallback`` per provare in ordine da 2 a 8 destinazioni di chat distinte. Puoi combinare UID di modelli locali e alias esterni abilitati. Se una destinazione è esterna, imposta ``allow_external`` su ``true``."
+
+#: ../../source/getting_started/environments.rst:639
+msgid "Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs access to the route and each attempted target. Both ``X-Xinference-Local-Only: true`` and ``cache_salt`` skip external targets."
+msgstr "Chiama ``routed:team-chat`` tramite ``/v1/chat/completions``. Il chiamante deve avere accesso alla rotta e a ogni destinazione provata. Sia ``X-Xinference-Local-Only: true`` sia ``cache_salt`` escludono le destinazioni esterne."
+
+#: ../../source/getting_started/environments.rst:643
+msgid "Local targets follow the same fallback rules as ``local_first``. Xinference skips unavailable aliases and tries the next target if it cannot establish a connection or obtain one from the pool."
+msgstr "Le destinazioni locali seguono le stesse regole di fallback di ``local_first``. Xinference salta gli alias non disponibili e prova la destinazione successiva se non riesce a stabilire una connessione o a ottenerne una dal pool."
+
+#: ../../source/getting_started/environments.rst:647
+msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
+msgstr "Non appena la richiesta potrebbe aver raggiunto il fornitore, Xinference smette di cambiare destinazione. Questo vale anche per gli errori HTTP, i timeout di scrittura o lettura e le interruzioni del flusso."

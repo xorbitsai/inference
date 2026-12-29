@@ -1,7 +1,8 @@
 # CI: linux
-"""Local-first routing through the management and OpenAI-compatible APIs."""
+"""Chat routing through the management and OpenAI-compatible APIs."""
 
 import json
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -405,4 +406,241 @@ async def test_reselect_local_sibling_before_external_fallback(routing):
         first.release_chat_reservation.assert_awaited_once_with(initial.args[2])
         first.chat.assert_not_awaited()
         assert sibling.chat.await_args.kwargs["_chat_reservation_id"] == retry.args[2]
+        api._gateway_client.send.assert_not_awaited()
+
+
+def ordered(*uids, **options):
+    return {
+        "id": "smart-chat",
+        "strategy": "fallback",
+        "targets": [{"model": uid} for uid in uids],
+        **options,
+    }
+
+
+async def test_ordered_local_configuration_and_dispatch(routing):
+    api, app, supervisor, local = routing
+    config = ordered("loading", "local", "unused")
+    async with client_for(app) as client:
+        response = await client.post(ROUTES, json=config)
+        assert response.status_code == 201
+        saved = response.json()
+        assert saved["allow_external"] is False
+        assert saved["targets"] == config["targets"]
+        api._routed_model_store = None
+        assert (await client.get(ROUTES)).json()["data"] == [saved]
+        info = (await client.get("/v1/models/" + PUBLIC)).json()
+        assert info["strategy"] == "fallback" and "targets" not in info
+        supervisor.get_chat_model.side_effect = [
+            ModelNotReadyError("loading"),
+            (local, True),
+        ]
+        res = await client.post(CHAT, json={**PAYLOAD, "routing_key": "session"})
+        assert res.status_code == 200
+        first, second = supervisor.get_chat_model.await_args_list
+        assert [first.args[0], second.args[0]] == ["loading", "local"]
+        assert first.args[1] == second.args[1] and first.args[2] != second.args[2]
+        assert local.chat.await_args.kwargs["_chat_reservation_id"] == second.args[2]
+        assert supervisor.describe_model.await_args.args[0] == "local"
+        api._gateway_client.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        ordered("local"),
+        ordered(*map(str, range(9))),
+        ordered("local", "local"),
+        ordered("local", PUBLIC),
+        ordered("local", None),
+        ordered("local", "external:"),
+        ordered("local", UID),
+        ordered(UID, "local", allow_external=1),
+        ordered("external:unknown", "local", allow_external=True),
+        ordered("local", "other", primary="local"),
+        ordered(
+            "local",
+            "other",
+            targets=[{"model": "local"}, {"model": "other", "url": "private"}],
+        ),
+        ordered("local", "embed"),
+        ordered("local", "router"),
+    ],
+)
+async def test_reject_invalid_ordered_targets(routing, config):
+    _, app, supervisor, _ = routing
+    supervisor.list_models.return_value["embed"] = {"model_type": "embedding"}
+    supervisor.resolve_token_router_runtime.side_effect = lambda uid: (
+        {} if uid == "router" else None
+    )
+    async with client_for(app) as client:
+        response = await client.post(ROUTES, json=config)
+        assert response.status_code == 422, response.text
+        assert "private" not in response.text
+
+
+@pytest.mark.parametrize("isolation", ["header", "salt", "disabled"])
+async def test_mixed_targets_skip_unavailable_external(routing, isolation):
+    api, app, supervisor, local = routing
+    busy = AsyncMock()
+    busy.can_accept_chat_request.return_value = False
+    supervisor.get_chat_model.side_effect = [(busy, False), (local, False)]
+    async with client_for(app) as client:
+        config = ordered(
+            "busy", UID, "local", allow_external=True, fallback_on_overload=True
+        )
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        if isolation == "disabled":
+            api._gateway_models = {}
+        headers = {"X-Xinference-Local-Only": "true"} if isolation == "header" else {}
+        data = {**PAYLOAD, "cache_salt": "tenant"} if isolation == "salt" else PAYLOAD
+        result = await client.post(CHAT, json=data, headers=headers)
+        assert result.status_code == 200, result.text
+        assert [c.args[0] for c in supervisor.get_chat_model.await_args_list] == [
+            "busy",
+            "local",
+        ]
+        busy.chat.assert_not_awaited()
+        local.chat.assert_awaited_once()
+        api._gateway_client.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout]
+)
+async def test_external_chain_uses_distinct_credentials_before_dispatch(
+    routing, failure, monkeypatch
+):
+    api, app, supervisor, _ = routing
+    api._gateway_models["external:next"] = replace(
+        api._gateway_models[UID],
+        url="https://second.example/v1/chat/completions",
+        api_key="second-key",
+    )
+    async with client_for(app) as client:
+        config = ordered(UID, "external:next", allow_external=True)
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        res = await client.post(
+            CHAT, json=PAYLOAD, headers={"X-Xinference-Local-Only": "true"}
+        )
+        assert res.status_code == 403
+        assert (
+            await client.post(CHAT, json={**PAYLOAD, "cache_salt": "tenant"})
+        ).status_code == 400
+        api._gateway_client.send.assert_not_awaited()
+        admission = AsyncMock(return_value=None)
+        monkeypatch.setattr(
+            "xinference.api.restful_api._run_inference_admission", admission
+        )
+        api._gateway_client.send.side_effect = [
+            failure("not connected"),
+            httpx.Response(200, stream=httpx.ByteStream(b'{"choices":[]}')),
+        ]
+        res = await client.post(CHAT, json={**PAYLOAD, "max_completion_tokens": 8})
+        assert res.status_code == 200
+        admission.assert_awaited_once()
+        assert admission.await_args.args[1] == PUBLIC
+        first, second = [c.args[0] for c in api._gateway_client.send.await_args_list]
+        assert first.headers["authorization"] == "Bearer test-provider-key"
+        assert second.url.host == "second.example"
+        assert second.headers["authorization"] == "Bearer second-key"
+        assert (
+            json.loads(first.content)
+            == json.loads(second.content)
+            == {**BODY, "model": "vendor/model-1", "max_completion_tokens": 8}
+        )
+        supervisor.get_chat_model.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        (httpx.ConnectError("offline"), 200),
+        (httpx.ReadTimeout("timeout"), 504),
+        (httpx.WriteTimeout("timeout"), 504),
+        (httpx.WriteError("write"), 502),
+        (httpx.Response(429), 429),
+        (httpx.Response(503), 503),
+    ],
+)
+async def test_external_to_local_only_on_connection_failure(routing, outcome, status):
+    api, app, _, local = routing
+    async with client_for(app) as client:
+        config = ordered(UID, "local", allow_external=True)
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        api._gateway_client.send.side_effect = [outcome]
+        res = await client.post(CHAT, json=PAYLOAD)
+        assert res.status_code == status
+        assert local.chat.await_count == (1 if status == 200 else 0)
+        api._gateway_client.send.assert_awaited_once()
+
+
+async def test_deny_middle_target_stops_chain(routing):
+    api, app, supervisor, local = routing
+    async with client_for(app) as client:
+        config = ordered("loading", UID, "local", allow_external=True)
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        supervisor.get_chat_model.side_effect = [
+            ModelNotReadyError("loading"),
+            (local, False),
+        ]
+        api._advanced_auth_service.validate_model_access.side_effect = (
+            lambda token, uid, kind: uid != UID
+        )
+        assert (await client.post(CHAT, json=PAYLOAD)).status_code == 403
+        supervisor.get_chat_model.assert_awaited_once()
+        api._gateway_client.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_partial_provider_response_is_never_replayed(routing, stream):
+    class BrokenBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"data: partial\n\n"
+            raise httpx.ReadError("disconnected")
+
+    api, app, supervisor, _ = routing
+    upstream = httpx.Response(200, stream=BrokenBody())
+    api._gateway_client.send.return_value = upstream
+    # A streaming response has already sent the status line when its body fails.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://xinference",
+        headers={"authorization": "Bearer client-key"},
+    ) as client:
+        config = ordered(UID, "local", allow_external=True)
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        result = await client.post(CHAT, json={**PAYLOAD, "stream": stream})
+        if stream:
+            assert result.status_code == 200 and "partial" in result.text
+        else:
+            assert result.status_code == 502 and "partial" not in result.text
+        assert upstream.is_closed
+        api._gateway_client.send.assert_awaited_once()
+        supervisor.get_chat_model.assert_not_awaited()
+
+
+async def test_release_failed_local_before_selecting_next_model(routing):
+    api, app, supervisor, local = routing
+    departed = AsyncMock(uid=b"departed-0")
+    departed.is_vllm_backend.side_effect = ValueError("gone")
+
+    async def select(uid, key, reservation, **kwargs):
+        if uid == "departed":
+            return departed, True, True
+        initial = supervisor.get_chat_model.await_args_list[0].args[2]
+        departed.release_chat_reservation.assert_awaited_once_with(initial)
+        assert uid == "local" and reservation != initial
+        return local, True, True
+
+    supervisor.get_chat_model.side_effect = select
+    async with client_for(app) as client:
+        config = ordered("departed", "local", UID, allow_external=True)
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        result = await client.post(
+            CHAT, json={**PAYLOAD, "routing_key": "conversation"}
+        )
+        assert result.status_code == 200
+        departed.chat.assert_not_awaited()
+        local.chat.assert_awaited_once()
         api._gateway_client.send.assert_not_awaited()

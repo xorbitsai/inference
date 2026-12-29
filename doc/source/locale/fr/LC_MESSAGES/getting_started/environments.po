@@ -878,3 +878,23 @@ msgstr "Route invalide, consentement manquant ou alias de secours inconnu"
 #: ../../source/getting_started/environments.rst:622
 msgid "Route storage, ownership check or fallback unavailable"
 msgstr "Stockage des routes, vérification de la propriété ou modèle de secours indisponible"
+
+#: ../../source/getting_started/environments.rst:625
+msgid "Ordered chat fallback"
+msgstr "Basculement séquentiel pour le chat"
+
+#: ../../source/getting_started/environments.rst:628
+msgid "Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local model UIDs and enabled external aliases. Set ``allow_external`` to ``true`` if any target is external."
+msgstr "Utilisez ``fallback`` pour essayer dans l’ordre 2 à 8 cibles de chat distinctes. Vous pouvez combiner des UID de modèles locaux et des alias externes activés. Si une cible est externe, définissez ``allow_external`` sur ``true``."
+
+#: ../../source/getting_started/environments.rst:639
+msgid "Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs access to the route and each attempted target. Both ``X-Xinference-Local-Only: true`` and ``cache_salt`` skip external targets."
+msgstr "Appelez ``routed:team-chat`` via ``/v1/chat/completions``. Le client doit avoir accès à la route et à chaque cible essayée. Les options ``X-Xinference-Local-Only: true`` et ``cache_salt`` permettent chacune d’ignorer les cibles externes."
+
+#: ../../source/getting_started/environments.rst:643
+msgid "Local targets follow the same fallback rules as ``local_first``. Xinference skips unavailable aliases and tries the next target if it cannot establish a connection or obtain one from the pool."
+msgstr "Les cibles locales suivent les mêmes règles de basculement que ``local_first``. Xinference ignore les alias indisponibles et essaie la cible suivante s’il ne peut pas établir de connexion ou en obtenir une du pool."
+
+#: ../../source/getting_started/environments.rst:647
+msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
+msgstr "Dès que la requête a pu parvenir au fournisseur, Xinference cesse de changer de cible. Cela inclut les erreurs HTTP, les délais d’écriture ou de lecture dépassés et les interruptions de flux."

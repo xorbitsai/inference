@@ -29,6 +29,7 @@ import struct
 import time
 import uuid
 import warnings
+from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import (
@@ -1721,6 +1722,10 @@ def _log_setup_required_notice(setup_token: str) -> None:
     )
 
 
+class _GatewayNotConnected(Exception):
+    """The provider connection failed before sending the request."""
+
+
 class RESTfulAPI(CancelMixin):
     _gateway_models: Optional[dict[str, GatewayModel]] = None
     _gateway_client: Optional[httpx.AsyncClient] = None
@@ -2657,22 +2662,50 @@ class RESTfulAPI(CancelMixin):
         # Attribute successful calls to the public model, denials to the failed check.
         request.state._audit_model_uid = route.uid
 
-    async def _fallback_chat(
-        self, request: Request, route: RoutedModel, payload: dict
-    ) -> Response:
-        # The local lookup may have waited for a replica. Do not use revoked
-        # consent or a stale route after an administrator edits the configuration.
-        self._check_route_target(request, route, route.fallback)
-        if await routed_models.lookup(self, route.uid) != route:
-            raise HTTPException(409, "Routed model changed during selection")
-        await self._check_gateway_alias(route.uid)
-        target = (await self._gateway_targets(route.fallback)).get(route.fallback)
-        if target is None:
-            raise HTTPException(503, "External fallback is unavailable")
-        return await self._proxy_gateway_chat(request, route.fallback, payload, target)
+    async def _next_routed_target(
+        self, request: Request, route: RoutedModel, remaining: deque[str], payload: dict
+    ) -> Union[str, Response]:
+        """Consume candidates until a local UID needs placement or a provider responds."""
+        while remaining:
+            uid = remaining.popleft()
+            external = uid.startswith("external:")
+            if external and "cache_salt" in payload:
+                continue
+            self._check_route_target(request, route, uid)
+            # Earlier attempts can wait for replicas or connections. Recheck
+            # ownership and consent before using another target.
+            await self._check_gateway_alias(route.uid)
+            if external or uid != route.targets[0]:
+                if await routed_models.lookup(self, route.uid) != route:
+                    raise HTTPException(409, "Routed model changed during selection")
+            if not external:
+                return uid
+
+            provider = (await self._gateway_targets(uid)).get(uid)
+            if provider is None:
+                continue
+            try:
+                return await self._proxy_gateway_chat(
+                    request, uid, payload, provider, allow_next=bool(remaining)
+                )
+            except _GatewayNotConnected:
+                continue
+        if "cache_salt" in payload:
+            raise InferenceRequestRejected(
+                400,
+                "External models cannot enforce cache_salt",
+                reason="invalid_cache_salt",
+            )
+        raise HTTPException(503, "No routed chat target is available")
 
     async def _proxy_gateway_chat(
-        self, request: Request, model_uid: str, payload: dict, provider: GatewayModel
+        self,
+        request: Request,
+        model_uid: str,
+        payload: dict,
+        provider: GatewayModel,
+        *,
+        allow_next: bool = False,
     ) -> Response:
         if "cache_salt" in payload:
             raise InferenceRequestRejected(
@@ -2690,9 +2723,15 @@ class RESTfulAPI(CancelMixin):
             )
         headers = {"x-request-id": get_model_request_id(request)}
         try:
-            upstream = await self._gateway_client.send(
-                provider.request(payload), stream=True
-            )
+            try:
+                upstream = await self._gateway_client.send(
+                    provider.request(payload), stream=True
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                # No request bytes were sent. Never replay a write, read or HTTP error.
+                if allow_next:
+                    raise _GatewayNotConnected from exc
+                raise
             if upstream.is_success:
                 streaming = bool(payload.get("stream"))
                 relay_headers = headers.copy()
@@ -7404,9 +7443,6 @@ class RESTfulAPI(CancelMixin):
         if body.max_completion_tokens is not None:
             kwargs["max_tokens"] = body.max_completion_tokens
 
-        if provider is None and body.logit_bias is not None:
-            raise HTTPException(status_code=501, detail="Not implemented")
-
         messages = body.messages and list(body.messages) or None
 
         if not messages:
@@ -7440,24 +7476,7 @@ class RESTfulAPI(CancelMixin):
             return await self._proxy_gateway_chat(
                 request, model_uid, gateway_payload, provider
             )
-        allow_fallback = False
-        check_capacity = False
-        if route is not None:
-            await self._check_gateway_alias(model_uid)
-            model_uid = route.primary
-            self._check_route_target(request, route, model_uid)
-            allow_fallback = not self._local_only(request)
-            check_capacity = allow_fallback and route.fallback_on_overload
-        try:
-            expanded_messages = await expand_chat_pdfs(messages)
-        except ValueError as exc:
-            raise InferenceRequestRejected(
-                400, str(exc), reason="invalid_pdf_input"
-            ) from exc
-        has_pdf = expanded_messages is not messages
-        if has_pdf:
-            messages = raw_body["messages"] = expanded_messages
-        # Resolve extension-provided isolation once for both possible targets.
+        # Resolve extension-provided isolation once for all candidates.
         self._apply_cache_salt(request, raw_body, kwargs, raw_kwargs, gateway_payload)
         if routing_key is not None:
             if (
@@ -7473,15 +7492,35 @@ class RESTfulAPI(CancelMixin):
             scope = json.dumps([_request_credential(request), routing_key])
             routing_key = hashlib.sha256(scope.encode()).hexdigest()
 
+        if route is not None:
+            remaining = deque(route.candidates(local_only=self._local_only(request)))
+            if not remaining:
+                raise HTTPException(403, "This request requires a local model")
+            target = await self._next_routed_target(
+                request, route, remaining, gateway_payload
+            )
+            if isinstance(target, Response):
+                return target
+            model_uid = target
+        if body.logit_bias is not None:
+            raise HTTPException(status_code=501, detail="Not implemented")
+        try:
+            expanded_messages = await expand_chat_pdfs(messages)
+        except ValueError as exc:
+            raise InferenceRequestRejected(
+                400, str(exc), reason="invalid_pdf_input"
+            ) from exc
+        has_pdf = expanded_messages is not messages
+        if has_pdf:
+            messages = raw_body["messages"] = expanded_messages
+
         supervisor_ref = await self._get_supervisor_ref()
         token_router_runtime = None
-        if XINFERENCE_TOKEN_ROUTER_ENABLED or route is not None:
+        if XINFERENCE_TOKEN_ROUTER_ENABLED and route is None:
             token_router_runtime = await supervisor_ref.resolve_token_router_runtime(
                 model_uid
             )
         if token_router_runtime is not None:
-            if route is not None:
-                raise HTTPException(409, "Routed primary must be a local model")
             if (
                 minimum_context_window is not None
                 or expected_assistant_setup_id is not None
@@ -7534,12 +7573,10 @@ class RESTfulAPI(CancelMixin):
         if not interactive and kwargs.get("priority") is None:
             prefix = _chat_prefix_hint(request, messages, kwargs)
 
-        async def release_prefill(key: str, reservation_id: str) -> None:
+        async def release_prefill(uid: str, key: str, reservation_id: str) -> None:
             try:
                 await xo.wait_for(
-                    supervisor_ref.finish_chat_prefill.tell(
-                        model_uid, key, reservation_id
-                    ),
+                    supervisor_ref.finish_chat_prefill.tell(uid, key, reservation_id),
                     timeout=0.05,
                 )
             except Exception:
@@ -7550,14 +7587,27 @@ class RESTfulAPI(CancelMixin):
             if prefix is None:
                 return
             # Keep the bounded notification off the first chunk's critical path.
-            task = asyncio.create_task(release_prefill(prefix, reservation_id))
+            task = asyncio.create_task(
+                release_prefill(model_uid, prefix, reservation_id)
+            )
             prefix = None
             _PREFILL_CLEANUPS.add(task)
             task.add_done_callback(_PREFILL_CLEANUPS.discard)
 
         placement = routing_key is not None or interactive or prefix is not None
-        routed_metadata = None
-        if placement or route is not None:
+        prefix_hint = prefix
+        reservation_id = ""
+
+        async def select_local(
+            model_uid: str, allow_fallback: bool
+        ) -> Optional[tuple[Any, bool, Optional[tuple[bool, dict]]]]:
+            """Return None only when it is safe to try another target before dispatch."""
+            nonlocal prefix, reservation_id
+            prefix = prefix_hint
+            check_capacity = (
+                allow_fallback and route is not None and route.fallback_on_overload
+            )
+            routed_metadata = None
             routing_request: Dict[str, Any] = {"interactive": interactive}
             if inference_diagnostics.ENABLED:
                 routing_request["diagnostic_id"] = (
@@ -7592,9 +7642,9 @@ class RESTfulAPI(CancelMixin):
                         ),
                     )
                 except HTTPException as exc:
-                    # Only a missing or not-yet-ready primary permits egress.
+                    # Only missing or not-yet-ready models permit fallback.
                     # Never replay a dispatch, even if no output has arrived yet.
-                    if not allow_fallback or route is None:
+                    if not allow_fallback:
                         raise
                     missing = (
                         isinstance(exc, InferenceRequestRejected)
@@ -7612,8 +7662,8 @@ class RESTfulAPI(CancelMixin):
                             raise
                     elif not isinstance(exc.__cause__, ModelNotReadyError):
                         raise
-                    return await self._fallback_chat(request, route, gateway_payload)
-                if check_capacity and route is not None and not reserved:
+                    return None
+                if check_capacity and not reserved:
                     try:
                         async with asyncio.timeout(1):
                             available = await model.can_accept_chat_request()
@@ -7622,9 +7672,7 @@ class RESTfulAPI(CancelMixin):
                         # Only an explicit capacity refusal permits egress.
                         available = None
                     if available is False:
-                        return await self._fallback_chat(
-                            request, route, gateway_payload
-                        )
+                        return None
                 if not owns_prefill:
                     prefix = None
                 if reserved:
@@ -7645,7 +7693,7 @@ class RESTfulAPI(CancelMixin):
                     if prefix is not None:
                         reservations.callback(finish_prefill)
 
-                if not allow_fallback or route is None:
+                if not allow_fallback:
                     break
                 try:
                     # Check the actual actor before dispatch. A description
@@ -7679,7 +7727,31 @@ class RESTfulAPI(CancelMixin):
                     raise HTTPException(
                         500, "Cannot read local model metadata"
                     ) from exc
-                return await self._fallback_chat(request, route, gateway_payload)
+                return None
+            return model, reserved, routed_metadata
+
+        routed_metadata = None
+        if placement or route is not None:
+            while True:
+                if (
+                    route is not None
+                    and await supervisor_ref.resolve_token_router_runtime(model_uid)
+                    is not None
+                ):
+                    raise HTTPException(409, "Routed target must be a local chat model")
+                selected = await select_local(
+                    model_uid, route is not None and bool(remaining)
+                )
+                if selected is not None:
+                    model, reserved, routed_metadata = selected
+                    break
+                assert route is not None
+                target = await self._next_routed_target(
+                    request, route, remaining, gateway_payload
+                )
+                if isinstance(target, Response):
+                    return target
+                model_uid = target
         else:
             model = await require_model(
                 self._get_supervisor_ref, model_uid, self._report_error_event

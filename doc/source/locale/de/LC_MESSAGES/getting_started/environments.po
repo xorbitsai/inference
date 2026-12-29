@@ -869,3 +869,23 @@ msgstr "Ungültige Route, fehlende Zustimmung oder unbekannter Alias für das Er
 #: ../../source/getting_started/environments.rst:622
 msgid "Route storage, ownership check or fallback unavailable"
 msgstr "Routenspeicher, Prüfung der Zuordnung oder Ersatzmodell nicht verfügbar"
+
+#: ../../source/getting_started/environments.rst:625
+msgid "Ordered chat fallback"
+msgstr "Geordneter Fallback für Chats"
+
+#: ../../source/getting_started/environments.rst:628
+msgid "Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local model UIDs and enabled external aliases. Set ``allow_external`` to ``true`` if any target is external."
+msgstr "Mit ``fallback`` werden 2 bis 8 verschiedene Chatziele der Reihe nach ausprobiert. Lokale Modell-UIDs und aktivierte externe Aliase können kombiniert werden. Setzen Sie ``allow_external`` auf ``true``, wenn ein Ziel extern ist."
+
+#: ../../source/getting_started/environments.rst:639
+msgid "Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs access to the route and each attempted target. Both ``X-Xinference-Local-Only: true`` and ``cache_salt`` skip external targets."
+msgstr "Rufen Sie ``routed:team-chat`` über ``/v1/chat/completions`` auf. Der Aufrufer braucht Zugriff auf die Route und auf jedes verwendete Ziel. Sowohl ``X-Xinference-Local-Only: true`` als auch ``cache_salt`` überspringen externe Ziele."
+
+#: ../../source/getting_started/environments.rst:643
+msgid "Local targets follow the same fallback rules as ``local_first``. Xinference skips unavailable aliases and tries the next target if it cannot establish a connection or obtain one from the pool."
+msgstr "Für lokale Ziele gelten dieselben Fallback-Regeln wie für ``local_first``. Xinference überspringt nicht verfügbare Aliase und versucht das nächste Ziel, wenn es keine Verbindung aufbauen oder aus dem Pool beziehen kann."
+
+#: ../../source/getting_started/environments.rst:647
+msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
+msgstr "Sobald eine Anfrage den Anbieter erreicht haben könnte, wechselt Xinference das Ziel nicht mehr. Das gilt auch für HTTP-Fehler, Zeitüberschreitungen beim Schreiben oder Lesen und unterbrochene Streams."
