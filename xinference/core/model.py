@@ -367,17 +367,26 @@ async def _forward_kv_request(anchor, target, method, args, kwargs, keep, reques
         anchor.release_generation_slot(target.uid, pending)
 
 
-async def _finalize_stream(stream: Any, finalize: Callable[[bool], None]):
-    """Report whether the stream failed, once, when it ends or is closed."""
+async def _finalize_stream(
+    stream: Any,
+    finalize: Callable[[bool], None],
+    resolve_prefill: Optional[Callable[[bool], None]] = None,
+):
+    """Resolve an optional prefill handoff on first read and finalize once."""
 
     async def async_stream():
+        first_read = resolve_prefill
         failed = False
         try:
             yield None
             async for item in stream:
+                if first_read is not None:
+                    first_read(False)
+                    first_read = None
                 yield item
         except PrefillRedirect:
-            # The target will serve this request. No source failure occurred.
+            if first_read is not None:
+                first_read(True)
             raise
         except Exception:
             failed = True
@@ -389,13 +398,18 @@ async def _finalize_stream(stream: Any, finalize: Callable[[bool], None]):
                 finalize(failed)
 
     def sync_stream():
+        first_read = resolve_prefill
         failed = False
         try:
             yield None
             for item in stream:
+                if first_read is not None:
+                    first_read(False)
+                    first_read = None
                 yield item
         except PrefillRedirect:
-            # The target will serve this request. No source failure occurred.
+            if first_read is not None:
+                first_read(True)
             raise
         except Exception:
             failed = True
@@ -447,6 +461,7 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
         ret = None
         _error = False
         redirected = False
+        pending_total = False
         released = False
         stream_transferred = False
         stream_uid = ""
@@ -473,10 +488,39 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                 except Exception:
                     logger.debug("Failed to record %s", name, exc_info=True)
 
+        async def record_total(stream_label: str, *, background: bool = False):
+            try:
+                await self.record_metrics(
+                    "model_request_total",
+                    "add",
+                    {
+                        "labels": {**self._metrics_labels, "stream": stream_label},
+                        "value": 1,
+                    },
+                )
+            except Exception:
+                if not background:
+                    raise
+                logger.debug("Failed to record model_request_total", exc_info=True)
+
+        def resolve_prefill(moved: bool):
+            nonlocal pending_total
+            if not pending_total:
+                return
+            pending_total = False
+            if moved:
+                # The target owns both the request count and the outcome.
+                stream_finishes.pop(stream_uid, None)
+            else:
+                loop.create_task(record_total("true", background=True))
+
         def finish_stream(failed: bool, end_time: float):
             # The first of end, failure, cancellation and destroy counts.
             if stream_finishes.pop(stream_uid, None) is None:
                 return
+            if pending_total:
+                # Empty, failed, or abandoned before the first item.
+                resolve_prefill(False)
             # A slow metrics export must not hold back the end of a stream.
             loop.create_task(record_outcome(end_time - start_time, failed))
 
@@ -511,8 +555,20 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                 if isinstance(ret, IteratorWrapper):
                     stream_uid = ret._uid
                     if stream_uid in self._generators:
+                        # Only a source reservation can move on the first read.
+                        route = kwargs.get("_prefill_route")
+                        pending_total = isinstance(route, PrefillRoute) and bool(
+                            route.pair
+                        )
+
+                        def first_read(moved: bool):
+                            with suppress(RuntimeError):  # The actor loop is closed.
+                                loop.call_soon_threadsafe(resolve_prefill, moved)
+
                         self._generators[stream_uid] = await _finalize_stream(
-                            self._generators[stream_uid], stream_ended
+                            self._generators[stream_uid],
+                            stream_ended,
+                            first_read if pending_total else None,
                         )
                         stream_finishes[stream_uid] = finish_stream
                     for lease in self.__dict__.get("_realtime_file_streams", ()):
@@ -543,16 +599,8 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                 if not _is_stream:
                     release_slot()
                     released = True
-                stream_label = "true" if _is_stream else "false"
-                if not redirected:
-                    await self.record_metrics(
-                        "model_request_total",
-                        "add",
-                        {
-                            "labels": {**self._metrics_labels, "stream": stream_label},
-                            "value": 1,
-                        },
-                    )
+                if not redirected and not pending_total:
+                    await record_total("true" if _is_stream else "false")
                 if not _is_stream:
                     await self.record_metrics(
                         "model_serve_count",
