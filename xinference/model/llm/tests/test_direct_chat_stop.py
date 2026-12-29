@@ -35,6 +35,9 @@ from ..transformers.multimodal.minicpmv47 import MiniCPMV47Model
         (["hello<EN", "ough"], "<END>", "hello<ENough"),
         (["hello", " world"], None, "hello world"),
         (["hello", " world"], [], "hello world"),
+        (["hello", " world"], "", "hello world"),
+        (["hello", " world"], [""], "hello world"),
+        (["hello", "<END>"], ["", "<END>"], "hello"),
         (["hello", " world"], "absent", "hello world"),
     ],
 )
@@ -80,3 +83,10 @@ def test_direct_chat_stop_strings(monkeypatch, stream, parts, stop, expected):
     }
     assert config == original
     assert consumed == parts
+
+
+def test_direct_chat_check_conditions_ignores_empty_stop_string(monkeypatch):
+    model = object.__new__(MiniCPMV47Model)
+    monkeypatch.setattr(model, "get_stop_strs", lambda: ["", "<END>"])
+    assert model.check_conditions("hello") == ("hello", False)
+    assert model.check_conditions("hello<END>") == ("hello", False)
