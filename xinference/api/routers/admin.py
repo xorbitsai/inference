@@ -20,6 +20,12 @@ from pydantic import BaseModel
 
 from ... import __version__
 from ...constants import XINFERENCE_TOKEN_ROUTER_ENABLED
+from ...core.monitor_config_store import (
+    BUNDLED_DASHBOARD_UIDS,
+    GRAFANA_PATH,
+    MonitorConfigStore,
+    bundled_grafana_enabled,
+)
 from ...core.rpc_context import actor_call
 from ...core.virtual_env_manager import VirtualEnvConflictError
 from ...core.worker_relaunch import validate_relaunch_options
@@ -773,20 +779,34 @@ async def get_progress(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _configured_dashboard_keys(store: MonitorConfigStore, bundled: bool) -> list[str]:
+    tabs = store.get_configured_dashboard_keys()
+    if bundled and not XINFERENCE_TOKEN_ROUTER_ENABLED:
+        return [key for key in tabs if key != "token_router"]
+    return tabs
+
+
 async def get_ui_config(request: Request) -> JSONResponse:
     store = request.app.state.monitor_config_store
     mon = store.get_all()
     dashboards = store.get_dashboards()
+    bundled = bundled_grafana_enabled(mon["grafana_url"])
 
     return JSONResponse(
         content={
             "grafana_url": mon["grafana_url"],
-            "grafana_datasource": mon["grafana_datasource"],
-            "grafana_alert_datasource": mon["grafana_alert_datasource"],
+            "grafana_bundled": bundled,
+            "grafana_dashboard_locales": BUNDLED_DASHBOARD_UIDS if bundled else {},
+            # Preserve external settings in the store, but never override the
+            # provisioned data source and cluster on the bundled dashboards.
+            "grafana_datasource": "" if bundled else mon["grafana_datasource"],
+            "grafana_alert_datasource": (
+                "" if bundled else mon["grafana_alert_datasource"]
+            ),
             "grafana_dashboard_uid": dashboards.get("overview", "xinference-overview"),
             "grafana_dashboards": dashboards,
-            "grafana_dashboards_configured": store.get_configured_dashboard_keys(),
-            "cluster_name": mon["cluster_name"],
+            "grafana_dashboards_configured": _configured_dashboard_keys(store, bundled),
+            "cluster_name": "" if bundled else mon["cluster_name"],
             "es_enabled": bool(os.environ.get("XINFERENCE_ES_URL", "")),
             "auth_advanced": os.environ.get("XINFERENCE_AUTH_ADVANCED", "true").lower()
             not in ("0", "false", "no"),
@@ -818,11 +838,14 @@ async def get_monitor_config(request: Request) -> JSONResponse:
     return JSONResponse(
         content={
             "grafana_url": all_cfg["grafana_url"],
+            "grafana_bundled_url": GRAFANA_PATH if bundled_grafana_enabled() else "",
             "grafana_datasource": all_cfg["grafana_datasource"],
             "grafana_alert_datasource": all_cfg["grafana_alert_datasource"],
             "cluster_name": all_cfg["cluster_name"],
             "grafana_dashboards": dashboards,
-            "grafana_dashboards_configured": store.get_configured_dashboard_keys(),
+            "grafana_dashboards_configured": _configured_dashboard_keys(
+                store, bundled_grafana_enabled(all_cfg["grafana_url"])
+            ),
             "sources": sources,
         }
     )
@@ -867,7 +890,12 @@ async def check_grafana(
     request: Request,
     body: CheckGrafanaRequest = Body(...),
 ) -> JSONResponse:
-    grafana_url = body.grafana_url.rstrip("/")
+    from .grafana import GRAFANA_ORIGIN
+
+    if bundled_grafana_enabled(body.grafana_url):
+        grafana_url = GRAFANA_ORIGIN + GRAFANA_PATH
+    else:
+        grafana_url = body.grafana_url.rstrip("/")
     if not grafana_url:
         return JSONResponse(
             content={"ok": False, "error": "Grafana URL is empty"},

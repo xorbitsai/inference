@@ -495,13 +495,29 @@ msgstr ""
 "Xinference::"
 
 #: ../../source/getting_started/using_docker_compose.rst:46
-msgid "Start Xinference Only (GPU)"
-msgstr "Iniciar apenas o Xinference (GPU)"
+msgid "Start Xinference with monitoring (GPU)"
+msgstr "Iniciar o Xinference com monitoramento (GPU)"
 
 #: ../../source/getting_started/using_docker_compose.rst:48
-msgid ""
-"Use the base Compose file to start just Xinference with all GPUs of the "
-"host."
-msgstr ""
-"Use o arquivo Compose base para iniciar apenas o Xinference com todas as "
-"GPUs do host."
+msgid "The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release."
+msgstr "O arquivo Compose básico inicia o Xinference com todas as GPUs do host, além do Prometheus e do Grafana. Use a imagem do Xinference correspondente a esta versão do arquivo Compose."
+
+#: ../../source/getting_started/using_docker_compose.rst:63
+msgid "After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic."
+msgstr "Após entrar, abra o **Monitoring Center**. As primeiras amostras podem levar até um minuto. Usuários com ``monitor:view`` podem acessar os painéis pelo Xinference. Somente a porta do Xinference é publicada. Os gráficos de modelos e roteadores exigem tráfego de solicitações correspondente."
+
+#: ../../source/getting_started/using_docker_compose.rst:65
+msgid "Built-in dashboards follow the Web UI language and support English, Simplified Chinese, Japanese and Korean. They fall back to English for other languages. To choose the Prometheus alert language for all users, set ``XINFERENCE_ALERT_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
+msgstr "Os painéis integrados acompanham o idioma da interface web para inglês, chinês simplificado, japonês e coreano. Para os demais idiomas, usam o inglês. Para escolher o idioma dos alertas do Prometheus para todos os usuários, defina ``XINFERENCE_ALERT_LANGUAGE`` em ``.env`` como ``en`` (padrão), ``zh-CN``, ``ja`` ou ``ko``. Para implantações offline, transfira também as imagens listadas por ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` e ``XINFERENCE_GRAFANA_IMAGE`` para selecionar espelhos locais."
+
+#: ../../source/getting_started/using_docker_compose.rst:67
+msgid "After changing the alert language or rules, run ``docker compose up -d --force-recreate prometheus`` to load the updated rules."
+msgstr "Depois de alterar o idioma ou as regras dos alertas, execute ``docker compose up -d --force-recreate prometheus`` para carregar as regras atualizadas."
+
+#: ../../source/getting_started/using_docker_compose.rst:143
+msgid "Pin Xinference and the PyPI mirror to the **same release tag** in ``.env`` so the wheels match the model and engine dependencies. Use the Prometheus and Grafana image tags from the Compose file or their local equivalents."
+msgstr "Fixe **a mesma tag de versão** para o Xinference e o espelho do PyPI em ``.env`` para que os pacotes wheel correspondam às dependências dos modelos e mecanismos. Para o Prometheus e o Grafana, use as tags das imagens do arquivo Compose ou seus equivalentes locais."
+
+#: ../../source/getting_started/using_docker_compose.rst:152
+msgid "Run ``docker compose --profile offline config --images`` with the same Compose overrides you plan to deploy. Transfer every listed image, including Prometheus and Grafana, to the offline host using ``docker save`` and ``docker load``."
+msgstr "Execute ``docker compose --profile offline config --images`` com os mesmos arquivos de substituição do Compose previstos para a implantação. Transfira todas as imagens listadas, incluindo as do Prometheus e do Grafana, para o host offline usando ``docker save`` e ``docker load``."

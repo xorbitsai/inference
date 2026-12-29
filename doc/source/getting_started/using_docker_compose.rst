@@ -42,10 +42,10 @@ For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-compose.assistant.
 Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1.
 
 
-Start Xinference Only (GPU)
-===========================
+Start Xinference with monitoring (GPU)
+======================================
 
-Use the base Compose file to start just Xinference with all GPUs of the host.
+The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release.
 
 .. code-block:: bash
 
@@ -59,6 +59,12 @@ Wait until the service is healthy, then verify:
    curl http://localhost:9997/status
 
 The Web UI is served at ``http://localhost:9997``.
+
+After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic.
+
+Built-in dashboards follow the Web UI language and support English, Simplified Chinese, Japanese and Korean. They fall back to English for other languages. To choose the Prometheus alert language for all users, set ``XINFERENCE_ALERT_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors.
+
+After changing the alert language or rules, run ``docker compose up -d --force-recreate prometheus`` to load the updated rules.
 
 .. note::
 
@@ -134,15 +140,16 @@ at it.
 
 Step 1: Transfer the Docker images
 ----------------------------------
-Transfer the Docker images to the offline host (``docker save`` / ``docker load``): the
-Xinference image and the mirror image. Pin both to the **same release tag** so the mirror
-contents match that release's model specs and engine dependency lists, and record the pins
-in ``.env``:
+Pin Xinference and the PyPI mirror to the **same release tag** in ``.env`` so the wheels match the model and engine dependencies. Use the Prometheus and Grafana image tags from the Compose file or their local equivalents.
 
 .. code-block:: bash
 
-   XINFERENCE_IMAGE=xprobe/xinference:v2.9.0
-   XINFERENCE_PYPISERVER_IMAGE=xprobe/xinference-pypiserver:v2.9.0
+   XINFERENCE_IMAGE=xprobe/xinference:v<version>
+   XINFERENCE_PYPISERVER_IMAGE=xprobe/xinference-pypiserver:v<version>
+   XINFERENCE_PROMETHEUS_IMAGE=prom/prometheus:v3.13.7
+   XINFERENCE_GRAFANA_IMAGE=grafana/grafana:13.4.1
+
+Run ``docker compose --profile offline config --images`` with the same Compose overrides you plan to deploy. Transfer every listed image, including Prometheus and Grafana, to the offline host using ``docker save`` and ``docker load``.
 
 Step 2: Enable the offline configuration
 ----------------------------------------
