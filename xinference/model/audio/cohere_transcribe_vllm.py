@@ -14,10 +14,9 @@
 
 import asyncio
 import shutil
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from threading import Lock
 from typing import Any, Literal, NoReturn, Optional, Tuple, Union
 
 from packaging.version import Version
@@ -26,7 +25,7 @@ from ...core.exceptions import InvalidModelRequestError
 from ..cache_manager import CacheManager
 from ..utils import ModelArtifactSource
 from .cohere_transcribe import format_transcription, validate_transcription_request
-from .native_async import NativeAsyncAudioModel
+from .native_async import NativeAsyncAudioModel, settle_request
 from .utils import decode_audio
 
 
@@ -107,6 +106,11 @@ class _WordAligner:
 class VLLMCohereTranscribeModel(NativeAsyncAudioModel):
     realtime_native_async = False
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._aligner: Optional[_WordAligner] = None
+        self._alignment_lock = asyncio.Lock()
+
     @staticmethod
     def check_vllm_version(
         installed_version: Optional[str] = None,
@@ -141,8 +145,6 @@ class VLLMCohereTranscribeModel(NativeAsyncAudioModel):
             options.setdefault("mm_encoder_attn_backend", "TORCH_SDPA")
             if "attention_config" not in options:
                 options.setdefault("attention_backend", "TRITON_ATTN")
-        self._aligner: Optional[_WordAligner] = None
-        self._alignment_lock = Lock()
         self._asr_class = CohereAsrForConditionalGeneration
         self._engine = AsyncLLM.from_engine_args(
             AsyncEngineArgs(model=self._model_path, **options)
@@ -156,10 +158,23 @@ class VLLMCohereTranscribeModel(NativeAsyncAudioModel):
             raise
 
     def _align_words(self, chunk, text: str, language: Optional[str]):
-        with self._alignment_lock:
-            if self._aligner is None:
-                self._aligner = _WordAligner(self._model_path, self.model_family)
-            return self._aligner(chunk, text, language)
+        if self._aligner is None:
+            self._aligner = _WordAligner(self._model_path, self.model_family)
+        return self._aligner(chunk, text, language)
+
+    async def _align_chunk(self, chunk, text: str, language: Optional[str]):
+        async with self._alignment_lock:
+            worker = asyncio.create_task(
+                asyncio.to_thread(self._align_words, chunk, text, language)
+            )
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # Cancelling the caller cannot stop the thread. Keep exclusive
+                # access until it exits, even if the caller is cancelled again.
+                with suppress(Exception):
+                    await settle_request(worker)
+                raise
 
     def transcriptions(self, *args, **kwargs) -> NoReturn:
         raise RuntimeError("Use the asynchronous transcription entrypoint.")
@@ -239,9 +254,7 @@ class VLLMCohereTranscribeModel(NativeAsyncAudioModel):
             if text:
                 texts.append(text)
                 if word_spans is not None:
-                    aligned = await asyncio.to_thread(
-                        self._align_words, chunk, text, language
-                    )
+                    aligned = await self._align_chunk(chunk, text, language)
                     for word in aligned:
                         start, end = word["timestamp"]
                         word_spans.append(
