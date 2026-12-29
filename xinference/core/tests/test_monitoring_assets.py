@@ -14,6 +14,7 @@
 # CI: linux
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
@@ -70,6 +71,29 @@ def test_token_router_dashboards_keep_localized_layout_and_promql_in_sync() -> N
             for target in targets:
                 assert not target["refId"].startswith("$")
                 assert target["refId"]
+
+
+def test_xl_prefill_panels_match_exported_fields_and_locales() -> None:
+    from ..large_prefill import XL_PREFILL_FIELDS
+
+    paths = sorted((_REPO_ROOT / "monitor/dashboard/llm-slo").glob("*.json"))
+    signatures = [_panel_signature(_load_json(path)) for path in paths]
+    assert len(signatures) == 4
+    assert all(signature == signatures[0] for signature in signatures)
+    expressions = [
+        target["expr"]
+        for targets in signatures[0].values()
+        for target in targets
+        if "xl_prefill_" in target["expr"]
+    ]
+    assert all("$model_name" in expr for expr in expressions)
+    fields = set(re.findall(r"xinference:vllm_xl_prefill_(\w+)", " ".join(expressions)))
+    assert {"active", "reselect_redirects", "target_first_outputs"} <= fields
+    assert fields <= XL_PREFILL_FIELDS.keys()
+    assert any("xinference:xl_prefill_routing_events" in expr for expr in expressions)
+    for expr in expressions:
+        if " / " in expr:
+            assert "> 0" in expr  # Leave windows without observations empty.
 
 
 def test_dashboard_panels_apply_the_cluster_variable() -> None:

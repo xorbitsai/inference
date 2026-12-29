@@ -478,7 +478,15 @@ async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
     gate = PrefillAdmission(PrefillPolicy(), lambda: EnginePressure(waiting=1))
     gate._window(time.monotonic())
     actor._model.prefill_metrics = gate.snapshot
-    assert set(gate.snapshot()) == set(PREFILL_GAUGES)
+    actor._model._prefill = gate
+    monkeypatch.setattr(model_module.ModelActor, "is_vllm_backend", lambda _: True)
+    assert set(gate.snapshot()) | set(gate.xl_metrics()) == set(PREFILL_GAUGES)
+    async with gate.admit("xl", 589824) as observe:
+        assert "xl_prefill_started" not in actor.get_prefill_metrics()
+        await actor._export_scheduler_metrics()
+        observe(589824, 0)
+    assert ("vllm_xl_prefill_active", "set", "replica", 1) in recorder.calls
+    recorder.calls.clear()
     await _run_once(actor, monkeypatch)
     values = [
         (index, value)
@@ -487,6 +495,13 @@ async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
     ]
     assert values[0] == ("replica", 1)
     assert values[-1] == ("replica", 0)
+    outputs = [
+        (i, v)
+        for name, _, i, v in recorder.calls
+        if name == "vllm_xl_prefill_first_outputs"
+    ]
+    assert outputs[-1] == ("replica", 0)
+    assert set(outputs[:-1]) == {("replica", 1)}
     assert all(index == "replica" for index, _ in values)
 
 

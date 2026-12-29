@@ -383,6 +383,10 @@ class ReplicaInfo:
     large_prefill: Optional[LargePrefillGroup] = field(
         default=None, repr=False, compare=False
     )
+    # Keep cumulative routing decisions across lease expiry and pair changes.
+    large_prefill_events: Counter[str] = field(
+        default_factory=Counter, repr=False, compare=False
+    )
 
 
 def _invalidate_replica_capabilities(info: ReplicaInfo) -> None:
@@ -3110,6 +3114,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "worker_distribution": dict(worker_replica_count),
                 "replica_gpu_details": replica_gpu_details,
             }
+            if len(getattr(replica_info, "active_replica_ids", ())) == 2:
+                model_replica_distribution[model_uid]["xl_prefill_events"] = dict(
+                    getattr(replica_info, "large_prefill_events", {})
+                )
 
         token_router_agents: List[Dict[str, Any]] = []
         token_router_assignments: List[Dict[str, Any]] = []
@@ -10248,8 +10256,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
         except Exception:
             # Old workers and unavailable measurements preserve normal routing.
+            slots = None
+        if type(slots) is not int or slots < 0:
+            event = "probe_error"
             slots = 0
-        group.sample(replica, ticket, at, slots if type(slots) is int else 0)
+        else:
+            event = "probe_available" if slots else "probe_full"
+        info = self._model_uid_to_replica_info.get(uid)
+        if info is not None and info.large_prefill is group:
+            info.large_prefill_events[event] += 1
+        group.sample(replica, ticket, at, slots)
 
     async def reselect_prefill(
         self, source: str, ticket: str, route: PrefillRoute, deadline: float, rid: str
@@ -10316,6 +10332,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return
         if group.redirect(candidates[0], time.monotonic()):
             candidates.reverse()
+            info.large_prefill_events["initial_redirect"] += 1
 
     def finish_chat_prefill(
         self, model_uid: str, prefix: str, reservation: str

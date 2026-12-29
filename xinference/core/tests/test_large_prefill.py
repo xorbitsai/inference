@@ -36,35 +36,40 @@ def test_sibling_sample_bounded_fresh_and_single_owner():
 
 
 @pytest.mark.parametrize(
-    "options,slots",
+    "options,slots,reason",
     [
-        ({}, 2),
-        ({"waiting": 1}, 0),
-        ({"running": 12}, 0),
-        ({"capacity": None}, 0),
-        ({"peak_kv": None}, 0),
-        ({"peak_kv": float("nan")}, 0),
-        ({"peak_kv": 0.75}, 1),
-        ({"peak_kv": 0.85}, 0),
-        ({"pending": 16384}, 1),
-        ({"pending": 32768}, 0),
-        ({"slow": True}, 0),
+        ({}, 2, None),
+        ({"waiting": 1}, 0, "engine_queue"),
+        ({"running": 12}, 0, "engine_capacity"),
+        ({"capacity": None}, 0, "unknown"),
+        ({"peak_kv": None}, 0, "unknown"),
+        ({"peak_kv": float("nan")}, 0, "unknown"),
+        ({"peak_kv": 0.75}, 1, None),
+        ({"peak_kv": 0.85}, 0, "kv"),
+        ({"pending": 16384}, 1, None),
+        ({"pending": 32768}, 0, "pending"),
+        ({"slow": True, "waiting": 1}, 0, "slow"),
     ],
 )
-def test_overload_guards(options, slots):
+def test_overload_guards(options, slots, reason):
     sample = dict(waiting=0, running=1, capacity=16, peak_kv=0.2, pending=0, slow=False)
-    assert spare_slots(**{**sample, **options}) == slots
+    stats = {}
+    assert spare_slots(**{**sample, **options}, stats=stats) == slots
+    assert stats == ({f"blocked_{reason}": 1} if reason else {})
 
 
 @pytest.mark.parametrize("active,slots", [(1, 2), (2, 1), (3, 0), (4, 0)])
 def test_reserve_regular_capacity(active, slots):
     actor = _chat_actor(128, active=active, request_limit=4)
     actor._model._prefill = SimpleNamespace(
-        _large_prefill=object(), large_prefill_capacity=lambda: 2
+        _large_prefill=object(),
+        large_prefill_capacity=lambda: 2,
+        xl_stats={"blocked_actor": 0},
     )
     assert actor.get_large_prefill_capacity() == slots
     actor._replica_draining = True
     assert actor.get_large_prefill_capacity() == 0
+    assert actor._model._prefill.xl_stats["blocked_actor"] == 1 + int(not slots)
 
 
 @pytest.mark.asyncio
@@ -77,6 +82,8 @@ def test_reserve_regular_capacity(active, slots):
         ("key", 0),
         ("cached", 0),
         ("unreachable", 0),
+        ("full", 0),
+        ("invalid", 0),
         ("replaced", 0),
         ("maintenance", 0),
     ],
@@ -95,8 +102,16 @@ async def test_xl_supervisor_selection(monkeypatch, kind, expected):
     s, info = _reservation_supervisor(*models)
     s._replica_instances = {("demo", 0): 1, ("demo", 1): 2}
     uid = build_replica_model_uid("demo", 0)
+    probe = "probe_available"
     if kind == "unreachable":
         models[1].get_large_prefill_capacity.side_effect = TimeoutError()
+        probe = "probe_error"
+    elif kind == "invalid":
+        models[1].get_large_prefill_capacity.return_value = True
+        probe = "probe_error"
+    elif kind == "full":
+        models[1].get_large_prefill_capacity.return_value = 0
+        probe = "probe_full"
     assert s.large_prefill_event(uid, "t", "start") == "grant"
     await asyncio.gather(*s._large_prefill_probes)
     if kind == "replaced":
@@ -124,6 +139,9 @@ async def test_xl_supervisor_selection(monkeypatch, kind, expected):
     s.large_prefill_event(uid, "t", "finish")
     info.active_replica_ids[:] = [0]
     assert s.large_prefill_event(uid, "next", "start") == "skip"
+    assert info.large_prefill_events[probe] == 1
+    assert info.large_prefill_events["initial_redirect"] == expected
+    assert sum(info.large_prefill_events.values()) == 1 + expected
 
 
 @pytest.mark.asyncio
@@ -179,6 +197,7 @@ async def test_reselect_only_consumes_fresh_slots_and_returns_failed_reservation
     else:
         assert not group.redirect(0, time.monotonic())
         assert peer.release_chat_reservation.await_count == (result != "ok")
+    assert info.large_prefill_events == {"probe_available": 1}
 
 
 @pytest.mark.asyncio
@@ -300,3 +319,23 @@ async def test_stream_handoff_is_not_an_actor_error():
     with pytest.raises(PrefillRedirect):
         await anext(stream)
     assert results == [False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", [True, False])
+async def test_chat_logs_engine_errors_but_not_expected_handoffs(redirect, caplog):
+    import logging
+
+    from ..exceptions import PrefillRedirect
+    from .test_request_priority import _actor
+
+    actor, model = _actor()
+    actor._lock = None
+    model.supports_native_request_priority = True
+    exc = PrefillRedirect(None, "pr-id") if redirect else RuntimeError("engine failed")
+    model.async_chat = AsyncMock(side_effect=exc)
+    with caplog.at_level(logging.ERROR, logger="xinference.core.model"):
+        with pytest.raises(type(exc)):
+            await actor.chat([], {}, request_id="internal-test")
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR and r.exc_info]
+    assert bool(errors) == (not redirect)

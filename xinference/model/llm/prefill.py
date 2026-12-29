@@ -21,9 +21,9 @@ from typing import (
     cast,
 )
 
-from ...core.exceptions import RequestQueueFullError
-from ...core.large_prefill import PrefillRoute
-from ...inference_diagnostics import engine_timings
+from ...core.exceptions import PrefillRedirect, RequestQueueFullError
+from ...core.large_prefill import XL_PREFILL_FIELDS, PrefillRoute
+from ...inference_diagnostics import ChatDiagnostics, engine_timings, record
 from .large_prefill import (
     XL_TOKENS,
     LargePrefillClient,
@@ -136,6 +136,7 @@ class PrefillAdmission:
         self.pressure = pressure or EnginePressure
         self._incremental = incremental
         self._large_prefill: Optional[LargePrefillClient] = None
+        self.xl_stats = dict.fromkeys(XL_PREFILL_FIELDS, 0.0)
         self.waiting: OrderedDict[str, _Waiter] = OrderedDict()
         self.max_long = policy.max_long
         self._actor_limit: Optional[int] = None
@@ -586,6 +587,8 @@ class PrefillAdmission:
                     and waiter.cost == cost
                     and time.monotonic() < deadline
                 ):
+                    # Count only a handoff that won the race with local admission.
+                    self.xl_stats["reselect_redirects"] += 1
                     taken = True
                     raise transfer.result()
                 if transfer is not None and client is not None:
@@ -668,7 +671,16 @@ class PrefillAdmission:
             load.peak_kv_usage,
             self.pending,
             time.monotonic() < self._slow_until,
+            stats=self.xl_stats,
         )
+
+    def xl_metrics(self) -> dict[str, float]:
+        """Only the periodic exporter needs these, never a chat routing probe."""
+        rpc = self._large_prefill.rpc_stats if self._large_prefill else {}
+        return {
+            f"xl_prefill_{key}": rpc.get(key, value)
+            for key, value in self.xl_stats.items()
+        }
 
     def snapshot(self) -> dict[str, float]:
         now = time.monotonic()
@@ -703,10 +715,17 @@ class PrefillAdmission:
         queued_at: Optional[float] = None,
         on_reprice: Optional[Callable[[int], None]] = None,
         route: Optional[PrefillRoute] = None,
+        diagnostics: Optional[ChatDiagnostics] = None,
     ) -> AsyncIterator[Optional[Callable[..., None]]]:
         """Hold a claim until first output. A repriced multimodal retry yields None."""
         started = time.monotonic() if queued_at is None else queued_at
+        local_started = started
+        if diagnostics is not None:
+            diagnostics.fields.setdefault(
+                "xl_active_at_entry", self.xl_stats["active"] > 0
+            )
         lease = None
+        xl = False
         expires = route.deadline if route is not None else None
         if expires is not None:
             if started >= expires:
@@ -727,6 +746,8 @@ class PrefillAdmission:
             if released:
                 return
             released = True
+            if xl:
+                self.xl_stats["active"] -= 1
             if lease is not None:
                 lease.close()
             self.pending -= cost
@@ -763,9 +784,20 @@ class PrefillAdmission:
                         return
             if expires is not None and time.monotonic() >= expires:
                 raise RequestQueueFullError("Long prefill queue timed out")
-            if self._large_prefill is not None and cost >= XL_TOKENS:
-                lease = LargePrefillLease(self._large_prefill)
+            xl = cost >= XL_TOKENS
+            if xl:
+                self.xl_stats["active"] += 1
+                self.xl_stats["started"] += 1
+                if self._large_prefill is not None:
+                    lease = LargePrefillLease(self._large_prefill)
             submitted = time.monotonic()
+            if expires is not None:
+                self.xl_stats["target_admissions"] += 1
+                self.xl_stats["target_wait_seconds"] += submitted - local_started
+            if diagnostics is not None:
+                diagnostics.fields["local_admission_ms"] = round(
+                    (submitted - local_started) * 1000, 3
+                )
             if shadow is not None:
                 shadow["charged_tokens"] = cost
                 shadow["admission_wait_ms"] = round((submitted - started) * 1000, 3)
@@ -783,6 +815,7 @@ class PrefillAdmission:
                 *,
                 finished: bool = True,
                 timed: bool = True,
+                has_tokens: bool = True,
             ) -> None:
                 nonlocal decoding
                 if released:
@@ -801,6 +834,27 @@ class PrefillAdmission:
                 # Admission is predictive. Correct both directions when
                 # the engine reports a cache eviction or an unexpected hit.
                 actual_heavy = count >= self.policy.long_tokens
+                if timed and has_tokens:
+                    if xl:
+                        self.xl_stats["first_outputs"] += 1
+                    if expires is not None:
+                        self.xl_stats["target_first_outputs"] += 1
+                    if diagnostics is not None:
+                        fields = diagnostics.fields
+                        fields["local_first_output_ms"] = round(
+                            (now - local_started) * 1000, 3
+                        )
+                        fields["prefill_cache_reported"] = (
+                            type(cached) is int and 0 <= cached <= total
+                        )
+                        if count >= XL_TOKENS:
+                            fields["prefill_class"] = "xl"
+                        elif actual_heavy:
+                            fields["prefill_class"] = "long_cold"
+                        elif total >= self.policy.long_tokens:
+                            fields["prefill_class"] = "long_hot"
+                        else:
+                            fields["prefill_class"] = "short"
                 if timed:
                     self.last_ttft["long" if actual_heavy else "short"] = now - started
                 if held:
@@ -835,6 +889,18 @@ class PrefillAdmission:
                 release(progress=True)
 
             yield observe
+        except PrefillRedirect:
+            # A withdrawn source never emits a successful engine record.
+            if diagnostics is not None:
+                record(
+                    "prefill_redirect",
+                    inference_id=diagnostics.key,
+                    replica=diagnostics.fields.get("replica"),
+                    local_admission_ms=round(
+                        (time.monotonic() - local_started) * 1000, 3
+                    ),
+                )
+            raise
         finally:
             if decoding:
                 self._decoding -= 1
@@ -853,6 +919,7 @@ class PrefillAdmission:
         queued_at: Optional[float] = None,
         on_reprice: Optional[Callable[[int], None]] = None,
         route: Optional[PrefillRoute] = None,
+        diagnostics: Optional[ChatDiagnostics] = None,
     ) -> AsyncGenerator[Any, None]:
         """Adapt vLLM's native output and scheduler timing events."""
         iterator: Optional[AsyncIterator[Any]] = None
@@ -868,6 +935,7 @@ class PrefillAdmission:
                 queued_at=queued_at,
                 on_reprice=on_reprice,
                 route=route,
+                diagnostics=diagnostics,
             ) as observe:
                 if observe is None:
                     return
@@ -878,13 +946,12 @@ class PrefillAdmission:
                     finished = getattr(output, "finished", False)
                     if need_queue_sample and (first or finished):
                         need_queue_sample = not self._record_engine_queue(output)
-                    if finished or (
-                        first
-                        and any(
-                            len(getattr(choice, "token_ids", ()))
-                            for choice in getattr(output, "outputs", ())
-                        )
-                    ):
+                    # A terminal response can release the gate without a token.
+                    has_tokens = first and any(
+                        len(getattr(choice, "token_ids", ()))
+                        for choice in getattr(output, "outputs", ())
+                    )
+                    if finished or has_tokens:
                         actual = getattr(output, "prompt_token_ids", None)
                         cached = getattr(output, "num_cached_tokens", None)
                         if first and shadow is not None:
@@ -895,6 +962,7 @@ class PrefillAdmission:
                             len(actual) if actual is not None else tokens,
                             cached,
                             finished=finished,
+                            has_tokens=has_tokens,
                         )
                         first = False
                     yield output

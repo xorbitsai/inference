@@ -32,6 +32,12 @@ class LargePrefillClient:
     def __init__(self, notify: Callable[[str, str], Awaitable[str]], reselect=None):
         self.notify = notify
         self.reselect = reselect
+        self.rpc_stats = {
+            "reselect_attempts": 0.0,
+            "reselect_rpc_seconds": 0.0,
+            "reselect_timeouts": 0.0,
+            "reselect_errors": 0.0,
+        }
         self.tasks: set[asyncio.Task] = set()
         # Ordered by local queue entry. Only a live XL heartbeat can offer
         # a slot, so idle replicas never poll the supervisor for each waiter.
@@ -93,13 +99,21 @@ class LargePrefillClient:
 
     async def _offer(self, ticket, future, route, deadline, closed):
         rid = "pr-" + uuid.uuid4().hex
+        started = time.monotonic()
+        self.rpc_stats["reselect_attempts"] += 1
         try:
             async with timeout(_RPC_SECONDS):
                 remaining = deadline - time.monotonic()
                 peer = await self.reselect(ticket, route, time.time() + remaining, rid)
+        except asyncio.TimeoutError:
+            self.rpc_stats["reselect_timeouts"] += 1
+            return
         except Exception:
+            self.rpc_stats["reselect_errors"] += 1
             logger.debug("XL peer unavailable", exc_info=True)
             return
+        finally:
+            self.rpc_stats["reselect_rpc_seconds"] += time.monotonic() - started
         if peer is not None:
             offer = PrefillRedirect(peer, rid)
             if (

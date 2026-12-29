@@ -231,6 +231,33 @@ OTEL metrics are semantically equivalent to the Supervisor-side Prometheus metri
 
 ---
 
+## Observing extra-large vLLM prefills
+
+Open **LLM SLO → vLLM · Extra-large prefill routing**. Scrape both Worker and Supervisor endpoints. The panels group by cluster and model UID. An XL prefill starts when admission charges at least 524,288 uncached tokens. A short event can finish between scrapes, so check the start count even when the active gauge is zero.
+
+- Supervisor refreshes `xinference:xl_prefill_routing_events` every 15 s. `initial_redirect` counts changes to first preference. `probe_available`, `probe_full` and `probe_error` count peer samples. A changed preference can still fail to reserve a slot.
+- Worker refreshes `xinference:vllm_xl_prefill_*` every 5 s, once per replica. `active` is instantaneous. Other fields are cumulative snapshots that reset on replacement. Apply `increase` before aggregating. Missing samples and zero denominators should leave gaps.
+- Follow `reselect_attempts` → `reselect_redirects` → `target_arrivals` → `target_admissions` → `target_first_outputs`. A waiter can make multiple attempts. Only a source that gives up its place counts as a redirect. A target can receive a request and still time out before admission. Check response status separately to measure completed requests.
+- `blocked_*` counts the first failing guard per capacity check, including reservation rechecks. `reselect_rpc_seconds` overlaps `handoff_seconds` (target reservation to chat entry). Do not add them. `target_wait_seconds` measures only time spent at the target gate.
+
+For the mean long-prefill admission delay in seconds, including XL and the original budget carried to transferred requests, use the following query.
+
+```promql
+sum by (cluster, model_uid) (
+  increase(xinference:vllm_long_prefill_admission_wait_seconds{engine_index="replica"}[15m])
+)
+/
+(sum by (cluster, model_uid) (
+  increase(xinference:vllm_long_prefill_admissions{engine_index="replica"}[15m])
+) > 0)
+```
+
+With `XINFERENCE_AGENT_DIAGNOSTICS` enabled, group `agent_inference` engine records by `prefill_class` (`short`, `long_hot`, `long_cold`, `xl`). The long threshold follows the admission policy. Use `prefill_cache_reported` to separate verified cache counts from estimates. `xl_active_at_entry` describes only the local replica. Join a `prefill_redirect` record to the target engine record by hashed `inference_id` and sum their `local_admission_ms` for combined gate wait. If either side is missing, record an incomplete sample. `xl_handoff_ms` marks a transferred chat. `local_first_output_ms` runs from the local gate to the first generated token. Measure end-to-end TTFT at the client or gateway.
+
+When a stream moves before its first token, Xoscar may log a generator exception named `PrefillRedirect`. Correlate it with the target record and final API outcome before classifying it as a failure.
+
+Compare windows with similar arrival rates, input sizes, cache hits and XL overlap. Report sample counts, ordinary cold wait and TTFT, hot and short TTFT P95/P99, XL completion rate, errors and output tokens/s. Selection favors a healthy peer, so a comparison of transferred and local requests alone cannot establish a causal effect.
+
 ## Use-Case Matrix
 
 | Operations Scenario | Key Metrics | Dashboard |

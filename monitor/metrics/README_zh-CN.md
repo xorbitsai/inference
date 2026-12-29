@@ -231,6 +231,33 @@ OTEL 指标与 Supervisor 端 Prometheus 指标语义等价，命名采用 OTLP 
 
 ---
 
+## 观察 vLLM 超长 Prefill
+
+打开 **LLM SLO → vLLM · 超长 Prefill 选路**，同时采集 Worker 和 Supervisor 的指标，按集群和模型 UID 查看。准入时预计未命中量达到 524,288 个 token 即计为超长请求。短时事件可能发生在两次采集之间，在途数为零时也要看开始次数。
+
+- Supervisor 每 15 秒刷新 `xinference:xl_prefill_routing_events`。`initial_redirect` 统计初选顺序改变次数，后续预留仍可能失败。`probe_available`、`probe_full`、`probe_error` 分别统计对端有容量、无容量和探测失败的次数。
+- Worker 每 5 秒按副本上报 `xinference:vllm_xl_prefill_*`。`active` 是瞬时在途数，其他字段是累计值快照，副本替换时会重置。先对每条序列求 `increase` 再汇总，缺样或分母为零时保留空白。
+- 依次核对尝试 `reselect_attempts`、源端移交 `reselect_redirects`、目标收到 `target_arrivals`、目标准入 `target_admissions` 和目标产出首个 token `target_first_outputs`。一次等待可能多次尝试，只有源端真正退出本地队列才计为移交。目标收到后仍可能在准入前超时。完整请求成功率另查最终响应状态。
+- `blocked_*` 每次容量检查只计第一个触发的保护条件，包含目标预留时的复查。`reselect_rpc_seconds` 与 `handoff_seconds`（目标预留至进入目标聊天方法）有重叠，不能相加。`target_wait_seconds` 只包含目标端准入等待。
+
+下面的查询计算长请求平均准入等待秒数，包含超长请求及改道请求沿用的原始等待预算。
+
+```promql
+sum by (cluster, model_uid) (
+  increase(xinference:vllm_long_prefill_admission_wait_seconds{engine_index="replica"}[15m])
+)
+/
+(sum by (cluster, model_uid) (
+  increase(xinference:vllm_long_prefill_admissions{engine_index="replica"}[15m])
+) > 0)
+```
+
+开启 `XINFERENCE_AGENT_DIAGNOSTICS` 后，按 `agent_inference` 引擎记录的 `prefill_class` 区分短输入、长热、普通长冷和超长请求（`short`、`long_hot`、`long_cold`、`xl`）。长请求阈值遵循准入配置。用 `prefill_cache_reported` 区分引擎上报与预估，`xl_active_at_entry` 仅反映进入本副本准入队列时的状态。通过哈希化的 `inference_id` 关联源端 `prefill_redirect` 和目标端 `engine`，两端 `local_admission_ms` 相加得到总准入等待。任一侧缺失时标记样本不完整。`xl_handoff_ms` 标识已移交请求，`local_first_output_ms` 从本地进入准入开始计至首个生成 token。端到端首字延迟使用客户端或网关数据。
+
+流式请求在首字前移交时，Xoscar 可能打印 `PrefillRedirect` 生成器异常。请关联目标端记录和 API 最终状态后再判断请求是否失败。
+
+上线前后选择到达速率、输入长度、缓存命中量和超长请求重叠程度相近的窗口。报告样本数、普通长冷准入等待和首字延迟、长热及短输入首字 P95/P99、超长请求完成率、错误数和每秒输出 token 数。改道会优先选择健康副本，单独比较移交组与本地组不能证明策略收益。
+
 ## 指标用途矩阵
 
 | 运营场景 | 关键指标 | 对应面板 |
