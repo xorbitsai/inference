@@ -208,8 +208,15 @@ class ModelRegistry:
         self.check_model_uri(model_spec)
 
         with self.lock:
-            for model_name in self.builtin_models + [
-                spec.model_name for spec in self.models
+            # A catalog update replaces the built-in families at runtime, so
+            # the names captured when this registry was created can be stale.
+            builtin_names = set(self.builtin_models)
+            builtin_names.update(
+                family.model_name for family in self.get_builtin_model_families()
+            )
+            for model_name in [
+                *builtin_names,
+                *(spec.model_name for spec in self.models),
             ]:
                 if model_spec.model_name == model_name:
                     raise ValueError(
