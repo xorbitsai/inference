@@ -165,3 +165,24 @@ def test_unclosed_display_math_with_many_row_separators_is_linear():
     out = process_ocr_result_with_latex(text)
 
     assert out == f"$$\n\n$$\n\\begin{{aligned}}\n{body}\n\\end{{aligned}}\n$$\n"
+
+
+@pytest.mark.parametrize("symbol", ["infty", "alpha", "pi"])
+def test_symbol_at_the_end_of_a_line_keeps_the_newline(symbol):
+    text = f"$$\nx = \\{symbol}\n$$\n\nNext paragraph."
+
+    assert process_ocr_result_with_latex(text) == text
+
+
+@pytest.mark.parametrize("output_format", ["markdown", "html", "latex"])
+@pytest.mark.parametrize("bracket, formula", [("[4pt]", r"\[c\]"), ("(b)", r"\(c\)")])
+def test_bracket_after_a_row_break_is_not_a_delimiter(output_format, bracket, formula):
+    rows = f"$$\n\\begin{{array}}{{l}}\na \\\\{bracket} d\n\\end{{array}}\n$$\n"
+
+    out = process_ocr_result_with_latex(rows + formula, output_format)
+
+    assert out == rows + process_ocr_result_with_latex(formula, output_format)
+
+
+def test_formula_after_a_line_break_is_converted():
+    assert process_ocr_result_with_latex(r"a \\\(x\)") == r"a \\$x$"
