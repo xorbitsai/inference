@@ -130,6 +130,9 @@ class ReasoningParser:
         keep_tags: bool = False,
     ) -> ChatCompletionChunkDelta:
         """Split reasoning on complete markers, releasing unfinished text at the end."""
+        # A request can turn thinking on for a model without reasoning tags.
+        if not self.reasoning_end_tag:
+            return ChatCompletionChunkDelta(content=text)
         previous_text = previous_texts[-1]
         current_text = previous_texts[-1] = previous_text + text
         if self.reasoning_end_tag not in previous_text:
@@ -280,6 +283,8 @@ class ReasoningParser:
         """
         if not isinstance(model_output, str):
             model_output = model_output["text"]
+        if not self.reasoning_end_tag:
+            return None, model_output
         # DeepSeek R1 doesn't generate <think> now.
         # Thus we assume the reasoning content is always at the start.
         # Ref https://huggingface.co/deepseek-ai/DeepSeek-R1/commit/8a58a132790c9935686eb97f042afa8013451c9f
