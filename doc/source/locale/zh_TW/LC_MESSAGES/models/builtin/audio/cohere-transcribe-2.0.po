@@ -40,9 +40,36 @@ msgid "Specifications"
 msgstr "規格"
 
 #: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:15
-msgid "**Model ID:** CohereLabs/cohere-transcribe-2.0"
-msgstr "**模型 ID:** CohereLabs/cohere-transcribe-2.0"
+msgid "**transformers model ID:** CohereLabs/cohere-transcribe-2.0"
+msgstr "**transformers 模型 ID:** CohereLabs/cohere-transcribe-2.0"
 
-#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:17
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:16
+msgid "**vLLM model ID:** CohereLabs/cohere-transcribe-2.0-vllm"
+msgstr "**vLLM 模型 ID:** CohereLabs/cohere-transcribe-2.0-vllm"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:22
 msgid "Execute the following command to launch the model::"
 msgstr "執行以下命令啟動模型::"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:27
+msgid "Available engines"
+msgstr "可用引擎"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:29
+msgid "``transformers``"
+msgstr "``transformers``"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:30
+msgid "``vLLM``"
+msgstr "``vLLM``"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0.rst:20
+msgid ""
+"Use ``--model-engine vLLM`` on Linux with an NVIDIA GPU and "
+"``vllm[audio]==0.36.0``. For word timestamps, Xinference aligns the vLLM "
+"transcript on CPU using the same weights and the Transformers processor "
+"from the selected hub."
+msgstr ""
+"在配備 NVIDIA GPU 的 Linux 系統上，安裝 ``vllm[audio]==0.36.0`` 並使用 ``--model-"
+"engine vLLM`` 啟動。要求詞級時間戳記時，Xinference 會在 CPU 上使用同一份權重和所選來源的 Transformers "
+"處理器對齊 vLLM 轉錄文字。"

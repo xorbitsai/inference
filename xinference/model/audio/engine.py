@@ -34,6 +34,7 @@ from .audio8_tts_sglang import SGLangOmniAudio8TTSModel
 from .breeze_tts import BreezeTTS2Model
 from .cohere_transcribe import FAMILY as COHERE_TRANSCRIBE_FAMILY
 from .cohere_transcribe import TransformersCohereTranscribeModel
+from .cohere_transcribe_vllm import VLLMCohereTranscribeModel
 from .confucius4_r2t2 import LlamaR2T2AudioModel, VLLMR2T2AudioModel
 from .dots_tts import DotsTTSEditModel, is_dots_tts_python_supported
 from .engine_family import SUPPORTED_ENGINES, AudioEngineModel
@@ -314,6 +315,32 @@ print(json.dumps([missing, installed, cuda_version, origin]))
                 if isinstance(runtime, tuple)
                 else f"Engine {cls.engine_name} library could not be loaded."
             )
+
+
+class VLLMCohereTranscribeAudioModel(VLLMCohereTranscribeModel, _VersionedAudioEngine):
+    runtime_name = "Cohere Transcribe 2"
+    engine_name = "vLLM"
+    versioned_distribution = "vllm"
+    required_libs = ("vllm", "transformers")
+    requires_ffmpeg = True
+    _missing_ffmpeg = "Cohere Transcribe 2 requires the ffmpeg executable."
+    _check_runtime_version = staticmethod(VLLMCohereTranscribeModel.check_vllm_version)
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if platform.system() != "Linux" or not has_cuda_device():
+            return False, "Cohere Transcribe 2 vLLM requires Linux with NVIDIA CUDA."
+        return True
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return cls.is_model_family_supported(model_family) and cls.check_host() is True
+
+    @classmethod
+    def is_model_family_supported(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == COHERE_TRANSCRIBE_FAMILY and _is_engine(
+            model_family, "vLLM"
+        )
 
 
 class MossTranscribeDiarizeAudioEngine(_VersionedAudioEngine):
@@ -988,6 +1015,7 @@ def register_builtin_audio_engines() -> None:
         VLLMAceMusicAudioModel,
         VLLMR2T2AudioModel,
         VLLMQwen3ASRAudioModel,
+        VLLMCohereTranscribeAudioModel,
         VLLMQwen3TTSAudioModel,
         VLLMMossTranscribeDiarizeAudioModel,
     ]
