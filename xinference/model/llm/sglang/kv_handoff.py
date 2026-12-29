@@ -116,8 +116,6 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
     limit = config.get("max_total_tokens")
     if any(v is not None and (type(v) is not int or v <= 0) for v in (page, limit)):
         return False
-    if page and limit and not usable_pages(limit, page):
-        return False
     try:
         spec = json.loads((Path(model_path) / "config.json").read_text())
     except (OSError, ValueError):
@@ -127,6 +125,17 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
     kind = spec.get("model_type")
     arch = spec.get("architectures") or []
     dtype = config.get("kv_cache_dtype", "auto")
+    # SRT 0.5.23 overrides the CUDA page size for V4.1 and DSA. For
+    # backend-selected sizes, even one-token pages must fit both guards.
+    if kind == "deepseek_v41":
+        page = 256
+    elif kind == "glm_moe_dsa":
+        kpool = spec.get("index_kpool", 1)
+        if type(kpool) is not int or kpool < 1:
+            return False
+        page = 64 * kpool
+    if limit and not usable_pages(limit, page or 1):
+        return False
     if kind == "deepseek_v41" and "DeepseekV41ForCausalLM" in arch:
         # SRT 0.5.23 rejects V4.1 pipeline parallelism before pool creation.
         # Avoid starting the weight daemon for an impossible launch.
@@ -329,6 +338,11 @@ def _launch(model, launch, path, slot, previous, tp, pp):
             model.__dict__.pop("_kv_handoff", None)
         else:
             validate_ranks(previous if source else path, path, tp, pp)
+            # Use the running pool's layout, including bounded replay where
+            # V4.1 has compression ratios but no paged SWA window.
+            model._kv_compression_ratios = json.loads(
+                (path / "0.ready").read_text()
+            ).get("ratios")
     except BaseException:
         result[0].shutdown()
         raise

@@ -1129,3 +1129,13 @@ msgstr ""
 "ventana deslizante. Si queda poca memoria y la ventana deslizante no tiene un "
 "asignador independiente, el nuevo motor puede conservar las páginas de prefijos "
 "expulsadas en una caché que puede liberar cuando sea necesario."
+
+#: user_guide/launch.rst:722
+msgid ""
+"When DeepSeek V4.1 Flash shares KV, changing ``max_running_requests`` or "
+"``chunked_prefill_size`` requires a new deployment because these settings "
+"determine the cache layout."
+msgstr ""
+"Cuando DeepSeek V4.1 Flash comparte la caché KV, los parámetros "
+"``max_running_requests`` y ``chunked_prefill_size`` determinan su distribución. "
+"Cambiar cualquiera de ellos requiere volver a desplegar el modelo."

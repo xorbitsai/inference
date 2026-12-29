@@ -498,6 +498,18 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             and supported(self.model_path, self._model_config or {}, version)
         )
 
+    def _reload_parameters(self) -> Dict[str, str]:
+        parameters = super()._reload_parameters()
+        if (
+            getattr(self, "_kv_handoff", False)
+            and getattr(self, "_kv_compression_ratios", None) is not None
+        ):
+            # SRT sizes V4.1 compressor state and SWA from these settings.
+            # The replacement must map the serving engine's exact layout.
+            parameters.pop("max_running_requests", None)
+            parameters.pop("chunked_prefill_size", None)
+        return parameters
+
     def _resolve_weight_cache(self) -> None:
         # The Worker probes retention before load() sanitizes the config.
         # PP and Xavier are eligible only together with the shared KV pool.

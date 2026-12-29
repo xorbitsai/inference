@@ -313,3 +313,12 @@ msgstr ""
 "SGLang 0.5.23 では、DeepSeek V2/V3 の MLA、GLM-5.3 の DSA、DeepSeek V4.1 Flash の圧縮 KV "
 "キャッシュも引き継げます。TP、PP、各ステージのレイヤー分割は変更しないでください。SGLang で V4.1 を実行するには PP = 1 "
 "が必要です。各エンジンには個別のリクエスト状態と十分なスライディングウィンドウ用ページが必要です。メモリが逼迫した場合、スライディングウィンドウ専用のアロケータがなければ、新しいエンジンは削除されたプレフィックスページを解放可能なキャッシュとして保持できます。"
+
+#: user_guide/launch.rst:722
+msgid ""
+"When DeepSeek V4.1 Flash shares KV, changing ``max_running_requests`` or "
+"``chunked_prefill_size`` requires a new deployment because these settings "
+"determine the cache layout."
+msgstr ""
+"DeepSeek V4.1 Flash で KV を共有する場合、``max_running_requests`` と "
+"``chunked_prefill_size`` はキャッシュの配置に影響します。どちらかを変更するには、モデルを再デプロイしてください。"

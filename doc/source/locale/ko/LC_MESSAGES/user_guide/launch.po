@@ -1014,3 +1014,12 @@ msgstr ""
 "캐시도 인계할 수 있습니다. TP, PP 및 단계별 레이어 분할을 그대로 유지하세요. SGLang에서 V4.1은 PP = 1이어야 합니다. 각 "
 "엔진에는 독립적인 요청 상태와 충분한 슬라이딩 윈도우 페이지가 필요합니다. 메모리가 부족할 때 별도의 슬라이딩 윈도우 할당자가 없으면 새 엔진은"
 " 제거된 접두사 페이지를 회수 가능한 캐시로 유지할 수 있습니다."
+
+#: user_guide/launch.rst:722
+msgid ""
+"When DeepSeek V4.1 Flash shares KV, changing ``max_running_requests`` or "
+"``chunked_prefill_size`` requires a new deployment because these settings "
+"determine the cache layout."
+msgstr ""
+"DeepSeek V4.1 Flash에서 KV 캐시를 공유할 때는 ``max_running_requests`` 와 "
+"``chunked_prefill_size`` 가 캐시 배치를 결정하므로 둘 중 하나를 변경하려면 모델을 다시 배포해야 합니다."

@@ -320,6 +320,12 @@ def test_stage_local_eligibility(
         assert not kv_handoff.supported(str(tmp_path), config, "0.5.23")
         config.update(tp_size=4, pp_size=1)
     assert kv_handoff.supported(str(tmp_path), config, "0.5.23")
+    # SRT overrides page sizes for DSA and V4.1 even if omitted.
+    minimum = {"deepseek_v41": 1792, "glm_moe_dsa": 832}.get(model_type, 769)
+    for limit in (512, minimum - 1, minimum):
+        assert kv_handoff.supported(
+            str(tmp_path), dict(config, max_total_tokens=limit), "0.5.23"
+        ) is (limit == minimum)
     for key, value in (
         ("pp_size", 3),
         ("kv_cache_dtype", "int4"),
@@ -581,6 +587,57 @@ def test_paged_compressor_sentinel_and_peer_fallback(
         kv_layout._v41(kv_layout.Layout(pool._xinference_rank), pool)
 
 
+def test_v41_replay_shares_only_compressed_pages(
+    tmp_path, monkeypatch, pool_factory_torch
+):
+    torch = pool_factory_torch
+    path = generation(tmp_path, 0)
+    monkeypatch.setenv(kv_handoff.GENERATION, str(path))
+    runtime = sys.modules["sglang.srt.runtime_context"]
+    features = SimpleNamespace(enable_encoder_swa_bounded_replay=True)
+    monkeypatch.setattr(runtime, "get_exec", lambda: SimpleNamespace(features=features))
+    raw = torch.ones((17 + 3) * 8, dtype=torch.uint8)
+    monkeypatch.setattr(kv_rank, "_map_pool", lambda *_: raw)
+
+    def build(_, *, full_max_total_num_tokens):
+        encoding = SimpleNamespace(name="v41")
+        kv = SimpleNamespace(device="cpu", page_size=128, kv_layout=encoding)
+        state = SimpleNamespace(request_scoped=True)
+
+        def allocate(p):
+            p.kv_buffer = [torch.empty((17, 8), device=p.device, dtype=torch.uint8)]
+
+        kv_layout._compressed(lambda p: kv_layout._shapes(allocate, p), kv)
+        state.buffer = kv_layout._state_shapes(
+            lambda _, device: torch.zeros(8, device=device), state, device="cpu"
+        )
+        return SimpleNamespace(
+            full_size=full_max_total_num_tokens,
+            page_size=256,
+            start_layer=0,
+            layer_num=1,
+            dtype=torch.uint8,
+            _unified_kv=False,
+            swa_req_ring_size=None,
+            needs_paged_swa_allocator=False,
+            swa_size=0,
+            kv_pools={2: kv},
+            index_pools={},
+            kv_layout=encoding,
+            compression_ratios=[2],
+            kv_source_layers=[0],
+            sliding_window=128,
+            compress_state_pools=[state],
+            indexer_compress_state_pools=[],
+        )
+
+    pool = kv_layout._build(build, None, full_max_total_num_tokens=4096)
+    assert pool._xinference_rank.window is None
+    assert pool.kv_pools[2].kv_buffer[0].data_ptr() == raw.data_ptr()
+    assert not pool.compress_state_pools[0].buffer.is_meta
+    assert json.loads((path / "0.ready").read_text())["window"] is None
+
+
 def test_dsa_tp2_pp2_stage_manifest(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     source, target = generation(tmp_path, 0), generation(tmp_path, 1)
@@ -719,6 +776,9 @@ def test_window_agreement_rejects_tombstones_and_overlap(tmp_path):
 
     assert layout([[], [0]]) == layout([[], [3]])
     assert layout([[0], []]) != layout([[], [0]])
+    shared = layout([[], [0]])
+    offer["shared"] = 1
+    assert layout([[], [0]]) != shared
     with pytest.raises(ValueError, match="Overlapping"):
         layout([[1], [1]])
     with pytest.raises(ValueError, match="Overlapping"):
@@ -762,14 +822,25 @@ async def test_sglang_health_waits_for_scheduler(monkeypatch, window):
         await model.check_kv_health()
 
 
-def test_sglang_shared_handoff_validates_reload_settings(monkeypatch):
-    model = WeightCachedModel()
-    model._weight_cache_engine = "sglang"
+@pytest.mark.parametrize(
+    "layout",
+    [{}, {"ratios": [2, 1], "window": 4096}, {"ratios": [2, 1], "window": None}],
+)
+def test_sglang_shared_handoff_validates_reload_settings(tmp_path, monkeypatch, layout):
+    from ..sglang.core import SGLANGModel
+
+    model = object.__new__(SGLANGModel)
     model._init_weight_cache(dict(enable_weight_cache=True))
     model._kv_handoff = True
     model._weight_cache = SimpleNamespace(client_config=dict)
     model.model_path = "/model"
     model._sanitize_model_config = dict
+    model._kv_pool = Mock()
+    path = generation(tmp_path, 0)
+    kv_handoff.write_record(
+        path / "0.ready", dict(rank=[0, 0, 0], layers=[0], **layout)
+    )
+    kv_handoff._launch(model, Mock(), path, 0, None, 1, 1)
     monkeypatch.setitem(
         sys.modules, "sglang.srt.server_args", SimpleNamespace(ServerArgs=dict)
     )
@@ -779,6 +850,11 @@ def test_sglang_shared_handoff_validates_reload_settings(monkeypatch):
         chunked_prefill_size=1024,
         schedule_conservativeness=0.8,
     )
+    if "ratios" in layout:
+        for key in ("max_running_requests", "chunked_prefill_size"):
+            with pytest.raises(ValueError, match="SGLang KV handoff"):
+                model.validate_reload({key: patch.pop(key)})
+    assert set(model.get_reload_config()["parameters"]) == set(patch)
     assert model.validate_reload(patch) == patch
     for setting in (
         dict(context_length=4096),
@@ -893,8 +969,8 @@ def test_lend_reserves_strict_prefill_budget_on_both_sides(tmp_path, rank_schedu
     assert not core.root_node.children and not rank.pins and rank.held is None
 
 
-@pytest.mark.parametrize("rollback", [False, True])
-def test_pressure_preserves_writable_prefixes(tmp_path, rank_scheduler, rollback):
+@pytest.mark.parametrize("outcome", ["accept", "rollback", "reject"])
+def test_pressure_preserves_writable_prefixes(tmp_path, rank_scheduler, outcome):
     scheduler, Key = rank_scheduler
     source, target = generation(tmp_path, 0), generation(tmp_path, 1)
     (target / "source").write_text(source.name)
@@ -924,6 +1000,15 @@ def test_pressure_preserves_writable_prefixes(tmp_path, rank_scheduler, rollback
     assert result["blocks"] == 66
     assert allocator.available_size() == 65 * page
     assert set(rank.held.tolist()).isdisjoint(allocator.free_pages.tolist())
+    if outcome == "reject":
+        dst.max_req_len = 64 * page + 1
+        with pytest.raises(ValueError, match="Insufficient writable"):
+            replacement.accept(dst, source.name)
+        dst.flush_cache.assert_not_called()
+        assert replacement.staging and replacement.peer is None
+        rank.reclaim(src, target.name)
+        assert set(allocator.free_pages.tolist()) == all_pages - {rank.first}
+        return
     dst.tree_cache.protected_size = lambda: page
     dst.tree_cache.evictable_size = lambda: 65 * page
     assert replacement.accept(dst, source.name) == result
@@ -936,7 +1021,7 @@ def test_pressure_preserves_writable_prefixes(tmp_path, rank_scheduler, rollback
         writable.component(1).value.tolist()
         == (tokens[: 65 * page] + (replacement.first - rank.first) * page).tolist()
     )
-    if rollback:
+    if outcome == "rollback":
         rank.reclaim(src, target.name)
         assert set(allocator.free_pages.tolist()) == all_pages - {rank.first}
     else:
@@ -1042,10 +1127,12 @@ def test_swa_handoff_admission_and_release(
     class Observer:
         full_tokens_per_layer: int
         swa_tokens_per_layer: int
+        max_total_num_tokens: int
 
     @dataclass(frozen=True, slots=True)
     class Inquirer:
         pool_stats_observer: Observer
+        max_total_num_tokens: int
 
     class LockResult:
         def to_dec_params(self):
@@ -1092,16 +1179,26 @@ def test_swa_handoff_admission_and_release(
         swa = build(rank.window).token_to_kv_pool_allocator
         mapping = torch.zeros(8192 + page, dtype=torch.long)
         sched.token_to_kv_pool_allocator = SimpleNamespace(
+            _kvcache=SimpleNamespace(_xinference_rank=rank),
             full_attn_allocator=full,
             swa_attn_allocator=swa,
             free_group=None,
             translate_loc_from_full_to_swa=mapping.__getitem__,
             set_full_to_swa_mapping=mapping.__setitem__,
         )
-        sched.pool_stats_observer = Observer(8192, 4096)
-        # The checker is initialized before the load inquirer in SRT.
+
+        def clear(pool):
+            pool.full_attn_allocator.free_pages = None
+            pool.swa_attn_allocator.free_pages = None
+
+        kv_rank._clear(clear, sched.token_to_kv_pool_allocator)
+        assert full.available_size() == rank.tokens()
+        assert swa.available_size() == rank.window.tokens()
+        startup = rank.count * page
+        sched.pool_stats_observer = Observer(8192, 4096, startup)
+        sched.load_inquirer = Inquirer(sched.pool_stats_observer, startup)
         rank.capacity(sched)
-        sched.load_inquirer = Inquirer(sched.pool_stats_observer)
+        check_capacity(sched, rank)
         sched.chunked_prefill_size = 512
         tree = sched.tree_cache
         tree.sliding_window_size = 128
@@ -1140,6 +1237,9 @@ def test_swa_handoff_admission_and_release(
             sched.full_tokens_per_layer
             == checker.full_tokens_per_layer
             == observer.full_tokens_per_layer
+            == checker.max_total_num_tokens
+            == observer.max_total_num_tokens
+            == sched.load_inquirer.max_total_num_tokens
             == rank.tokens()
         )
         assert (

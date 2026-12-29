@@ -1129,3 +1129,13 @@ msgstr ""
 "janela deslizante. Quando há pouca memória e a janela deslizante não tem um "
 "alocador separado, o novo mecanismo pode manter as páginas de prefixo removidas "
 "em um cache que pode liberar quando necessário."
+
+#: user_guide/launch.rst:722
+msgid ""
+"When DeepSeek V4.1 Flash shares KV, changing ``max_running_requests`` or "
+"``chunked_prefill_size`` requires a new deployment because these settings "
+"determine the cache layout."
+msgstr ""
+"Quando o DeepSeek V4.1 Flash compartilha o cache KV, os parâmetros "
+"``max_running_requests`` e ``chunked_prefill_size`` determinam sua organização. "
+"Alterar qualquer um deles exige uma nova implantação."

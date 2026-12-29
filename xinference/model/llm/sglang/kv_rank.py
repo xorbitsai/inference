@@ -90,20 +90,22 @@ class Rank:
         if self.window is None:
             return
 
-        # SRT freezes both the observer and its load inquirer. The latter
-        # is constructed after init_invariant_checker on the first call.
+        # Refresh both frozen snapshots without changing admission limits.
         swa = self.window.tokens()
         observer = replace(
             scheduler.pool_stats_observer,
+            max_total_num_tokens=full,
             full_tokens_per_layer=full,
             swa_tokens_per_layer=swa,
         )
         scheduler.full_tokens_per_layer = checker.full_tokens_per_layer = full
         scheduler.swa_tokens_per_layer = checker.swa_tokens_per_layer = swa
         scheduler.pool_stats_observer = checker.pool_stats_observer = observer
-        inquirer = getattr(scheduler, "load_inquirer", None)
-        if inquirer is not None:
-            scheduler.load_inquirer = replace(inquirer, pool_stats_observer=observer)
+        scheduler.load_inquirer = replace(
+            scheduler.load_inquirer,
+            pool_stats_observer=observer,
+            max_total_num_tokens=full,
+        )
 
     def snapshot(self, core, *, pin=True, window_nodes=None):
         import torch
@@ -675,7 +677,8 @@ HOOKS = {
     "mem_cache.allocator.paged.PagedTokenToKVPoolAllocator.clear": _clear,
     "mem_cache.allocator.swa.SWATokenToKVPoolAllocator.clear": _clear,
     "managers.tp_worker.TpModelWorker.get_worker_info": _worker_info,
-    "managers.scheduler.Scheduler.init_invariant_checker": _init,
+    # The load inquirer captures the startup limit after the checker is built.
+    "managers.scheduler.Scheduler.init_load_inquirer": _init,
     "managers.scheduler.Scheduler.set_internal_state": _dispatch,
     "managers.scheduler.Scheduler.flush_cache": _flush,
 }

@@ -1141,3 +1141,13 @@ msgstr ""
 " gleitende Fenster. Bei knappem Speicher kann die neue Engine verdrängte "
 "Präfixseiten als freigebbaren Cache behalten, wenn das gleitende Fenster keinen "
 "eigenen Allokator hat."
+
+#: user_guide/launch.rst:722
+msgid ""
+"When DeepSeek V4.1 Flash shares KV, changing ``max_running_requests`` or "
+"``chunked_prefill_size`` requires a new deployment because these settings "
+"determine the cache layout."
+msgstr ""
+"Wenn DeepSeek V4.1 Flash den KV-Cache gemeinsam nutzt, bestimmen "
+"``max_running_requests`` und ``chunked_prefill_size`` dessen Speicheraufteilung."
+" Änderungen an einem dieser Parameter erfordern eine erneute Bereitstellung."
