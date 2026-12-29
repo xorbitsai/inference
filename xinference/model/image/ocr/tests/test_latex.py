@@ -209,3 +209,25 @@ def test_only_an_odd_run_of_backslashes_ends_a_formula(
         return process_ocr_result_with_latex(text, output_format)
 
     assert process(body) == process("BODY").replace("BODY", body)
+
+
+@pytest.mark.parametrize("output_format", ["markdown", "html", "latex"])
+@pytest.mark.parametrize("opening, closing", [("\\[", "\\]"), ("\\(", "\\)")])
+def test_two_row_breaks_before_a_delimiter_are_kept(output_format, opening, closing):
+    def process(first, before=""):
+        text = f"{before}{opening}{first}{closing} text {opening}b{closing}"
+        return process_ocr_result_with_latex(text, output_format)
+
+    expected = process("FIRST")
+    assert " text " in expected
+    assert process("a\\\\\\\\") == expected.replace("FIRST", "a\\\\\\\\")
+    # The same goes for an opening delimiter.
+    assert process("a", before="\\\\\\\\") == "\\\\\\\\" + expected.replace(
+        "FIRST", "a"
+    )
+
+
+def test_excessive_backslashes_are_reduced_to_a_row_break():
+    text = "$$\na \\\\\\\\ b \\\\\\\\[4pt] c\n$$"
+
+    assert process_ocr_result_with_latex(text) == "$$\na \\\\ b \\\\[4pt] c\n$$"

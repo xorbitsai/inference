@@ -39,6 +39,8 @@ _SYMBOL_SPACE_RE = re.compile(
     r"|Delta|Sigma|Pi|infty|pm|times|div|neq|leq|geq|approx|in|subset|supset"
     r"|int|sum|prod|partial|nabla|sqrt)[^\S\n]"
 )
+# An odd run before a bracket is made of row breaks and a delimiter, so it is kept.
+_EXCESSIVE_BACKSLASHES_RE = re.compile(r"(?<!\\)(?!(?:\\\\)*\\[\[\]()])\\{4,}")
 # An even run of backslashes before a bracket is made of row breaks, as in
 # "\\[4pt]" and "a \\) b". Only an odd run ends with a delimiter.
 _BLOCK_FORMULA_RE = re.compile(
@@ -274,7 +276,7 @@ def clean_latex_syntax(text: str) -> str:
 
     # Fix double backslashes that might be mangled, but preserve LaTeX delimiters
     # Only fix excessive backslashes (3+), not double backslashes which are valid LaTeX
-    cleaned = re.sub(r"\\\\{3,}", r"\\\\", cleaned)
+    cleaned = _EXCESSIVE_BACKSLASHES_RE.sub(r"\\\\", cleaned)
 
     # Fix fractions that might be incorrectly spaced
     cleaned = re.sub(
