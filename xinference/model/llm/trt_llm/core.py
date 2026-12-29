@@ -164,7 +164,11 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         return match_model(llm_family, llm_spec, quantization)
 
     def load(self):
-        from .compat import prepare_runtime, validate_runtime_version
+        from .compat import (
+            configure_decode_graphs,
+            prepare_runtime,
+            validate_runtime_version,
+        )
 
         config = dict(self._model_config)
         connector = config.get("kv_connector_config")
@@ -265,6 +269,8 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             )
             self._cache_enabled = True
             self._xavier_cache_config = cache_config
+        elif native_pd is None and connector is None:
+            configure_decode_graphs(config, runtime_version)
         try:
             prepare_runtime(config, engine_version=runtime_version)
             if isinstance(config.get("speculative_config"), dict):

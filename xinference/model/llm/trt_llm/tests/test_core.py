@@ -129,6 +129,72 @@ def model(monkeypatch):
     result.stop()
 
 
+@pytest.mark.parametrize(
+    "options,limit",
+    [
+        ({}, 128),
+        ({"max_batch_size": 33}, 33),
+        ({"max_batch_size": 40}, 40),
+        ({"max_batch_size": 63}, 63),
+        ({"max_num_tokens": 73}, 73),
+        ({"max_batch_size": 256, "max_num_tokens": 512}, 128),
+    ],
+)
+def test_ordinary_decode_graph_coverage(model, options, limit):
+    model.stop()
+    model._model_config.update(options)
+    model.load()
+    graphs = model._engine.kwargs["cuda_graph_config"]
+    sizes = graphs["batch_sizes"]
+    assert graphs["enable_padding"] is True
+    assert sizes == sorted(set(sizes))
+    assert sizes[:32] == list(range(1, 33))
+    assert sizes[-1] == limit
+    for batch in range(33, limit + 1):
+        padded = next(size for size in sizes if size >= batch)
+        assert padded == min((batch + 7) // 8 * 8, limit)
+    assert "cuda_graph_config" not in model._model_config
+
+
+@pytest.mark.parametrize("graphs", [None, {}, {"batch_sizes": [1, 4, 16]}])
+def test_explicit_decode_graph_config_wins(model, graphs):
+    model.stop()
+    model._model_config["cuda_graph_config"] = graphs
+    model.load()
+    assert model._engine.kwargs["cuda_graph_config"] == graphs
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"max_batch_size": 32},
+        {"max_num_tokens": 16},
+        {"max_batch_size": "invalid"},
+        {"max_beam_width": 2},
+        {"torch_compile_config": {}},
+        {"sparse_attention_config": {}},
+        {"cache_transceiver_config": {}},
+        {"attn_backend": "FLASHINFER"},
+        {"sampler_type": "TRTLLMSampler"},
+        {"kv_connector_config": {"connector": "lmcache-mp"}},
+    ],
+)
+def test_decode_graph_defaults_leave_other_execution_modes_alone(model, options):
+    model.stop()
+    model._model_config.update(options)
+    model.load()
+    assert "cuda_graph_config" not in model._engine.kwargs
+
+
+@pytest.mark.parametrize("version", ["1.3.0rc24", "1.4.0rc3"])
+def test_newer_runtimes_keep_native_graph_defaults(model, monkeypatch, version):
+    model.stop()
+    monkeypatch.setattr("importlib.metadata.version", lambda name: version)
+    model._model_config["tensor_parallel_size"] = 1
+    model.load()
+    assert "cuda_graph_config" not in model._engine.kwargs
+
+
 @pytest.mark.parametrize("as_json", [False, True])
 def test_native_lmcache_connector_is_forwarded_to_parallel_engine(
     model, monkeypatch, as_json
@@ -485,6 +551,7 @@ def test_draft_target_launch_options(model, depth, expected):
     model.stop()
     model.load()
     options = model._engine.kwargs
+    assert "cuda_graph_config" not in options
     assert vars(options["speculative_config"]) == {
         "decoding_type": "DraftTarget",
         "speculative_model": "/draft",
@@ -525,6 +592,7 @@ def test_explicit_speculation_wins_and_engine_cannot_mutate_launch_config(
 
     def create(**kwargs):
         assert vars(kwargs["speculative_config"]) == native
+        assert "cuda_graph_config" not in kwargs
         assert kwargs["disable_overlap_scheduler"] is False
         assert "draft_model_path" not in kwargs
         assert "num_speculative_tokens" not in kwargs
