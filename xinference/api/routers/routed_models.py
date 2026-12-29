@@ -43,7 +43,7 @@ async def _storage(operation: Callable[[], _T]) -> _T:
 
 
 async def lookup(api: RESTfulAPI, uid: str) -> RoutedModel | None:
-    if api._provider_store is None or not uid.startswith("routed:"):
+    if not uid.startswith("routed:") or api._provider_store is None:
         return None
     store = _store(api)
     route = await _storage(lambda: store.get(uid))
