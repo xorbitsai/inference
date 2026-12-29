@@ -647,6 +647,14 @@ def main():
             model['launch_engine'] = None
             model['available_engines_section'] = ''
 
+        if model['model_family'] == 'cohere_asr_v2' and 'vLLM' in engines:
+            model['launch_note'] = (
+                'Use ``--model-engine vLLM`` on Linux with an NVIDIA GPU and '
+                '``vllm[audio]==0.36.0``. For word timestamps, Xinference aligns the '
+                'vLLM transcript on CPU using the same weights and the Transformers '
+                'processor from the selected hub.'
+            )
+
         rendered = env.get_template('audio.rst.jinja').render(model)
         output_file_path = os.path.join(output_dir, f"{model['model_name'].lower()}.rst")
         with open(output_file_path, 'w') as output_file:
