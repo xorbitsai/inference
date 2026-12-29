@@ -197,6 +197,11 @@ from .streaming_outcome import (
 )
 from .utils import get_request_route_path, require_chat_model, require_model
 
+try:
+    from pydantic_core import from_json as _embedding_from_json
+except ImportError:  # Pydantic v1 or an older pydantic-core
+    _embedding_from_json = None
+
 logger = logging.getLogger(__name__)
 
 INFERENCE_ADMISSION_VERSION = 1
@@ -1576,7 +1581,15 @@ def _encode_embeddings_base64(embedding: Union[bytes, str]) -> str:
         packed = struct.pack(f"<{len(row)}f", *row)
         return base64.b64encode(packed).decode("ascii")
 
-    result = json.loads(embedding)
+    # Parsing the model's JSON dominates base64 encoding for batched vectors.
+    if _embedding_from_json is None:
+        result = json.loads(embedding)
+    else:
+        try:
+            result = _embedding_from_json(embedding)
+        except ValueError:
+            # Preserve inputs accepted by the standard library.
+            result = json.loads(embedding)
     for item in result.get("data") or []:
         vector = item.get("embedding")
         if isinstance(vector, list):
