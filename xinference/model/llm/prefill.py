@@ -22,7 +22,14 @@ from typing import (
 )
 
 from ...core.exceptions import RequestQueueFullError
+from ...core.large_prefill import PrefillRoute
 from ...inference_diagnostics import engine_timings
+from .large_prefill import (
+    XL_TOKENS,
+    LargePrefillClient,
+    LargePrefillLease,
+    release_offer,
+)
 
 RECOVERY_SECONDS = 1.0
 _RATE_MAX_AGE = 30.0
@@ -128,6 +135,7 @@ class PrefillAdmission:
         self.policy = policy
         self.pressure = pressure or EnginePressure
         self._incremental = incremental
+        self._large_prefill: Optional[LargePrefillClient] = None
         self.waiting: OrderedDict[str, _Waiter] = OrderedDict()
         self.max_long = policy.max_long
         self._actor_limit: Optional[int] = None
@@ -367,6 +375,10 @@ class PrefillAdmission:
         return self._effective_budget
 
     def _reprice(self, item: _Waiter, cost: int) -> None:
+        if self._large_prefill is not None and self._large_prefill.waiting:
+            for future, (waiter, _, _) in list(self._large_prefill.waiting.items()):
+                if waiter is item:
+                    del self._large_prefill.waiting[future]
         self.pending += cost - item.cost
         item.cost = cost
         if cost < self.policy.long_tokens:
@@ -506,6 +518,7 @@ class PrefillAdmission:
         tokens: int,
         resident_probe: Optional[Callable[[], Awaitable[int]]],
         allow_fast: bool,
+        route: Optional[PrefillRoute] = None,
     ) -> tuple[int, int]:
         if request_id in self.waiting:
             raise ValueError("Duplicate queued request ID")
@@ -534,18 +547,51 @@ class PrefillAdmission:
             refresh = asyncio.create_task(
                 self._refresh_resident(waiter, resident_probe)
             )
+        deadline = now + self.policy.timeout_ms / 1000
+        client = self._large_prefill
+        transfer = None
+        taken = False
+        if (
+            route is not None
+            and route.pair
+            and client is not None
+            and client.reselect is not None
+            and not future.done()
+            and allow_fast
+            and tokens < XL_TOKENS
+        ):
+            transfer = asyncio.get_running_loop().create_future()
+            client.waiting[transfer] = (waiter, route, deadline)
         try:
             # On Python 3.10/3.11 wait_for can swallow cancellation when
             # the grant completes in the same turn. Keep the grant separate
             # so cleanup can tell whether it must return a claimed slot.
-            done, _ = await asyncio.wait(
-                {future},
-                timeout=max(
-                    0, self.policy.timeout_ms / 1000 - (time.monotonic() - now)
-                ),
-            )
-            if not done:
-                raise asyncio.TimeoutError
+            while True:
+                done, _ = await asyncio.wait(
+                    {future, transfer} if transfer is not None else {future},
+                    return_when=asyncio.FIRST_COMPLETED,
+                    timeout=max(0, deadline - time.monotonic()),
+                )
+                if not done:
+                    raise asyncio.TimeoutError
+                # A concurrent local grant, repricing to hot or cancellation
+                # wins. Only this task can commit a handoff before submit().
+                if future.done():
+                    break
+                if (
+                    transfer is not None
+                    and client is not None
+                    and transfer in client.waiting
+                    and self.waiting.get(request_id) is waiter
+                    and waiter.cost == cost
+                    and time.monotonic() < deadline
+                ):
+                    taken = True
+                    raise transfer.result()
+                if transfer is not None and client is not None:
+                    client.waiting.pop(transfer, None)
+                    client.spawn(release_offer(transfer.result()))
+                    transfer = None
             extra = future.result()
             if self.waiting.get(request_id) is not waiter:
                 raise asyncio.CancelledError
@@ -576,6 +622,12 @@ class PrefillAdmission:
                 self._forget(scope)
             return waiter.cost, extra
         finally:
+            if transfer is not None and client is not None:
+                client.waiting.pop(transfer, None)
+                if not transfer.done():
+                    transfer.cancel()
+                elif not taken:
+                    client.spawn(release_offer(transfer.result()))
             if refresh is not None:
                 refresh.cancel()
 
@@ -603,6 +655,20 @@ class PrefillAdmission:
         self._stats["long_prefill_engine_queue_samples"] += 1
         self._stats["long_prefill_engine_queue_seconds"] += queue_ms / 1000
         return True
+
+    def large_prefill_capacity(self) -> int:
+        """Spare routing slots while the other replica prefills a large input."""
+        from ...core.large_prefill import spare_slots
+
+        load = self.pressure()
+        return spare_slots(
+            load.waiting,
+            load.running,
+            load.max_sequences,
+            load.peak_kv_usage,
+            self.pending,
+            time.monotonic() < self._slow_until,
+        )
 
     def snapshot(self) -> dict[str, float]:
         now = time.monotonic()
@@ -636,9 +702,16 @@ class PrefillAdmission:
         shadow: Optional[dict] = None,
         queued_at: Optional[float] = None,
         on_reprice: Optional[Callable[[int], None]] = None,
+        route: Optional[PrefillRoute] = None,
     ) -> AsyncIterator[Optional[Callable[..., None]]]:
         """Hold a claim until first output. A repriced multimodal retry yields None."""
         started = time.monotonic() if queued_at is None else queued_at
+        lease = None
+        expires = route.deadline if route is not None else None
+        if expires is not None:
+            if started >= expires:
+                raise RequestQueueFullError("Long prefill queue timed out")
+            started = min(started, expires - self.policy.timeout_ms / 1000)
         cost = uncached_input_tokens(tokens, resident)
         heavy = cost >= self.policy.long_tokens
         self.pending += cost
@@ -654,6 +727,8 @@ class PrefillAdmission:
             if released:
                 return
             released = True
+            if lease is not None:
+                lease.close()
             self.pending -= cost
             if held:
                 self._submitted.discard(request_id)
@@ -675,6 +750,7 @@ class PrefillAdmission:
                     tokens,
                     resident_probe,
                     allow_fast,
+                    route,
                 )
                 heavy = held = cost >= self.policy.long_tokens
                 if not heavy:
@@ -685,6 +761,10 @@ class PrefillAdmission:
                         on_reprice(tokens - cost)
                         yield None
                         return
+            if expires is not None and time.monotonic() >= expires:
+                raise RequestQueueFullError("Long prefill queue timed out")
+            if self._large_prefill is not None and cost >= XL_TOKENS:
+                lease = LargePrefillLease(self._large_prefill)
             submitted = time.monotonic()
             if shadow is not None:
                 shadow["charged_tokens"] = cost
@@ -772,6 +852,7 @@ class PrefillAdmission:
         shadow: Optional[dict] = None,
         queued_at: Optional[float] = None,
         on_reprice: Optional[Callable[[int], None]] = None,
+        route: Optional[PrefillRoute] = None,
     ) -> AsyncGenerator[Any, None]:
         """Adapt vLLM's native output and scheduler timing events."""
         iterator: Optional[AsyncIterator[Any]] = None
@@ -786,6 +867,7 @@ class PrefillAdmission:
                 shadow=shadow,
                 queued_at=queued_at,
                 on_reprice=on_reprice,
+                route=route,
             ) as observe:
                 if observe is None:
                     return

@@ -58,6 +58,7 @@ from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
+from ....core.large_prefill import chat_route
 from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_load import EngineLoad
 from ....device_utils import is_npu_available, is_vacc_available
@@ -4369,6 +4370,11 @@ class VLLMModel(WeightCachedModel, LLM):
                     )
                     if shadow.get("active"):
                         schedule = partial(mm_shadow.submit, admission)
+            # The generator can be advanced in a different actor task. Capture
+            # the internal reservation here, not at the first stream read.
+            route = chat_route.get()
+            if route is not None and not prompt_dict.get("multi_modal_data"):
+                schedule = partial(schedule, route=route)
             results_generator = schedule(
                 request_id,
                 count,

@@ -85,6 +85,8 @@ from ..constants import (
     XINFERENCE_TOKEN_ROUTER_ENABLED,
     XINFERENCE_TOKEN_ROUTER_HEARTBEAT_TIMEOUT_SECONDS,
     XINFERENCE_TOKEN_ROUTER_STALE_RETENTION_SECONDS,
+    xl_prefill_reselect_enabled,
+    xl_prefill_routing_enabled,
 )
 from ..core.model import ModelActor
 from ..core.status_guard import InstanceInfo, LaunchStatus
@@ -111,6 +113,7 @@ from .download_task_store import (
     DownloadTaskStore,
 )
 from .exceptions import DrainReplicaChanged, ModelNotReadyError, ScaleInNotStarted
+from .large_prefill import LargePrefillGroup, PrefillRoute
 from .launch_strategy import (
     IdleFirstLaunchStrategy,
     reserve_free_gpu_slots,
@@ -377,6 +380,9 @@ class ReplicaInfo:
         default_factory=dict
     )
     pending_service_notification: bool = False
+    large_prefill: Optional[LargePrefillGroup] = field(
+        default=None, repr=False, compare=False
+    )
 
 
 def _invalidate_replica_capabilities(info: ReplicaInfo) -> None:
@@ -10182,6 +10188,135 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return model, reserved, owner
         return model, reserved
 
+    def _large_prefill_pair(self, uid: str, info: ReplicaInfo) -> tuple:
+        if len(info.active_replica_ids) != 2:
+            return ()
+        instances = getattr(self, "_replica_instances", {})
+        pair = tuple((r, instances.get((uid, r))) for r in info.active_replica_ids)
+        if not all(self._replica_is_routable(uid, r, info, gen) for r, gen in pair):
+            return ()
+        return pair
+
+    def large_prefill_event(
+        self, replica_model_uid: str, ticket: str, action: str
+    ) -> str:
+        """Short, idempotent lease operations; never await a model on this path."""
+        uid, replica = parse_replica_model_uid(replica_model_uid)
+        info = self._model_uid_to_replica_info.get(uid)
+        if info is None or replica not in info.active_replica_ids:
+            return "skip"
+        pair = self._large_prefill_pair(uid, info)
+        if (
+            not pair
+            or not XINFERENCE_PREFILL_ROUTING
+            or not xl_prefill_routing_enabled()
+        ):
+            info.large_prefill = None
+            return "skip"
+        group = info.large_prefill
+        if group is None or group.instances != pair:
+            group = info.large_prefill = LargePrefillGroup(pair)
+        now = time.monotonic()
+        result = group.event(replica, ticket, action, now)
+        if result == "grant" and group.sampling(replica, ticket):
+            # One bounded probe per lease heartbeat, not one per incoming chat.
+            peer = next(r for r, _ in pair if r != replica)
+            tasks = self.__dict__.setdefault("_large_prefill_probes", set())
+            task = asyncio.create_task(
+                self._sample_large_prefill_peer(uid, peer, group, replica, ticket, now)
+            )
+            group.probe = task
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        return result
+
+    async def _sample_large_prefill_peer(
+        self,
+        uid: str,
+        peer: int,
+        group: LargePrefillGroup,
+        replica: int,
+        ticket: str,
+        at: float,
+    ) -> None:
+        try:
+            model = await self._get_replica_model(
+                uid, peer, rpc_timeout=_CHAT_ROUTING_PROBE_TIMEOUT
+            )
+            slots = await xo.wait_for(
+                model.get_large_prefill_capacity(), _CHAT_ROUTING_PROBE_TIMEOUT
+            )
+        except Exception:
+            # Old workers and unavailable measurements preserve normal routing.
+            slots = 0
+        group.sample(replica, ticket, at, slots if type(slots) is int else 0)
+
+    async def reselect_prefill(
+        self, source: str, ticket: str, route: PrefillRoute, deadline: float, rid: str
+    ):
+        """Claim one fresh, shared diversion slot without moving local work."""
+        if not XINFERENCE_PREFILL_ROUTING or not xl_prefill_reselect_enabled():
+            return None
+        uid, replica = parse_replica_model_uid(source)
+        info = self._model_uid_to_replica_info.get(uid)
+        group = info.large_prefill if info is not None else None
+        if group is None or group.instances != route.pair:
+            return None
+        peer = next(r for r, _ in route.pair if r != replica)
+
+        def valid():
+            state = getattr(self, "_replica_autoscalers", {}).get(uid)
+            return (
+                time.time() < deadline
+                and self._model_uid_to_replica_info.get(uid) is info
+                and info.large_prefill is group
+                and group.instances == self._large_prefill_pair(uid, info)
+                and group.sampling(replica, ticket)
+                and not (state and state.should_avoid(peer))
+                and info.flights.can_redirect(route.prefix, route.reservation)
+            )
+
+        # Reuse this heartbeat's probe, even if its response races this RPC.
+        if group.probe is not None:
+            await asyncio.shield(group.probe)
+        if not valid() or not group.redirect(replica, time.monotonic()):
+            return None
+        model = await self._get_replica_model(
+            uid, peer, rpc_timeout=_CHAT_ROUTING_PROBE_TIMEOUT
+        )
+        handed_off = False
+        try:
+            reserved = await xo.wait_for(
+                model.reserve_prefill_transfer(rid, deadline),
+                _CHAT_ROUTING_PROBE_TIMEOUT,
+            )
+            if reserved is True and valid():
+                handed_off = True
+                return model
+            return None
+        finally:
+            if not handed_off:
+                # Even a timed-out RPC can have acquired a reservation.
+                try:
+                    await xo.wait_for(model.release_chat_reservation(rid), 0.1)
+                except Exception:
+                    logger.debug("Peer reservation cleanup failed", exc_info=True)
+
+    def _prefer_large_prefill_peer(
+        self, uid: str, info: ReplicaInfo, candidates: List[int]
+    ) -> None:
+        group = info.large_prefill
+        if group is None or len(candidates) != 2 or not XINFERENCE_PREFILL_ROUTING:
+            return
+        if group.instances != self._large_prefill_pair(uid, info):
+            info.large_prefill = None
+            return
+        state = getattr(self, "_replica_autoscalers", {}).get(uid)
+        if state is not None and state.should_avoid(candidates[1]):
+            return
+        if group.redirect(candidates[0], time.monotonic()):
+            candidates.reverse()
+
     def finish_chat_prefill(
         self, model_uid: str, prefix: str, reservation: str
     ) -> None:
@@ -10410,6 +10545,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         candidates = ids[start:] + ids[:start]
         if state is not None:
             candidates = sorted(candidates, key=state.should_avoid)
+        if getattr(replica_info, "large_prefill", None) is not None:
+            self._prefer_large_prefill_peer(model_uid, replica_info, candidates)
         last_error = ModelNotReadyError(f"Model {model_uid} has no available replica")
         saved_stopping: Optional[
             Tuple[Exception, int, Optional[ReplicaInfo], Optional[int]]
@@ -10516,6 +10653,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         *,
         prefix: Optional[str] = None,
         reservation_id: Optional[str] = None,
+        unbound: bool = False,
+        reroutable: Optional[dict[int, PrefillRoute]] = None,
     ) -> tuple[list[int], dict[int, Any]]:
         replicas = (preferred, *(r for r in info.active_replica_ids if r != preferred))
 
@@ -10611,6 +10750,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 batch.plan(info.flights, loads)
         cached, prompt_length = {}, 0
         tracker = getattr(self, "_block_tracker_mapping", {}).get(model_uid)
+        unsupported = tracker is None
         model = next((model for model, _ in snapshots if model is not None), None)
         if (
             loads
@@ -10620,12 +10760,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
 
             async def match():
+                nonlocal unsupported
                 config = request["config"]
                 tokens = await xo.wait_for(
                     model.get_chat_routing_tokens(request["messages"], config),
                     _CHAT_ROUTING_PROBE_TIMEOUT,
                 )
                 if not tokens:
+                    unsupported = tokens is None
                     return {}, 0
                 cached = await xo.wait_for(
                     tracker.match_routing_prefixes(tokens, config.get("cache_salt")),
@@ -10698,6 +10840,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not loads:
             return sorted(replicas, key=lambda replica: replica not in models), models
         ranked = sorted(replicas, key=score)
+        pinned = False
         if (
             slot is not None
             and batch is not None
@@ -10706,6 +10849,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             # A producer can finish during this request's own token lookup.
             target = None
+            follower = None
             owner = batch.owners.get(slot.prefix)
             if owner and info.flights.owns(slot.prefix, owner[1]):
                 target = owner[0]
@@ -10727,6 +10871,37 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if target is not None:
                 ranked.remove(target)
                 ranked.insert(0, target)
+                pinned = bool(owner or follower is not None or batch.spread)
+        # A prefix hint alone is not affinity. Leave concurrent groups, known
+        # cache advantages and producer/follower reservations on their route.
+        if (
+            unbound
+            and (
+                getattr(info, "large_prefill", None) is not None
+                or reroutable is not None
+            )
+            and len(loads) == len(replicas) == 2
+            and not pinned
+            and (batch is None or len(batch.slots) == 1)
+            and (not prefix or slot is not None)
+            and cached.get(ranked[0] + 1, 0) == cached.get(ranked[1] + 1, 0)
+        ):
+            first = ranked[0]
+            # Initial skew blocks immediate diversion. A later offer must
+            # pass a fresh capacity check even if this peer was busy here.
+            if loads[ranked[1]] <= loads[first] + 1:
+                self._prefer_large_prefill_peer(model_uid, info, ranked)
+            if (
+                reroutable is not None
+                and first == ranked[0]
+                and reservation_id
+                and (unsupported or all(r + 1 in cached for r in replicas))
+            ):
+                pair = self._large_prefill_pair(model_uid, info)
+                if pair:
+                    reroutable[first] = PrefillRoute(
+                        pair, request["prefix_hint"], reservation_id
+                    )
         return ranked, models
 
     async def _get_affinity_model(
@@ -10775,6 +10950,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         models: Dict[int, Any] = {}
         ranked = None
+        reroutable: Optional[dict[int, PrefillRoute]] = None
+        if (
+            routing_request
+            and routing_request.get("allow_prefill_reselect") is True
+            and routing_request.get("prefix_hint")
+            and not routing_request.get("interactive")
+            and routing_key is None
+            and len(info.active_replica_ids) == 2
+            and XINFERENCE_PREFILL_ROUTING
+            and xl_prefill_reselect_enabled()
+        ):
+            reroutable = {}
         if routing_request and len(info.active_replica_ids) > 1:
             try:
                 ranked, models = await self._rank_chat_replicas(
@@ -10784,6 +10971,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     routing_request,
                     prefix=prefix,
                     reservation_id=reservation_id,
+                    unbound=routing_key is None,
+                    reroutable=reroutable,
                 )
                 candidates = iter(ranked)
             except asyncio.TimeoutError:
@@ -10905,10 +11094,28 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             needs_capacity_probe = reservation_id is None
                             if reservation_id is not None:
                                 try:
-                                    reserved = available = await xo.wait_for(
-                                        model.reserve_chat_request(reservation_id),
-                                        _AFFINITY_CAPACITY_TIMEOUT,
-                                    )
+                                    route = (reroutable or {}).get(replica)
+                                    if route is not None:
+                                        try:
+                                            reserved = await xo.wait_for(
+                                                # Retained actors must deserialize arguments
+                                                # before they can report a missing method.
+                                                model.reserve_reroutable_chat(
+                                                    route.pair,
+                                                    route.prefix,
+                                                    route.reservation,
+                                                ),
+                                                _AFFINITY_CAPACITY_TIMEOUT,
+                                            )
+                                        except AttributeError:
+                                            # Retained actor without reselect support.
+                                            reserved = False
+                                    if not reserved:
+                                        reserved = await xo.wait_for(
+                                            model.reserve_chat_request(reservation_id),
+                                            _AFFINITY_CAPACITY_TIMEOUT,
+                                        )
+                                    available = reserved
                                     if reserved:
                                         reserved_model = model
                                 except asyncio.TimeoutError:

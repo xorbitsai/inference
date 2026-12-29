@@ -566,6 +566,28 @@ Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disabl
 
 Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` counts requests admitted as long whose uncached input fell below ``long_tokens`` after vLLM reported a cache hit.
 
+With prefill admission enabled and exactly two routable vLLM replicas,
+Xinference routes around very large prefills by default. While one replica
+processes an estimated 524,288 or more uncached tokens, the Supervisor can send
+unbound requests to the other replica. It respects session affinity, prefix
+reservations and known cache advantages.
+
+Overload protection always applies. Each fresh load sample allows at most two
+extra requests. Stale data, a backlog, high KV cache usage, slow short requests
+or insufficient capacity stop redirection.
+
+An eligible cold, text-only chat waiting for admission can switch replicas once
+before engine submission. The destination checks capacity again and uses the
+original admission deadline. If the check fails, the request keeps its place in
+the local queue. Keep worker clocks synchronized.
+
+Initial redirection and reselection are both on by default. Set
+``XINFERENCE_XL_PREFILL_RESELECT=0`` to disable only reselection while waiting
+for admission. Set ``XINFERENCE_XL_PREFILL_ROUTING=0`` to disable both options.
+Apply the same settings to the API, Supervisor and workers before startup.
+Setting ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor also disables both
+options.
+
 Long prompt admission (SGLang, TRT-LLM, MLX)
 ============================================
 
