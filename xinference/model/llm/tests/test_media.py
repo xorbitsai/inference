@@ -280,6 +280,22 @@ def test_decode_image_accepts_data_uri_and_http(server, allow_loopback):
     assert _decode_image(f"{server}/ok").size == (2, 2)
 
 
+def test_decode_image_applies_exif_orientation():
+    from ..utils import _decode_image
+
+    def data_uri(exif):
+        # A phone stores a portrait photo as landscape pixels plus a tag.
+        buffer = BytesIO()
+        Image.new("RGB", (4, 2)).save(buffer, format="JPEG", exif=exif)
+        encoded = base64.b64encode(buffer.getvalue()).decode()
+        return f"data:image/jpeg;base64,{encoded}"
+
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: rotate 90 degrees clockwise to view
+    assert _decode_image(data_uri(exif.tobytes())).size == (2, 4)
+    assert _decode_image(data_uri(b"Exif\0\0broken")).size == (4, 2)
+
+
 @pytest.mark.parametrize(
     ("module", "cls_name", "key"),
     [

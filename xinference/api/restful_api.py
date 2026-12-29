@@ -314,6 +314,8 @@ def _check_image_response_format(response_format: Optional[str]) -> None:
 
 def _open_upload_image(fp: Any, field: str) -> Image.Image:
     """Open and decode an uploaded image, treating bad data as a client error."""
+    from ..model.llm.media import apply_exif_orientation
+
     try:
         image = Image.open(fp)
         # Image.open only reads the header; decode now so that truncated or
@@ -323,7 +325,7 @@ def _open_upload_image(fp: Any, field: str) -> Image.Image:
     # truncated or otherwise undecodable data.
     except OSError as e:
         raise InvalidModelRequestError(f"{field} must be a valid image file") from e
-    return image
+    return apply_exif_orientation(image)
 
 
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
