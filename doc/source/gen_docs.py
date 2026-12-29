@@ -113,6 +113,12 @@ def mock_platform_checks():
         vllm_core.muse_python_error = lambda family: None
         vllm_core._minicpm5_moe_vllm_error = lambda *args, **kwargs: None
 
+        try:
+            from xinference.model.llm.transformers.multimodal import glm_loop
+            glm_loop._glm54_runtime_error = lambda: None
+        except ImportError:
+            pass
+
         # Mock SGLang platform checks if available
         try:
             import xinference.model.llm.sglang.core as sglang_core

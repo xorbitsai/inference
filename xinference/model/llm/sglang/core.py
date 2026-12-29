@@ -272,6 +272,23 @@ def _image_data_url(path: str) -> str:
 
 def _glm54_runtime_error() -> Optional[str]:
     # Day-zero images can carry a version older than the public release.
+    # The pinned build scans every model module on the first registry query.
+    try:
+        from sglang.srt.environ import envs
+        from sglang.srt.models.glm_loop import (
+            EntryClass,
+            GlmLoopForConditionalGeneration,
+        )
+
+        if "glm_loop" not in envs.SGLANG_DISABLED_MODEL_ARCHS.get() and (
+            EntryClass is GlmLoopForConditionalGeneration
+            or isinstance(EntryClass, list)
+            and GlmLoopForConditionalGeneration in EntryClass
+        ):
+            return None
+    except Exception:
+        # Other builds may register the architecture from a different module.
+        pass
     try:
         from sglang.srt.models.registry import ModelRegistry
 
@@ -761,6 +778,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
         if self.model_family.has_architecture(
             "DeepseekV41ForCausalLM",
+            "GlmLoopForConditionalGeneration",
             "GlmMoeDsaForCausalLM",
             "KimiK31ForConditionalGeneration",
             "MuseSparkForConditionalGeneration",

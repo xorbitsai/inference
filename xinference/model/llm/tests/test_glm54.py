@@ -83,6 +83,8 @@ def test_glm54_runtime_registry(monkeypatch, cls, module):
     model.model_family = match_llm(
         "glm-5.4", model_format="fp8", model_size_in_billions=754, quantization="FP8"
     )
+    if cls is sg.SGLANGVisionModel:
+        monkeypatch.setitem(sys.modules, "sglang.srt.models.glm_loop", None)
     architectures = set()
     registry = SimpleNamespace(get_supported_archs=lambda: architectures)
     monkeypatch.setitem(sys.modules, module, SimpleNamespace(ModelRegistry=registry))
@@ -369,3 +371,62 @@ def test_glm54_forced_tools(monkeypatch):
     assert not model._uses_openai_forced_tools({"tool_choice": "auto"})
     with pytest.raises(ValueError, match="declared tool"):
         model._prepare_openai_forced_tool_config({"tools": [], "tool_choice": tool})
+
+
+def test_glm54_sglang_timeout():
+    model = object.__new__(sg.SGLANGVisionModel)
+    model.model_family = match_llm("glm-5.4", "pytorch", 754, "none")
+    assert model._get_launch_timeout() == sg.LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT
+
+
+def test_glm54_sglang_entry(monkeypatch):
+    entry = type("GlmLoopForConditionalGeneration", (), {})
+    disabled = set()
+    envs = SimpleNamespace(
+        SGLANG_DISABLED_MODEL_ARCHS=SimpleNamespace(get=lambda: disabled)
+    )
+    monkeypatch.setitem(sys.modules, "sglang.srt.environ", SimpleNamespace(envs=envs))
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.models.glm_loop",
+        SimpleNamespace(EntryClass=[entry], GlmLoopForConditionalGeneration=entry),
+    )
+    monkeypatch.setitem(sys.modules, "sglang.srt.models.registry", None)
+    assert sg._glm54_runtime_error() is None
+    disabled.add("glm_loop")
+    assert sg._glm54_runtime_error()
+
+
+def test_glm54_sampling():
+    from ..transformers.multimodal.glm_loop import GlmLoopModel
+
+    build = object.__new__(GlmLoopModel).build_generate_kwargs
+    assert build({}) == {"max_new_tokens": 512}
+    sampling = dict(temperature=0.7, top_p=0.8, top_k=10, repetition_penalty=1.2)
+    assert build(dict(sampling, max_tokens=20)) == dict(
+        sampling, do_sample=True, max_new_tokens=20
+    )
+    assert build(dict(sampling, temperature=0)) == dict(
+        do_sample=False, max_new_tokens=512, repetition_penalty=1.2
+    )
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("choice", ["auto", "none"])
+def test_glm54_tool_choice(monkeypatch, stream, choice):
+    from ..transformers.multimodal.glm_loop import Glm4_1VModel, GlmLoopModel
+
+    tools = [{"type": "function", "function": {"name": "lookup"}}]
+    context = {"tools": tools, "reasoning_effort": "high"}
+    config = dict(
+        stream=stream, tool_choice=choice, tools=tools, chat_template_kwargs=context
+    )
+    monkeypatch.setattr(
+        Glm4_1VModel, "build_direct_chat_result", lambda self, messages, config: config
+    )
+    result = object.__new__(GlmLoopModel).build_direct_chat_result([], config)
+    expected = tools if choice == "auto" else None
+    assert result.get("tools") == expected
+    assert result["chat_template_kwargs"].get("tools") == expected
+    assert result["chat_template_kwargs"]["reasoning_effort"] == "high"
+    assert config["tools"] == context["tools"] == tools
