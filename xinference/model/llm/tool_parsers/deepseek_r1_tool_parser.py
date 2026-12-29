@@ -223,6 +223,47 @@ class DeepseekR1ToolParser(ToolParser):
 
         return results
 
+    def _find_wrapper_start(
+        self, text: str, position: int, *, final: bool = False
+    ) -> int:
+        end_len = len(self.tool_call_end_token)
+        start = text.find(self._WRAPPER_START, position)
+        while start != -1:
+            header = self._CALL_HEADER.search(text, position, start)
+            if header is None:
+                return start
+            call_close = self._find_call_end(text, header.end(), final=final)
+            if call_close == -1 or start < call_close:
+                if call_close == -1:
+                    wrapper_start = find_outside_json_string(
+                        text,
+                        self._WRAPPER_START,
+                        header.end(),
+                        self.tool_call_start_token,
+                        final=final,
+                    )
+                    return wrapper_start
+                fence_len = len(self._FENCE_END)
+                limit = (
+                    call_close - fence_len
+                    if call_close - header.end() >= fence_len
+                    and text.startswith(self._FENCE_END, call_close - fence_len)
+                    else call_close
+                )
+                wrapper_start = find_outside_json_string(
+                    text[:limit],
+                    self._WRAPPER_START,
+                    header.end(),
+                    self.tool_call_start_token,
+                    final=final,
+                )
+                if wrapper_start != -1:
+                    return wrapper_start
+            position = call_close + end_len
+            if position > start:
+                start = text.find(self._WRAPPER_START, position)
+        return -1
+
     def _get_function_calls(self, model_output: str) -> List[str]:
         """
         Extract all function calls and content blocks from model output.
@@ -240,7 +281,9 @@ class DeepseekR1ToolParser(ToolParser):
         last_end = 0
         start_len = len(self._WRAPPER_START)
         end_len = len(self._WRAPPER_END)
-        while (start := model_output.find(self._WRAPPER_START, last_end)) != -1:
+        while (
+            start := self._find_wrapper_start(model_output, last_end, final=True)
+        ) != -1:
             wrapper_end = self._find_wrapper_end(
                 model_output, start + start_len, final=True
             )

@@ -185,6 +185,36 @@ def test_unwrapped_call_with_literal_call_end():
     ]
 
 
+@pytest.mark.parametrize(
+    "text_value",
+    [
+        f"{WRAPPER_BEGIN}hello{WRAPPER_END}",
+        f"keep {CALL_END} and {WRAPPER_BEGIN}hello{WRAPPER_END} inside",
+    ],
+)
+def test_unwrapped_call_with_literal_wrapper_markers(text_value):
+    parser = DeepseekR1ToolParser()
+    args = {"text": text_value}
+    output = _call("write_note", json.dumps(args, ensure_ascii=False), wrapped=False)
+    assert parser.extract_tool_calls(output) == [(None, "write_note", args)]
+
+
+def test_unwrapped_call_with_literal_wrapper_markers_before_wrapped_call():
+    parser = DeepseekR1ToolParser()
+    first = {"text": f"{WRAPPER_BEGIN}hello{WRAPPER_END}"}
+    second = {"text": "after"}
+    output = (
+        _call("write_note", json.dumps(first, ensure_ascii=False), wrapped=False)
+        + _call("write_note", json.dumps(second, ensure_ascii=False), wrapped=True)
+        + " end"
+    )
+    assert parser.extract_tool_calls(output) == [
+        (None, "write_note", first),
+        (None, "write_note", second),
+        (" end", None, None),
+    ]
+
+
 def test_parallel_calls_preserve_literal_markers_in_first_call():
     parser = DeepseekR1ToolParser()
     first_text = f"first {CALL_END} {WRAPPER_END} {CALL_BEGIN}"
