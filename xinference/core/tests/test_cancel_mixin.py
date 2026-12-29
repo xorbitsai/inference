@@ -61,9 +61,67 @@ def test_log_async_redacts_execution_handles(caplog):
     assert business_value in caplog.text
 
 
+def test_log_async_redacts_positional_execution_handle(caplog):
+    import asyncio
+    import logging
+
+    from ..utils import log_async
+
+    logger = logging.getLogger("test_cancel_mixin.log_async_positional_redaction")
+    caplog.set_level(logging.DEBUG, logger=logger.name)
+
+    execution_handle = "execution-handle-positional-secret-7b3e"
+    business_value = "business-positional-visible-2c9f"
+    return_value = "return-visible-6a4d"
+
+    @log_async(logger=logger)
+    async def decorated(execution_handle, business_value):
+        return return_value
+
+    result = asyncio.run(decorated(execution_handle, business_value))
+
+    assert result == return_value
+    assert business_value in caplog.text
+    assert execution_handle not in caplog.text
+
+
 async def _registered_task(mixin, request_id, registered, finish):
     registered.set_result(mixin._add_running_task(request_id))
     await finish.wait()
+
+
+@pytest.mark.asyncio
+async def test_stale_cleanup_does_not_remove_other_live_request():
+    mixin = CancelMixin()
+    task_a, finish_a, handle_h = await _start_registered(mixin, "request-a")
+    task_b = finish_b = handle_b = None
+    try:
+        finish_a.set()
+        await asyncio.wait_for(task_a, timeout=1.0)
+
+        task_b, finish_b, handle_b = await _start_registered(mixin, "request-b")
+        assert handle_b != handle_h
+
+        mixin._cleanup_execution_handle("request-a", handle_h, task_a)
+
+        assert not task_b.done()
+        assert handle_b in mixin._execution_handles
+        assert mixin._request_handles.get("request-b") == handle_b
+    finally:
+        finish_a.set()
+        if not task_a.done():
+            task_a.cancel()
+        await asyncio.gather(task_a, return_exceptions=True)
+        mixin._cleanup_execution_handle("request-a", handle_h, task_a)
+
+        if task_b is not None:
+            finish_b.set()
+            try:
+                await asyncio.wait_for(task_b, timeout=1.0)
+            except asyncio.TimeoutError:
+                task_b.cancel()
+                await asyncio.gather(task_b, return_exceptions=True)
+            mixin._cleanup_execution_handle("request-b", handle_b, task_b)
 
 
 async def _start_registered(mixin, request_id):
@@ -216,3 +274,55 @@ async def test_add_running_task_rejects_live_execution_handle_collision():
     assert "trusted-handle" not in str(exc_info.value)
     assert mixin._request_handles["request-1"] == handle
     assert mixin._execution_handles[handle][0] == "request-1"
+
+
+@pytest.mark.asyncio
+async def test_add_running_task_ownership_race_after_done_before_cleanup():
+    mixin = CancelMixin()
+    H = "fixed-execution-handle-f6"
+    wake_b = asyncio.Event()
+    finish_b = asyncio.Event()
+    b_started = asyncio.Event()
+    b_registered = asyncio.Event()
+    a_task = None
+    timing_ok = False
+
+    async def run_b():
+        nonlocal timing_ok
+        b_started.set()
+        await wake_b.wait()
+        timing_ok = (
+            a_task is not None
+            and a_task.done()
+            and mixin._request_handles.get("request-a") == H
+            and mixin._execution_handles.get(H, (None,))[0] == "request-a"
+        )
+        mixin._add_running_task("request-b", execution_handle=H)
+        b_registered.set()
+        await finish_b.wait()
+
+    async def run_a():
+        mixin._add_running_task("request-a", execution_handle=H)
+        wake_b.set()
+
+    b_task = asyncio.create_task(run_b())
+    try:
+        await asyncio.wait_for(b_started.wait(), timeout=5)
+        a_task = asyncio.create_task(run_a())
+        await asyncio.wait_for(b_registered.wait(), timeout=5)
+        await asyncio.wait_for(a_task, timeout=5)
+
+        assert timing_ok, "B did not register after A completed but before A cleanup"
+        assert "request-a" not in mixin._request_handles
+        assert mixin._request_handles["request-b"] == H
+        assert mixin._execution_handles[H][0] == "request-b"
+        assert mixin._is_execution_handle_valid("request-b", H) is True
+        assert mixin._is_execution_handle_valid("request-a", H) is False
+    finally:
+        wake_b.set()
+        finish_b.set()
+        tasks = (b_task,) if a_task is None else (a_task, b_task)
+        await asyncio.wait_for(
+            asyncio.gather(*tasks, return_exceptions=True),
+            timeout=5,
+        )

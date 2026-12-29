@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import asyncio
+import inspect
 import logging
 import os
 import platform
@@ -186,7 +187,22 @@ def log_async(
                 for char in str(request_id)[:256]
             )
             request_prefix = f"[request {request_id_text}]"
-            formatted_args = ",".join(map(truncate_log_arg, args))
+            positional_param_names = [
+                name
+                for name, param in sig.parameters.items()
+                if param.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            ]
+            formatted_args = ",".join(
+                truncate_log_arg(arg)
+                for idx, arg in enumerate(args)
+                if idx >= len(positional_param_names)
+                or positional_param_names[idx]
+                not in ("execution_handle", "inference_execution_handle")
+            )
             formatted_kwargs = ",".join(
                 [
                     "%s=%s" % (key, truncate_log_arg(value))
@@ -1110,9 +1126,10 @@ class CancelMixin:
             record = self._execution_handles.get(execution_handle)
         except TypeError:
             return False
-        if record is None or record[0] != request_id or record[1] is not task:
-            return
-        self._execution_handles.pop(execution_handle, None)
+        if record is not None and record[0] == request_id:
+            if record[1] is not task:
+                return
+            self._execution_handles.pop(execution_handle, None)
         if self._request_handles.get(request_id) == execution_handle:
             self._request_handles.pop(request_id, None)
 

@@ -1467,7 +1467,12 @@ class ServingWorker(WorkerActor):
 @pytest.mark.asyncio
 async def test_abort_request_routes_execution_handle_across_replicas(monkeypatch):
     worker0, worker1 = object(), object()
-    model0, model1 = object(), object()
+
+    class _ExecutableModelRef:
+        async def supports_execution_handle(self):
+            return True
+
+    model0, model1 = _ExecutableModelRef(), _ExecutableModelRef()
     receiver = SimpleNamespace(
         _pd_model_mapping={},
         _model_uid_to_replica_info={"model": object()},
@@ -1536,6 +1541,9 @@ async def test_abort_request_routes_execution_handle_across_replicas(monkeypatch
     assert result == {"msg": "NO_OP"}
 
     class InternalActor:
+        async def supports_execution_handle(self):
+            return True
+
         async def abort_request(
             self,
             request_id,

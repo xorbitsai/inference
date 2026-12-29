@@ -457,7 +457,25 @@ class ModelGenerationMixin:
             await iterator.destroy()
 
     async def _call_generation(self, target, method, args, kwargs, request):
-        call = getattr(target, method)(*args, **kwargs)
+        if kwargs is None:
+            kwargs = {}
+        call_kwargs = kwargs
+        if "inference_execution_handle" in kwargs:
+            call_kwargs = dict(kwargs)
+            supports = getattr(target, "supports_execution_handle", None)
+            supported = False
+            if callable(supports):
+                try:
+                    result = await xo.wait_for(supports(), timeout=1.0)
+                    supported = result is True
+                except Exception:
+                    supported = False
+            if not supported:
+                call_kwargs.pop("inference_execution_handle", None)
+                logger.warning(
+                    "inference_execution_handle unsupported; removed from generation kwargs"
+                )
+        call = getattr(target, method)(*args, **call_kwargs)
         if request is None:
             return await call
         from .model import _await_owned_task

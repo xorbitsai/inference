@@ -1019,8 +1019,9 @@ async def test_abort_request_with_live_matching_execution_handle():
             await asyncio.gather(task, return_exceptions=True)
 
 
+@pytest.mark.parametrize("execution_handle", ("mismatched-handle", "", 1, [], {}))
 @pytest.mark.asyncio
-async def test_abort_request_rejects_mismatched_execution_handle():
+async def test_abort_request_rejects_mismatched_execution_handle(execution_handle):
     import asyncio
 
     from ..utils import CancelMixin
@@ -1048,7 +1049,7 @@ async def test_abort_request_rejects_mismatched_execution_handle():
             raise RuntimeError("request task completed before registration")
         handle = registered.result()
         result = await ModelActor.abort_request(
-            actor, request_id, block_duration=0, execution_handle="mismatched-handle"
+            actor, request_id, block_duration=0, execution_handle=execution_handle
         )
         assert result == "NO_OP"
         assert not task.done()
@@ -1201,6 +1202,134 @@ async def test_abort_request_execution_handle_is_scoped_to_replica_actor():
         for finish in finishes:
             finish.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_abort_request_execution_handle_is_scoped_to_owning_generation_actor():
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    request_id = "test-shared-request"
+    tracked_tasks = []
+
+    async def start_live_request(actor):
+        registered = asyncio.get_running_loop().create_future()
+        finish = asyncio.Event()
+
+        async def run_request():
+            registered.set_result(actor._add_running_task(request_id))
+            await finish.wait()
+
+        task = asyncio.create_task(run_request())
+        done, _ = await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        if registered not in done:
+            raise TimeoutError("request task registration timed out")
+        return registered.result(), task
+
+    def make_runtime_actor(replica_uid, serve_count):
+        actor = make_actor()
+        CancelMixin.__init__(actor)
+        actor._replica_model_uid = replica_uid
+        actor._serving_generation = None
+        actor._retiring_generations = []
+        actor._serve_count = serve_count
+        actor._model.abort_request = AsyncMock(return_value="DONE")
+        return actor
+
+    async def make_anchor():
+        active = make_runtime_actor("test-rep0", 1)
+        retiring = make_runtime_actor("test-rep0", 0)
+        anchor = make_runtime_actor("test-rep0", 1)
+        anchor._serving_generation = active
+        anchor._retiring_generations = [retiring]
+        active_handle, active_task = await start_live_request(active)
+        retiring_handle, retiring_task = await start_live_request(retiring)
+        tracked_tasks.extend((active_task, retiring_task))
+        return (
+            anchor,
+            active,
+            retiring,
+            active_handle,
+            retiring_handle,
+            active_task,
+            retiring_task,
+        )
+
+    async def actor_call(actor, request_id, block_duration, execution_handle=None):
+        return await ModelActor.abort_request(
+            actor, request_id, block_duration, execution_handle=execution_handle
+        )
+
+    unrelated = make_runtime_actor("test-rep-unrelated", 0)
+    unrelated_handle, unrelated_task = await start_live_request(unrelated)
+    tracked_tasks.append(unrelated_task)
+
+    try:
+        (
+            anchor,
+            active,
+            retiring,
+            active_handle,
+            retiring_handle,
+            active_task,
+            retiring_task,
+        ) = await make_anchor()
+        assert active_handle != retiring_handle
+        assert active_handle != unrelated_handle
+        assert retiring_handle != unrelated_handle
+
+        result = await actor_call(
+            anchor, request_id, 0, execution_handle=unrelated_handle
+        )
+        assert result == "NO_OP"
+        active._model.abort_request.assert_not_awaited()
+        retiring._model.abort_request.assert_not_awaited()
+        anchor._model.abort_request.assert_not_awaited()
+        await asyncio.sleep(0)
+        assert not active_task.done()
+        assert not retiring_task.done()
+
+        result = await actor_call(anchor, request_id, 0, execution_handle=active_handle)
+        assert result == "DONE"
+        active._model.abort_request.assert_awaited_once()
+        retiring._model.abort_request.assert_not_awaited()
+        anchor._model.abort_request.assert_not_awaited()
+        await asyncio.wait({active_task}, timeout=3)
+        assert active_task.done()
+        assert active_task.cancelled()
+        await asyncio.sleep(0)
+        assert not retiring_task.done()
+
+        (
+            anchor2,
+            active2,
+            retiring2,
+            active_handle2,
+            retiring_handle2,
+            active_task2,
+            retiring_task2,
+        ) = await make_anchor()
+        assert active_handle2 != retiring_handle2
+
+        result = await actor_call(
+            anchor2, request_id, 0, execution_handle=retiring_handle2
+        )
+        assert result == "DONE"
+        await asyncio.wait({retiring_task2}, timeout=3)
+        assert retiring_task2.done()
+        assert retiring_task2.cancelled()
+        await asyncio.sleep(0)
+        assert not active_task2.done()
+    finally:
+        for task in tracked_tasks:
+            if not task.done():
+                task.cancel()
+        if tracked_tasks:
+            await asyncio.gather(*tracked_tasks, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -2502,6 +2631,42 @@ async def test_bound_kv_abort_frees_capacity_without_another_iterator_rpc():
     release.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_bound_kv_abort_requires_matching_execution_handle():
+    from .test_request_tracking import _streaming_actor
+
+    actor, closed, _ = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = True
+    actor._request_limits = 1
+    release = AsyncMock()
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=release)
+    handle = "exec-handle"
+    stream = await actor.__on_receive__(
+        (
+            "chat",
+            0,
+            ("hello", {"stream": True}),
+            {"request_id": "bound", "inference_execution_handle": handle},
+        )
+    )
+    stream._actor_ref = actor
+    stream._gc_destroy = False
+    await anext(stream)
+    assert actor._kv_requests["bound"].execution_handle == handle
+    assert (
+        await actor.abort_request("bound", block_duration=0, execution_handle="wrong")
+        == "NO_OP"
+    )
+    assert not closed.is_set()
+    assert release.await_count == 0
+    assert (
+        await actor.abort_request("bound", block_duration=0, execution_handle=handle)
+        == "DONE"
+    )
+    assert closed.is_set()
+    release.assert_awaited_once_with(actor.uid, stream._uid)
+
+
 class ParserGeneration(TrackedKVGeneration):
     reload = ModelActor.reload
 
@@ -3260,3 +3425,31 @@ async def test_retiring_initial_engine_death_keeps_anchor_and_successor(monkeypa
         await _wait_for_retirement(anchor)
         assert (await anchor.get_reload_status())["engine_stopped"]
         assert await anchor.chat() == "new"
+
+
+@pytest.mark.asyncio
+async def test_cutover_rpc_removes_unsupported_internal_handle_but_keeps_request_id():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as target_pool:
+        async with await xo.create_actor_pool("127.0.0.1", n_process=0) as source_pool:
+            source = await xo.create_actor(
+                ServingGeneration,
+                "old",
+                uid="model",
+                address=source_pool.external_address,
+            )
+            target = await xo.create_actor(
+                ServingGeneration,
+                "new",
+                uid="model",
+                address=target_pool.external_address,
+            )
+            assert await source.chat() == "old"
+            await source.commit_model_generation(target, "upgrade", True, "cache")
+            assert (
+                await source.chat(
+                    request_id="public-id",
+                    inference_execution_handle="private-handle",
+                )
+                == "new"
+            )
+            assert await source.chat() == "new"

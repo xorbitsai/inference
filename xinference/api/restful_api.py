@@ -201,12 +201,15 @@ async def _supports_execution_handle(model) -> bool:
     try:
         supports = getattr(model, "supports_execution_handle", None)
         if not callable(supports):
+            logger.debug("Execution handle support probe skipped: method unavailable")
             return False
-        result = await asyncio.wait_for(supports(), timeout=1.0)
+        result = await xo.wait_for(supports(), timeout=1.0)
         return result is True
     except asyncio.TimeoutError:
+        logger.debug("Execution handle support probe timed out; failing closed")
         return False
     except Exception:
+        logger.debug("Execution handle support probe failed; failing closed")
         return False
 
 
@@ -3951,6 +3954,9 @@ class RESTfulAPI(CancelMixin):
                 target["cache_salt"] = salt
 
     async def create_completion(self, request: Request) -> Response:
+        """
+        Conditional inference cancellation handles are trusted and internal state only. This behavior applies only to OpenAI-compatible Completions and Chat Completions. Responses and Anthropic routes use admission behavior only and do not receive conditional cancellation handles. Public request bodies and headers cannot supply or override the trusted handle. Ordinary public cancellation behavior is unchanged.
+        """
         raw_body = await _read_llm_request_body(request)
         body = _parse_llm_request(CreateCompletionRequest, raw_body)
         exclude = {
@@ -7043,6 +7049,9 @@ class RESTfulAPI(CancelMixin):
         return {}
 
     async def create_chat_completion(self, request: Request) -> Response:
+        """
+        Conditional inference cancellation handles are trusted and internal state only. This behavior applies only to OpenAI-compatible Completions and Chat Completions. Responses and Anthropic routes use admission behavior only and do not receive conditional cancellation handles. Public request bodies and headers cannot supply or override the trusted handle. Ordinary public cancellation behavior is unchanged.
+        """
         async with AsyncExitStack() as reservations:
             return await self._create_chat_completion(request, reservations)
 

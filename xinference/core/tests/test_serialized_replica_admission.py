@@ -586,3 +586,89 @@ async def test_sglang_replica_admission_rejects_finite_rpc_timeout(
     adapter._kwargs["scheduler_rpc_timeout"] = None
     actor = await new_replica(model_type, model=adapter)
     assert await actor.get_replica_load() == ReplicaLoad(0, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_handles_are_scoped_to_running_and_queued_requests():
+    actor = await new_replica("video", timeout_ms=1000)
+    running = None
+    queued = None
+    try:
+        running = asyncio.create_task(
+            actor.text_to_video(
+                "running-f9",
+                request_id="running-f9",
+                inference_execution_handle="handle-running-f9",
+            )
+        )
+        await asyncio.wait_for(actor._model.started.wait(), 1)
+
+        queued = asyncio.create_task(
+            actor.text_to_video(
+                "queued-f9",
+                request_id="queued-f9",
+                inference_execution_handle="handle-queued-f9",
+            )
+        )
+        await asyncio.wait_for(wait_for_queue(actor), 1)
+
+        await asyncio.wait_for(
+            actor.abort_request(
+                request_id="running-f9",
+                block_duration=0,
+                execution_handle="wrong-handle-f9",
+            ),
+            1,
+        )
+        assert not running.done()
+        assert not actor._model.finish.is_set()
+
+        await asyncio.wait_for(
+            actor.abort_request(
+                request_id="queued-f9",
+                block_duration=0,
+                execution_handle="handle-running-f9",
+            ),
+            1,
+        )
+        assert not queued.done()
+
+        await asyncio.wait_for(
+            actor.abort_request(
+                request_id="queued-f9",
+                block_duration=0,
+                execution_handle="handle-queued-f9",
+            ),
+            1,
+        )
+        queued_results = await asyncio.wait_for(
+            asyncio.gather(queued, return_exceptions=True),
+            5,
+        )
+        queued_result = queued_results[0]
+        assert type(queued_result) is asyncio.CancelledError
+
+        actor._model.finish.set()
+        running.cancel()
+        cleanup_results = await asyncio.wait_for(
+            asyncio.gather(running, queued, return_exceptions=True),
+            1,
+        )
+        assert running.done()
+        assert queued.done()
+        assert actor._model.finish.is_set()
+        assert len(cleanup_results) == 2
+    finally:
+        actor._model.finish.set()
+        tasks = []
+        if running is not None:
+            running.cancel()
+            tasks.append(running)
+        if queued is not None:
+            queued.cancel()
+            tasks.append(queued)
+        if tasks:
+            await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                1,
+            )

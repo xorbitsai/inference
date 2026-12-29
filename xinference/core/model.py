@@ -228,7 +228,7 @@ class _RealtimeFileStream:
 
 
 class _RequestStream:
-    execution_handle: Any
+    execution_handle: Optional[str]
 
     def __init__(self, stream, release: Callable[[], None]):
         self.stream = stream
@@ -663,6 +663,26 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     _realtime_runtime: Optional["RealtimeRuntime"]
     _model_state: str
     _publishes_scheduler_metrics = True
+
+    async def _target_supports_execution_handle(self, target) -> bool:
+        try:
+            supports = getattr(target, "supports_execution_handle", None)
+            if not callable(supports):
+                logger.warning("Execution handle capability probe unavailable")
+                return False
+            result = supports()
+            if inspect.isawaitable(result):
+                result = await xo.wait_for(result, timeout=1.0)
+        except asyncio.TimeoutError:
+            logger.warning("Execution handle capability probe timed out")
+            return False
+        except Exception:
+            logger.warning("Execution handle capability probe failed", exc_info=True)
+            return False
+        if result is True:
+            return True
+        logger.warning("Execution handle capability was not confirmed")
+        return False
 
     async def __pre_destroy__(self):
         await ModelActor._stop_scheduler_metrics(self)
@@ -2667,11 +2687,21 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
         stream_uid: Optional[str] = None,
         pending_stream_id: Optional[str] = None,
-        execution_handle: Optional[Any] = None,
+        execution_handle: Optional[str] = None,
     ) -> str:
         from ..model.scheduler.core import AbortRequestMessage
 
         request = self.__dict__.get("_kv_requests", {}).get(request_id)
+        if (
+            execution_handle is not None
+            and request is not None
+            and request.target is not None
+        ):
+            stored_execution_handle = getattr(request, "execution_handle", None)
+            if stored_execution_handle != execution_handle:
+                return AbortRequestMessage.NO_OP.name
+            if not await self._target_supports_execution_handle(request.target):
+                return AbortRequestMessage.NO_OP.name
         if execution_handle is not None and (
             not isinstance(execution_handle, str) or not execution_handle
         ):
@@ -2698,11 +2728,16 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     if not stream_handle_valid:
                         return AbortRequestMessage.NO_OP.name
                 elif request is None:
-                    ordinary_handle_valid = self._is_execution_handle_valid(
-                        request_id, execution_handle
+                    has_generation_refs = bool(
+                        self.__dict__.get("_serving_generation")
+                        or self.__dict__.get("_retiring_generations")
                     )
-                    if not ordinary_handle_valid:
-                        return AbortRequestMessage.NO_OP.name
+                    if stream_uid or not has_generation_refs:
+                        ordinary_handle_valid = self._is_execution_handle_valid(
+                            request_id, execution_handle
+                        )
+                        if not ordinary_handle_valid:
+                            return AbortRequestMessage.NO_OP.name
                 elif getattr(request, "execution_handle", None) != execution_handle:
                     return AbortRequestMessage.NO_OP.name
 
@@ -2789,6 +2824,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             ]
         )
         for ref in generations:
+            if (
+                execution_handle is not None
+                and not await self._target_supports_execution_handle(ref)
+            ):
+                continue
             try:
                 if execution_handle is not None:
                     value = await ref.abort_request(
@@ -2805,7 +2845,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if ref == active:
                     active_error = error
                 logger.debug("Generation could not abort request", exc_info=True)
-        if generations and not self._serve_count:
+        if generations and (not self._serve_count or execution_handle is not None):
             if (
                 active_error is not None
                 and generation_result == AbortRequestMessage.NO_OP.name
@@ -2956,7 +2996,6 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     @rpc_context
     def supports_execution_handle(self) -> bool:
-        self._require_ready()
         return True
 
     @rpc_context
