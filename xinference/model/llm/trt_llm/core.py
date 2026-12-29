@@ -290,6 +290,10 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                 config.get("scheduler_config") or {}
             ).get("waiting_queue_policy", "fcfs")
             self._tokenizer = self._engine.tokenizer
+            tokenizer = getattr(self._tokenizer, "tokenizer", self._tokenizer)
+            self._special_tokens = frozenset(
+                getattr(tokenizer, "all_special_tokens", ()) or ()
+            )
             role = (native_pd or cache_config or {}).get("role")
             if role is not None:
                 from .pd import TRTLLMPD
@@ -465,6 +469,33 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             options.setdefault("skip_special_tokens", False)
         return tokens, SamplingParams(**options)
 
+    def _needs_streaming_stop(self, params) -> bool:
+        # TRT also matches stop strings in decoded text. A match inside a token
+        # can end a streaming request before the engine reaches max_tokens.
+        stop = params.stop
+        if not stop:
+            return False
+        # ignore_eos disables native stop words, even for special tokens.
+        if params.ignore_eos and not params.skip_special_tokens:
+            return True
+        stops = [stop] if isinstance(stop, str) else stop
+        return any(value not in self._special_tokens for value in stops)
+
+    def _nonstream_text(self, choice, params) -> str:
+        # A length limit can split a UTF-8 character. Full decode appends a
+        # replacement character where TRT's incremental decoder holds the bytes.
+        if choice.text.endswith("\ufffd") and choice.finish_reason == "length":
+            decode = getattr(self._tokenizer, "decode_incrementally", None)
+            if decode is not None:
+                text, _ = decode(
+                    choice.token_ids,
+                    flush=True,
+                    skip_special_tokens=params.skip_special_tokens,
+                    stream_interval=self._model_config.get("stream_interval", 1),
+                )
+                return text
+        return choice.text
+
     @staticmethod
     def _usage(output) -> CompletionUsage:
         prompt = len(output.prompt_token_ids)
@@ -520,8 +551,12 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         request_id = request_id or str(uuid.uuid4())
         created = int(time.time())
         pd_state = None
+        streaming = bool(config.get("stream"))
+        native_streaming = (
+            streaming or self._pd is not None or self._needs_streaming_stop(params)
+        )
         prefill = self._pd is not None and self._pd.role == "prefill"
-        if prefill and config.get("stream"):
+        if prefill and streaming:
             raise ValueError("TRT-LLM prefill requires a non-streaming P/D request")
         if self._pd is not None:
             pd_state = await self._pd.prepare(
@@ -541,7 +576,7 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                 )
                 if self._pd is not None
                 else self._engine.generate_async(
-                    tokens, params, streaming=True, **request_options
+                    tokens, params, streaming=native_streaming, **request_options
                 )
             )
             self._requests[request_id] = request
@@ -656,7 +691,7 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                     if self._pd is not None:
                         await self._pd.release(request_id)
 
-        if config.get("stream", False):
+        if streaming:
             result_stream = stream()
             if owns_prepared_state:
                 await anext(result_stream)
@@ -680,7 +715,11 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                     usage=self._usage(output),
                     choices=[
                         dict(
-                            text=choice.text,
+                            text=(
+                                choice.text
+                                if native_streaming
+                                else self._nonstream_text(choice, params)
+                            ),
                             index=choice.index,
                             logprobs=None,
                             finish_reason=choice.finish_reason,

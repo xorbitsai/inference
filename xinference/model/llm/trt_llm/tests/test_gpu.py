@@ -175,7 +175,9 @@ async def main():
         dtype="bfloat16",
         enable_thinking=False,
         cuda_graph_config=None,
-        kv_cache_config={"max_tokens": 2048},
+        # Compare streaming and non-streaming usage with equally cold prompts.
+        # Otherwise the second request can reuse the first request's KV.
+        kv_cache_config={"max_tokens": 2048, "enable_block_reuse": False},
         iter_stats_max_iterations=1024,
         disable_overlap_scheduler=True,
         enable_iter_perf_stats=True,
