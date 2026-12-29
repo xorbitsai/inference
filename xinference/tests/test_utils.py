@@ -51,3 +51,8 @@ def test_make_hashable_mixed_type_keys_and_elements():
     ):
         result = make_hashable(value)
         assert hash(result) == hash(make_hashable(value))
+    # Equal inputs must keep producing equal keys on the fallback path:
+    # 1 == True, but their reprs sort differently.
+    assert make_hashable({1, 2, None}) == make_hashable({True, 2, None})
+    assert hash(make_hashable({1, 2, None})) == hash(make_hashable({True, 2, None}))
+    assert make_hashable({1: "a", "b": 2}) == make_hashable({True: "a", "b": 2})
