@@ -509,6 +509,14 @@ async def test_supervisor_cluster_device_info_includes_worker_software_versions(
 
 
 @pytest.mark.asyncio
+async def test_get_devices_count_uses_local_gpu_count_before_registration(monkeypatch):
+    monkeypatch.setattr(device_utils, "gpu_count", lambda: 3)
+    supervisor = DummySupervisor("127.0.0.1:9999", {})
+
+    assert await supervisor.get_devices_count() == 3
+
+
+@pytest.mark.asyncio
 async def test_registered_worker_visible_without_health_reports(monkeypatch):
     monkeypatch.setattr(device_utils, "gpu_count", lambda: 0)
     address = "10.0.0.1:9001"
@@ -530,8 +538,14 @@ async def test_registered_worker_visible_without_health_reports(monkeypatch):
     assert worker["ip_address"] == address
     assert worker["gpu_count"] == 2
     assert worker["gpus"] == []
+    assert worker["gpu_vram_total"] == 0
+    assert worker["gpu_vram_available"] == 0
     assert worker["gpu_utilization"] is None
     assert worker["cpu_count"] is None
+    assert worker["cpu_available"] is None
+    assert worker["mem_used"] is None
+    assert worker["mem_total"] is None
+    assert worker["mem_available"] is None
     assert await supervisor.get_devices_count() == 2
     assert supervisor._worker_status == {}
 
