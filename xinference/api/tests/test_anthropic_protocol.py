@@ -1380,3 +1380,171 @@ def test_content_documents_preserve_tool_references_and_image_origin():
                 messages=[{"role": "user", "content": [missing_ref]}],
             )
         )
+
+
+def test_cache_breakpoints_handle_inline_system_and_billing_header_blocks():
+    from types import SimpleNamespace
+
+    from xinference.model.llm.mlx.core import MLXChatModel
+
+    inline_sys = parse_anthropic_request(
+        _base_request(
+            system="Top system",
+            tools=[
+                {
+                    "name": "Read",
+                    "input_schema": {"type": "object"},
+                }
+            ],
+            messages=[
+                {
+                    "role": "system",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Use metric units.",
+                            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                        },
+                        {"type": "text", "text": "Variable system tail."},
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "x-anthropic-billing-header: cc_version=2.1.154",
+                            "cache_control": {"type": "ephemeral"},
+                        },
+                        {"type": "text", "text": "Weather in Paris?"},
+                    ],
+                },
+                {"role": "system", "content": "Late inline system."},
+            ],
+        )
+    )
+    assert inline_sys.messages == [
+        {
+            "role": "system",
+            "content": (
+                "Top system\nUse metric units.\nVariable system tail.\n"
+                "Late inline system."
+            ),
+        },
+        {"role": "user", "content": "Weather in Paris?"},
+    ]
+    checkpoints = inline_sys.cache_control["breakpoints"]
+    assert checkpoints[0] == {
+        "messages": [{"role": "system", "content": "Top system\nUse metric units."}],
+        "tools": [],
+        "ttl": 3600,
+    }
+    assert checkpoints[1] == {
+        "messages": [inline_sys.messages[0]],
+        "ttl": 300,
+    }
+
+    tool_and_billing = parse_anthropic_request(
+        _base_request(
+            system=[
+                {
+                    "type": "text",
+                    "text": "x-anthropic-billing-header: cc_version=2.1.154",
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            tools=[
+                {
+                    "name": "Read",
+                    "input_schema": {"type": "object"},
+                    "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                }
+            ],
+            messages=[
+                {"role": "system", "content": "Inline system only."},
+                {"role": "user", "content": "Hello"},
+            ],
+        )
+    )
+    tool_checkpoints = tool_and_billing.cache_control["breakpoints"]
+    assert tool_checkpoints[0]["messages"] == [
+        {"role": "system", "content": "Inline system only."}
+    ]
+    assert [t["function"]["name"] for t in tool_checkpoints[0]["tools"]] == ["Read"]
+    assert tool_checkpoints[1] == {"messages": [], "tools": [], "ttl": 300}
+
+    user_billing_only = parse_anthropic_request(
+        _base_request(
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "x-anthropic-billing-header: cc_version=2.1.154",
+                            "cache_control": {"type": "ephemeral"},
+                        },
+                        {"type": "text", "text": "Hello"},
+                    ],
+                }
+            ]
+        )
+    )
+    assert user_billing_only.messages == [{"role": "user", "content": "Hello"}]
+    assert user_billing_only.cache_control == {"messages": [], "ttl": 300}
+
+    model = object.__new__(MLXChatModel)
+    model._tokenizer = SimpleNamespace(encode=lambda value: list(value))
+    model.get_full_context = lambda msgs, *args, **kwargs: "".join(
+        f"{m['role']}:{m.get('content', '')}|tools={len(kwargs.get('tools') or [])}\n"
+        for m in msgs
+    )
+    full_prompt = model.get_full_context(inline_sys.messages, tools=[{"name": "Read"}])
+    prefix_len = model._get_reusable_prompt_prefix_len(
+        inline_sys.messages,
+        full_prompt,
+        "unused",
+        None,
+        {"tools": [{"name": "Read"}]},
+        checkpoints[0],
+    )
+    assert prefix_len is not None and prefix_len > 0
+
+    after_user_system = parse_anthropic_request(
+        _base_request(
+            tools=[
+                {
+                    "name": "Read",
+                    "input_schema": {"type": "object"},
+                }
+            ],
+            messages=[
+                {"role": "user", "content": "variable"},
+                {
+                    "role": "system",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "fixed",
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                },
+                {"role": "system", "content": "tail"},
+            ],
+        )
+    )
+    assert after_user_system.messages == [
+        {"role": "system", "content": "fixed\ntail"},
+        {"role": "user", "content": "variable"},
+    ]
+    assert after_user_system.cache_control == {
+        "messages": [{"role": "system", "content": "fixed"}],
+        "tools": [],
+        "ttl": 300,
+    }
+
+    with pytest.raises(AnthropicProtocolError, match="Please specify the prompt"):
+        parse_anthropic_request(
+            _base_request(messages=[{"role": "system", "content": "No user turn"}])
+        )
