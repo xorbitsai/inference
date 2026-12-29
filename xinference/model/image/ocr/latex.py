@@ -39,9 +39,14 @@ _SYMBOL_SPACE_RE = re.compile(
     r"|Delta|Sigma|Pi|infty|pm|times|div|neq|leq|geq|approx|in|subset|supset"
     r"|int|sum|prod|partial|nabla|sqrt)[^\S\n]"
 )
-# "\\[4pt]" and "\\(a)" are a row break followed by a bracket, not a delimiter.
-_BLOCK_FORMULA_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\\[(.*?)\\\]", flags=re.DOTALL)
-_INLINE_FORMULA_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\\((.*?)\\\)", flags=re.DOTALL)
+# An even run of backslashes before a bracket is made of row breaks, as in
+# "\\[4pt]" and "a \\) b". Only an odd run ends with a delimiter.
+_BLOCK_FORMULA_RE = re.compile(
+    r"(?<!\\)((?:\\\\)*)\\\[(.*?(?<!\\)(?:\\\\)*)\\\]", flags=re.DOTALL
+)
+_INLINE_FORMULA_RE = re.compile(
+    r"(?<!\\)((?:\\\\)*)\\\((.*?(?<!\\)(?:\\\\)*)\\\)", flags=re.DOTALL
+)
 
 
 def _format_aligned_body(body: str) -> str:

@@ -186,3 +186,26 @@ def test_bracket_after_a_row_break_is_not_a_delimiter(output_format, bracket, fo
 
 def test_formula_after_a_line_break_is_converted():
     assert process_ocr_result_with_latex(r"a \\\(x\)") == r"a \\$x$"
+
+
+@pytest.mark.parametrize("output_format", ["markdown", "html", "latex"])
+@pytest.mark.parametrize("opening, closing", [("\\[", "\\]"), ("\\(", "\\)")])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\\begin{array}{l}a\\\\BRACKETb\\end{array}",
+        "a\\\\",
+        "a\\\\BRACKETb\\\\",
+    ],
+    ids=["bracket-after-row-break", "ends-with-row-break", "both"],
+)
+def test_only_an_odd_run_of_backslashes_ends_a_formula(
+    output_format, opening, closing, body
+):
+    body = body.replace("BRACKET", closing[-1])
+
+    def process(formula):
+        text = f"{opening}{formula}{closing} text"
+        return process_ocr_result_with_latex(text, output_format)
+
+    assert process(body) == process("BODY").replace("BODY", body)
