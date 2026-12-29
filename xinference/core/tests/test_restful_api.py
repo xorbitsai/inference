@@ -4352,6 +4352,7 @@ async def test_anthropic_list_models(anthropic_api, mock_supervisor, sample_mode
     assert models[0]["display_name"] == "claude-3-sonnet"
     assert models[0]["type"] == "model"
     assert models[0]["created_at"] == "1970-01-01T00:00:00Z"
+    assert models[0]["lifecycle"] == "active"
     assert models[0]["max_tokens"] == 8192
 
 
@@ -4389,6 +4390,7 @@ async def test_anthropic_get_model_found(anthropic_api, mock_supervisor, sample_
     assert data["display_name"] == "claude-3-sonnet"
     assert data["type"] == "model"
     assert data["created_at"] == "1970-01-01T00:00:00Z"
+    assert data["lifecycle"] == "active"
     assert data["max_tokens"] == 8192
     assert data["model_name"] == "claude-3-sonnet"
 

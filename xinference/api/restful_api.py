@@ -2972,6 +2972,7 @@ class RESTfulAPI(CancelMixin):
                     "created_at": _ANTHROPIC_UNKNOWN_CREATED_AT,
                     "display_name": model_info.get("model_name", model_id),
                     "type": "model",
+                    "lifecycle": "active",
                     "max_tokens": model_info.get("context_length", 4096),
                 }
                 model_list.append(anthropic_model)
@@ -3008,6 +3009,7 @@ class RESTfulAPI(CancelMixin):
                 "created_at": _ANTHROPIC_UNKNOWN_CREATED_AT,
                 "display_name": model_info.get("model_name", model_id),
                 "type": "model",
+                "lifecycle": "active",
                 "max_tokens": model_info.get("context_length", 4096),
                 **model_info,
             }
