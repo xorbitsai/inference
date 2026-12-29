@@ -66,6 +66,7 @@ class MiniMaxToolParser(ToolParser):
             self.tool_call_start_token,
             final,
             value_start_pattern=self._PARAMETER_TAG,
+            recovery_pattern=self._NEXT_BLOCK_PATTERN,
         )
 
     def _tool_call_blocks(
@@ -100,7 +101,7 @@ class MiniMaxToolParser(ToolParser):
                 self._INVOKE_START,
                 final,
                 value_start_pattern=self._PARAMETER_TAG,
-                restart_pattern=self._INVOKE_TAG,
+                recovery_pattern=self._NEXT_INVOKE_PATTERN,
             )
             if close == -1:
                 return
@@ -219,8 +220,13 @@ class MiniMaxToolParser(ToolParser):
     _INVOKE_END = "</invoke>"
     _PARAMETER_START = "<parameter"
     _PARAMETER_END = "</parameter>"
-    _INVOKE_TAG = re.compile(r'<invoke\s+name="[^"]+">')
     _PARAMETER_TAG = re.compile(r'<parameter\s+name="[^"]+">')
+    _NEXT_INVOKE_PATTERN = re.compile(
+        r'\s*<invoke\s+name="[^"]+">\s*<parameter\s+name="[^"]+">'
+    )
+    _NEXT_BLOCK_PATTERN = re.compile(
+        r'\s*<minimax:tool_call>\s*<invoke\s+name="[^"]+">\s*<parameter\s+name="[^"]+">'
+    )
     _INVOKE_OPEN = re.compile(r'\s*<invoke\s+name="([^"]+)">')
     _PARAMETER_OPEN = re.compile(r'\s*<parameter\s+name="(?P<key>[^"]+)">')
 

@@ -770,7 +770,7 @@ def find_outside_tagged_values(
     final: bool = False,
     *,
     value_start_pattern: Optional[Pattern[str]] = None,
-    restart_pattern: Optional[Pattern[str]] = None,
+    recovery_pattern: Optional[Pattern[str]] = None,
 ) -> int:
     """
     Return the index of the first ``marker`` at or after ``position`` that is
@@ -778,7 +778,8 @@ def find_outside_tagged_values(
     none yet.
 
     A value that is still open hides the marker. When the start of the next call
-    (``restart``) and then another ``value_start`` follow the marker first, the
+    (``restart``) and then another ``value_start`` follow the marker first (or
+    match ``recovery_pattern`` immediately after ``marker`` when provided), the
     open value lost its ``value_end`` and the marker counts. It also counts with
     ``final`` when the value never ends, except when the output was cut off at
     the token limit (``output_truncated_var``).
@@ -791,13 +792,18 @@ def find_outside_tagged_values(
         end = text.find(value_end, opening[1])
         if end == -1 or end > found:
             limit = len(text) if end == -1 else end
-            following = _find_tag(text, value_start, value_start_pattern, found, limit)
-            if (
-                following is not None
-                and _find_tag(text, restart, restart_pattern, found, following[0])
-                is not None
-            ):
-                return found
+            if recovery_pattern is not None:
+                if recovery_pattern.match(text, found + len(marker), limit) is not None:
+                    return found
+            else:
+                following = _find_tag(
+                    text, value_start, value_start_pattern, found, limit
+                )
+                if (
+                    following is not None
+                    and text.find(restart, found, following[0]) != -1
+                ):
+                    return found
             if end == -1:
                 return found if final and not output_truncated_var.get() else -1
         position = end + len(value_end)

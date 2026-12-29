@@ -828,6 +828,9 @@ def _collect_argument_stream(parser, text: str, size: int, finish_reason: str = 
         'a </invoke> <invoked> <parameter name="x"> b',
         'a </invoke> <invoke name="x"> <parameters> b',
         "a </minimax:tool_call> <minimax:tool_call> <parameters> b",
+        'Explain </invoke> then show <invoke name="notify"> with <parameter name="message"> in docs',
+        'Explain </minimax:tool_call> then show <minimax:tool_call> <invoke name="notify"> with <parameter name="message"> in docs',
+        'a </invoke><invoke name="notify"> with <parameter name="message">ok',
     ],
 )
 def test_literal_closing_tags_in_parameter_value(value, size):
@@ -953,7 +956,7 @@ def test_missing_parameter_end_does_not_hide_next_invoke():
         "<minimax:tool_call>"
         '<invoke name="write_file">'
         '<parameter name="path">a.md</parameter>'
-        '<parameter name="content">cut</invoke>'
+        '<parameter name="content">cut</invoke>\n  '
         + _minimax_invoke("notify", message="ok")
         + "</minimax:tool_call>"
     )
@@ -973,19 +976,20 @@ def test_missing_parameter_end_does_not_hide_next_block():
         "<minimax:tool_call>"
         '<invoke name="write_file">'
         '<parameter name="path">a.md</parameter>'
-        '<parameter name="content">cut</invoke></minimax:tool_call>'
-        "<minimax:tool_call>"
+        '<parameter name="content">cut</invoke></minimax:tool_call>\n  '
+        "<minimax:tool_call>\n  "
         + _minimax_invoke("notify", message="ok")
         + "</minimax:tool_call>"
     )
     expected = [
         (None, "write_file", {"path": "a.md"}),
+        ("\n  ", None, None),
         (None, "notify", {"message": "ok"}),
     ]
     assert MiniMaxToolParser().extract_tool_calls(text) == expected
     deltas = [text[i : i + 7] for i in range(0, len(text), 7)]
     content, calls = _stream(MiniMaxToolParser(), deltas)
-    assert content == ""
+    assert content == "\n  "
     assert calls == [("write_file", {"path": "a.md"}), ("notify", {"message": "ok"})]
 
 

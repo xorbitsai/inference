@@ -394,6 +394,9 @@ def test_a_tool_with_arguments_marks_the_required_ones(render, required, marker)
         "a </seed:tool_call> <seed:think>literal</seed:think> b",
         "a </function> <function=foo <parameter=bar b",
         "a </seed:tool_call> <seed:tool_call> <parameter=bar b",
+        "Explain </function> then show <function=get_weather> with <parameter=location> in docs",
+        "Explain </seed:tool_call> then show <seed:tool_call> <function=get_weather> with <parameter=location> in docs",
+        "a </function><function=get_weather> with <parameter=location>ok",
     ],
 )
 def test_literal_closing_tags_in_parameter_value(value, size):
@@ -502,8 +505,8 @@ def test_missing_parameter_end_does_not_hide_next_function():
         "<seed:tool_call>"
         "<function=get_weather>"
         "<parameter=location>Beijing</parameter>"
-        "<parameter=days>2</function>"
-        "<function=get_weather><parameter=location>Paris</parameter></function>"
+        "<parameter=days>2</function>\n  "
+        "<function=get_weather>\n  <parameter=location>Paris</parameter></function>"
         "</seed:tool_call>"
     )
     expected = [
@@ -513,6 +516,58 @@ def test_missing_parameter_end_does_not_hide_next_function():
     assert SeedOssToolParser().extract_tool_calls(text) == expected
     deltas = [text[i : i + 7] for i in range(0, len(text), 7)]
     assert _stream(SeedOssToolParser(), deltas) == ("", [c[1:] for c in expected])
+
+
+def test_seed_oss_argument_stream_skips_prose_between_literal_tags():
+    from ..argument_stream import ArgumentStream
+
+    value = (
+        "Explain </function> then show <function=get_weather> "
+        "with <parameter=location> in docs"
+    )
+    text = (
+        "<seed:tool_call><function=get_weather>"
+        f"<parameter=location>{value}</parameter>"
+        "<parameter=days>2</parameter>"
+        "</function></seed:tool_call>"
+    )
+    stream = ArgumentStream()
+    parser = SeedOssToolParser()
+    previous = [""]
+    calls: dict[int, str] = {}
+    names: dict[int, str] = {}
+
+    def record(events):
+        for event in events:
+            if len(event) == 4 and event[1]:
+                names[event[3]] = event[1]
+                if isinstance(event[2], dict):
+                    calls[event[3]] = json.dumps(event[2], ensure_ascii=False)
+                else:
+                    calls[event[3]] = calls.get(event[3], "") + event[2].value
+
+    token = request_tools_var.set(TOOLS)
+    try:
+        for i in range(len(text)):
+            delta = text[i : i + 1]
+            current = previous[-1] + delta
+            record(
+                stream.advance(
+                    parser, parser.locate_argument_start, previous, current, delta, None
+                )
+            )
+            previous[-1] = current
+        record(
+            stream.advance(
+                parser, parser.locate_argument_start, previous, previous[-1], "", "stop"
+            )
+        )
+    finally:
+        request_tools_var.reset(token)
+    assert not stream.incomplete
+    assert [(names[i], json.loads(calls[i])) for i in sorted(calls)] == [
+        ("get_weather", {"location": value, "days": 2})
+    ]
 
 
 @pytest.mark.asyncio
