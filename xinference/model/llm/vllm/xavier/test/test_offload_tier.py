@@ -508,6 +508,48 @@ def test_scale_in_sparse_group_boundaries(monkeypatch):
     assert not scale_in._copy_to_cpu(None, [4], Mock(), 0)
 
 
+def _staging_config(extra, width, layers):
+    from vllm.v1.kv_offload.config import OffloadingConfig, OffloadingGroupConfig
+
+    return OffloadingConfig(
+        groups=(OffloadingGroupConfig(64, layers, 0),),
+        worker_kv_bytes_per_block=width,
+        enable_kv_cache_events=False,
+        extra_config=extra,
+        engine_id="test",
+        model=SimpleNamespace(max_model_len=0),
+        cache=SimpleNamespace(tokens_per_hash=64, blocks_per_chunk=1),
+        parallel=SimpleNamespace(world_size=2, local_world_size=2, rank=0),
+    )
+
+
+@pytest.mark.parametrize("slot_bytes", [None, 8192, 2048])
+def test_scale_in_tiering_slot_width(slot_bytes):
+    scale_in = _scale_in_module()
+    from vllm.distributed.kv_transfer.kv_connector.v1.offloading import config
+    from vllm.v1.kv_offload.factory import OffloadingSpecFactory
+
+    extra = dict(
+        spec_name="PaddedTieringSpec",
+        spec_module_path=scale_in.__name__,
+        cpu_bytes_to_use=1 << 20,
+        xavier_scale_in_path="/test/scale-in",
+    )
+    if slot_bytes is not None:
+        extra["xavier_slot_bytes"] = slot_bytes
+    original = _staging_config(extra, 4096, ("attention",))
+    if hasattr(config, "validate_extra_config"):  # vLLM 0.36
+        config.validate_extra_config(original)
+    if slot_bytes is not None and slot_bytes < 4096:
+        with pytest.raises(ValueError, match="Invalid Xavier pipeline KV slot width"):
+            OffloadingSpecFactory.create_spec(original)
+        return
+    spec = OffloadingSpecFactory.create_spec(original)
+    assert isinstance(spec, scale_in.PaddedTieringSpec)
+    assert spec.cpu_page_size_per_worker == (slot_bytes or 4096)
+    assert original.worker_kv_bytes_per_block == 4096
+
+
 @pytest.mark.parametrize(
     "architecture",
     [
@@ -518,7 +560,6 @@ def test_scale_in_sparse_group_boundaries(monkeypatch):
 )
 def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
     scale_in = _scale_in_module(legacy_groups=True)
-    from vllm.v1.kv_offload.config import OffloadingConfig, OffloadingGroupConfig
     from vllm.v1.kv_offload.factory import OffloadingSpecFactory
 
     def rank():
@@ -531,17 +572,7 @@ def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
         )
 
     def config(v, stage):
-        width, layers = stage
-        return OffloadingConfig(
-            groups=(OffloadingGroupConfig(64, layers, 0),),
-            worker_kv_bytes_per_block=width,
-            enable_kv_cache_events=False,
-            extra_config=v.kv_transfer_config.kv_connector_extra_config,
-            engine_id="test",
-            model=SimpleNamespace(max_model_len=0),
-            cache=SimpleNamespace(tokens_per_hash=64, blocks_per_chunk=1),
-            parallel=SimpleNamespace(world_size=2),
-        )
+        return _staging_config(v.kv_transfer_config.kv_connector_extra_config, *stage)
 
     executor = scale_in.ScaleInMultiprocExecutor.__new__(
         scale_in.ScaleInMultiprocExecutor

@@ -640,7 +640,13 @@ def test_replica_handoff_uses_only_shared_offload(
     "runtime, architecture, text_only, overrides, error",
     [
         ("0.34.0", "OtherHybrid", True, {}, "supported Qwen"),
-        ("0.36.0", "OtherHybrid", True, {}, "requires Qwen4"),
+        (
+            "0.36.0",
+            "Qwen4ExpForConditionalGeneration",
+            True,
+            {},
+            r"requires Qwen4MoeForConditionalGeneration .*Qwen4-35B-A3B.*0\.34\.x",
+        ),
         ("0.34.0", "Qwen3_5MoeForCausalLM", False, {}, "language_model_only"),
         (
             "0.34.0",
@@ -675,11 +681,12 @@ def test_hybrid_handoff_rejects_incompatible_layout(
         is_multimodal_model=True,
         multimodal_config=SimpleNamespace(language_model_only=text_only),
     )
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(ValueError, match=error) as exc:
         module.XavierEngine.from_engine_args(
             SimpleNamespace(create_model_config=lambda: model, **overrides),
             xavier_config={**hybrid_prefix_config, "native_scale_in": True},
         )
+    assert "replica kv handoff" in str(exc.value).lower()
     factory.assert_not_called()
 
 
@@ -727,7 +734,11 @@ def test_scale_in_checkpoint_identity_survives_local_path_changes(
     [
         ("0.31.0", {}, "requires vLLM >= 0.34.0"),
         ("0.33.0", {}, "requires vLLM >= 0.34.0"),
-        ("0.35.0", {}, "requires vLLM >= 0.34.0, < 0.35"),
+        (
+            "0.35.0",
+            {},
+            r"0\.34\.0, < 0\.35 or vLLM 0\.36\.0 for Qwen4MoeForConditionalGeneration",
+        ),
         ("0.35.0rc1", {}, "requires vLLM >= 0.34.0, < 0.35"),
         ("0.34.0", {"enable_prefix_caching": False}, "requires prefix caching"),
         ("0.34.0", {"data_parallel_size": 2}, "DP=PCP=DCP=1"),
@@ -806,8 +817,9 @@ def test_hybrid_prefix_rejects_incompatible_args(
         ),
         **overrides,
     )
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(ValueError, match=error) as exc:
         module.XavierEngine.from_engine_args(args, xavier_config=hybrid_prefix_config)
+    assert "Xavier hybrid prefix sharing" in str(exc.value)
     factory.assert_not_called()
 
 
