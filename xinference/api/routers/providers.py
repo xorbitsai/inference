@@ -73,11 +73,19 @@ async def commit_local_claim(
     commit: Callable[[], Coroutine[Any, Any, _T]],
 ) -> _T:
     """Check and claim a local or virtual UID without racing a provider save."""
-    if not isinstance(model_uid, str) or not model_uid.startswith("external:"):
+    if not isinstance(model_uid, str) or not model_uid.startswith(
+        ("external:", "routed:")
+    ):
         return await commit()
 
     async def checked() -> _T:
-        if model_uid in await api._gateway_targets(model_uid):
+        from .routed_models import lookup
+
+        if model_uid.startswith("routed:"):
+            claimed = await lookup(api, model_uid) is not None
+        else:
+            claimed = model_uid in await api._gateway_targets(model_uid)
+        if claimed:
             raise HTTPException(409, "Model UID already in use by the gateway")
         return await commit()
 

@@ -573,3 +573,51 @@ HTTP   Cause
 503    Provider storage or model ownership check unavailable
 504    Provider discovery timed out
 =====  ======================================================================
+
+Local-first chat routing
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+With advanced authentication, administrators configure routes separately on
+each API host. Routes do not sync across hosts. Each route requires a local
+chat model UID, an enabled external alias in ``fallback`` and explicit consent
+(``allow_external`` must be ``true``). Sending conversations may incur charges.
+
+.. code-block:: text
+
+   POST /v1/routed_models
+   {"id": "smart-chat", "strategy": "local_first", "primary": "qwen3-32b",
+    "fallback": "external:deepseek", "allow_external": true,
+    "fallback_on_overload": false, "enabled": true}
+
+   POST /v1/chat/completions
+   {"model": "routed:smart-chat", "messages": [{"role": "user", "content": "Hi"}]}
+
+The route appears in ``/v1/models``. The caller needs access to the route,
+the local model and, for fallback, the external alias. Send the header
+``X-Xinference-Local-Only: true`` to prevent external calls.
+
+Xinference uses the fallback when the primary is missing or loading.
+Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity.
+Authorization and admission failures never trigger fallback. Once local
+inference starts, Xinference never replays the request, even if a stream fails.
+
+Use ``GET /v1/routed_models`` to list configurations. Include the current
+``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``.
+Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions
+return HTTP 409.
+
+``PUT`` replaces the entire route. Omitting ``enabled`` resets it to ``true``.
+Omitting ``fallback_on_overload`` resets it to ``false``.
+
+Requests with ``cache_salt`` can only run locally. An attempted fallback
+returns HTTP 400. With ``XINFERENCE_REQUIRE_CACHE_SALT=1``, external fallback
+is unavailable.
+
+=====  ======================================================================
+HTTP   Cause
+=====  ======================================================================
+400    Invalid JSON or attempted fallback with cache isolation
+409    Model ID conflict or stale revision
+422    Invalid route, missing consent or unknown fallback alias
+503    Route storage, ownership check or fallback unavailable
+=====  ======================================================================

@@ -428,7 +428,7 @@ async def set_router_enabled(
             uid = current["virtual_model_uid"]
 
         async def toggle() -> dict:
-            if uid and uid.startswith("external:") and api._provider_store:
+            if uid and uid.startswith(("external:", "routed:")) and api._provider_store:
                 # The router may have been edited while waiting for its UID.
                 latest = await supervisor.get_token_router(router_uid)
                 if latest is None:

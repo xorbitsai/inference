@@ -798,6 +798,7 @@ msgid "Create and update return the saved provider with ``id`` and ``revision``,
 msgstr "Erstellen und Aktualisieren geben den gespeicherten Anbieter mit ``id`` und ``revision``, aber ohne ``api_key`` zurück. Senden Sie beim Aktualisieren die vollständige Liste ``models``. Um einen gespeicherten Schlüssel zu verwenden, lassen Sie ``base_url`` unverändert und ``api_key`` weg. Geben Sie bei der Modellsuche mit gespeichertem Schlüssel auch ``id`` und ``revision`` an."
 
 #: ../../source/getting_started/environments.rst:567
+#: ../../source/getting_started/environments.rst:617
 msgid "Cause"
 msgstr "Ursache"
 
@@ -824,3 +825,47 @@ msgstr "Anbieterspeicher oder Prüfung der Modell-ID nicht verfügbar"
 #: ../../source/getting_started/environments.rst:574
 msgid "Provider discovery timed out"
 msgstr "Zeitüberschreitung bei der Modellsuche"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "Chat-Routing mit Vorrang für lokale Modelle"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators configure routes separately on each API host. Routes do not sync across hosts. Each route requires a local chat model UID, an enabled external alias in ``fallback`` and explicit consent (``allow_external`` must be ``true``). Sending conversations may incur charges."
+msgstr "Bei erweiterter Authentifizierung konfigurieren Administratoren die Routen auf jedem API-Host separat. Die Hosts synchronisieren sie nicht. Jede Route erfordert die UID eines lokalen Chatmodells, einen aktiven externen Alias in ``fallback`` und die ausdrückliche Zustimmung durch ``allow_external`` mit dem Wert ``true``. Die Übertragung von Unterhaltungen kann Kosten verursachen."
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "Die Route erscheint in ``/v1/models``. Der Aufrufer benötigt Zugriff auf die Route und das lokale Modell sowie beim Umschalten auf den externen Alias. Senden Sie den Header ``X-Xinference-Local-Only: true``, um externe Aufrufe zu verhindern."
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "Xinference nutzt das Ersatzmodell, wenn das primäre Modell fehlt oder geladen wird. Setzen Sie ``fallback_on_overload`` auf ``true``, um auch bei erschöpfter lokaler Kapazität umzuschalten. Eine abgelehnte Autorisierung oder Anfrage führt nie zum Umschalten. Nach Beginn der lokalen Inferenz wiederholt Xinference die Anfrage auch bei einem Streamabbruch nicht."
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "Mit ``GET /v1/routed_models`` listen Sie die Konfigurationen auf. Geben Sie die aktuelle ``revision`` bei ``PUT`` in der vollständigen Konfiguration und bei ``DELETE`` als Abfrageparameter an. Beide verwenden in diesem Beispiel ``/v1/routed_models/smart-chat``. Veraltete Revisionen führen zu HTTP 409."
+
+#: ../../source/getting_started/environments.rst:609
+msgid "``PUT`` replaces the entire route. Omitting ``enabled`` resets it to ``true``. Omitting ``fallback_on_overload`` resets it to ``false``."
+msgstr "``PUT`` ersetzt die gesamte Route. Ohne Angabe wird ``enabled`` auf ``true`` und ``fallback_on_overload`` auf ``false`` zurückgesetzt."
+
+#: ../../source/getting_started/environments.rst:612
+msgid "Requests with ``cache_salt`` can only run locally. An attempted fallback returns HTTP 400. With ``XINFERENCE_REQUIRE_CACHE_SALT=1``, external fallback is unavailable."
+msgstr "Anfragen mit ``cache_salt`` können nur lokal ausgeführt werden. Ein Umschaltversuch führt zu HTTP 400. Bei ``XINFERENCE_REQUIRE_CACHE_SALT=1`` ist kein externes Ersatzmodell verfügbar."
+
+#: ../../source/getting_started/environments.rst:619
+msgid "Invalid JSON or attempted fallback with cache isolation"
+msgstr "Ungültiges JSON oder Umschaltversuch bei Cache-Isolierung"
+
+#: ../../source/getting_started/environments.rst:620
+msgid "Model ID conflict or stale revision"
+msgstr "Konflikt bei der Modell-ID oder veraltete Revision"
+
+#: ../../source/getting_started/environments.rst:621
+msgid "Invalid route, missing consent or unknown fallback alias"
+msgstr "Ungültige Route, fehlende Zustimmung oder unbekannter Alias für das Ersatzmodell"
+
+#: ../../source/getting_started/environments.rst:622
+msgid "Route storage, ownership check or fallback unavailable"
+msgstr "Routenspeicher, Prüfung der Zuordnung oder Ersatzmodell nicht verfügbar"

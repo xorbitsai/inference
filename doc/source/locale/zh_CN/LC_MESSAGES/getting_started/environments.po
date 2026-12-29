@@ -784,6 +784,7 @@ msgid "Create and update return the saved provider with ``id`` and ``revision``,
 msgstr "创建和更新会返回保存的供应商信息，其中包含 ``id`` 和 ``revision`` ，不包含 ``api_key`` 。更新时请提交完整的 ``models`` 列表。要复用已保存的密钥，请保持 ``base_url`` 不变并省略 ``api_key`` 。使用已保存的密钥查询模型列表时，还需提供 ``id`` 和 ``revision`` 。"
 
 #: ../../source/getting_started/environments.rst:567
+#: ../../source/getting_started/environments.rst:617
 msgid "Cause"
 msgstr "原因"
 
@@ -810,3 +811,47 @@ msgstr "供应商存储不可用或无法检查模型 ID 归属"
 #: ../../source/getting_started/environments.rst:574
 msgid "Provider discovery timed out"
 msgstr "查询供应商模型列表超时"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "本地优先的对话路由"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators configure routes separately on each API host. Routes do not sync across hosts. Each route requires a local chat model UID, an enabled external alias in ``fallback`` and explicit consent (``allow_external`` must be ``true``). Sending conversations may incur charges."
+msgstr "开启高级认证后，管理员需在每台 API 主机上单独配置路由。路由不会跨主机同步。每条路由都必须指定本地对话模型的 UID，在 ``fallback`` 中填写已启用的外部模型别名，并将 ``allow_external`` 设为 ``true`` 以明确允许外发。向供应商发送对话可能产生费用。"
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "路由会出现在 ``/v1/models`` 中。调用者需要有权访问路由和本地模型，使用备用模型时还需有权访问外部别名。发送请求头 ``X-Xinference-Local-Only: true`` 可禁止外部调用。"
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "主模型不存在或正在加载时，Xinference 会使用备用模型。将 ``fallback_on_overload`` 设为 ``true`` 后，本地容量耗尽时也会切换到备用模型。权限检查或请求准入失败不会触发切换。本地推理一旦开始，即使流式响应中断，Xinference 也不会重新发送请求。"
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "使用 ``GET /v1/routed_models`` 查看配置列表。使用 ``PUT`` 更新时，在完整配置中传入当前的 ``revision``，使用 ``DELETE`` 删除时则通过查询参数传入。本例中两个操作的路径均为 ``/v1/routed_models/smart-chat``。版本过期时返回 HTTP 409。"
+
+#: ../../source/getting_started/environments.rst:609
+msgid "``PUT`` replaces the entire route. Omitting ``enabled`` resets it to ``true``. Omitting ``fallback_on_overload`` resets it to ``false``."
+msgstr "``PUT`` 会替换整条路由。省略 ``enabled`` 时，该字段重置为 ``true``。省略 ``fallback_on_overload`` 时，该字段重置为 ``false``。"
+
+#: ../../source/getting_started/environments.rst:612
+msgid "Requests with ``cache_salt`` can only run locally. An attempted fallback returns HTTP 400. With ``XINFERENCE_REQUIRE_CACHE_SALT=1``, external fallback is unavailable."
+msgstr "带有 ``cache_salt`` 的请求只能在本地执行，尝试切换到外部模型时会返回 HTTP 400。设置 ``XINFERENCE_REQUIRE_CACHE_SALT=1`` 后无法使用外部备用模型。"
+
+#: ../../source/getting_started/environments.rst:619
+msgid "Invalid JSON or attempted fallback with cache isolation"
+msgstr "JSON 无效，或在启用缓存隔离时尝试切换到外部模型"
+
+#: ../../source/getting_started/environments.rst:620
+msgid "Model ID conflict or stale revision"
+msgstr "模型 ID 冲突或版本已过期"
+
+#: ../../source/getting_started/environments.rst:621
+msgid "Invalid route, missing consent or unknown fallback alias"
+msgstr "路由无效、未明确允许外发或备用模型别名不存在"
+
+#: ../../source/getting_started/environments.rst:622
+msgid "Route storage, ownership check or fallback unavailable"
+msgstr "路由存储、模型归属检查或备用模型不可用"

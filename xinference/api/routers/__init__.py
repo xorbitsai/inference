@@ -25,6 +25,7 @@ from . import (
     providers,
     realtime,
     rerank,
+    routed_models,
     runtime_logs,
     system_settings,
     token_routers,
@@ -44,6 +45,7 @@ def register_all_routes(api: RESTfulAPI) -> None:
     system_settings.register_routes(api)
     observability_settings.register_routes(api)
     providers.register_routes(api)
+    routed_models.register_routes(api)
     models.register_routes(api)
     benchmarks.register_routes(api)
     model_favorites.register_routes(api)
