@@ -28,12 +28,18 @@ from ..utils import (
 )
 
 
-@pytest.mark.parametrize("size, expected", [("512x768", (512, 768)), ("1024*1024", (1024, 1024))])
+@pytest.mark.parametrize(
+    "size, expected", 
+    [("512x768", (512, 768)), ("1024*1024", (1024, 1024))],
+                )
 def test_parse_image_size_accepts_positive_dimensions(size, expected):
     assert parse_image_size(size) == expected
 
 
-@pytest.mark.parametrize("size", ["0x0", "0x512", "512x0", "abc", "512", None, "-5x100"])
+@pytest.mark.parametrize(
+    "size",
+    ["0x0", "0x512", "512x0", "abc", "512", None, "-5x100", "512x-1"],
+)
 def test_parse_image_size_rejects_invalid_dimensions(size):
     with pytest.raises(InvalidModelRequestError):
         parse_image_size(size)
