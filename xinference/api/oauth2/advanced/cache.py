@@ -112,7 +112,7 @@ class ApiKeyCache:
 
     def _build_entry(self, k: dict) -> ApiKeyCacheEntry:
         expires_at = None
-        if k.get("expires_at"):
+        if k.get("expires_at") is not None:
             try:
                 expires_at = parse_expires_at(k["expires_at"])
             except (ValueError, TypeError):
