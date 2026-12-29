@@ -47,9 +47,11 @@ def _parse_builtin_output(
     assert parser is not None
     ctx = {"enable_thinking": parser.enable_thinking, "reasoning_content": True}
     if chat_template_kwargs is not None:
-        ctx = model._get_chat_template_kwargs_from_generate_config(
+        template_kwargs = model._get_chat_template_kwargs_from_generate_config(
             {"chat_template_kwargs": chat_template_kwargs}, parser
         )
+        assert template_kwargs is not None
+        ctx = template_kwargs
         prompt = model.get_full_context(
             [{"role": "user", "content": "hello"}], family.chat_template, **ctx
         )
