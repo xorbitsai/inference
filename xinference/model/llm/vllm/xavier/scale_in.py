@@ -14,28 +14,55 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.config import (
 )
 from vllm.distributed.kv_transfer.kv_transfer_state import get_kv_transfer_group
 from vllm.logger import init_logger
+from vllm.v1 import kv_cache_interface
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.interface import PauseState
 from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.executor.multiproc_executor import MultiprocExecutor
 from vllm.v1.executor.uniproc_executor import UniProcExecutor
 from vllm.v1.kv_cache_interface import (
-    CircularBufferSpec,
-    FullAttentionSpec,
+    AttentionSpec,
     KVCacheConfig,
+    MambaAttentionBackendEnum,
+    MambaSpec,
     MLAAttentionSpec,
-    SlidingWindowMLASpec,
+    SparseCacheRole,
 )
 from vllm.v1.kv_offload.base import GPULoadStoreSpec, ReqContext, get_offload_group_idx
 from vllm.v1.kv_offload.cpu.common import CPULoadStoreSpec
 from vllm.v1.kv_offload.pointer_utils import resolve_device_pointers
 from vllm.v1.kv_offload.tiering.spec import TieringOffloadingSpec
 
+from ...qwen4 import QWEN4_MOE_ARCHITECTURE
 from ...xavier.contract import fingerprint_metadata
 from .offload_tier import XavierOffloadTier
 
+if hasattr(kv_cache_interface, "KVCacheLayerConfig"):
+    from vllm.v1.core.single_type_kv_cache_manager import (
+        CircularBufferManager,
+        FullAttentionManager,
+        MambaManager,
+    )
+else:
+    from vllm.v1.kv_cache_interface import (
+        CircularBufferSpec,
+        FullAttentionSpec,
+        SlidingWindowMLASpec,
+    )
+
 logger = init_logger("vllm.xavier.scale_in")
 _SPARSE_MODELS = ("DeepseekV41ForCausalLM", "GlmMoeDsaForCausalLM")
+_QWEN4_ARCHITECTURES = (
+    QWEN4_MOE_ARCHITECTURE,
+    "Qwen4ExpForConditionalGeneration",
+    "Qwen4ExpForCausalLM",
+)
+QWEN_HYBRID_ARCHITECTURES = _QWEN4_ARCHITECTURES + (
+    "Qwen3_5ForCausalLM",
+    "Qwen3_5ForConditionalGeneration",
+    "Qwen3_5MoeForCausalLM",
+    "Qwen3_5MoeForConditionalGeneration",
+)
 _COPY_JOB = -1  # Native scheduler job IDs are nonnegative.
 _executors: WeakValueDictionary[int, Any] = WeakValueDictionary()
 
@@ -61,8 +88,18 @@ class _RegisterExecutor:
 class PaddedTieringSpec(TieringOffloadingSpec):
     """Give each PP rank a disjoint slot in the same CPU row."""
 
+    # vLLM 0.36 validates all connector keys before constructing the spec.
+    extra_config_keys = getattr(
+        TieringOffloadingSpec, "extra_config_keys", frozenset()
+    ) | {
+        "xavier_scale_in_path",
+        "xavier_slot_bytes",
+    }
+
     def __init__(self, config):
-        width = config.extra_config["xavier_slot_bytes"]
+        width = config.extra_config.get(
+            "xavier_slot_bytes", config.worker_kv_bytes_per_block
+        )
         if not 0 < config.worker_kv_bytes_per_block <= width:
             raise ValueError("Invalid Xavier pipeline KV slot width")
         super().__init__(replace(config, worker_kv_bytes_per_block=width))
@@ -78,22 +115,24 @@ def _set_slot_width(worker, width: int) -> None:
 
 class ScaleInMultiprocExecutor(_RegisterExecutor, MultiprocExecutor):
     def initialize_from_config(self, kv_cache_configs: list[KVCacheConfig]) -> None:
-        sparse = self.vllm_config.model_config.architecture in _SPARSE_MODELS
+        grouped = self.vllm_config.model_config.architecture in (
+            _SPARSE_MODELS + QWEN_HYBRID_ARCHITECTURES
+        )
         configs = []
         for rank, cache in enumerate(kv_cache_configs):
             config = build_offloading_config(self.vllm_config, cache)
             # vLLM preserves global group IDs even on stages with no local
             # layers in those groups. Scratch space can still give them width.
-            if sparse and not any(group.layer_names for group in config.groups):
+            if grouped and not any(group.layer_names for group in config.groups):
                 raise ValueError(
-                    "Xavier sparse handoff requires prefix-cacheable KV layers "
+                    "Xavier handoff requires prefix-cacheable KV layers "
                     f"on every pipeline stage. Rank {rank} has none."
                 )
             configs.append(config)
         widths = {config.worker_kv_bytes_per_block for config in configs}
-        if sparse and 0 not in widths:
+        if grouped and 0 not in widths:
             # The scheduler sees only the first stage. Include every stage's
-            # indexer and compressed KV placement in the shared cache identity.
+            # KV and state placement in the shared cache identity.
             extra = self.vllm_config.kv_transfer_config.kv_connector_extra_config
             (tier,) = extra["secondary_tiers"]
             tier["model_hash"] = fingerprint_metadata(
@@ -148,10 +187,101 @@ def _copy_to_cpu(
     return len(results) == 1 and results[0].job_id == _COPY_JOB and results[0].success
 
 
+def _qwen_group_specs(group, qsa: bool):
+    """Return all transferable layer specs, excluding QSA compressor scratch."""
+    if hasattr(group, "kv_cache_spec"):  # vLLM 0.34
+        spec = group.kv_cache_spec
+        if qsa and type(spec) is CircularBufferSpec and not spec.prefix_cacheable:
+            return ()
+        if type(spec) is MambaSpec:
+            if spec.mamba_cache_mode == "align" and not spec.num_speculative_blocks:
+                return (spec,)
+        elif (
+            type(spec) in (FullAttentionSpec, MLAAttentionSpec)
+            and spec.sliding_window is None
+            and spec.attention_chunk_size is None
+            and not spec.non_causal
+        ):
+            return (spec,)
+    else:
+        # Qwen4 can put full attention and the compressed index in one group.
+        if (
+            qsa
+            and group.manager_cls is CircularBufferManager
+            and not group.prefix_cacheable
+        ):
+            return ()
+        specs = group.kv_cache_specs.values()
+        if group.prefix_cacheable and specs:
+            if group.manager_cls is FullAttentionManager and all(
+                type(spec) is AttentionSpec
+                or (
+                    type(spec) is MLAAttentionSpec
+                    and spec.cache_role == SparseCacheRole.INDEXER
+                )
+                for spec in specs
+            ):
+                return specs
+            if (
+                group.manager_cls is MambaManager
+                and group.manager_config.params.enable_prefix_caching
+                and not group.manager_config.params.num_speculative_blocks
+                and all(type(spec) is MambaSpec for spec in specs)
+            ):
+                return specs
+    raise ValueError("Unsupported Qwen Xavier handoff group")
+
+
+def _qwen_groups(
+    architecture: str, cache: KVCacheConfig, hash_size: int
+) -> dict[int, int]:
+    qsa = architecture in _QWEN4_ARCHITECTURES
+    sizes = {}
+    found = set()
+    for group_id, group in enumerate(cache.kv_cache_groups):
+        specs = _qwen_group_specs(group, qsa)
+        if not specs:
+            continue
+        if group.host_resident or not group.enable_kv_transfer:
+            raise ValueError("Unsupported Qwen Xavier handoff group")
+        for spec in specs:
+            if spec.block_size % hash_size:
+                raise ValueError("Unsupported Qwen handoff block size")
+            if type(spec) is MambaSpec:
+                if (
+                    spec.mamba_type == MambaAttentionBackendEnum.GDN_ATTN
+                    and not spec.tp_replicated
+                ):
+                    found.add("gdn")
+                elif (
+                    qsa
+                    and spec.mamba_type == MambaAttentionBackendEnum.SHORT_CONV
+                    and spec.tp_replicated
+                ):
+                    found.add("conv")
+                else:
+                    raise ValueError("Unsupported Qwen recurrent state")
+            elif type(spec) is MLAAttentionSpec:
+                if not qsa or spec.tokens_per_state <= 1:
+                    raise ValueError("Unsupported Qwen indexer")
+                found.add("indexer")
+            else:
+                found.add("attention")
+            sizes[group_id] = spec.block_size
+    required = {"attention", "gdn"}
+    if qsa:
+        required.update(("conv", "indexer"))
+    if found != required:
+        raise ValueError("Incomplete Qwen attention or recurrent state groups")
+    return sizes
+
+
 def _handoff_groups(
     architecture: str, cache: KVCacheConfig, hash_size: int
 ) -> dict[int, int]:
     groups = cache.kv_cache_groups
+    if architecture in QWEN_HYBRID_ARCHITECTURES:
+        return _qwen_groups(architecture, cache, hash_size)
     if architecture not in _SPARSE_MODELS:
         if (
             len(groups) != 1

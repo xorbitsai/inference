@@ -30,9 +30,14 @@ def _make_tier(rows, address, uid, **options):
         kv_cache_layout="NHD",
         worker_kv_bytes_per_block=rows.shape[1],
     )
+    from vllm.v1.kv_offload.tiering import base
+
+    if hasattr(base, "ParentContext"):
+        options["parent_ctx"] = base.ParentContext(threading.Lock(), memoryview(rows))
+    else:
+        options["primary_kv_view"] = memoryview(rows)
     return XavierOffloadTier(
         SimpleNamespace(config=config, _scheduler_mmap=options.pop("region", Mock())),
-        memoryview(rows),
         "test",
         address,
         uid,
@@ -45,7 +50,19 @@ def _make_tier(rows, address, uid, **options):
 def _transfer(tier, keys, ids, promote, context):
     from vllm.v1.kv_offload.tiering.base import TransferJob
 
-    job = TransferJob(0, keys, np.array(ids), promote, context)
+    if hasattr(TransferJob, "materialize"):
+        from vllm.v1.kv_offload.tiering.manager import TieringTransferJob
+
+        job = TieringTransferJob(
+            0,
+            context,
+            keys,
+            promote,
+            alloc_fn=(lambda k, ctx: (k, np.array(ids))) if promote else None,
+            chunk_ids=None if promote else np.array(ids),
+        )
+    else:
+        job = TransferJob(0, keys, np.array(ids), promote, context)
     if promote:
         tier.submit_load(job)
     else:
@@ -89,6 +106,20 @@ def test_offload_preserves_distinct_groups_for_same_prefix(offload_runtime):
     np.testing.assert_array_equal(rows[2:], expected)
 
 
+def test_declined_promotion_skips_transfer(offload_runtime, monkeypatch):
+    tier, *_ = offload_runtime
+    transfer = Mock()
+    monkeypatch.setattr(tier, "_transfer", transfer)
+    job = SimpleNamespace(
+        job_id=7, is_promotion=True, materialize=Mock(return_value=False)
+    )
+    tier.submit_load(job)
+    (result,) = tier.get_finished_jobs()
+    assert result.job_id == 7 and result.success
+    job.materialize.assert_called_once_with()
+    transfer.assert_not_called()
+
+
 def test_eviction_during_promotion_does_not_publish_rows(offload_runtime):
     tier, rows, keys, _, transfer = offload_runtime
     assert transfer([0], promote=False, keys=keys[:1]).success
@@ -128,10 +159,12 @@ def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime, monkeyp
     assert now == deadline
 
 
-def _scale_in_module():
-    vllm = pytest.importorskip("vllm")
-    if Version(vllm.__version__).release[:2] != (0, 34):
-        pytest.skip("native Xavier scale-in uses the vLLM 0.34 scheduler")
+def _scale_in_module(*, legacy_groups=False):
+    installed = Version(pytest.importorskip("vllm").__version__)
+    if installed.release[:2] != (0, 34) and (
+        legacy_groups or installed.public != "0.36.0"
+    ):
+        pytest.skip("requires a compatible vLLM replica handoff API")
     from .. import scale_in
 
     return scale_in
@@ -262,8 +295,115 @@ def test_scale_in_batches_only_misses_and_reserves_all_pages(
     ]
 
 
+def test_scale_in_qwen_group_boundaries():
+    scale_in = _scale_in_module(legacy_groups=True)
+    import torch
+    from vllm.v1.kv_cache_interface import KVCacheGroupSpec
+
+    state = dict(
+        block_size=128,
+        shapes=((16,),),
+        dtypes=(torch.float32,),
+        mamba_cache_mode="align",
+    )
+    attention = dict(num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
+    backend = scale_in.MambaAttentionBackendEnum
+    groups = [
+        KVCacheGroupSpec(
+            ["gdn"], scale_in.MambaSpec(**state, mamba_type=backend.GDN_ATTN)
+        ),
+        KVCacheGroupSpec(
+            ["kv"], scale_in.FullAttentionSpec(block_size=64, **attention)
+        ),
+    ]
+    cache = SimpleNamespace(kv_cache_groups=groups)
+    handoff = scale_in._handoff_groups
+    for arch in (
+        "Qwen3_5ForConditionalGeneration",
+        "Qwen3_5MoeForConditionalGeneration",
+        "Qwen3_5MoeForCausalLM",
+    ):
+        assert handoff(arch, cache, 32) == {0: 128, 1: 64}
+    groups[0].enable_kv_transfer = False
+    with pytest.raises(ValueError, match="Unsupported Qwen"):
+        handoff(arch, cache, 32)
+    groups[0].enable_kv_transfer = True
+    with pytest.raises(ValueError, match="Unsupported Qwen"):
+        handoff(arch, cache, 48)
+    exp = "Qwen4ExpForConditionalGeneration"
+    groups.append(
+        KVCacheGroupSpec(
+            ["scratch"], scale_in.CircularBufferSpec(block_size=4, **attention)
+        )
+    )
+    groups.append(
+        KVCacheGroupSpec(
+            ["index"],
+            scale_in.MLAAttentionSpec(block_size=64, tokens_per_state=4, **attention),
+        )
+    )
+    with pytest.raises(ValueError, match="Incomplete"):
+        handoff(exp, cache, 32)
+    groups.append(
+        KVCacheGroupSpec(
+            ["conv"],
+            scale_in.MambaSpec(
+                **state, mamba_type=backend.SHORT_CONV, tp_replicated=True
+            ),
+        )
+    )
+    assert handoff(exp, cache, 32) == {0: 128, 1: 64, 3: 64, 4: 128}
+    groups.pop(0)
+    with pytest.raises(ValueError, match="Incomplete"):
+        handoff(exp, cache, 32)
+
+
+def test_scale_in_qwen4_mixed_attention_group():
+    if Version(pytest.importorskip("vllm").__version__).public != "0.36.0":
+        pytest.skip("Qwen4 uses the vLLM 0.36.0 group API")
+    import torch
+    from vllm.v1.kv_cache_interface import KVCacheGroup, SparseCacheRole
+
+    from .. import scale_in
+
+    def recurrent(kind, replicated=False, enabled=True):
+        state = scale_in.MambaSpec(
+            block_size=64,
+            shapes=((16,),),
+            dtypes=(torch.float32,),
+            mamba_type=kind,
+            tp_replicated=replicated,
+        )
+        layer = scale_in.MambaManager.layer_config(state, enable_prefix_caching=enabled)
+        return KVCacheGroup.from_layers({"layer": layer})
+
+    backend = scale_in.MambaAttentionBackendEnum
+    params = dict(block_size=64, num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
+    full = scale_in.FullAttentionManager.layer_config
+    kv = full(scale_in.AttentionSpec(**params))
+    index = full(
+        scale_in.MLAAttentionSpec(
+            **params, tokens_per_state=4, cache_role=SparseCacheRole.INDEXER
+        )
+    )
+    groups = [
+        recurrent(backend.GDN_ATTN),
+        recurrent(backend.SHORT_CONV, replicated=True),
+        KVCacheGroup.from_layers({"attention": kv, "indexer": index}),
+    ]
+    cache = SimpleNamespace(kv_cache_groups=groups)
+    arch = "Qwen4MoeForConditionalGeneration"
+    assert scale_in._handoff_groups(arch, cache, 64) == {0: 64, 1: 64, 2: 64}
+    groups[-1] = KVCacheGroup.from_layers({"attention": kv})
+    with pytest.raises(ValueError, match="Incomplete"):
+        scale_in._handoff_groups(arch, cache, 64)
+    groups[0] = recurrent(backend.GDN_ATTN, enabled=False)
+    with pytest.raises(ValueError, match="Unsupported Qwen"):
+        scale_in._handoff_groups(arch, cache, 64)
+
+
 def test_scale_in_sparse_group_boundaries(monkeypatch):
-    scale_in = _scale_in_module()
+    scale_in = _scale_in_module(legacy_groups=True)
     import torch
     from vllm.v1.kv_cache_interface import KVCacheGroupSpec, SparseCacheRole
     from vllm.v1.kv_offload.base import make_offload_key
@@ -369,10 +509,15 @@ def test_scale_in_sparse_group_boundaries(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "architecture", ["GlmMoeDsaForCausalLM", "DeepseekV41ForCausalLM"]
+    "architecture",
+    [
+        "GlmMoeDsaForCausalLM",
+        "DeepseekV41ForCausalLM",
+        "Qwen3_5ForConditionalGeneration",
+    ],
 )
 def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
-    scale_in = _scale_in_module()
+    scale_in = _scale_in_module(legacy_groups=True)
     from vllm.v1.kv_offload.config import OffloadingConfig, OffloadingGroupConfig
     from vllm.v1.kv_offload.factory import OffloadingSpecFactory
 
