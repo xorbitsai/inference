@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from ..utils import CancelMixin, RequestIdConflictError
+from ..utils import CancelMixin, RequestIdConflictError, _ExecutionHandleConflictError
 
 
 @pytest.mark.asyncio
@@ -14,7 +14,7 @@ from ..utils import CancelMixin, RequestIdConflictError
 async def test_add_running_task_rejects_bad_handle(bad):
     mixin = CancelMixin()
     request_id = f"bad-{id(mixin)}"
-    with pytest.raises(RequestIdConflictError):
+    with pytest.raises(ValueError, match="invalid internal execution handle"):
         mixin._add_running_task(request_id, bad)
 
 
@@ -269,7 +269,9 @@ async def test_add_running_task_rejects_live_execution_handle_collision():
     handle = "trusted-handle"
 
     assert mixin._add_running_task("request-1", handle) == handle
-    with pytest.raises(RequestIdConflictError, match="already bound") as exc_info:
+    with pytest.raises(
+        _ExecutionHandleConflictError, match="internal execution handle collision"
+    ) as exc_info:
         mixin._add_running_task("request-2", handle)
     assert "trusted-handle" not in str(exc_info.value)
     assert mixin._request_handles["request-1"] == handle
@@ -326,3 +328,50 @@ async def test_add_running_task_ownership_race_after_done_before_cleanup():
             asyncio.gather(*tasks, return_exceptions=True),
             timeout=5,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_request_id", [False, True])
+async def test_add_running_task_same_handle_reuse_by_request_id(same_request_id):
+    mixin = CancelMixin()
+    handle = "fixed-execution-handle-f6"
+    wake_b = asyncio.Event()
+    finish_b = asyncio.Event()
+    b_started = asyncio.Event()
+    b_registered = asyncio.Event()
+    timing_ok = False
+
+    async def run_a():
+        mixin._add_running_task("request-a", execution_handle=handle)
+        wake_b.set()
+
+    async def run_b():
+        nonlocal timing_ok
+        await wake_b.wait()
+        assert a_task.done()
+        assert mixin._execution_handles[handle][0] == "request-a"
+        timing_ok = True
+        b_started.set()
+        request_id = "request-a" if same_request_id else "request-b"
+        mixin._add_running_task(request_id, execution_handle=handle)
+        b_registered.set()
+        await finish_b.wait()
+
+    a_task = asyncio.create_task(run_a())
+    b_task = asyncio.create_task(run_b())
+    try:
+        await asyncio.wait_for(b_started.wait(), timeout=5)
+        await asyncio.wait_for(b_registered.wait(), timeout=5)
+        assert timing_ok
+        if same_request_id:
+            assert mixin._execution_handles[handle][0] == "request-a"
+            assert mixin._is_execution_handle_valid("request-a", handle) is True
+            assert not b_task.done()
+        else:
+            assert mixin._execution_handles[handle][0] == "request-b"
+            assert mixin._is_execution_handle_valid("request-b", handle) is True
+            assert mixin._is_execution_handle_valid("request-a", handle) is False
+    finally:
+        finish_b.set()
+        wake_b.set()
+        await asyncio.gather(a_task, b_task, return_exceptions=True)

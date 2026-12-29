@@ -1511,6 +1511,25 @@ async def test_abort_request_routes_execution_handle_across_replicas(monkeypatch
     assert calls[3][3]["execution_handle"] == "live-handle"
     assert no_handle_calls == []
 
+    with monkeypatch.context() as pd_patch:
+        pd_calls = []
+
+        async def pd_actor_call(*args, **kwargs):
+            pd_calls.append((args, kwargs))
+            return "DONE"
+
+        pd_patch.setattr(supervisor_module, "actor_call", pd_actor_call)
+        pd_receiver = SimpleNamespace(
+            _pd_model_mapping={"model": object()},
+            _model_uid_to_replica_info={},
+            _iter_active_replica_model_uids=lambda _: [],
+            _replica_model_uid_to_worker={},
+        )
+        result = await abort_request(
+            pd_receiver, "model", "req-pd", execution_handle="live-handle"
+        )
+        assert result == {"msg": "NO_OP"} and pd_calls == []
+
     calls.clear()
     result = await abort_request(
         receiver, "model", "req-expired", execution_handle="expired-handle"

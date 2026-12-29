@@ -47,6 +47,10 @@ from .rpc_context import (
 logger = logging.getLogger(__name__)
 
 
+class _ExecutionHandleConflictError(RuntimeError):
+    """Internal-only execution-handle conflict; never a public request-id 409."""
+
+
 class AbortRequestMessage(Enum):
     NOT_FOUND = 1
     DONE = 2
@@ -1078,17 +1082,20 @@ class CancelMixin:
 
             execution_handle = uuid.uuid4().hex
         elif not isinstance(execution_handle, str) or not execution_handle:
-            raise RequestIdConflictError("Invalid execution handle")
+            logger.error("invalid internal execution handle")
+            raise ValueError("invalid internal execution handle")
         else:
             try:
                 bound = self._execution_handles.get(execution_handle)
             except TypeError as exc:
-                raise RequestIdConflictError("Invalid execution handle") from exc
+                logger.error("invalid internal execution handle")
+                raise ValueError("invalid internal execution handle") from exc
             if bound is not None:
                 bound_request_id, bound_task = bound
                 if bound_request_id != request_id and not bound_task.done():
-                    raise RequestIdConflictError(
-                        "Execution handle is already bound to a live request"
+                    logger.error("internal execution handle collision")
+                    raise _ExecutionHandleConflictError(
+                        "internal execution handle collision"
                     )
         self._invalidate_execution_handle(request_id)
         current_task = asyncio.current_task()

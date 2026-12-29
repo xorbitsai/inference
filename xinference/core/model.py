@@ -2741,6 +2741,58 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 elif getattr(request, "execution_handle", None) != execution_handle:
                     return AbortRequestMessage.NO_OP.name
 
+        local_stream = (
+            self.__dict__.get("_request_streams", {}).get(request_id)
+            if isinstance(self.__dict__.get("_request_streams", {}), dict)
+            else None
+        )
+        local_realtime_stream = next(
+            (
+                stream
+                for stream in (self.__dict__.get("_realtime_file_streams", ()) or ())
+                if stream is not None
+                and getattr(stream, "request_id", None) == request_id
+                and getattr(stream, "execution_handle", None) == execution_handle
+                and not stream.done.done()
+            ),
+            None,
+        )
+        local_owner_match = (
+            execution_handle is not None
+            and bool(execution_handle)
+            and (
+                (
+                    local_stream is not None
+                    and getattr(local_stream, "done", None) is not None
+                    and not local_stream.done.is_set()
+                    and getattr(local_stream, "execution_handle", None)
+                    == execution_handle
+                )
+                or local_realtime_stream is not None
+                or (
+                    request is not None
+                    and getattr(request, "target", Ellipsis) is None
+                    and (
+                        (
+                            hasattr(request, "execution_handle")
+                            and getattr(request, "execution_handle", None)
+                            == execution_handle
+                        )
+                        or (
+                            not hasattr(request, "execution_handle")
+                            and isinstance(self.__dict__.get("_request_handles"), dict)
+                            and self.__dict__["_request_handles"].get(request_id)
+                            == execution_handle
+                        )
+                    )
+                )
+                or (
+                    isinstance(self.__dict__.get("_request_handles"), dict)
+                    and self._is_execution_handle_valid(request_id, execution_handle)
+                )
+            )
+        )
+
         def remember_abort():
             # Retain only the exact iterator UID until REST cleanup. Bound
             # the history in case the API process itself disappears.
@@ -2769,20 +2821,20 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 # a replacement with the same ID. Never cancel that replacement.
                 return AbortRequestMessage.NO_OP.name
 
-        if stream_uid is None and (
-            request_id in self.__dict__.get("_kv_blocked", {})
-            or (
-                block_duration > 0
-                and getattr(self.__dict__.get("_model"), "_kv_handoff", False)
+        if (
+            stream_uid is None
+            and execution_handle is None
+            and (
+                request_id in self.__dict__.get("_kv_blocked", {})
+                or (
+                    block_duration > 0
+                    and getattr(self.__dict__.get("_model"), "_kv_handoff", False)
+                )
             )
         ):
             self._block_kv_request(request_id, block_duration)
 
         if request is not None and request.target is not None:
-            # An explicit abort can close an iterator whose reply is still
-            # in transit. Never install its already settled UID on the anchor.
-            if request.lease is None:
-                request.cancelled = True
             result = await request.target.abort_request(
                 request_id,
                 block_duration,
@@ -2794,6 +2846,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 ),
             )
             if result == AbortRequestMessage.DONE.name:
+                if execution_handle is not None:
+                    self._block_kv_request(request_id, block_duration)
+                if request.lease is None:
+                    request.cancelled = True
                 remember_abort()
                 self._finish_kv_request(request)
             return result
@@ -2816,7 +2872,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         # Only a request-ID abort should fan out to other generations.
         generations = (
             []
-            if stream_uid is not None or request is not None
+            if local_owner_match or stream_uid is not None or request is not None
             else [
                 ref
                 for ref in (active, *self.__dict__.get("_retiring_generations", ()))
@@ -2845,7 +2901,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if ref == active:
                     active_error = error
                 logger.debug("Generation could not abort request", exc_info=True)
-        if generations and (not self._serve_count or execution_handle is not None):
+        if (
+            not local_owner_match
+            and generations
+            and (not self._serve_count or execution_handle is not None)
+        ):
             if (
                 active_error is not None
                 and generation_result == AbortRequestMessage.NO_OP.name

@@ -623,7 +623,7 @@ async def test_handles_are_scoped_to_running_and_queued_requests():
         assert not running.done()
         assert not actor._model.finish.is_set()
 
-        await asyncio.wait_for(
+        foreign_result = await asyncio.wait_for(
             actor.abort_request(
                 request_id="queued-f9",
                 block_duration=0,
@@ -631,9 +631,10 @@ async def test_handles_are_scoped_to_running_and_queued_requests():
             ),
             1,
         )
+        assert foreign_result == "NO_OP"
         assert not queued.done()
 
-        await asyncio.wait_for(
+        matching_result = await asyncio.wait_for(
             actor.abort_request(
                 request_id="queued-f9",
                 block_duration=0,
@@ -641,6 +642,7 @@ async def test_handles_are_scoped_to_running_and_queued_requests():
             ),
             1,
         )
+        assert matching_result == "DONE"
         queued_results = await asyncio.wait_for(
             asyncio.gather(queued, return_exceptions=True),
             5,

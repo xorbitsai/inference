@@ -16,7 +16,11 @@ import xoscar as xo
 
 from ...api.restful_api import _release_model_stream
 from ..model import ModelActor, ModelGenerationActor, request_limit
-from ..model_generation import ModelGenerationMixin, replace_model_generation
+from ..model_generation import (
+    ModelGenerationMixin,
+    _KVRequest,
+    replace_model_generation,
+)
 from ..utils import CancelMixin
 
 
@@ -606,6 +610,14 @@ async def test_in_place_parser_reload_queues_new_requests_instead_of_rejecting()
     await task
     assert await queued == "ok"
     assert actor._serve_count == 0
+
+
+def test_supports_execution_handle_while_reloading():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    actor._model_state = "reloading"
+    assert actor.supports_execution_handle() is True
 
 
 @pytest.mark.asyncio
@@ -1324,6 +1336,41 @@ async def test_abort_request_execution_handle_is_scoped_to_owning_generation_act
         assert retiring_task2.cancelled()
         await asyncio.sleep(0)
         assert not active_task2.done()
+
+        (
+            anchor3,
+            active3,
+            retiring3,
+            active_handle3,
+            retiring_handle3,
+            active_task3,
+            retiring_task3,
+        ) = await make_anchor()
+        anchor_handle3, anchor_task3 = await start_live_request(anchor3)
+        tracked_tasks.extend((anchor_task3, active_task3, retiring_task3))
+
+        assert (
+            await actor_call(anchor3, request_id, 0, execution_handle=unrelated_handle)
+            == "NO_OP"
+        )
+        anchor3._model.abort_request.assert_not_awaited()
+        active3._model.abort_request.assert_not_awaited()
+        retiring3._model.abort_request.assert_not_awaited()
+        assert not anchor_task3.done()
+        assert not active_task3.done()
+        assert not retiring_task3.done()
+
+        assert (
+            await actor_call(anchor3, request_id, 0, execution_handle=anchor_handle3)
+            == "DONE"
+        )
+        anchor3._model.abort_request.assert_awaited_once()
+        active3._model.abort_request.assert_not_awaited()
+        retiring3._model.abort_request.assert_not_awaited()
+        await asyncio.wait({anchor_task3}, timeout=3)
+        assert anchor_task3.cancelled()
+        assert not active_task3.done()
+        assert not retiring_task3.done()
     finally:
         for task in tracked_tasks:
             if not task.done():
@@ -3453,3 +3500,115 @@ async def test_cutover_rpc_removes_unsupported_internal_handle_but_keeps_request
                 == "new"
             )
             assert await source.chat() == "new"
+
+
+@pytest.mark.asyncio
+async def test_abort_request_noop_preserves_existing_kv_block_timer():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "kv-f2-replica"
+    target = SimpleNamespace(
+        supports_execution_handle=AsyncMock(return_value=True),
+        abort_request=AsyncMock(return_value="NO_OP"),
+    )
+    request = _KVRequest(
+        request_id="kv-f2",
+        pending_stream_id=None,
+        target=target,
+        execution_handle="trusted-handle",
+    )
+    actor._kv_requests = {"kv-f2": request}
+    actor._kv_blocked = {}
+    actor._model_state = "ready"
+    actor._model._kv_handoff = True
+
+    timer = None
+    try:
+        result = await actor.abort_request(
+            "kv-f2", block_duration=30, execution_handle="trusted-handle"
+        )
+        assert result == "NO_OP"
+        target.abort_request.assert_awaited_once()
+        assert (
+            target.abort_request.await_args.kwargs.get("execution_handle")
+            == "trusted-handle"
+        )
+        assert request.cancelled is False
+        assert actor._kv_requests.get("kv-f2") is request
+        assert "kv-f2" not in actor._kv_blocked
+
+        timer = asyncio.get_running_loop().call_later(30, lambda: None)
+        actor._kv_blocked["kv-f2"] = timer
+        result2 = await actor.abort_request(
+            "kv-f2", block_duration=0, execution_handle="trusted-handle"
+        )
+        assert result2 == "NO_OP"
+        assert actor._kv_blocked.get("kv-f2") is timer
+
+        before = target.abort_request.await_count
+        mismatch = await actor.abort_request(
+            "kv-f2", block_duration=0, execution_handle="wrong-handle"
+        )
+        assert mismatch == "NO_OP"
+        assert target.abort_request.await_count == before
+    finally:
+        if timer is not None:
+            timer.cancel()
+        for pending_timer in list(getattr(actor, "_kv_blocked", {}).values()):
+            pending_timer.cancel()
+
+
+@pytest.mark.asyncio
+async def test_finished_registration_task_retains_stream_after_generation_cutover():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "test-rep0"
+    actor._request_streams = {}
+    actor._serving_generation = SimpleNamespace(
+        supports_execution_handle=AsyncMock(return_value=True),
+        abort_request=AsyncMock(return_value="NO_OP"),
+    )
+    actor._retiring_generations = []
+    request_id = "request-with-live-stream"
+    execution_handle = "literal-execution-handle"
+
+    async def source():
+        yield "chunk"
+        yield "next-chunk"
+
+    async def register_stream():
+        actor._add_running_task(request_id, execution_handle)
+        return await ModelActor._track_stream(actor, source(), request_id)
+
+    helper = None
+    stream = None
+    try:
+        helper = asyncio.create_task(register_stream())
+        stream = await asyncio.wait_for(helper, timeout=3)
+        assert helper.done()
+        assert await stream.__anext__() == "chunk"
+        assert (
+            await actor.abort_request(
+                request_id, block_duration=0, execution_handle="wrong-execution-handle"
+            )
+            == "NO_OP"
+        )
+        assert await stream.__anext__() == "next-chunk"
+        assert (
+            await actor.abort_request(
+                request_id, block_duration=0, execution_handle=execution_handle
+            )
+            == "DONE"
+        )
+        await asyncio.wait_for(stream.aclose(), timeout=3)
+        assert request_id not in actor._request_streams
+    finally:
+        if stream is not None and request_id in actor._request_streams:
+            await asyncio.wait_for(stream.aclose(), timeout=3)
+        if helper is not None and not helper.done():
+            helper.cancel()
+            await asyncio.gather(helper, return_exceptions=True)

@@ -3955,7 +3955,9 @@ class RESTfulAPI(CancelMixin):
 
     async def create_completion(self, request: Request) -> Response:
         """
-        Conditional inference cancellation handles are trusted and internal state only. This behavior applies only to OpenAI-compatible Completions and Chat Completions. Responses and Anthropic routes use admission behavior only and do not receive conditional cancellation handles. Public request bodies and headers cannot supply or override the trusted handle. Ordinary public cancellation behavior is unchanged.
+        Create a completion.
+
+        Returns a completion for the supplied prompt.
         """
         raw_body = await _read_llm_request_body(request)
         body = _parse_llm_request(CreateCompletionRequest, raw_body)
@@ -7050,7 +7052,9 @@ class RESTfulAPI(CancelMixin):
 
     async def create_chat_completion(self, request: Request) -> Response:
         """
-        Conditional inference cancellation handles are trusted and internal state only. This behavior applies only to OpenAI-compatible Completions and Chat Completions. Responses and Anthropic routes use admission behavior only and do not receive conditional cancellation handles. Public request bodies and headers cannot supply or override the trusted handle. Ordinary public cancellation behavior is unchanged.
+        Create a chat completion.
+
+        Returns a chat completion for the supplied messages.
         """
         async with AsyncExitStack() as reservations:
             return await self._create_chat_completion(request, reservations)

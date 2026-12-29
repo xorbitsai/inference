@@ -219,8 +219,9 @@ async def test_streaming_priority_configuration_errors_use_sse(
 @pytest.mark.parametrize("endpoint", ["chat", "completion"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("state_handle", [None, "trusted-handle-0"])
+@pytest.mark.parametrize("supports_handle", [True, False])
 async def test_api_forwards_inference_execution_handle_from_state_only(
-    monkeypatch, endpoint, stream, state_handle
+    monkeypatch, endpoint, stream, state_handle, supports_handle
 ):
     async def chunks():
         yield {"data": '{"choices": []}'}
@@ -229,7 +230,7 @@ async def test_api_forwards_inference_execution_handle_from_state_only(
         uid=b"priority-model-0",
         chat=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
         generate=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
-        supports_execution_handle=AsyncMock(return_value=True),
+        supports_execution_handle=AsyncMock(return_value=supports_handle),
         is_vllm_backend=AsyncMock(return_value=False),
         is_transformers_batching_enabled=AsyncMock(return_value=False),
     )
@@ -272,7 +273,7 @@ async def test_api_forwards_inference_execution_handle_from_state_only(
     call = model.chat if endpoint == "chat" else model.generate
     call.assert_awaited_once()
     assert "inference_execution_handle" not in call.await_args.args[1]
-    if state_handle is None:
+    if state_handle is None or not supports_handle:
         assert "inference_execution_handle" not in call.await_args.kwargs
     else:
         assert call.await_args.kwargs["inference_execution_handle"] == state_handle
