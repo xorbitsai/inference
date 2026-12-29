@@ -734,6 +734,15 @@ class ChatModelMixin:
 
         for msg in messages:
             if isinstance(msg, dict):
+                if (
+                    msg.get("role") == "assistant"
+                    and "tool_calls" in msg
+                    and not msg["tool_calls"]
+                ):
+                    # A plain answer comes back with "tool_calls": [] or null.
+                    # Templates such as Llama 3.1 test for the key, not its
+                    # value, and would render the message as a tool call.
+                    msg = {k: v for k, v in msg.items() if k != "tool_calls"}
                 if msg.get("content") is None:
                     msg_copy = msg.copy()
                     msg_copy["content"] = (
