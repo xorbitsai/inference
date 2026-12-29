@@ -11518,18 +11518,23 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 result_info = AbortRequestMessage.NO_OP.name
             else:
                 try:
-                    result_info = await actor_call(
-                        model_ref,
-                        "abort_request",
-                        request_id,
-                        block_duration,
-                        _rpc_operation_request_id=request_id,
-                        **(
-                            {"execution_handle": execution_handle}
-                            if execution_handle is not None
-                            else {}
-                        ),
-                    )
+                    if execution_handle is None:
+                        result_info = await actor_call(
+                            model_ref,
+                            "abort_request",
+                            request_id,
+                            block_duration,
+                            _rpc_operation_request_id=request_id,
+                        )
+                    else:
+                        result_info = await actor_call(
+                            model_ref,
+                            "abort_request",
+                            request_id,
+                            block_duration,
+                            _rpc_operation_request_id=request_id,
+                            execution_handle=execution_handle,
+                        )
                 except TypeError as exc:
                     if (
                         execution_handle is None
