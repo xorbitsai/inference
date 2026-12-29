@@ -33,6 +33,9 @@ classifiers = [
 dynamic = ["version"]
 dependencies = [
     "xoscar>=0.12.2",
+    # Xoscar's Linux range lets uv fall back to SciPy 1.6.1 with NumPy 2.6.
+    # That source release requires distutils, removed in Python 3.12.
+    "scipy>=1.11.2; sys_platform == 'linux' and python_version >= '3.12' and python_version < '3.14'",
     "psutil>=5.9.0",
     "torch",
     "pillow",
