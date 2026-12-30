@@ -1623,6 +1623,44 @@ def test_image_tool_outputs_reach_the_model():
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "tools,choice",
+    [
+        (None, "required"),
+        ([], {"type": "function", "name": "call_control"}),
+        ([{"type": "web_search"}], {"type": "web_search"}),
+        (
+            [{"type": "web_search"}],
+            {
+                "type": "allowed_tools",
+                "mode": "required",
+                "tools": [{"type": "web_search"}],
+            },
+        ),
+    ],
+)
+async def test_reject_tool_choice_without_callable_tools(
+    responses_effort, stream, tools, choice
+):
+    post, model, _ = responses_effort
+    response = await post(tools=tools, tool_choice=choice, stream=stream)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "tool_choice"
+    assert not model.calls
+
+
+@pytest.mark.parametrize("choice", [None, "auto", "none"])
+def test_optional_tool_choice_without_callable_tools(choice):
+    req = parse_responses_request(
+        {"model": "m", "input": "Where am I?", "tools": [], "tool_choice": choice}
+    )
+    assert "tools" not in req.chat_body
+    assert "tool_choice" not in req.chat_body
+
+
 def test_allowed_tools_narrow_the_tool_list():
     tools = [
         {"type": "function", "name": "read_status", "parameters": {}},
