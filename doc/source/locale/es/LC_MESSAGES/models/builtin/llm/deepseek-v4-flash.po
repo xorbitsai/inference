@@ -1,0 +1,11 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../models/builtin/llm/deepseek-v4-flash.rst:24
+msgid "**Engines**: vLLM, Transformers, SGLang"
+msgstr "**Motores**: vLLM, Transformers, SGLang"
