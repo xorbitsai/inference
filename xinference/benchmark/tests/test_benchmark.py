@@ -21,6 +21,7 @@ from jose import jwt
 from xinference.api.oauth2.advanced.auth_service import AdvancedAuthService
 from xinference.api.restful_api import RESTfulAPI, _request_credential
 from xinference.api.routers import benchmarks
+from xinference.benchmark import service as service_module
 from xinference.benchmark.adapter import StageRunner, read_events
 from xinference.benchmark.service import BenchmarkConfig, BenchmarkService
 from xinference.core.model_runtime import get_model_runtime_info
@@ -608,6 +609,22 @@ async def test_stop_running_and_queued_jobs_releases_process(server, tmp_path):
     assert (await service.stop(queued["id"]))["state"] == "stopped"
     assert (await asyncio.wait_for(service.stop(first["id"]), 5))["state"] == "stopped"
     assert not service.tasks
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_timed_out_job_reports_the_timeout(server, tmp_path, monkeypatch):
+    endpoint, _, entered, _ = server
+    monkeypatch.setattr(service_module, "BENCHMARK_TIMEOUT_SECONDS", 0.5)
+    service = BenchmarkService(tmp_path)
+    config = BenchmarkConfig(
+        model_uid="hang", input_tokens=32, concurrency=[1], requests=1, warmup=0
+    )
+    job = service.create(config, {}, endpoint, "")
+    await asyncio.wait_for(service.tasks[job["id"]], 30)
+    result = service.get(job["id"])
+    assert result["state"] == "failed"
+    assert "timed out" in result["error"]
     await service.close()
 
 
