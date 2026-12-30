@@ -60,7 +60,7 @@ from ...utils import check_dependency_available
 from .. import LLMFamilyV2, LLMSpecV1
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import MINICPM5_MOE_ARCHITECTURE
-from ..media import materialize_messages_media, media_workspace
+from ..media import materialize_messages_media, media_workspace, upright_images
 from ..muse_logprobs import MuseSGLangStream, prepare_sglang_scores
 from ..prefill import RECOVERY_SECONDS, EnginePressure, PrefillMixin
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
@@ -2788,7 +2788,7 @@ class SGLANGVisionModel(SGLANGModel):
             await asyncio.to_thread(materialize_messages_media, messages, temp_dir)
             messages = self._transform_messages(messages)
             images, video_inputs = await asyncio.to_thread(
-                process_vision_info, messages
+                lambda: process_vision_info(upright_images(messages))
             )
         if video_inputs:
             raise ValueError("Not support video input now.")

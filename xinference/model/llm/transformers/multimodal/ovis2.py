@@ -19,6 +19,7 @@ from PIL import Image
 
 from ....utils import allow_trust_remote_code
 from ...llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
+from ...media import upright_images
 from ..core import register_non_default_model
 from .core import PytorchMultiModalModel
 
@@ -142,7 +143,7 @@ class Ovis2ChatModel(PytorchMultiModalModel):
         prompt = messages_ovis[-1]["value"]
 
         # Preparation for inference
-        image_inputs, video_inputs = process_vision_info(messages)
+        image_inputs, video_inputs = process_vision_info(upright_images(messages))
 
         image_inputs = image_inputs if image_inputs else []
 
