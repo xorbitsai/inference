@@ -7756,6 +7756,8 @@ class RESTfulAPI(CancelMixin):
                         candidate.result = "not_ready"
                 except ValueError as exc:
                     if model_uid in await supervisor_ref.list_models():
+                        if candidate is not None:
+                            candidate.result = "lookup_failed"
                         logger.error(str(exc), exc_info=True)
                         await self._report_error_event(model_uid, str(exc))
                         raise InferenceRequestRejected(
@@ -7771,6 +7773,9 @@ class RESTfulAPI(CancelMixin):
                         500, "Cannot read local model metadata"
                     ) from exc
                 return None
+            # Preserve the selected target even if a later preflight check fails.
+            if candidate is not None:
+                candidate.result = "selected"
             return model, reserved, routed_metadata
 
         routed_metadata = None
@@ -8155,8 +8160,6 @@ class RESTfulAPI(CancelMixin):
             # Older ModelActors discard raw_params. Only the selected actor
             # translates a hint, after checking its own scheduling support.
             raw_kwargs[CHAT_PRIORITY_HINT] = priority_hint
-        if route_trace is not None:
-            route_trace.attempts[-1].result = "selected"
         if body.stream:
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "chat"

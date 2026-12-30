@@ -349,8 +349,8 @@ async def test_full_replacement_requires_consent_and_applies_defaults(routing):
 
 @pytest.mark.parametrize("stage", ["is_vllm_backend", "describe_model"])
 @pytest.mark.parametrize("failure", ["missing", "loading", "invalid", "unknown"])
-async def test_metadata_failure_before_dispatch(routing, stage, failure):
-    api, app, supervisor, local = routing
+async def test_metadata_failure_before_dispatch(observed, caplog, stage, failure):
+    api, app, supervisor, local, _ = observed
     supervisor.get_chat_model.return_value = (local, True)
     probe = (
         local.is_vllm_backend
@@ -381,6 +381,10 @@ async def test_metadata_failure_before_dispatch(routing, stage, failure):
         local.chat.assert_not_awaited()
         if failure in ("invalid", "unknown"):
             assert response.status_code == (400 if failure == "invalid" else 500)
+            (event,) = route_events(caplog)
+            assert event["backend"] is None
+            if failure == "invalid":
+                assert event["reason"] == "lookup_failed"
             api._report_error_event.assert_awaited_once()
             api._gateway_client.send.assert_not_awaited()
         else:
@@ -804,6 +808,45 @@ def route_events(caplog):
         if record.name == routing_observability.__name__
         and record.levelno == logging.INFO
     ]
+
+
+@pytest.mark.parametrize(
+    "metadata_error, status",
+    [(None, 501), (ModelNotReadyError("loading"), 503), (ValueError("invalid"), 400)],
+)
+async def test_local_selection_survives_preflight_failure(
+    observed, caplog, metadata_error, status
+):
+    api, app, supervisor, local, metrics = observed
+    supervisor.get_chat_model.side_effect = [
+        ModelNotReadyError("loading"),
+        (local, True),
+    ]
+    supervisor.describe_model.side_effect = metadata_error
+    payload = (
+        PAYLOAD if metadata_error is not None else {**PAYLOAD, "logit_bias": {"10": 1}}
+    )
+    async with client_for(app) as client:
+        config = ordered("loading", "local")
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        response = await client.post(CHAT, json=payload)
+
+    assert response.status_code == status
+    assert "x-xinference-router-backend" not in response.headers
+    local.chat.assert_not_awaited()
+    local.release_chat_reservation.assert_awaited_once()
+    api._gateway_client.send.assert_not_awaited()
+    (event,) = route_events(caplog)
+    assert event["backend"] == "local" and event["reason"] == "not_ready"
+    assert [a["result"] for a in event["attempts"]] == ["not_ready", "selected"]
+    assert event["outcome"] == "failed" and event["status_code"] == status
+    labels = {
+        "strategy": "fallback",
+        "target_type": "local",
+        "stream": "false",
+        "outcome": "failed",
+    }
+    assert metrics.routed_chat_requests_total.get_all() == [(labels, 1)]
 
 
 @pytest.mark.parametrize("stream", [False, True])
