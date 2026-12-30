@@ -94,6 +94,7 @@ class KimiK3ToolParser(ToolParser):
         r"\s*" + _OPEN + r"\s*tools\s*" + _SEP + r"\s*" + _CALL_WITH_ARG_OR_END,
         re.DOTALL,
     )
+    _TOOLS_CLOSE_PREFIX_RE = re.compile(r"\s*" + _CLOSE + r"\s*tools\s*" + _SEP)
 
     def _find_arg_open(
         self, text: str, start: int, end: int
@@ -106,7 +107,13 @@ class KimiK3ToolParser(ToolParser):
         return None
 
     def _matches_recovery(
-        self, pattern: Pattern[str], text: str, start: int, end: int
+        self,
+        pattern: Pattern[str],
+        text: str,
+        start: int,
+        end: int,
+        *,
+        tools_close_limit: int,
     ) -> bool:
         match = pattern.match(text, start, end)
         if match is None:
@@ -114,7 +121,21 @@ class KimiK3ToolParser(ToolParser):
         if not self._attrs(match["call_attrs"]).get("tool"):
             return False
         arg_attrs = match["arg_attrs"]
-        return arg_attrs is None or bool(self._attrs(arg_attrs).get("key"))
+        if arg_attrs is not None:
+            return bool(self._attrs(arg_attrs).get("key"))
+        # Defer zero-arg recovery until the following boundary confirms a valid
+        # sibling call or the end of the tools section.
+        position = match.end()
+        while True:
+            if self._TOOLS_CLOSE_PREFIX_RE.match(text, position, tools_close_limit):
+                return True
+            sibling = self._NEXT_CALL_RE.match(text, position, end)
+            if sibling is None or not self._attrs(sibling["call_attrs"]).get("tool"):
+                return False
+            sibling_arg = sibling["arg_attrs"]
+            if sibling_arg is not None:
+                return bool(self._attrs(sibling_arg).get("key"))
+            position = sibling.end()
 
     def _find_outside_arguments(
         self,
@@ -136,8 +157,13 @@ class KimiK3ToolParser(ToolParser):
             close = self._ARGUMENT_CLOSE.search(text, opening.end(), limit_end)
             if close is None or close.start() > found.start():
                 recovery_limit = limit_end if close is None else close.start()
+                tools_close_limit = len(text) if close is None else recovery_limit
                 if recovery is not None and self._matches_recovery(
-                    recovery, text, found.end(), recovery_limit
+                    recovery,
+                    text,
+                    found.end(),
+                    recovery_limit,
+                    tools_close_limit=tools_close_limit,
                 ):
                     return found
                 if close is None:

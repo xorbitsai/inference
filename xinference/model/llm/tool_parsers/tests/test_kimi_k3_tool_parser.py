@@ -194,6 +194,14 @@ def _collect_argument_stream(text: str, size: int, finish_reason: str = "stop"):
         'example <|close|>call<|sep|><|open|>call data-tool="status"<|sep|><|close|>call<|sep|> end',
         'example <|close|>call<|sep|><|open|>call tool="status"<|sep|> prose <|close|>call<|sep|> end',
         'example <|close|>tools<|sep|><|open|>tools<|sep|><|open|>call data-tool="status"<|sep|><|close|>call<|sep|> end',
+        "example <|close|>call<|sep|>" + _make_call("notify", {}) + " end",
+        "example <|close|>call<|sep|>"
+        + _make_call("status", {})
+        + _make_call("notify", {})
+        + " end",
+        "example <|close|>call<|sep|>"
+        + _make_call("status", {})
+        + ' prose <|open|>call tool="notify"<|sep|><|open|>argument key="message"<|sep|>ok',
     ],
 )
 def test_literal_markers_in_argument_value(value, size):
@@ -266,6 +274,41 @@ def test_locate_argument_start_survives_literal_closing_markers():
         request_tools_var.reset(tools_token)
 
 
+def test_literal_zero_arg_call_waits_for_following_boundary():
+    parser = KimiK3ToolParser()
+    literal_end = "example <|close|>call<|sep|>" + _make_call("notify", {})
+    prefix = (
+        parser.tools_open
+        + '<|open|>call tool="write_file" index="0"<|sep|>'
+        + '<|open|>argument key="content" type="string"<|sep|>'
+        + literal_end
+    )
+    for stateful in (False, True):
+        state: dict = {}
+        token = request_tool_state_var.set(state) if stateful else None
+        try:
+            assert parser.extract_tool_calls_streaming([""], prefix, prefix) is None
+            full = (
+                prefix
+                + " end<|close|>argument<|sep|>"
+                + '<|open|>argument key="path" type="string"<|sep|>note.md<|close|>argument<|sep|>'
+                + "<|close|>call<|sep|>"
+                + parser.tools_close
+            )
+            result = parser.extract_tool_calls_streaming(
+                [prefix], full, full[len(prefix) :]
+            )
+            assert result == (
+                None,
+                "write_file",
+                {"content": literal_end + " end", "path": "note.md"},
+                0,
+            )
+        finally:
+            if token is not None:
+                request_tool_state_var.reset(token)
+
+
 def test_missing_argument_end_does_not_hide_zero_arg_next_call():
     parser = KimiK3ToolParser()
     first = _make_call("write_file", {"path": "a.md", "content": "cut"})
@@ -286,6 +329,40 @@ def test_missing_argument_end_does_not_hide_zero_arg_next_call():
     for stateful in (False, True):
         events = _stream_events(KimiK3ToolParser(), text, 7, stateful=stateful)
         assert [(name, args) for _, name, args, *_ in events if name] == expected
+
+    trailing = parser.tools_open + first + _make_call("status", {}) + parser.tools_close
+    expected_trailing = [("write_file", {"path": "a.md"}), ("status", {})]
+    assert parser.extract_tool_calls(trailing) == [
+        (None, *call) for call in expected_trailing
+    ]
+    for stateful in (False, True):
+        events = _stream_events(KimiK3ToolParser(), trailing, 7, stateful=stateful)
+        assert [
+            (name, args) for _, name, args, *_ in events if name
+        ] == expected_trailing
+
+    chained = (
+        parser.tools_open
+        + first
+        + _make_call("status", {})
+        + _make_call("ping", {})
+        + _make_call("notify", {"message": "ok"})
+        + parser.tools_close
+    )
+    expected_chained = [
+        ("write_file", {"path": "a.md"}),
+        ("status", {}),
+        ("ping", {}),
+        ("notify", {"message": "ok"}),
+    ]
+    assert parser.extract_tool_calls(chained) == [
+        (None, *call) for call in expected_chained
+    ]
+    for stateful in (False, True):
+        events = _stream_events(KimiK3ToolParser(), chained, 7, stateful=stateful)
+        assert [
+            (name, args) for _, name, args, *_ in events if name
+        ] == expected_chained
 
 
 def test_missing_argument_end_does_not_hide_next_call():
