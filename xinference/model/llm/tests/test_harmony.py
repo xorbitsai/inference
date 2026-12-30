@@ -265,6 +265,88 @@ def test_parser_keeps_literal_assistantfinal_in_raw_analysis(chunk_size):
     assert "".join(s["content"] for s in segments if s["channel"] == "final") == "OK"
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("reasoning", ["User wants JSON.", ""])
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        " <|constrain|>json",
+        "<|constrain|>json",
+        " <|constrain|>response_format=markdown",
+        " json",
+        " code",
+    ],
+)
+async def test_final_header_with_content_type_is_framing(
+    stream, reasoning, content_type
+):
+    answer = '{"answer": 391}'
+    prefix = (
+        f"<|channel|>analysis<|message|>{reasoning}<|end|><|start|>assistant"
+        if reasoning
+        else ""
+    )
+    header = f"{prefix}<|channel|>final{content_type}<|message|>"
+    text = f"{header}{answer}<|return|>"
+    metadata = {"id": "typed-final", "created": 0, "model": "gpt-oss"}
+
+    async def chunks(size):
+        for start in range(0, len(text), size):
+            token = text[start : start + size]
+            yield {
+                **metadata,
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": token},
+                        "logprobs": _logprobs([token]),
+                        "finish_reason": None,
+                    }
+                ],
+            }
+        yield {
+            **metadata,
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        }
+
+    completion = {
+        **metadata,
+        "object": "chat.completion",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "logprobs": _logprobs([header, answer, "<|return|>"]),
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    for source in [chunks(1), chunks(7)] if stream else [completion]:
+        parsed_content = parsed_reasoning = visible_tokens = ""
+        async for parsed in async_stream_harmony_chat_completion(source):
+            choice = parsed["choices"][0]
+            message = choice["delta"] if stream else choice["message"]
+            parsed_content += message.get("content") or ""
+            parsed_reasoning += message.get("reasoning_content") or ""
+            for entry in (choice.get("logprobs") or {}).get("content", []):
+                visible_tokens += entry["token"]
+        assert parsed_content == answer
+        assert parsed_reasoning == reasoning
+        assert visible_tokens and visible_tokens in answer
+
+
+def test_incomplete_final_header_with_content_type_is_released():
+    # Text that only resembles the header must not be lost or held back.
+    for tail in ("<|channel|>final <|constrain|>js", "<|channel|>final answer"):
+        parser = HarmonyStreamParser()
+        segments = parser.feed(f"<|channel|>analysis<|message|>see {tail}")
+        segments += parser.flush()
+        assert "".join(s["content"] for s in segments) == f"see {tail}"
+        assert {s["channel"] for s in segments} == {"analysis"}
+
+
 async def test_raw_harmony_completion_does_not_leak_literal_assistantfinal():
     raw_content = (
         "<|channel|>analysis<|message|>quote assistantfinal draft."
