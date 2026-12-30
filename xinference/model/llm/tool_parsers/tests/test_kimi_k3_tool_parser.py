@@ -423,56 +423,6 @@ def test_missing_argument_end_does_not_hide_zero_arg_next_call():
 
     assert _collect_argument_stream(trailing, len(trailing)) == expected_trailing
 
-    from ...utils import ChatModelMixin
-
-    model = ChatModelMixin()
-    model.tool_parser = KimiK3ToolParser()
-    model.reasoning_parser = None
-    model.model_family = None
-    model.model_uid = "test-model"
-    previous = [""]
-    state = {}
-    calls: list = []
-    finish_reason = None
-    trailing_tools = TOOLS + [{"type": "function", "function": {"name": "status"}}]
-
-    def make_chunk(delta: str, end_reason):
-        return {
-            "id": "test",
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": "test-model",
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": {"content": delta},
-                    "finish_reason": end_reason,
-                }
-            ],
-        }
-
-    for delta, end_reason in ((trailing, None), ("", "stop")):
-        for out in model._post_process_completion_chunks(
-            None,
-            "test-model",
-            make_chunk(delta, end_reason),
-            previous_texts=previous,
-            tool_call_state=state,
-            tools=trailing_tools,
-        ):
-            choice = out["choices"][0]
-            calls.extend(choice["delta"].get("tool_calls") or [])
-            finish_reason = choice["finish_reason"] or finish_reason
-    assert finish_reason == "tool_calls"
-    assert [
-        (
-            call["index"],
-            call["function"]["name"],
-            json.loads(call["function"]["arguments"]),
-        )
-        for call in calls
-    ] == [(0, "write_file", {"path": "a.md"}), (1, "status", {})]
-
     chained = (
         parser.tools_open
         + first
@@ -495,6 +445,79 @@ def test_missing_argument_end_does_not_hide_zero_arg_next_call():
         assert [
             (name, args) for _, name, args, *_ in events if name
         ] == expected_chained
+
+
+@pytest.mark.parametrize(
+    "split_name",
+    ["after_first_close", "after_status", "inside_tools_close", "single_chunk"],
+)
+def test_trailing_zero_arg_recovery_outgoing_deltas(split_name):
+    from ...utils import ChatModelMixin
+
+    parser = KimiK3ToolParser()
+    first = _make_call("write_file", {"path": "a.md", "content": "cut"})
+    first = first.replace("cut<|close|>argument<|sep|>", "cut")
+    trailing = parser.tools_open + first + _make_call("status", {}) + parser.tools_close
+    if split_name == "after_first_close":
+        cut = len(parser.tools_open) + len(first)
+        pieces = [trailing[:cut], trailing[cut:]]
+    elif split_name == "after_status":
+        cut = len(trailing) - len(parser.tools_close)
+        pieces = [trailing[:cut], trailing[cut:]]
+    elif split_name == "inside_tools_close":
+        cut = len(trailing) - 1
+        pieces = [trailing[:cut], trailing[cut:]]
+    else:
+        pieces = [trailing]
+
+    model = ChatModelMixin()
+    model.tool_parser = KimiK3ToolParser()
+    model.reasoning_parser = None
+    model.model_family = None
+    model.model_uid = "test-model"
+    previous = [""]
+    state: dict = {}
+    calls: list = []
+    finish_reason = None
+    trailing_tools = TOOLS + [{"type": "function", "function": {"name": "status"}}]
+
+    def make_chunk(delta: str, end_reason):
+        return {
+            "id": "test",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "test-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": delta},
+                    "finish_reason": end_reason,
+                }
+            ],
+        }
+
+    for delta, end_reason in [*((piece, None) for piece in pieces), ("", "stop")]:
+        for out in model._post_process_completion_chunks(
+            None,
+            "test-model",
+            make_chunk(delta, end_reason),
+            previous_texts=previous,
+            tool_call_state=state,
+            tools=trailing_tools,
+        ):
+            choice = out["choices"][0]
+            calls.extend(choice["delta"].get("tool_calls") or [])
+            finish_reason = choice["finish_reason"] or finish_reason
+
+    assert finish_reason == "tool_calls"
+    assert [
+        (
+            call["index"],
+            call["function"]["name"],
+            json.loads(call["function"]["arguments"]),
+        )
+        for call in calls
+    ] == [(0, "write_file", {"path": "a.md"}), (1, "status", {})]
 
 
 def test_missing_argument_end_does_not_hide_next_call():

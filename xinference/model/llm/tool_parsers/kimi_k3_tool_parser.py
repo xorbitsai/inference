@@ -95,6 +95,12 @@ class KimiK3ToolParser(ToolParser):
         re.DOTALL,
     )
     _TOOLS_CLOSE_PREFIX_RE = re.compile(r"\s*" + _CLOSE + r"\s*tools\s*" + _SEP)
+    _CALL_OPEN_PREFIX = "<|open|>call"
+    _CALL_CLOSE_LITERAL = "<|close|>call<|sep|>"
+    _PARTIAL_CALL_OPEN_RE = re.compile(
+        _OPEN + r"\s*call\s+(?:(?!" + _SEP + r").)*$",
+        re.DOTALL,
+    )
 
     def _find_arg_open(
         self, text: str, start: int, end: int
@@ -138,15 +144,42 @@ class KimiK3ToolParser(ToolParser):
             position = sibling.end()
 
     def _has_pending_tools_close_recovery(self, text: str, position: int) -> bool:
-        """Whether an unclosed argument already ends with a deferred recovery."""
+        """Whether an unclosed argument already ends with an ambiguous recovery."""
         call_close = self._CALL_CLOSE.search(text, position)
-        return call_close is not None and self._matches_recovery(
-            self._NEXT_CALL_RE,
-            text,
-            call_close.end(),
-            len(text),
-            allow_tools_close=True,
-        )
+        if call_close is None:
+            return False
+        pos = call_close.end()
+        seen_zero_arg = False
+        while True:
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos == len(text):
+                return True
+            tail = text[pos:]
+            if seen_zero_arg and (
+                self.tools_close.startswith(tail)
+                or self._TOOLS_CLOSE_PREFIX_RE.match(text, pos) is not None
+            ):
+                return True
+            sibling = self._NEXT_CALL_RE.match(text, pos)
+            if sibling is not None:
+                if not self._attrs(sibling["call_attrs"]).get("tool"):
+                    return False
+                sibling_arg = sibling["arg_attrs"]
+                if sibling_arg is not None:
+                    return bool(self._attrs(sibling_arg).get("key"))
+                seen_zero_arg = True
+                pos = sibling.end()
+                continue
+            opener = self._CALL_OPEN_TAG_RE.match(text, pos)
+            if opener is not None:
+                if not self._attrs(opener["attrs"]).get("tool"):
+                    return False
+                rest = text[opener.end() :].lstrip()
+                return not rest or self._CALL_CLOSE_LITERAL.startswith(rest)
+            return self._CALL_OPEN_PREFIX.startswith(tail) or (
+                self._PARTIAL_CALL_OPEN_RE.match(text, pos) is not None
+            )
 
     def _find_outside_arguments(
         self,
