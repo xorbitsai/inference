@@ -242,8 +242,9 @@ def preserve(scheduler, lease: str, deadline: float, command: Path) -> dict:
             raise RuntimeError("Xavier could not reserve every SGLang KV page")
     check()
     logger.info(
-        "Confirmed %d reusable KV blocks before scale-in (%d backfilled)",
-        len(keys),
+        "Confirmed %d reusable KV blocks before scale-in (%d of %d pool pages backfilled)",
+        result["blocks"],
         copied,
+        len(keys),
     )
     return result

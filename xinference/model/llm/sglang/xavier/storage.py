@@ -562,7 +562,7 @@ class XavierHiCacheStorage(HiCacheStorage):
             ]
         return [hashlib.sha256(key.encode()).hexdigest() for _, key in entries]
 
-    def _replica_page(self, page, name=_KV):
+    def _replica_page(self, page, name):
         if len(page) != self._layouts[name]["page_bytes"]:
             raise ValueError("Unexpected SGLang KV page size")
         return page.ljust(self._slot_bytes, b"\0")

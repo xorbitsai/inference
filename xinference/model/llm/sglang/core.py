@@ -2531,8 +2531,8 @@ class SGLANGChatModel(SGLANGModel):
         ):
             full_context_kwargs["tools"] = tools
         if self.model_family.has_architecture(
-            MINICPM5_MOE_ARCHITECTURE
-        ) or self.model_family.has_architecture("DeepseekV4ForCausalLM"):
+            MINICPM5_MOE_ARCHITECTURE, "DeepseekV4ForCausalLM"
+        ):
             full_context_kwargs["tokenizer"] = self._get_tokenizer()
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs

@@ -430,16 +430,13 @@ def _configure_pools(
         "kv_cache_dtype": model_config.get("kv_cache_dtype"),
         "quantization": model_config.get("quantization"),
     }
+    text = config.get("text_config") or config
     if mla:
         identity["mla_model"] = model_type
         if model_type == "glm_moe_dsa":
-            identity["indexer_types"] = (config.get("text_config") or config).get(
-                "indexer_types"
-            )
+            identity["indexer_types"] = text.get("indexer_types")
     if cache_config.get("scale_in") and model_config.get("pp_size", 1) > 1:
-        identity["num_hidden_layers"] = (config.get("text_config") or config)[
-            "num_hidden_layers"
-        ]
+        identity["num_hidden_layers"] = text["num_hidden_layers"]
     if model_type not in _SELF_PAGED_MODEL_TYPES:
         model_config.setdefault("page_size", DEFAULT_PAGE_SIZE)
     page_size = model_config.get("page_size") or 256
