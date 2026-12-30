@@ -190,6 +190,10 @@ def _collect_argument_stream(text: str, size: int, finish_reason: str = "stop"):
         'Explain <|close|>call<|sep|> then show <|open|>call tool="notify"<|sep|> with <|open|>argument key="message"<|sep|> in docs',
         'Explain <|close|>tools<|sep|> then show <|open|>tools<|sep|><|open|>call tool="notify"<|sep|> with <|open|>argument key="message"<|sep|> in docs',
         'a <|close|>call<|sep|><|open|>call tool="notify"<|sep|> with <|open|>argument key="message"<|sep|>ok',
+        'example <|close|>call<|sep|><|open|>call data-tool="notify"<|sep|><|open|>argument data-key="message"<|sep|> end',
+        'example <|close|>call<|sep|><|open|>call data-tool="status"<|sep|><|close|>call<|sep|> end',
+        'example <|close|>call<|sep|><|open|>call tool="status"<|sep|> prose <|close|>call<|sep|> end',
+        'example <|close|>tools<|sep|><|open|>tools<|sep|><|open|>call data-tool="status"<|sep|><|close|>call<|sep|> end',
     ],
 )
 def test_literal_markers_in_argument_value(value, size):
@@ -260,6 +264,28 @@ def test_locate_argument_start_survives_literal_closing_markers():
         assert second.name == "notify"
     finally:
         request_tools_var.reset(tools_token)
+
+
+def test_missing_argument_end_does_not_hide_zero_arg_next_call():
+    parser = KimiK3ToolParser()
+    first = _make_call("write_file", {"path": "a.md", "content": "cut"})
+    first = first.replace("cut<|close|>argument<|sep|>", "cut")
+    text = (
+        parser.tools_open
+        + first
+        + _make_call("status", {})
+        + _make_call("notify", {"message": "ok"})
+        + parser.tools_close
+    )
+    expected = [
+        ("write_file", {"path": "a.md"}),
+        ("status", {}),
+        ("notify", {"message": "ok"}),
+    ]
+    assert parser.extract_tool_calls(text) == [(None, *call) for call in expected]
+    for stateful in (False, True):
+        events = _stream_events(KimiK3ToolParser(), text, 7, stateful=stateful)
+        assert [(name, args) for _, name, args, *_ in events if name] == expected
 
 
 def test_missing_argument_end_does_not_hide_next_call():

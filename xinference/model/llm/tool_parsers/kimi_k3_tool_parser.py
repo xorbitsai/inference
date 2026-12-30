@@ -61,7 +61,7 @@ class KimiK3ToolParser(ToolParser):
             + _SEP,
             re.DOTALL,
         )
-        self._attr_re = re.compile(r'(?P<key>\w+)="(?P<value>[^"]*)"')
+        self._attr_re = re.compile(r'(?:^|\s)(?P<key>[\w-]+)="(?P<value>[^"]*)"')
 
     _ARG_OPEN_TAG_RE = re.compile(
         _OPEN + r"\s*argument\s+(?P<attrs>" + _TEXT_UNTIL_SEP + r")" + _SEP,
@@ -71,38 +71,27 @@ class KimiK3ToolParser(ToolParser):
         _OPEN + r"\s*call\s+(?P<attrs>" + _TEXT_UNTIL_SEP + r")" + _SEP,
         re.DOTALL,
     )
-    _NEXT_CALL_RE = re.compile(
-        r"\s*"
-        + _OPEN
+    _CALL_WITH_ARG_OR_END = (
+        _OPEN
         + r"\s*call\s+(?P<call_attrs>"
         + _TEXT_UNTIL_SEP
         + r")"
         + _SEP
-        + r"\s*"
+        + r"\s*(?:"
         + _OPEN
         + r"\s*argument\s+(?P<arg_attrs>"
         + _TEXT_UNTIL_SEP
         + r")"
-        + _SEP,
-        re.DOTALL,
+        + _SEP
+        + r"|"
+        + _CLOSE
+        + r"\s*call\s*"
+        + _SEP
+        + r")"
     )
+    _NEXT_CALL_RE = re.compile(r"\s*" + _CALL_WITH_ARG_OR_END, re.DOTALL)
     _NEXT_TOOLS_RE = re.compile(
-        r"\s*"
-        + _OPEN
-        + r"\s*tools\s*"
-        + _SEP
-        + r"\s*"
-        + _OPEN
-        + r"\s*call\s+(?P<call_attrs>"
-        + _TEXT_UNTIL_SEP
-        + r")"
-        + _SEP
-        + r"\s*"
-        + _OPEN
-        + r"\s*argument\s+(?P<arg_attrs>"
-        + _TEXT_UNTIL_SEP
-        + r")"
-        + _SEP,
+        r"\s*" + _OPEN + r"\s*tools\s*" + _SEP + r"\s*" + _CALL_WITH_ARG_OR_END,
         re.DOTALL,
     )
 
@@ -122,9 +111,10 @@ class KimiK3ToolParser(ToolParser):
         match = pattern.match(text, start, end)
         if match is None:
             return False
-        return bool(self._attrs(match["call_attrs"]).get("tool")) and bool(
-            self._attrs(match["arg_attrs"]).get("key")
-        )
+        if not self._attrs(match["call_attrs"]).get("tool"):
+            return False
+        arg_attrs = match["arg_attrs"]
+        return arg_attrs is None or bool(self._attrs(arg_attrs).get("key"))
 
     def _find_outside_arguments(
         self,
