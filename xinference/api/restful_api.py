@@ -330,6 +330,15 @@ def _open_upload_image(fp: Any, field: str) -> Image.Image:
     return apply_exif_orientation(image)
 
 
+def _check_animated_image_support(description: Dict[str, Any]) -> None:
+    # Check before RGB conversion or RPC serialization drops the extra frames.
+    if (
+        description.get("model_name", "").lower() == "minimax-h3-image"
+        and (description.get("model_engine") or "").lower() == "vllm"
+    ):
+        raise InvalidModelRequestError("Image references must not be animated")
+
+
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
     if kwargs is None:
         return {}
@@ -6126,16 +6135,15 @@ class RESTfulAPI(CancelMixin):
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
 
-            # Handle single image or multiple images
-            if len(image) == 1:
-                # Single image
-                image_data = _open_upload_image(image[0].file, "image")
-            else:
-                # Multiple images - convert to list of PIL Images
-                image_data = [_open_upload_image(img.file, "image") for img in image]
+            images = [_open_upload_image(img.file, "image") for img in image]
+            if any(getattr(img, "is_animated", False) for img in images):
+                description = await (await self._get_supervisor_ref()).describe_model(
+                    model_uid, selected_replica_uid=model_ref.uid.decode()
+                )
+                _check_animated_image_support(description)
 
             image_list = await model_ref.image_to_image(
-                image=image_data,
+                image=images[0] if len(images) == 1 else images,
                 prompt=prompt,
                 negative_prompt=negative_prompt,
                 n=n,
@@ -6546,13 +6554,8 @@ class RESTfulAPI(CancelMixin):
                 image_content = await img_file.read()
                 pil_image = _open_upload_image(io.BytesIO(image_content), "image")
 
-                # RGB conversion would silently discard all but the first frame.
-                if minimax_engine == "vllm" and getattr(
-                    pil_image, "is_animated", False
-                ):
-                    raise InvalidModelRequestError(
-                        "Image references must not be animated"
-                    )
+                if getattr(pil_image, "is_animated", False):
+                    _check_animated_image_support(description)
                 if preserve_alpha:
                     pil_image = pil_image.convert("RGBA")
                 elif pil_image.mode == "RGBA":

@@ -1356,6 +1356,9 @@ async def test_minimax_vllm_edit_passes_uploads_in_order(
         )
     assert response.status_code == 200, response.text
     assert response.json()["data"][0]["b64_json"]
+    if operation == "variations":
+        supervisor = api_client.api._get_supervisor_ref.return_value
+        supervisor.describe_model.assert_not_awaited()
     minimax_vllm_generator.assert_called_once()
     [payload] = minimax_vllm_generator.call_args.args
     assert payload["prompt"] == "combine the colors"
@@ -1367,7 +1370,13 @@ async def test_minimax_vllm_edit_passes_uploads_in_order(
 
 
 @pytest.mark.asyncio
-async def test_minimax_vllm_rejects_animated_edit_before_rgb_conversion(api_client):
+@pytest.mark.parametrize(
+    "operation,animated_index",
+    [("edits", 0), ("variations", 0), ("variations", 1)],
+)
+async def test_minimax_vllm_rejects_animated_upload_before_model_rpc(
+    api_client, operation, animated_index
+):
     supervisor = api_client.api._get_supervisor_ref.return_value
     supervisor.describe_model.return_value = {
         "model_name": "MiniMax-H3-Image",
@@ -1377,14 +1386,23 @@ async def test_minimax_vllm_rejects_animated_edit_before_rgb_conversion(api_clie
     Image.new("RGB", (32, 32), "red").save(
         image, format="GIF", save_all=True, append_images=[Image.new("RGB", (32, 32))]
     )
+    files = []
+    if animated_index:
+        still = io.BytesIO()
+        Image.new("RGB", (32, 32), "blue").save(still, format="PNG")
+        files.append(("image", ("still.png", still.getvalue(), "image/png")))
+    files.append(("image", ("animated.gif", image.getvalue(), "image/gif")))
     async with api_client.client as client:
         response = await client.post(
-            "/v1/images/edits",
+            f"/v1/images/{operation}",
             data={"model": "test", "prompt": "a fox"},
-            files={"image": ("animated.gif", image.getvalue(), "image/gif")},
+            files=files,
         )
     _assert_client_error(response, api_client)
     assert "animated" in response.json()["detail"]
+    supervisor.describe_model.assert_awaited_once_with(
+        "test", selected_replica_uid="test-rep0"
+    )
 
 
 @pytest.mark.asyncio
