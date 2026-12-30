@@ -119,7 +119,7 @@ class ApiKeyCache:
                 # Fail closed: an expiry we cannot parse (a typo at creation
                 # time, a legacy row) must not become "never expires".
                 logger.warning(
-                    "API key %s has an unparseable expires_at %r; "
+                    "API key %s has an invalid expires_at %r; "
                     "treating it as expired",
                     k.get("id"),
                     k["expires_at"],
