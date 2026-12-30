@@ -24,14 +24,15 @@ import { cn, copyToClipboard } from '@/lib/utils';
 import { modelBrand } from '../gateway/brand';
 import { BrandMark } from '../gateway/brand-mark';
 import type { ModelListItem } from '../running-model/use-model-instances';
-import { isExternalModel, isTokenRouterModel } from '../running-model-detail/utils';
+import { isExternalModel, isRoutedModel, isTokenRouterModel } from '../running-model-detail/utils';
 import { routerBackendList } from '../token-router/router-config-normalizer';
 import { RouterStatusBadge } from '../token-router/router-status-badge';
+import { targetIds, external, type ChatRoute } from './chat-routes';
 import { RouterInfo } from './router-info';
 
 export function sourceOf(model: ModelListItem) {
   if (isExternalModel(model)) return 'external';
-  if (isTokenRouterModel(model)) return 'router';
+  if (isRoutedModel(model) || isTokenRouterModel(model)) return 'router';
   return 'local';
 }
 
@@ -49,6 +50,8 @@ interface ServiceCardProps {
   model: ModelListItem & { uidConflict?: boolean };
   sourceLabel: string;
   route?: TokenRouterItem;
+  chatRoute?: ChatRoute;
+  onTest?: () => void;
   actions?: ReactNode;
   destination?: string;
   expanded: boolean;
@@ -61,6 +64,8 @@ export function ServiceCard({
   model,
   sourceLabel,
   route,
+  chatRoute,
+  onTest,
   actions,
   destination,
   expanded,
@@ -133,13 +138,43 @@ export function ServiceCard({
               {model.uidConflict && (
                 <span className="text-destructive">{t('modelServices.uidConflict')}</span>
               )}
-              {kind === 'router' && model.router_status && (
+              {chatRoute && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={cn(
+                      'size-1.5 rounded-full',
+                      chatRoute.enabled ? 'bg-emerald-500' : 'bg-muted-foreground'
+                    )}
+                  />
+                  {t(chatRoute.enabled ? 'routing.enabled' : 'routing.disabled')}
+                </span>
+              )}
+              {isTokenRouterModel(model) && model.router_status && (
                 <RouterStatusBadge status={model.router_status} />
               )}
             </div>
           </div>
           {actions}
         </div>
+        {chatRoute && (
+          <ol className="mb-auto space-y-1 rounded-xl bg-muted/50 p-2">
+            {targetIds(chatRoute).map((id, index) => (
+              <li key={id} className="flex items-center gap-2 text-xs">
+                <span className="w-4 text-center tabular-nums text-muted-foreground">
+                  {index + 1}
+                </span>
+                <BrandMark
+                  brand={modelBrand(id)}
+                  fallback={external(id) ? 'external' : 'local'}
+                  className="size-6 rounded-md"
+                />
+                <span className="truncate font-mono" title={id}>
+                  {id}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
         {route && (
           <div className="min-w-0 space-y-1 text-xs text-muted-foreground">
             <p>
@@ -181,7 +216,18 @@ export function ServiceCard({
               </span>
             );
           })}
-          {kind === 'router' && (
+          {onTest && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto h-7 px-1.5 text-xs text-primary"
+              onClick={onTest}
+            >
+              <Play />
+              {t('routing.test')}
+            </Button>
+          )}
+          {isTokenRouterModel(model) && (
             <button
               type="button"
               className="inline-flex max-w-full items-center gap-1 rounded-md bg-violet-500/[0.08] px-2 py-1 text-xs text-violet-700 hover:bg-violet-500/15 dark:text-violet-300"
@@ -209,7 +255,12 @@ export function ServiceCard({
           </div>
         )}
         {model.runtimeAvailable && onApi && (
-          <div className="mt-auto flex flex-wrap items-center justify-between gap-1 border-t pt-3">
+          <div
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-1 border-t pt-3',
+              !chatRoute && 'mt-auto'
+            )}
+          >
             <Button
               size="sm"
               variant="ghost"
@@ -231,7 +282,7 @@ export function ServiceCard({
           </div>
         )}
       </div>
-      {kind === 'router' && expanded && (
+      {isTokenRouterModel(model) && expanded && (
         <RouterInfo key={`${model.router_uid}:${revision}`} activeModel={model} />
       )}
     </article>

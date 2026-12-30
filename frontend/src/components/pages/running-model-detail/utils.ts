@@ -242,8 +242,12 @@ export function isExternalModel(model: unknown): boolean {
   return isRecord(model) && model.virtual_model_type === 'external';
 }
 
+export function isRoutedModel(model: unknown): boolean {
+  return isRecord(model) && model.virtual_model_type === 'routed';
+}
+
 export function isTokenRouterModel(model: unknown): boolean {
-  return isVirtualModel(model) && !isExternalModel(model);
+  return isVirtualModel(model) && !isExternalModel(model) && !isRoutedModel(model);
 }
 
 export function isVirtualModel(model: unknown): boolean {
@@ -251,6 +255,7 @@ export function isVirtualModel(model: unknown): boolean {
   return (
     model.model_kind === 'virtual' ||
     isExternalModel(model) ||
+    isRoutedModel(model) ||
     model.virtual_model_type === 'token_router' ||
     model.model_engine === 'token_router'
   );

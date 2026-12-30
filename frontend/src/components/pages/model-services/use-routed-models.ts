@@ -5,12 +5,13 @@ import { useMenuAuth } from '@/hooks/use-menu-auth';
 import request from '@/lib/request';
 import type { TokenRouterItem } from '@/types/services';
 import type { ModelListItem } from '../running-model/use-model-instances';
-import { isTokenRouterModel } from '../running-model-detail/utils';
+import { isRoutedModel, isTokenRouterModel } from '../running-model-detail/utils';
 import { resolveRouterCapabilities } from '../token-router/router-capabilities.mjs';
 import {
   normalizeTokenRouterList,
   routerBackendList,
 } from '../token-router/router-config-normalizer';
+import { routesPath, type ChatRoute } from './chat-routes';
 
 export function useRouterAccess() {
   const auth = useMenuAuth();
@@ -22,18 +23,49 @@ export function useRouterAccess() {
     auth.hasPageAccess('/token-router') &&
     (clusterUIConfig?.auth_advanced === false || auth.hasRouterList)
   );
-  return { auth, clusterUIConfig, enabled, canList, ready: globalReady && auth.permissionsReady };
+  return { auth, clusterUIConfig, canList, ready: globalReady && auth.permissionsReady };
 }
 
 export function useRoutedModels(revision: number) {
-  const { auth, clusterUIConfig, enabled, canList } = useRouterAccess();
+  const { auth, clusterUIConfig, canList, ready } = useRouterAccess();
   const { canWriteRouters, canOperateRouters } = resolveRouterCapabilities({
     globalReady: canList,
     authAdvanced: clusterUIConfig?.auth_advanced,
     canWriteRouters: auth.canWriteRouters,
     canOperateRouters: auth.canOperateRouters,
   });
-  const [items, setItems] = useState<TokenRouterItem[]>([]);
+  const canManageChat = Boolean(ready && clusterUIConfig?.auth_advanced && auth.isAdmin);
+  const token = useRouteList(canList, revision, loadTokenRoutes);
+  const chat = useRouteList(canManageChat, revision, loadChatRoutes);
+  return {
+    canList,
+    canRead: canList && (clusterUIConfig?.auth_advanced === false || auth.hasRouterRead),
+    canWrite: canWriteRouters,
+    canOperate: canOperateRouters,
+    items: token.items,
+    chat: chat.items,
+    canManageChat,
+    failed: token.failed || chat.failed,
+    loading: token.loading || chat.loading,
+  };
+}
+
+async function loadTokenRoutes() {
+  return normalizeTokenRouterList(
+    await request.get<TokenRouterItem[]>('/v1/token_routers', { suppressGlobalError: true })
+  );
+}
+
+async function loadChatRoutes() {
+  const result = await request.get<{ data: ChatRoute[] }>(routesPath, {
+    suppressGlobalError: true,
+  });
+  if (!Array.isArray(result.data)) throw new Error('Invalid routed model list');
+  return result.data;
+}
+
+function useRouteList<T>(canList: boolean, revision: number, load: () => Promise<T[]>) {
+  const [items, setItems] = useState<T[]>([]);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(canList);
   useEffect(() => {
@@ -45,11 +77,9 @@ export function useRoutedModels(revision: number) {
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const rows = await request.get<TokenRouterItem[]>('/v1/token_routers', {
-          suppressGlobalError: true,
-        });
+        const rows = await load();
         if (!cancelled) {
-          setItems(normalizeTokenRouterList(rows));
+          setItems(rows);
           setFailed(false);
         }
       } catch {
@@ -67,13 +97,8 @@ export function useRoutedModels(revision: number) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [canList, revision]);
+  }, [canList, revision, load]);
   return {
-    enabled,
-    canList,
-    canRead: canList && (clusterUIConfig?.auth_advanced === false || auth.hasRouterRead),
-    canWrite: canWriteRouters,
-    canOperate: canOperateRouters,
     items: canList ? items : [],
     failed: canList && failed,
     loading: canList && loading,
@@ -82,9 +107,33 @@ export function useRoutedModels(revision: number) {
 
 // The management catalog includes disabled and unhealthy routes that are absent
 // from /v1/models. A configuration alone never grants access to inference.
-export function serviceCatalog(services: ModelListItem[], routers: TokenRouterItem[]) {
+export function serviceCatalog(
+  services: ModelListItem[],
+  routers: TokenRouterItem[],
+  chat: ChatRoute[]
+) {
   const catalog = new Map(services.map((model) => [model.id, model]));
   const conflicts: ModelListItem[] = [];
+  for (const item of chat) {
+    const id = 'routed:' + item.id;
+    const active = catalog.get(id);
+    const route: ModelListItem = {
+      id,
+      model_name: id,
+      model_type: 'LLM',
+      model_ability: [ModelAbility.Chat],
+      model_kind: 'virtual',
+      virtual_model_type: 'routed',
+      strategy: item.strategy,
+      runtimeAvailable: Boolean(item.enabled && active && isRoutedModel(active)),
+    };
+    if (active && !isRoutedModel(active)) conflicts.push(route);
+    else {
+      // Use configuration order so enabling a route doesn't move its card.
+      catalog.delete(id);
+      catalog.set(id, route);
+    }
+  }
   for (const item of routers) {
     const id = item.virtual_model_uid;
     if (!id || !item.router_uid) continue;

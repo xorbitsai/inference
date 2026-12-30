@@ -14,8 +14,12 @@ import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { BrandMark } from '../gateway/brand-mark';
 import { useModelInstances } from '../running-model/use-model-instances';
 import { getTryApiAbility, TryApiDrawer } from '../running-model-detail/components/try-api-drawer';
-import { isExternalModel } from '../running-model-detail/utils';
+import { isExternalModel, isRoutedModel } from '../running-model-detail/utils';
 import { ServiceCard, sourceOf } from './service-card';
+import { ChatRouteActions } from './chat-route-actions';
+import { targetIds, type ChatRoute, type Strategy } from './chat-routes';
+import { RouteEditor, StrategyPicker } from './route-editor';
+import { RouteTest } from './route-test';
 import { RouteActions } from './route-actions';
 import { serviceCatalog, useRoutedModels } from './use-routed-models';
 
@@ -36,7 +40,8 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
   const catalog = useModelInstances(canListModels);
   const { refresh, revision } = catalog;
   const routes = useRoutedModels(revision);
-  const services = serviceCatalog(canListModels ? catalog.services : [], routes.items);
+  const services = serviceCatalog(canListModels ? catalog.services : [], routes.items, routes.chat);
+  const byChat = new Map(routes.chat.map((item) => ['routed:' + item.id, item]));
   const byRouter = new Map(routes.items.map((item) => [item.router_uid, item]));
   const loading = catalog.loading || routes.loading;
   const [query, setQuery] = useState('');
@@ -44,7 +49,7 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
   const counts = { all: services.length, local: 0, external: 0, router: 0 };
   for (const model of services) counts[sourceOf(model)]++;
   // Users with only models:list can filter live routes, but not browse the management catalog.
-  const showRouted = routes.canList || (routes.enabled && counts.router > 0);
+  const showRouted = routes.canList || routes.canManageChat || counts.router > 0;
   const source =
     !canListModels && routes.canList
       ? 'router'
@@ -52,6 +57,9 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
         ? 'all'
         : selectedSource;
   const [editor, setEditor] = useState<TokenRouterItem | null>();
+  const [choose, setChoose] = useState(false);
+  const [chatEditor, setChatEditor] = useState<{ strategy: Strategy; route?: ChatRoute }>();
+  const [testUid, setTestUid] = useState<string>();
   const changeSource = (next: Source) => {
     setSource(next);
     if (next === 'router' || source === 'router') {
@@ -60,6 +68,14 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
       else url.searchParams.delete('tab');
       window.history.replaceState(null, '', url);
     }
+  };
+  const onSaved = () => {
+    if (!chatEditor?.route) {
+      setQuery('');
+      changeSource('router');
+    }
+    setChatEditor(undefined);
+    refresh();
   };
   const [expanded, setExpanded] = useState<string>();
   const [apiUid, setApiUid] = useState<string>();
@@ -77,14 +93,19 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
     router: t('modelServices.routed'),
   };
   const keyword = query.trim().toLowerCase();
-  const visible = services.filter(
-    (model) =>
-      (source === 'all' || sourceOf(model) === source) &&
-      (!keyword ||
-        [model.id, model.model_name, model.router_uid, model.provider_name].some((name) =>
-          name?.toLowerCase().includes(keyword)
-        ))
-  );
+  const visible = services.filter((model) => {
+    if (source !== 'all' && sourceOf(model) !== source) return false;
+    if (!keyword) return true;
+    const route = isRoutedModel(model) ? byChat.get(model.id) : undefined;
+    return [
+      model.id,
+      model.model_name,
+      model.router_uid,
+      model.provider_name,
+      model.strategy && t('routing.' + model.strategy),
+      ...(route ? targetIds(route) : []),
+    ].some((name) => name?.toLowerCase().includes(keyword));
+  });
 
   return (
     <PageContainer
@@ -93,8 +114,8 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
       headerClassName="flex-col items-start gap-3 md:flex-row md:items-center"
       extraContent={
         <div className="flex shrink-0 items-center gap-2">
-          {routes.canWrite && (
-            <Button onClick={() => setEditor(null)}>
+          {(routes.canManageChat || routes.canWrite) && (
+            <Button onClick={() => (routes.canManageChat ? setChoose(true) : setEditor(null))}>
               <Plus />
               {t('modelServices.createRouted')}
             </Button>
@@ -117,7 +138,7 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
           {t('runningModels.statusUnavailable')}
         </p>
       )}
-      {(services.length > 0 || routes.canList) && (
+      {(services.length > 0 || showRouted) && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1" role="group" aria-label={t('modelServices.source')}>
             {sources
@@ -211,8 +232,12 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-5">
           {visible.map((model) => {
             const kind = sourceOf(model);
-            const cardKey =
-              kind === 'router' ? 'router:' + (model.router_uid || model.id) : 'model:' + model.id;
+            const chatRoute = isRoutedModel(model) ? byChat.get(model.id) : undefined;
+            const cardKey = isRoutedModel(model)
+              ? 'chat:' + model.id
+              : kind === 'router'
+                ? 'router:' + (model.router_uid || model.id)
+                : 'model:' + model.id;
             const route =
               kind === 'router' && model.router_uid ? byRouter.get(model.router_uid) : undefined;
             const destination =
@@ -225,19 +250,39 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
               <ServiceCard
                 key={cardKey}
                 model={model}
-                sourceLabel={(kind === 'external' && model.provider_name) || labels[kind]}
+                sourceLabel={
+                  isRoutedModel(model) && model.strategy
+                    ? t('routing.' + model.strategy)
+                    : (kind === 'external' && model.provider_name) || labels[kind]
+                }
+                chatRoute={chatRoute}
+                onTest={
+                  chatRoute?.enabled && canTry && model.runtimeAvailable
+                    ? () => setTestUid(model.id)
+                    : undefined
+                }
                 destination={destination}
                 route={route}
                 actions={
-                  route && (
-                    <RouteActions
-                      item={route}
-                      canRead={routes.canRead}
-                      canWrite={routes.canWrite}
-                      canOperate={routes.canOperate}
-                      onEdit={() => setEditor(route)}
+                  chatRoute ? (
+                    <ChatRouteActions
+                      route={chatRoute}
                       refresh={refresh}
+                      onEdit={() =>
+                        setChatEditor({ strategy: chatRoute.strategy, route: chatRoute })
+                      }
                     />
+                  ) : (
+                    route && (
+                      <RouteActions
+                        item={route}
+                        canRead={routes.canRead}
+                        canWrite={routes.canWrite}
+                        canOperate={routes.canOperate}
+                        onEdit={() => setEditor(route)}
+                        refresh={refresh}
+                      />
+                    )
                   )
                 }
                 expanded={expanded === cardKey}
@@ -249,7 +294,7 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
           })}
         </div>
       )}
-      {visible.some(isExternalModel) && (
+      {visible.some((model) => isExternalModel(model) || isRoutedModel(model)) && (
         <p className="flex items-start gap-2 text-sm text-muted-foreground">
           <Info className="mt-0.5 size-4 shrink-0" />
           {t('providers.privacy')}
@@ -261,6 +306,29 @@ export default function ModelServices({ initialRouted = false }: { initialRouted
           canOperate={routes.canOperate}
           revision={revision}
         />
+      )}
+      {routes.canManageChat && choose && (
+        <StrategyPicker
+          token={routes.canWrite}
+          onClose={() => setChoose(false)}
+          onSelect={(strategy) => {
+            setChoose(false);
+            if (strategy === 'token') setEditor(null);
+            else setChatEditor({ strategy });
+          }}
+        />
+      )}
+      {routes.canManageChat && chatEditor && (
+        <RouteEditor
+          {...chatEditor}
+          models={catalog.services}
+          onClose={() => setChatEditor(undefined)}
+          onSaved={onSaved}
+          refresh={refresh}
+        />
+      )}
+      {routes.canManageChat && canTry && testUid && byChat.get(testUid)?.enabled && (
+        <RouteTest uid={testUid} onClose={() => setTestUid(undefined)} />
       )}
       {routes.canWrite && editor !== undefined && (
         <RouterFormDialog
