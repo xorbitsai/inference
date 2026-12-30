@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import abc
+import codecs
 import gc
 import inspect
 import logging
@@ -128,9 +129,14 @@ def _is_token_array(item) -> bool:
 
 def _decode_token_array(enc, line) -> str:
     # Decode each token into bytes, join them, then read them as UTF-8.
-    return b"".join(enc.decode_single_token_bytes(token) for token in line).decode(
-        "utf-8"
-    )
+    data = b"".join(enc.decode_single_token_bytes(token) for token in line)
+    # Clients split long texts at token boundaries, and ``truncate_prompt_tokens``
+    # cuts there too. Such a cut can fall inside a multi-byte character: drop the
+    # partial character at either end. Invalid bytes elsewhere still raise.
+    start = 0
+    while start < min(3, len(data)) and data[start] & 0xC0 == 0x80:
+        start += 1
+    return codecs.getincrementaldecoder("utf-8")().decode(data[start:])
 
 
 # Used for check whether the model is cached.
