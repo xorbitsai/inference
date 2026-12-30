@@ -92,6 +92,7 @@ class LogicalPool:
 
     page_size = 4
     layout = "layer_first"
+    layer_num = 0
 
     def get_dummy_flat_data_page(self):
         return torch.empty(0, dtype=torch.uint8)
@@ -747,7 +748,7 @@ def test_single_pool_path_accepts_sglang_v2_kv_registration(storage_class):
     assert storage.registered_pools[PoolName.KV] is pool
 
 
-def test_scale_in_requires_dense_srt_layout(tmp_path):
+def test_scale_in_requires_supported_srt_layout(tmp_path):
     (tmp_path / "config.json").write_text(
         json.dumps({"model_type": "qwen3", "num_hidden_layers": 3})
     )
@@ -782,16 +783,276 @@ def test_scale_in_requires_dense_srt_layout(tmp_path):
         configure_xavier(str(tmp_path), {}, cache)
 
 
+@pytest.mark.parametrize(
+    "kind,arch",
+    [
+        ("deepseek_v2", "DeepseekV2ForCausalLM"),
+        ("deepseek_v3", "DeepseekV3ForCausalLM"),
+        ("glm_moe_dsa", "GlmMoeDsaForCausalLM"),
+        ("deepseek_v4", "DeepseekV4ForCausalLM"),
+        ("deepseek_v41", "DeepseekV41ForCausalLM"),
+    ],
+)
+def test_mla_handoff_config(deepseek_path, kind, arch):
+    config = dict(
+        model_type=kind, architectures=[arch], kv_lora_rank=512, num_hidden_layers=4
+    )
+    if kind == "glm_moe_dsa":
+        config.update(
+            index_topk=2048, index_head_dim=128, indexer_types=["full"] * 3 + ["shared"]
+        )
+    if kind == "deepseek_v41":
+        config["text_config"] = {"num_hidden_layers": 4}
+    (deepseek_path / "config.json").write_text(json.dumps(config))
+    cache = dict(
+        address="a", uid="c", scale_in="lmcache", sglang_version="0.5.23", replicas=3
+    )
+    compressed = kind.startswith("deepseek_v4")
+    options = dict(tp_size=2, pp_size=1 if compressed else 2)
+    configure_xavier(str(deepseek_path), options, cache.copy())
+    assert _storage_config(options)["identity"]["mla_model"] == kind
+    if kind == "glm_moe_dsa":
+        with pytest.raises(ValueError, match="layer splitting"):
+            configure_xavier(
+                str(deepseek_path), {"enable_dsa_cache_layer_split": True}, cache.copy()
+            )
+    if compressed:
+        assert "page_size" not in options
+        with pytest.raises(ValueError, match="PP=1"):
+            configure_xavier(str(deepseek_path), {"pp_size": 2}, cache.copy())
+    else:
+        assert options["page_size"] == 64
+        with pytest.raises(ValueError, match="native MLA"):
+            configure_xavier(str(deepseek_path), {"disable_mla": True}, cache.copy())
+    with pytest.raises(ValueError, match="0.5.23"):
+        configure_xavier(str(deepseek_path), {}, dict(cache, sglang_version="0.5.22"))
+
+
 @pytest.fixture
 def scale_in_command(tmp_path, monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "sglang.srt.mem_cache.unified_cache.component_type",
-        SimpleNamespace(ComponentType=SimpleNamespace(FULL=0)),
+        SimpleNamespace(ComponentType=SimpleNamespace(FULL=0, SWA=1)),
     )
     command = tmp_path / "command"
     command.touch()
     return command
+
+
+@pytest.mark.parametrize(
+    "kind", ["deepseek_v3", "glm_moe_dsa", "deepseek_v4", "deepseek_v41"]
+)
+def test_scale_in_replicated_pools(storage_class, scale_in_command, kind):
+    from ...xavier.backends.bytes.storage import XavierReplicaCacheActor
+    from ..xavier import scale_in
+
+    actor = XavierReplicaCacheActor(4096)
+    lease = actor.begin_scale_in()
+    compressed = kind.startswith("deepseek_v4")
+    glm = kind == "glm_moe_dsa"
+    sources = {}
+    if glm:
+        sources["indexer"] = "kv"
+    if kind == "deepseek_v41":
+        sources = {
+            "deepseek_v4_c2": "kv",
+            "deepseek_v4_c2_indexer": "kv",
+        }
+    if kind == "deepseek_v4":
+        sources = {"deepseek_v4_c4": "kv", "deepseek_v4_c4_state": "swa"}
+
+    def replica(rank):
+        identity = {"mla_model": kind}
+        pools = {"kv": LogicalPool() if compressed else BytePool(item_bytes=8)}
+        if compressed:
+            pools["swa"] = BytePool()
+        for name in sources:
+            pools[name] = BytePool(item_bytes=4, layers=1)
+        if glm:
+            identity["indexer_types"] = ["full", "shared"]
+            idx = pools["indexer"]
+            idx.start_layer, idx.end_layer, idx._live_target_layers = 0, 2, [0]
+        config = dict(pools=True, scale_in="native", identity=identity)
+        storage = storage_class(
+            SimpleNamespace(
+                tp_rank=rank, tp_size=2, is_mla_model=True, extra_config=config
+            )
+        )
+        storage._rpc = lambda method, *args, deadline=None: getattr(actor, method)(
+            *args
+        )
+        storage.register_mem_pool_host(pools["kv"])
+        for name, pool in pools.items():
+            storage.register_mem_host_pool_v2(pool, name)
+        storage.on_host_pools_registered()
+        return storage, pools
+
+    donor, pools = replica(0)
+    reader, target = replica(1)
+    expected = {}
+    for i, (name, pool) in enumerate(pools.items()):
+        if not pool.layer_num:
+            continue
+        pool.fill(i * 29)
+        data = pool.data.clone().add_(11)
+        if name == "kv":
+            pool.device_kv_buffers = [t.reshape(-1, 1, 2) for t in data.unbind(1)]
+        elif name == "indexer":
+            pool.packed_device_index_buffers = data.unbind(1)
+        elif name.endswith("_state"):
+            pool.device_page_views = data.unbind(1)
+        else:
+            pool.device_buffers = data.unbind(1)
+        # FULL and SWA page numbers are independent.
+        expected[name] = data[3 if sources.get(name, name) == "swa" else 2]
+
+    host = SimpleNamespace(host_value=torch.arange(4), value=None)
+    gpu = SimpleNamespace(host_value=None, value=torch.arange(8, 12))
+    window = SimpleNamespace(host_value=None, value=torch.arange(12, 16))
+    evicted = SimpleNamespace(host_value=None, value=None)
+    leaf = SimpleNamespace(
+        hash_value=["b"],
+        key=range(4),
+        children={},
+        component=lambda ct: (gpu, window)[ct],
+    )
+    head = SimpleNamespace(
+        hash_value=["a"],
+        key=range(4),
+        children={1: leaf},
+        component=lambda ct: (host, evicted)[ct],
+    )
+    tree = SimpleNamespace(
+        tree_core=SimpleNamespace(root_node=SimpleNamespace(children={1: head})),
+        page_size=4,
+        sidecar_pool_specs=[
+            SimpleNamespace(pool_name=k, indices_from_pool=v)
+            for k, v in sources.items()
+        ],
+        cache_controller=SimpleNamespace(storage_backend=donor),
+    )
+    scheduler = SimpleNamespace(
+        tree_cache=tree,
+        is_fully_idle=lambda: True,
+        token_to_kv_pool_allocator=SimpleNamespace(get_kvcache=lambda: None),
+    )
+
+    def preserve(storage):
+        tree.cache_controller.storage_backend = storage
+        return scale_in.preserve(
+            scheduler, lease, time.monotonic() + 90, scale_in_command
+        )
+
+    # A budget one slot short must fail before writing even the anchor.
+    count = sum(1 if sources.get(name, name) == "swa" else 2 for name in pools)
+    actor._capacity = count - 1
+    with pytest.raises(RuntimeError, match="cannot reserve"):
+        preserve(donor)
+    actor._capacity = count
+    # Non-writers still report their inventories for the all-rank check.
+    other = preserve(reader)
+    assert actor.get_stats()["stored_pages"] == 0
+    assert preserve(donor) == other and other["blocks"] == 2
+    transfers = []
+    for name in pools:
+        trailing = sources.get(name, name) == "swa"
+        keys = ["b"] if trailing else ["a", "b"]
+        transfers.append(
+            PoolTransfer(
+                name,
+                torch.arange(len(keys) * 4),
+                keys,
+                PoolHitPolicy.TRAILING_PAGES if trailing else PoolHitPolicy.ALL_PAGES,
+            )
+        )
+    assert actor.get_stats()["stored_pages"] == sum(len(t.keys) for t in transfers)
+    assert reader.batch_exists_v2(
+        ["a", "b"], transfers[1:]
+    ).restorable_prefix_pages == ([2] if compressed else [1, 2])
+    assert all(all(hits) for hits in reader.batch_get_v2(transfers).values())
+    for name, data in expected.items():
+        trailing = sources.get(name, name) == "swa"
+        if not trailing:
+            assert torch.equal(target[name].data[0], pools[name].data[0])
+        assert torch.equal(target[name].data[0 if trailing else 1], data)
+    if sources:
+        actor.release_scale_in(lease)
+        name = next(reversed(sources))
+        key = donor._page_keys([donor._entry(name, "b")])[0]
+        del actor._pages[key]
+        # The anchor is present but its sidecar is missing.
+        assert reader.batch_exists_v2(
+            ["a", "b"], transfers[1:]
+        ).restorable_prefix_pages == ([] if compressed else [1])
+        tree.sidecar_pool_specs.pop()
+        with pytest.raises(ValueError, match="sidecar"):
+            preserve(donor)
+
+
+def test_swa_suffix_uses_only_trailing_hashes():
+    from ..xavier.scale_in import _inventory, _mla_page
+
+    suffix = SimpleNamespace(host_value=torch.arange(4), value=None)
+    node = SimpleNamespace(
+        hash_value=["a", "b"],
+        key=range(8),
+        children={},
+        component=lambda _: suffix,
+    )
+    root = SimpleNamespace(children={1: node})
+    pages = _inventory(root, 4, 1, lambda: None, window=True)
+    assert list(pages) == ["b"]
+    with pytest.raises(ValueError, match="Incomplete"):
+        _inventory(root, 4, 0, lambda: None)
+    suffix.host_value[1] = 3
+    with pytest.raises(ValueError, match="contiguous"):
+        _mla_page(BytePool(), pages["b"])
+
+
+def test_glm_stage_indexer_omits_only_shared_layers(storage_class, monkeypatch):
+    from ...xavier.backends.bytes.storage import XavierReplicaCacheActor
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.distributed.utils",
+        SimpleNamespace(
+            get_pp_indices=lambda n, stage, size: (2 * stage, 2 * stage + 2)
+        ),
+    )
+    actor = XavierReplicaCacheActor(512)
+    identity = dict(
+        mla_model="glm_moe_dsa",
+        num_hidden_layers=4,
+        indexer_types=["full"] * 3 + ["shared"],
+    )
+
+    def register(stage, live):
+        storage = storage_class(
+            SimpleNamespace(
+                tp_rank=0,
+                tp_size=1,
+                pp_rank=stage,
+                pp_size=2,
+                is_mla_model=True,
+                extra_config=dict(pools=True, scale_in="native", identity=identity),
+            )
+        )
+        storage._rpc = lambda method, *args: getattr(actor, method)(*args)
+        kv, index = BytePool(), BytePool(layers=len(live))
+        kv.start_layer = index.start_layer = stage * 2
+        index.end_layer = index.start_layer + 2
+        index._live_target_layers = live
+        storage.register_mem_pool_host(kv)
+        storage.register_mem_host_pool_v2(index, "indexer")
+        storage.on_host_pools_registered()
+        return storage
+
+    left, right = register(0, [0, 1]), register(1, [0])
+    assert left._namespace == right._namespace
+    assert left._entry("indexer", "a") != right._entry("indexer", "a")
+    with pytest.raises(ValueError, match="indexer layers"):
+        register(1, [1])
 
 
 @pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2), (2, 2)])
