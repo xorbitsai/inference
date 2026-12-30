@@ -2575,6 +2575,86 @@ async def test_abort_matching_live_stream_over_same_handle_kv_record(realtime):
         actor.__dict__.pop("_realtime_file_streams", None)
 
 
+@pytest.mark.asyncio
+async def test_rebound_kv_request_retains_matching_handle():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, entered = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = False
+    actor._request_limits = 1
+    request_id, handle = "rebound-kv", "matching-handle"
+    wake_b, b_waiting, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    def payload():
+        return (
+            "chat",
+            0,
+            ("hello", {}),
+            {"request_id": request_id, "inference_execution_handle": handle},
+        )
+
+    async def fake_async_chat(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"choices": [{"message": {"content": "ok"}}]}
+        entered.set()
+        await release.wait()
+        return {"choices": []}
+
+    actor._model.async_chat = AsyncMock(side_effect=fake_async_chat)
+    a_task = b_task = entered_task = None
+
+    async def run_b():
+        b_waiting.set()
+        await wake_b.wait()
+        assert a_task is not None and a_task.done()
+        assert actor._execution_handles[handle] == (request_id, a_task)
+        await actor.__on_receive__(payload())
+
+    async def run_a():
+        await actor.__on_receive__(payload())
+        wake_b.set()
+
+    b_task = asyncio.create_task(run_b())
+    try:
+        await asyncio.wait_for(b_waiting.wait(), timeout=5)
+        a_task = asyncio.create_task(run_a())
+        await asyncio.wait_for(a_task, timeout=5)
+        entered_task = asyncio.create_task(entered.wait())
+        done, _ = await asyncio.wait(
+            {b_task, entered_task}, timeout=5, return_when=asyncio.FIRST_COMPLETED
+        )
+        assert done, "B neither entered nor completed"
+        if b_task in done and not entered.is_set():
+            await b_task
+        assert entered.is_set()
+        await asyncio.sleep(0)
+        current_handle = actor._kv_requests[request_id].execution_handle
+        assert actor._is_execution_handle_valid(request_id, handle)
+        assert actor._execution_handles[handle] == (request_id, b_task)
+        result = await actor.abort_request(
+            request_id, block_duration=0, execution_handle=handle
+        )
+        assert result == "DONE"
+        assert current_handle == handle
+        actor._model.abort_request.assert_awaited_once_with(request_id)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(b_task, timeout=5)
+    finally:
+        release.set()
+        wake_b.set()
+        tasks = [t for t in (a_task, b_task, entered_task) if t is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 @pytest.mark.parametrize("block_duration", [0, 30])
 @pytest.mark.asyncio
 async def test_realtime_abort_allows_parked_foreign_handle(block_duration):
@@ -4424,8 +4504,11 @@ async def test_abort_live_target_none_request_cancels_registered_task(engine_res
 
 @pytest.mark.parametrize("handoff", [True, False])
 @pytest.mark.parametrize("request_key", ["request_id", "_priority_request_id"])
+@pytest.mark.parametrize("post_wait_state", ["ready", "error", "reloading"])
 @pytest.mark.asyncio
-async def test_reload_admission_kv_abort_matches_execution_handle(handoff, request_key):
+async def test_reload_admission_kv_abort_matches_execution_handle(
+    handoff, request_key, post_wait_state
+):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -4471,7 +4554,7 @@ async def test_reload_admission_kv_abort_matches_execution_handle(handoff, reque
             request_id, block_duration=0, execution_handle=handle
         )
         assert abort_result == "DONE"
-        actor._model_state = "ready"
+        actor._model_state = post_wait_state
         gate.set()
         done, _ = await asyncio.wait({task}, timeout=1.0)
         assert task in done, "__on_receive__ did not finish after admission release"
@@ -4498,9 +4581,13 @@ async def test_reload_admission_kv_abort_matches_execution_handle(handoff, reque
 @pytest.mark.parametrize("handoff", [True, False])
 @pytest.mark.parametrize("stream", [True, False])
 @pytest.mark.parametrize("request_key", ["request_id", "_priority_request_id"])
+@pytest.mark.parametrize(
+    "pause_metric",
+    ["model_serve_count", "model_request_total", "model_request_errors_total"],
+)
 @pytest.mark.asyncio
 async def test_reload_admission_kv_abort_waits_for_record_metrics_release_matches_execution_handle(
-    handoff, request_key, stream
+    handoff, request_key, stream, pause_metric
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -4514,6 +4601,8 @@ async def test_reload_admission_kv_abort_waits_for_record_metrics_release_matche
     actor._model.async_chat = async_chat_spy
     actor._model._kv_handoff = handoff
     actor._request_limits = 1
+    if pause_metric in ("model_request_total", "model_request_errors_total"):
+        actor._serve_count = 1
     actor._kv_slot_owner = SimpleNamespace(release_generation_slot=AsyncMock())
     gate = asyncio.Event()
     actor._reload_admission = gate
@@ -4522,8 +4611,9 @@ async def test_reload_admission_kv_abort_waits_for_record_metrics_release_matche
     record_metrics_release = asyncio.Event()
 
     async def wait_for_record_metrics_release(*args, **kwargs):
-        record_metrics_paused.set()
-        await record_metrics_release.wait()
+        if args and args[0] == pause_metric:
+            record_metrics_paused.set()
+            await record_metrics_release.wait()
 
     actor.record_metrics = AsyncMock(side_effect=wait_for_record_metrics_release)
     request_id = "reload-bound"
@@ -4998,3 +5088,61 @@ async def test_abort_request_selects_stream_or_parked_owner(
         if helper is not None and not helper.done():
             helper.cancel()
             await asyncio.gather(helper, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_forwarded_full_admission_preserves_matching_cancellation():
+    from ..exceptions import RequestIdConflictError
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, _entered = _streaming_actor("chat", native=True)
+    target = SimpleNamespace(
+        uid=b"new",
+        address="test",
+        supports_execution_handle=AsyncMock(return_value=True),
+        abort_request=AsyncMock(return_value="DONE"),
+        chat=AsyncMock(),
+    )
+    actor._model._kv_handoff = True
+    actor._request_limits = 1
+    actor._serve_count = 1
+    actor._serving_generation = target
+    paused, release = asyncio.Event(), asyncio.Event()
+
+    async def pause_on_rate_limit_metric(*args, **kwargs):
+        if args and args[0] == "model_request_errors_total":
+            paused.set()
+            await release.wait()
+
+    actor.record_metrics = AsyncMock(side_effect=pause_on_rate_limit_metric)
+    rid, handle = "request-id", "execution-handle"
+    task = asyncio.create_task(
+        actor.__on_receive__(
+            (
+                "chat",
+                0,
+                ("hello", {}),
+                {"request_id": rid, "inference_execution_handle": handle},
+            )
+        )
+    )
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=3)
+        assert rid in actor._kv_requests
+        assert (
+            await asyncio.wait_for(
+                actor.abort_request(rid, block_duration=0, execution_handle=handle),
+                timeout=3,
+            )
+            == "DONE"
+        )
+        assert rid not in actor._kv_requests
+        release.set()
+        with pytest.raises(RequestIdConflictError):
+            await asyncio.wait_for(task, timeout=3)
+        target.chat.assert_not_awaited()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=3)

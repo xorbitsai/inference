@@ -1135,7 +1135,9 @@ class CancelMixin:
             raise ValueError("invalid internal execution handle")
         else:
             _check_execution_handle_conflict(self, request_id, execution_handle)
-        self._invalidate_execution_handle(request_id)
+        self._invalidate_execution_handle(
+            request_id, preserve_kv_handle=execution_handle
+        )
         current_task = asyncio.current_task()
         assert current_task is not None
         self._running_tasks[request_id] = current_task
@@ -1148,7 +1150,12 @@ class CancelMixin:
         current_task.add_done_callback(_cleanup_callback)
         return execution_handle
 
-    def _invalidate_execution_handle(self, request_id: Optional[str]):
+    def _invalidate_execution_handle(
+        self,
+        request_id: Optional[str],
+        *,
+        preserve_kv_handle: Optional[str] = None,
+    ):
         if request_id is None:
             return
         current_handle = self._request_handles.get(request_id)
@@ -1161,6 +1168,7 @@ class CancelMixin:
         if (
             request is not None
             and getattr(request, "target", Ellipsis) is None
+            and current_handle != preserve_kv_handle
             and getattr(request, "execution_handle", None) == current_handle
         ):
             request.execution_handle = None

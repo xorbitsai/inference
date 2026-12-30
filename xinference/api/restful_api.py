@@ -5380,11 +5380,6 @@ class RESTfulAPI(CancelMixin):
             "input",
             "user",
             "encoding_format",
-            "_embedding_reservation_id",
-            "_embedding_admitted",
-            "_embedding_queue_budget",
-            "_replica_queue_budget",
-            "_batch_queue_budget",
         }
         kwargs = _sanitize_public_kwargs(
             {key: value for key, value in payload.items() if key not in exclude}
@@ -6024,7 +6019,6 @@ class RESTfulAPI(CancelMixin):
         try:
             kwargs = body.dict(exclude_none=True, exclude={"kwargs"})
             kwargs.update(extra_kwargs)
-            kwargs = _sanitize_public_kwargs(kwargs)
             image_list = await model.txt2img(
                 **kwargs,
             )
@@ -6062,7 +6056,6 @@ class RESTfulAPI(CancelMixin):
         try:
             kwargs = body.dict(exclude_none=True, exclude={"kwargs"})
             kwargs.update(extra_kwargs)
-            kwargs = _sanitize_public_kwargs(kwargs)
             image_list = await model.img2img(
                 **kwargs,
             )
@@ -8430,7 +8423,6 @@ class RESTfulAPI(CancelMixin):
 
             kwargs = dict(body)
             kwargs.pop("controlnet_images", None)
-            kwargs = _sanitize_public_kwargs(kwargs)
             result = await model.controlnet_detect(**kwargs)
             return Response(content=result, media_type="application/json")
         except ValueError as e:

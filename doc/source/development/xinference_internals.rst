@@ -325,6 +325,11 @@ recorded before the target is called and is not undone if the target returns
 Callers and retry logic must preserve the execution handle and must not
 fabricate or reuse it.
 
+Generating a unique nonempty execution handle for each execution and setting
+``request.state.inference_execution_handle`` is the responsibility of an
+optional trusted server extension (for example, the authorized admission
+callback). REST does not generate one by default.
+
 The REST helper capability probe may fail or time out, in which case it omits
 the internal ``execution_handle`` from model kwargs, whereas the Supervisor
 conditional-abort capability probe fails closed and returns ``NO_OP`` without
