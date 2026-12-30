@@ -3,12 +3,15 @@
 """P/D rendezvous metadata. KV payloads never pass through this actor."""
 
 import asyncio
+import heapq
 import struct
 import time
 
 import xoscar as xo
 
 from .settings import transfer_timeout
+
+MAX_BINDING_BYTES = 64 << 20
 
 
 class XavierPDDirectory(xo.StatelessActor):
@@ -17,6 +20,7 @@ class XavierPDDirectory(xo.StatelessActor):
         self.namespace = None
         self.contract = None
         self.rooms = {}
+        self._deadlines: list[tuple[float, int]] = []
         self.completed_requests = 0
         self.gpu_bytes = 0
         self.host_bytes = 0
@@ -26,6 +30,7 @@ class XavierPDDirectory(xo.StatelessActor):
         self.parallel_topology = None
         self.parallel_requests = {}
         self.request_bindings = {}
+        self._binding_bytes = 0
         self.room_bindings = {}
 
     def bind_request(self, replica, salt_id, room, tokens, role, heterogeneous=False):
@@ -60,9 +65,7 @@ class XavierPDDirectory(xo.StatelessActor):
         if (
             key in self.request_bindings
             or len(self.request_bindings) >= 4096
-            or sum(len(value["tokens"]) for value in self.request_bindings.values())
-            + len(raw)
-            > 64 << 20
+            or self._binding_bytes + len(raw) > MAX_BINDING_BYTES
         ):
             raise ValueError(
                 "Xavier distributed request registry is full or duplicated"
@@ -73,6 +76,7 @@ class XavierPDDirectory(xo.StatelessActor):
             "room": room,
             "heterogeneous": bool(heterogeneous),
         }
+        self._binding_bytes += len(raw)
         self.room_bindings.setdefault(room, set()).add(key)
 
     def request_binding(self, replica, salt_id):
@@ -83,6 +87,7 @@ class XavierPDDirectory(xo.StatelessActor):
         key = replica, salt_id
         entry = self.request_bindings.pop(key, None)
         if entry is not None:
+            self._binding_bytes -= len(entry["tokens"])
             bindings = self.room_bindings.get(entry["room"], set())
             bindings.discard(key)
             if not bindings:
@@ -196,6 +201,9 @@ class XavierPDDirectory(xo.StatelessActor):
                     self.rooms.pop(fragment_room, None)
             if parent is None:
                 self.parallel_requests.pop(room, None)
+            # A compaction during admission may have discarded the deadlines
+            # of the first role. Restore its timers along with the rooms.
+            self._rebuild_deadlines()
             raise
 
     async def parallel_control(self, method, room, topology, *args):
@@ -285,15 +293,35 @@ class XavierPDDirectory(xo.StatelessActor):
         if contract is not None:
             self.contract = contract
 
+    def _rebuild_deadlines(self):
+        self._deadlines = [(s["deadline"], room) for room, s in self.rooms.items()]
+        heapq.heapify(self._deadlines)
+
+    def _extend(self, room, state, timeout):
+        deadline = time.monotonic() + timeout
+        if "deadline" in state and state["deadline"] >= deadline:
+            return
+        state["deadline"] = deadline
+        heapq.heappush(self._deadlines, (deadline, room))
+        # Renewals and early releases leave stale entries. Bound the heap
+        # without retaining event objects or scanning on every heartbeat.
+        if len(self._deadlines) > 2 * len(self.rooms) + 64:
+            self._rebuild_deadlines()
+
     def _expire(self):
         now = time.monotonic()
-        for room, state in list(self.rooms.items()):
-            if state["deadline"] <= now:
+        while self._deadlines and self._deadlines[0][0] <= now:
+            deadline, room = heapq.heappop(self._deadlines)
+            state = self.rooms.get(room)
+            # A renewed lease or a reused room may have a later deadline.
+            if state is not None and state["deadline"] == deadline:
                 self._drop(room)
 
     def _drop(self, room):
         state = self.rooms.pop(room, None)
         if state is not None:
+            if not self.rooms:
+                self._deadlines.clear()
             parent_id = state.get("parallel_parent")
             parent = self.parallel_requests.get(parent_id)
             if parent is not None:
@@ -334,23 +362,23 @@ class XavierPDDirectory(xo.StatelessActor):
                 source_ready=asyncio.Event(),
                 complete_ready=asyncio.Event(),
                 timeout=timeout,
-                deadline=time.monotonic() + timeout,
                 ranks={},
                 finished=[],
             )
         if state["prompt_hash"] != prompt_hash or role in state["roles"]:
             raise ValueError("SGLang Xavier PD prompt mismatch or duplicate role")
-        state["deadline"] = max(state["deadline"], time.monotonic() + timeout)
-        state["timeout"] = max(state["timeout"], timeout)
         if prompt_tokens is not None:
             if state["prompt_tokens"] not in (None, prompt_tokens):
                 raise ValueError("Cross-engine Xavier prompt length differs")
             state["prompt_tokens"] = prompt_tokens
+        self._extend(room, state, timeout)
+        state["timeout"] = max(state["timeout"], timeout)
         state["roles"].append(role)
         if rank is not None:
             state["ranks"][role] = rank
 
     def publish_source(self, room, source):
+        self._expire()
         state = self.rooms.get(room)
         if state is None or "prefill" not in state["roles"] or state["source"]:
             raise ValueError("Unprepared or duplicate SGLang Xavier producer")
@@ -365,6 +393,7 @@ class XavierPDDirectory(xo.StatelessActor):
         await asyncio.wait_for(
             state[event].wait(), timeout=max(0, state["deadline"] - time.monotonic())
         )
+        self._expire()
         if self.rooms.get(room) is not state:
             raise RuntimeError("SGLang Xavier PD handoff expired or was cancelled")
         return state
@@ -383,12 +412,13 @@ class XavierPDDirectory(xo.StatelessActor):
         return state["source"]
 
     def complete(self, room, gpu_bytes, imported_tokens=None, host_bytes=0):
+        self._expire()
         state = self.rooms.get(room)
         if state is None or set(state["roles"]) != {"prefill", "decode"}:
             raise RuntimeError("SGLang Xavier PD request is unavailable")
         if not state["completed"]:
             self.gpu_bytes += gpu_bytes
-            state["deadline"] = time.monotonic() + state["timeout"]
+            self._extend(room, state, state["timeout"])
             self.host_bytes += host_bytes
             tokens = (
                 imported_tokens
@@ -419,7 +449,7 @@ class XavierPDDirectory(xo.StatelessActor):
         if state is None:
             return False
         if state["completed"]:
-            state["deadline"] = time.monotonic() + state["timeout"]
+            self._extend(room, state, state["timeout"])
         return True
 
     def request_info(self, room):
