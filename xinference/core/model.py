@@ -431,6 +431,15 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                 raise ModelNotReadyError("Model is reloading")
             await admission.wait()
             self._require_ready()
+        request_id = kwargs.get("request_id")
+        kv_requests = getattr(self, "_kv_requests", None)
+        kv_request = (
+            kv_requests.get(request_id)
+            if request_id is not None and kv_requests is not None
+            else None
+        )
+        if kv_request is not None and kv_request.cancelled:
+            raise RequestIdConflictError(request_id)
         logger.debug(
             f"Request {fn.__name__}, current serve request count: {self._serve_count}, request limit: {self._request_limits} for the model {self.model_uid()}"
         )
@@ -2864,11 +2873,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._block_kv_request(request_id, block_duration)
 
         if (
-            not generation_fanout_only
-            and request is not None
+            request is not None
             and request.target is not None
-            and execution_handle is not None
             and request.lease is None
+            and not generation_fanout_only
         ):
             request.cancelled = True
 
@@ -3017,6 +3025,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if generation_result == AbortRequestMessage.DONE.name:
                 return generation_result
             if (
+                result == AbortRequestMessage.DONE.name
+                and isinstance(execution_handle, str)
+                and execution_handle
+            ):
+                self._block_kv_request(request_id, block_duration)
+                return result
+            if (
                 result is not None
                 and (
                     not cancelled
@@ -3035,6 +3050,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return result
 
         if cancelled or stream_cancelled:
+            if isinstance(execution_handle, str) and execution_handle:
+                self._block_kv_request(request_id, block_duration)
             return AbortRequestMessage.DONE.name
 
         # Otherwise return NO_OP for legacy models or when model doesn't handle abort
