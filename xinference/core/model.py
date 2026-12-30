@@ -2799,17 +2799,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             ),
             None,
         )
+        local_stream_live = (
+            local_stream is not None
+            and getattr(local_stream, "done", None) is not None
+            and not local_stream.done.is_set()
+            and getattr(local_stream, "execution_handle", None) == execution_handle
+        )
         local_owner_match = (
             execution_handle is not None
             and bool(execution_handle)
             and (
-                (
-                    local_stream is not None
-                    and getattr(local_stream, "done", None) is not None
-                    and not local_stream.done.is_set()
-                    and getattr(local_stream, "execution_handle", None)
-                    == execution_handle
-                )
+                local_stream_live
                 or local_realtime_stream is not None
                 or (
                     request is not None
@@ -2900,12 +2900,6 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             and request.target is None
             and request.lease is None
         ):
-            local_stream_live = (
-                local_stream is not None
-                and getattr(local_stream, "done", None) is not None
-                and not local_stream.done.is_set()
-                and getattr(local_stream, "execution_handle", None) == execution_handle
-            )
             running_task = self.__dict__.get("_running_tasks", {}).get(request_id)
             has_live_local_state = (
                 local_stream_live
@@ -3087,7 +3081,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             and not task.done()
             and task.get_name() != self._CANCEL_TASK_NAME
         )
-        self._cancel_running_task(request_id, block_duration)
+        if not (
+            execution_handle is not None
+            and request is not None
+            and request.target is None
+            and request.lease is not None
+            and getattr(request, "execution_handle", None) == execution_handle
+            and not cancelled
+        ):
+            self._cancel_running_task(
+                request_id, 0 if foreign_owner_preregistered else block_duration
+            )
 
         # If model has abort_request method, delegate to it
         if hasattr(self._model, "abort_request"):
