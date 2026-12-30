@@ -295,7 +295,13 @@ def test_funasr_returns_empty_verbose_json_for_no_speech(monkeypatch):
     ids=["timestamps", "no-timestamps", "silence"],
 )
 def test_funasr_verbose_json_reports_audio_duration(monkeypatch, result):
+    def decode_audio(audio, sample_rate):
+        # The real one needs FFmpeg, which also resamples the audio.
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            return [0.0] * (wav.getnframes() * sample_rate // wav.getframerate())
+
     _install_fake_funasr(monkeypatch)
+    monkeypatch.setattr("xinference.model.audio.funasr.decode_audio", decode_audio)
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav:
         wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))

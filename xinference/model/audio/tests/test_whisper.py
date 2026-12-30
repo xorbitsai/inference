@@ -71,6 +71,14 @@ def mlx_whisper_decoder(monkeypatch, request):
             sys.modules, "mlx_whisper", SimpleNamespace(transcribe=decoder)
         )
 
+    def decode_audio(audio, sample_rate):
+        # The real one needs FFmpeg.
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            assert wav.getframerate() == sample_rate
+            return np.zeros(wav.getnframes(), dtype=np.float32)
+
+    monkeypatch.setattr("xinference.model.audio.whisper_mlx.decode_audio", decode_audio)
+
     model = WhisperMLXModel(
         "test", "/unused", SimpleNamespace(multilingual=True), batch_size=3
     )
