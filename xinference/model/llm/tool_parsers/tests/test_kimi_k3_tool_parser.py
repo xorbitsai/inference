@@ -196,6 +196,13 @@ def _collect_argument_stream(text: str, size: int, finish_reason: str = "stop"):
         'example <|close|>tools<|sep|><|open|>tools<|sep|><|open|>call data-tool="status"<|sep|><|close|>call<|sep|> end',
         "example <|close|>call<|sep|>" + _make_call("notify", {}) + " end",
         "example <|close|>call<|sep|>"
+        + _make_call("notify", {})
+        + "<|close|>tools<|sep|> end",
+        "example <|close|>call<|sep|>"
+        + _make_call("status", {})
+        + _make_call("notify", {})
+        + "<|close|>tools<|sep|> end",
+        "example <|close|>call<|sep|>"
         + _make_call("status", {})
         + _make_call("notify", {})
         + " end",
@@ -274,9 +281,10 @@ def test_locate_argument_start_survives_literal_closing_markers():
         request_tools_var.reset(tools_token)
 
 
-def test_literal_zero_arg_call_waits_for_following_boundary():
+@pytest.mark.parametrize("suffix", ["", "<|close|>tools<|sep|>"])
+def test_literal_zero_arg_call_waits_for_following_boundary(suffix):
     parser = KimiK3ToolParser()
-    literal_end = "example <|close|>call<|sep|>" + _make_call("notify", {})
+    literal_end = "example <|close|>call<|sep|>" + _make_call("notify", {}) + suffix
     prefix = (
         parser.tools_open
         + '<|open|>call tool="write_file" index="0"<|sep|>'
@@ -336,10 +344,33 @@ def test_missing_argument_end_does_not_hide_zero_arg_next_call():
         (None, *call) for call in expected_trailing
     ]
     for stateful in (False, True):
-        events = _stream_events(KimiK3ToolParser(), trailing, 7, stateful=stateful)
-        assert [
-            (name, args) for _, name, args, *_ in events if name
-        ] == expected_trailing
+        for finish_reason, expected_flush in (
+            ("stop", expected_trailing),
+            ("length", []),
+        ):
+            stream_parser = KimiK3ToolParser()
+            previous = [""]
+            events = []
+            state: dict = {}
+            token = request_tool_state_var.set(state) if stateful else None
+            try:
+                for i in range(0, len(trailing), 7):
+                    delta = trailing[i : i + 7]
+                    current = previous[-1] + delta
+                    result = stream_parser.extract_tool_calls_streaming(
+                        previous, current, delta
+                    )
+                    previous[-1] = current
+                    if result is not None:
+                        events.extend(result if isinstance(result, list) else [result])
+                assert events == []
+                flushed = stream_parser.flush_streaming_tool_calls(
+                    trailing, finish_reason
+                )
+                assert [(name, args) for _, name, args, *_ in flushed] == expected_flush
+            finally:
+                if token is not None:
+                    request_tool_state_var.reset(token)
 
     chained = (
         parser.tools_open

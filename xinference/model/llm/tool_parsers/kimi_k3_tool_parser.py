@@ -113,7 +113,7 @@ class KimiK3ToolParser(ToolParser):
         start: int,
         end: int,
         *,
-        tools_close_limit: int,
+        allow_tools_close: bool = False,
     ) -> bool:
         match = pattern.match(text, start, end)
         if match is None:
@@ -127,7 +127,7 @@ class KimiK3ToolParser(ToolParser):
         # sibling call or the end of the tools section.
         position = match.end()
         while True:
-            if self._TOOLS_CLOSE_PREFIX_RE.match(text, position, tools_close_limit):
+            if allow_tools_close and self._TOOLS_CLOSE_PREFIX_RE.match(text, position):
                 return True
             sibling = self._NEXT_CALL_RE.match(text, position, end)
             if sibling is None or not self._attrs(sibling["call_attrs"]).get("tool"):
@@ -157,13 +157,15 @@ class KimiK3ToolParser(ToolParser):
             close = self._ARGUMENT_CLOSE.search(text, opening.end(), limit_end)
             if close is None or close.start() > found.start():
                 recovery_limit = limit_end if close is None else close.start()
-                tools_close_limit = len(text) if close is None else recovery_limit
+                allow_tools_close = (
+                    close is None and final and not output_truncated_var.get()
+                )
                 if recovery is not None and self._matches_recovery(
                     recovery,
                     text,
                     found.end(),
                     recovery_limit,
-                    tools_close_limit=tools_close_limit,
+                    allow_tools_close=allow_tools_close,
                 ):
                     return found
                 if close is None:
