@@ -431,7 +431,7 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                 raise ModelNotReadyError("Model is reloading")
             await admission.wait()
             self._require_ready()
-        request_id = kwargs.get("request_id")
+        request_id = kwargs.get("_priority_request_id") or kwargs.get("request_id")
         kv_requests = getattr(self, "_kv_requests", None)
         kv_request = (
             kv_requests.get(request_id)
@@ -439,7 +439,7 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
             else None
         )
         if kv_request is not None and kv_request.cancelled:
-            raise RequestIdConflictError(request_id)
+            raise RequestIdConflictError(f"The request has been aborted: {request_id}")
         logger.debug(
             f"Request {fn.__name__}, current serve request count: {self._serve_count}, request limit: {self._request_limits} for the model {self.model_uid()}"
         )
@@ -497,10 +497,19 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                     "set",
                     {"labels": self._metrics_labels, "value": self._serve_count},
                 )
+                request_id = kwargs.get("_priority_request_id") or kwargs.get(
+                    "request_id"
+                )
+                kv_requests = getattr(self, "_kv_requests", None)
+                if kv_requests is not None:
+                    kv_request = kv_requests.get(request_id)
+                    if kv_request is not None and kv_request.cancelled:
+                        raise RequestIdConflictError(
+                            f"The request has been aborted: {request_id}"
+                        )
                 if serial is None:
                     ret = await fn(self, *args, **kwargs)
                 else:
-                    request_id = kwargs.get("request_id")
                     self._add_running_task(
                         request_id, kwargs.get("inference_execution_handle")
                     )
@@ -2598,6 +2607,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             issue = assistant_context_issue(capacity, minimum_context)
             if issue:
                 raise AssistantModelUnavailableError(issue)
+            request_id = kwargs.get("_priority_request_id") or kwargs.get("request_id")
+            if request_id is not None:
+                kv_request = self._kv_requests.get(request_id)
+                if kv_request is not None and kv_request.cancelled:
+                    raise RequestIdConflictError(
+                        f"The request has been aborted: {request_id}"
+                    )
         self._validate_cache_salt(args, kwargs)
         raw_params = kwargs.get("raw_params")
         args, kwargs = self._prepare_request_priority(
@@ -2854,9 +2870,18 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             and request.target is None
             and request.lease is None
         ):
+            has_live_local_state = (
+                request_id in (self.__dict__.get("_running_tasks") or {})
+                or request_id in (self.__dict__.get("_request_streams") or {})
+                or any(
+                    lease.request_id == request_id
+                    for lease in (self.__dict__.get("_realtime_file_streams") or ())
+                )
+            )
             request.cancelled = True
             self._block_kv_request(request_id, block_duration)
-            return AbortRequestMessage.DONE.name
+            if not has_live_local_state:
+                return AbortRequestMessage.DONE.name
 
         if (
             not generation_fanout_only

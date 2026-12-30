@@ -2353,6 +2353,8 @@ async def test_finished_registration_task_retains_stream_with_invalid_execution_
         helper = asyncio.create_task(register_stream())
         stream = await asyncio.wait_for(helper, timeout=3)
         assert helper.done()
+        with pytest.raises(RuntimeError, match="internal execution handle collision"):
+            actor._add_running_task("different-request-id", execution_handle)
         assert await stream.__anext__() == "chunk"
         assert request_id in actor._request_streams
         assert (
@@ -3764,7 +3766,69 @@ async def test_abort_engine_result_controls_kv_block_timer(engine_result, expect
 
 
 @pytest.mark.asyncio
-async def test_reload_admission_kv_abort_matches_execution_handle():
+@pytest.mark.parametrize("engine_result", ["DONE", "NO_OP", "NOT_FOUND"])
+async def test_abort_live_target_none_request_cancels_registered_task(engine_result):
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "replica-model-uid"
+    actor._kv_blocked = {}
+    actor._model.abort_request = AsyncMock(return_value=engine_result)
+    finishes = []
+    tasks = []
+
+    async def start_live_request(request_id):
+        registered = asyncio.get_running_loop().create_future()
+        finish = asyncio.Event()
+
+        async def run_request():
+            registered.set_result(actor._add_running_task(request_id))
+            await finish.wait()
+
+        task = asyncio.create_task(run_request())
+        finishes.append(finish)
+        tasks.append(task)
+        await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        assert registered.done()
+        return registered.result(), task
+
+    try:
+        request_id = "engine-done-request"
+        handle, _ = await start_live_request(request_id)
+        request = _KVRequest(
+            request_id=request_id,
+            pending_stream_id=None,
+            target=None,
+            execution_handle=handle,
+        )
+        actor._kv_requests = {request_id: request}
+        result = await ModelActor.abort_request(
+            actor, request_id, block_duration=30, execution_handle=handle
+        )
+        assert result == "DONE"
+        actor._model.abort_request.assert_awaited_once_with(request_id)
+        timer = actor._kv_blocked[request_id]
+        assert not timer.cancelled()
+        remaining = timer.when() - asyncio.get_running_loop().time()
+        assert 29 <= remaining <= 31
+        assert request.cancelled is True
+        await asyncio.sleep(0)
+        assert tasks[0].cancelled() or tasks[0].done()
+    finally:
+        for finish in finishes:
+            finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for timer in actor._kv_blocked.values():
+            timer.cancel()
+
+
+@pytest.mark.parametrize("handoff", [True, False])
+@pytest.mark.parametrize("request_key", ["request_id", "_priority_request_id"])
+@pytest.mark.asyncio
+async def test_reload_admission_kv_abort_matches_execution_handle(handoff, request_key):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -3775,7 +3839,7 @@ async def test_reload_admission_kv_abort_matches_execution_handle():
     real_async_chat = actor._model.async_chat
     async_chat_spy = AsyncMock(wraps=real_async_chat)
     actor._model.async_chat = async_chat_spy
-    actor._model._kv_handoff = True
+    actor._model._kv_handoff = handoff
     actor._request_limits = 1
     actor._kv_slot_owner = SimpleNamespace(release_generation_slot=AsyncMock())
     gate = asyncio.Event()
@@ -3787,7 +3851,7 @@ async def test_reload_admission_kv_abort_matches_execution_handle():
         "chat",
         0,
         ("hello", {"stream": True}),
-        {"request_id": request_id, "inference_execution_handle": handle},
+        {request_key: request_id, "inference_execution_handle": handle},
     )
     task = asyncio.create_task(actor.__on_receive__(payload))
     stream = None
@@ -3831,6 +3895,173 @@ async def test_reload_admission_kv_abort_matches_execution_handle():
                     aclose = getattr(stream, "aclose", None)
                     if aclose is not None:
                         await aclose()
+        actor._reload_admission = None
+
+
+@pytest.mark.parametrize("handoff", [True, False])
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("request_key", ["request_id", "_priority_request_id"])
+@pytest.mark.asyncio
+async def test_reload_admission_kv_abort_waits_for_record_metrics_release_matches_execution_handle(
+    handoff, request_key, stream
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ..exceptions import RequestIdConflictError
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, _entered = _streaming_actor("chat", native=True)
+    real_async_chat = actor._model.async_chat
+    async_chat_spy = AsyncMock(wraps=real_async_chat)
+    actor._model.async_chat = async_chat_spy
+    actor._model._kv_handoff = handoff
+    actor._request_limits = 1
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=AsyncMock())
+    gate = asyncio.Event()
+    actor._reload_admission = gate
+    actor._model_state = "reloading"
+    record_metrics_paused = asyncio.Event()
+    record_metrics_release = asyncio.Event()
+
+    async def wait_for_record_metrics_release(*args, **kwargs):
+        record_metrics_paused.set()
+        await record_metrics_release.wait()
+
+    actor.record_metrics = AsyncMock(side_effect=wait_for_record_metrics_release)
+    request_id = "reload-bound"
+    handle = "exec-handle"
+    payload = (
+        "chat",
+        0,
+        ("hello", {"stream": stream}),
+        {request_key: request_id, "inference_execution_handle": handle},
+    )
+    task = asyncio.create_task(actor.__on_receive__(payload))
+    stream = None
+    try:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.0
+        while request_id not in getattr(actor, "_kv_requests", {}):
+            if task.done():
+                task.result()
+                pytest.fail(
+                    "__on_receive__ finished before creating _kv_requests record"
+                )
+            if loop.time() >= deadline:
+                pytest.fail("timed out waiting for _kv_requests record")
+            await asyncio.sleep(0.01)
+        record = actor._kv_requests[request_id]
+        assert record.execution_handle == handle
+        assert not task.done()
+        actor._model_state = "ready"
+        gate.set()
+        await asyncio.wait_for(record_metrics_paused.wait(), timeout=1.0)
+        assert not task.done()
+        abort_result = await actor.abort_request(
+            request_id, block_duration=0, execution_handle=handle
+        )
+        assert abort_result == "DONE"
+        record_metrics_release.set()
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        assert task in done
+        assert async_chat_spy.await_count == 0
+        assert isinstance(task.exception(), RequestIdConflictError)
+    finally:
+        if not gate.is_set():
+            actor._model_state = "ready"
+            gate.set()
+        record_metrics_release.set()
+        if task is not None and not task.done():
+            await asyncio.wait({task}, timeout=1.0)
+        if task is not None and task.done() and not task.cancelled():
+            task_exc = task.exception()
+            if task_exc is None:
+                stream = task.result()
+                if stream is not None and getattr(stream, "aclose", None) is not None:
+                    await stream.aclose()
+        actor._reload_admission = None
+
+
+@pytest.mark.parametrize("handoff", [True, False])
+@pytest.mark.parametrize("request_key", ["request_id", "_priority_request_id"])
+@pytest.mark.asyncio
+async def test_reload_admission_kv_abort_waits_for_context_length_release_matches_execution_handle(
+    handoff, request_key
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ..exceptions import RequestIdConflictError
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, _entered = _streaming_actor("chat", native=True)
+    async_chat_spy = AsyncMock(wraps=actor._model.async_chat)
+    actor._model.async_chat = async_chat_spy
+    actor._model._kv_handoff = handoff
+    actor._request_limits = 1
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=AsyncMock())
+    gate = asyncio.Event()
+    actor._reload_admission = gate
+    actor._model_state = "reloading"
+    context_paused = asyncio.Event()
+    context_release = asyncio.Event()
+
+    async def wait_for_context_release(*args, **kwargs):
+        context_paused.set()
+        await context_release.wait()
+        return 4096
+
+    actor.get_runtime_context_length = AsyncMock(side_effect=wait_for_context_release)
+    request_id = "reload-context-bound"
+    handle = "exec-context-handle"
+    payload = (
+        "chat",
+        0,
+        ("hello", {"stream": False}),
+        {
+            request_key: request_id,
+            "inference_execution_handle": handle,
+            "_minimum_context_window": 4096,
+        },
+    )
+    task = asyncio.create_task(actor.__on_receive__(payload))
+    try:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.0
+        while request_id not in getattr(actor, "_kv_requests", {}):
+            if task.done():
+                task.result()
+                pytest.fail(
+                    "__on_receive__ finished before creating _kv_requests record"
+                )
+            if loop.time() >= deadline:
+                pytest.fail("timed out waiting for _kv_requests record")
+            await asyncio.sleep(0.01)
+        record = actor._kv_requests[request_id]
+        assert record.execution_handle == handle
+        actor._model_state = "ready"
+        gate.set()
+        await asyncio.wait_for(context_paused.wait(), timeout=1.0)
+        assert not task.done()
+        assert (
+            await actor.abort_request(
+                request_id, block_duration=0, execution_handle=handle
+            )
+            == "DONE"
+        )
+        context_release.set()
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        assert task in done
+        assert async_chat_spy.await_count == 0
+        assert isinstance(task.exception(), RequestIdConflictError)
+    finally:
+        if not gate.is_set():
+            actor._model_state = "ready"
+            gate.set()
+        context_release.set()
+        if not task.done():
+            await asyncio.wait({task}, timeout=1.0)
         actor._reload_admission = None
 
 

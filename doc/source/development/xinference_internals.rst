@@ -309,6 +309,23 @@ as an input value.
 Responses and Anthropic routes use only the admission boundary; they do not
 accept or propagate internal execution handles.
 
+Execution handles are trusted internal state: one non-empty string handle is
+unique for each live execution until stream/task cleanup, and invalid or
+colliding handles fail closed rather than being converted to public request-id
+conflicts or retried by bare ID. Conditional abort returns ``DONE`` only for
+the matching owner and ``NO_OP`` for a mismatched owner or unsupported target.
+Mismatched or unsupported conditional ownership is side-effect-free, while a
+matching ``DONE`` may install the configured KV block window.
+Callers and retry logic must preserve the execution handle and must not
+fabricate or reuse it.
+
+The REST helper capability probe may fail or time out, in which case it omits
+the internal ``execution_handle`` from model kwargs, whereas the Supervisor
+conditional-abort capability probe fails closed and returns ``NO_OP`` without
+attempting a bare request-ID fallback. Only mismatched or unsupported
+conditional ownership is side-effect-free; a matching ``DONE`` may cancel or
+install the configured block.
+
 The supervisor verifies matching worker extensions and supplies the live worker inventory to resource filters. Filters may narrow visible GPU indices or raise to reject admission, including CPU launches. Allocation and process creation both check policy, covering preparation and recovery. Named control operations run on the supervisor; extensions must validate their operation names and payloads. The default frontend navigation configuration is empty and can be composed by a distribution build.
 
 Factories and runtime hooks must be synchronous and non-blocking; awaitable results are rejected. API and actor startup load configured factories before serving requests or registering workers. Actor hooks run on the actor's event loop.

@@ -311,7 +311,16 @@ class ModelGenerationMixin:
                 )
             target = self.__dict__.get("_serving_generation")
             handoff = getattr(self.__dict__.get("_model"), "_kv_handoff", False)
-            if target is None and not handoff:
+            execution_handle = (
+                kwargs.get("inference_execution_handle")
+                if isinstance(kwargs, dict)
+                else None
+            )
+            if (
+                target is None
+                and not handoff
+                and not (request_id is not None and execution_handle is not None)
+            ):
                 return await super().__on_receive__(message)
             if target is not None and call_method != 0:
                 raise ValueError(
@@ -320,7 +329,7 @@ class ModelGenerationMixin:
             key = _generation_key(target)
             request = None
             result = None
-            if handoff and request_id is not None:
+            if request_id is not None and (handoff or execution_handle is not None):
                 # Reserve before the first await, even with unlimited slots. The
                 # stable actor sees both generations, the admitting actor owns
                 # the native stream and verifies disconnects again on delivery.
@@ -333,7 +342,7 @@ class ModelGenerationMixin:
                     request_id,
                     token,
                     target,
-                    execution_handle=kwargs.get("inference_execution_handle"),
+                    execution_handle=execution_handle,
                 )
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
