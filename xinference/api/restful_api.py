@@ -6523,13 +6523,15 @@ class RESTfulAPI(CancelMixin):
                 raise InvalidModelRequestError(
                     "Ideogram-4.6-dev does not support masked editing"
                 )
-            if (
-                mask is not None
-                and model_name == "minimax-h3-image"
-                and (description.get("model_engine") or "").lower() == "sglang"
-            ):
+            minimax_engine = (
+                (description.get("model_engine") or "").lower()
+                if model_name == "minimax-h3-image"
+                else None
+            )
+            if mask is not None and minimax_engine in ("sglang", "vllm"):
+                engine_name = "SGLang" if minimax_engine == "sglang" else "vLLM"
                 raise InvalidModelRequestError(
-                    "MiniMax-H3-Image does not support masked editing with SGLang"
+                    f"MiniMax-H3-Image does not support masked editing with {engine_name}"
                 )
             preserve_alpha = model_name in {
                 "qwen-image-2.1",
@@ -6544,6 +6546,13 @@ class RESTfulAPI(CancelMixin):
                 image_content = await img_file.read()
                 pil_image = _open_upload_image(io.BytesIO(image_content), "image")
 
+                # RGB conversion would silently discard all but the first frame.
+                if minimax_engine == "vllm" and getattr(
+                    pil_image, "is_animated", False
+                ):
+                    raise InvalidModelRequestError(
+                        "Image references must not be animated"
+                    )
                 if preserve_alpha:
                     pil_image = pil_image.convert("RGBA")
                 elif pil_image.mode == "RGBA":
