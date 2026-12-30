@@ -478,6 +478,9 @@ def test_glm54_vllm_text_only(monkeypatch):
     for config in ({}, {"limit_mm_per_prompt": '{"image":0}'}):
         assert model._sanitize_model_config(config)["limit_mm_per_prompt"] == limits
         assert model.get_limit_mm_per_prompt() == limits
+    for disabled in (False, "false", "0", " No "):
+        normalized = model._sanitize_model_config({"enable_mm_embeds": disabled})
+        assert normalized["enable_mm_embeds"] is False
     for config in (
         {"enable_mm_embeds": True},
         {"limit_mm_per_prompt": {"image": 1}},
@@ -554,6 +557,9 @@ def test_glm54_real_processor():
         {"limit_mm_per_prompt": '{"video":{"count":1}}'},
         {"limit_mm_per_prompt": "invalid"},
         {"enable_mm_embeds": True},
+        {"enable_mm_embeds": "true"},
+        {"enable_mm_embeds": "1"},
+        {"enable_mm_embeds": " YES "},
     ],
 )
 def test_glm54_reject_media_before_download(monkeypatch, virtual_env, config):
@@ -580,6 +586,39 @@ def test_glm54_reject_media_before_download(monkeypatch, virtual_env, config):
             enable_virtual_env=virtual_env,
             **config,
         )
+
+
+@pytest.mark.parametrize("disabled", [False, "false", "0", " FALSE "])
+def test_glm54_config_only_preflight(monkeypatch, disabled):
+    from ...utils import virtualenv_discovery_var
+    from .. import llm_family
+    from ..cache_manager import LLMCacheManager
+    from ..core import create_llm_model_instance
+
+    monkeypatch.setattr(vl.VLLMMultiModel, "validate_launch", None)
+    monkeypatch.setattr(
+        llm_family, "check_engine_by_spec_parameters", lambda *args: vl.VLLMMultiModel
+    )
+
+    class CacheReached(Exception):
+        pass
+
+    def stop_at_cache(self):
+        raise CacheReached
+
+    monkeypatch.setattr(LLMCacheManager, "cache", stop_at_cache)
+    args = ("test", "glm-5.4", "vLLM", "pytorch", 754, "none")
+    previous = virtualenv_discovery_var.get()
+    with pytest.raises(ValueError, match="text only"):
+        create_llm_model_instance(
+            *args, enable_virtual_env=False, enable_mm_embeds="true"
+        )
+    assert virtualenv_discovery_var.get() is previous
+    with pytest.raises(CacheReached):
+        create_llm_model_instance(
+            *args, enable_virtual_env=False, enable_mm_embeds=disabled
+        )
+    assert virtualenv_discovery_var.get() is previous
 
 
 def test_glm54_offline_processor():

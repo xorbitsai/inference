@@ -767,13 +767,14 @@ def create_llm_model_instance(
             f"{model_engine} requires an exported {model_name} serving bundle via model_path"
         )
     validate_launch = getattr(llm_cls, "validate_launch", None)
-    if callable(validate_launch) and not cache_only:
+    validate_config = getattr(llm_cls, "validate_launch_config", None)
+    if not cache_only and (callable(validate_launch) or callable(validate_config)):
         from ..utils import virtualenv_discovery_var
 
         token = virtualenv_discovery_var.set(bool(enable_virtual_env))
         try:
-            validate_launch(llm_family)
-            validate_config = getattr(llm_cls, "validate_launch_config", None)
+            if callable(validate_launch):
+                validate_launch(llm_family)
             if callable(validate_config):
                 validate_config(llm_family, kwargs)
         finally:

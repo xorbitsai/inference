@@ -87,7 +87,11 @@ from ..context_length import (
     normalize_runtime_positive_int,
     normalize_vllm_context_error,
 )
-from ..core import chat_context_var, get_model_speculative_tokens_default
+from ..core import (
+    chat_context_var,
+    get_model_speculative_tokens_default,
+    parse_bool_launch_arg,
+)
 from ..llm_family import (
     HY_MT3_MODEL_NAMES,
     MINICPM5_MOE_ARCHITECTURE,
@@ -5395,7 +5399,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 _, counts = VLLMMultiModel._parse_media_limits(raw_limit)
             except (TypeError, ValueError) as exc:
                 raise ValueError("Invalid GLM-5.4 limit_mm_per_prompt") from exc
-        if any(counts.values()) or model_config.get("enable_mm_embeds"):
+        if any(counts.values()) or parse_bool_launch_arg(
+            model_config.get("enable_mm_embeds")
+        ):
             raise ValueError(
                 "GLM-5.4 on vLLM supports text only. Use SGLang or Transformers for images."
             )
@@ -5408,6 +5414,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 self.model_family, cast(dict, model_config or {})
             )
             model_config = super()._sanitize_model_config(model_config)
+            # Only disabled values pass preflight. Normalize UI strings for vLLM.
+            if "enable_mm_embeds" in model_config:
+                cast(dict, model_config)["enable_mm_embeds"] = False
             self._explicit_limit_mm_per_prompt = {"image": 0, "video": 0}
             model_config["limit_mm_per_prompt"] = {"image": 0, "video": 0}
             return model_config
