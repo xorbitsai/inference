@@ -573,7 +573,7 @@ def test_python_literals_follow_the_schema(parser_name, schema, text, expected):
 
 
 def test_minimax_m3_nested_python_literals_stay_text():
-    # The parser does not look up the schemas of nested elements.
+    # The schema of ``options`` does not describe its properties.
     output = _minimax([("options", "<mode>True</mode>")])
 
     result = _model(MiniMaxM3ToolParser)._post_process_completion(

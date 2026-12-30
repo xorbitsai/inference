@@ -476,6 +476,11 @@ class ToolParser:
         schema = (
             properties.get(parameter_name) if isinstance(properties, dict) else None
         )
+        return ToolParser._decode_value(value, schema, root)
+
+    @staticmethod
+    def _decode_value(value: str, schema: Any, root: Any = None) -> Any:
+        """Decode a raw-text value by its own schema, see ``_decode_argument``."""
         python_literal = False
         try:
             decoded = json.loads(value)
