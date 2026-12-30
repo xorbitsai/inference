@@ -849,7 +849,7 @@ async def test_cancel_classification_failure_is_interrupted(tmp_path, monkeypatc
         assert row["status"] == "interrupted"
 
 
-async def test_outcome_logging_failure_keeps_result(tmp_path, monkeypatch):
+async def test_outcome_logging_failure_keeps_result(tmp_path, monkeypatch, caplog):
     async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
         jobs = api._app.state.generation_tasks
         release.set()
@@ -861,6 +861,14 @@ async def test_outcome_logging_failure_keeps_result(tmp_path, monkeypatch):
         task = (await client.post(BASE, json=_payload())).json()
         done = await _wait_for_status(client, f"{BASE}/{task['task_id']}", "succeeded")
         assert done["artifacts"] and not done["error"]
+        # The awaited path reports the failure inline; the done callback must not
+        # add a second report of the same exception.
+        failures = [
+            record
+            for record in caplog.records
+            if "Failed to log generation outcome" in record.getMessage()
+        ]
+        assert len(failures) == 1
 
 
 async def test_public_abort_of_task_owned_request_is_rejected(tmp_path, monkeypatch):
@@ -903,7 +911,7 @@ async def test_public_abort_of_task_owned_request_is_rejected(tmp_path, monkeypa
         assert len(calls) == 1
 
 
-async def test_public_abort_skips_local_cancel_when_probe_fails(tmp_path, monkeypatch):
+async def test_public_abort_fails_closed_when_probe_fails(tmp_path, monkeypatch):
     async with _client(tmp_path, monkeypatch) as (client, api, *_):
         from xinference.api import restful_api
 
@@ -932,11 +940,13 @@ async def test_public_abort_skips_local_cancel_when_probe_fails(tmp_path, monkey
             },
             receive,
         )
-        # An unreadable history neither turns the abort into a 500 nor drops a
-        # possibly task-owned waiter.
-        response = await api.abort_request(public, "uid", "rid")
-        assert response.status_code == 200
-        abort.assert_awaited_once()
+        # Unknown ownership fails closed: forwarding the engine abort could still
+        # cancel a task-owned text-to-image waiter, so nothing is forwarded and
+        # the caller can retry instead.
+        with pytest.raises(restful_api.HTTPException) as rejected:
+            await api.abort_request(public, "uid", "rid")
+        assert rejected.value.status_code == 503
+        abort.assert_not_awaited()
         api._cancel_running_task.assert_not_called()
 
 
@@ -989,7 +999,8 @@ async def test_cleanup_sweeps_orphan_artifact_directories(tmp_path, monkeypatch)
         store = api._app.state.generation_tasks.store
         old = time.time() - 2 * 3600
 
-        # A crash between the delete commit and the rmtree leaves this behind.
+        # A crash between create()'s delete commit and the rmtree leaves this
+        # behind; so does a failed rmtree in _remove().
         orphan = store.root / "orphan"
         orphan.mkdir()
         (orphan / "0.png").write_bytes(PNG)

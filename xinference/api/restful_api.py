@@ -8068,12 +8068,21 @@ class RESTfulAPI(CancelMixin):
             try:
                 owned = await asyncio.to_thread(generations.owns_request, request_id)
             except (sqlite3.Error, OSError):
-                # Fail safe: an unreadable history must not let a public abort
-                # cancel a waiter that may belong to a generation task.
+                # Fail closed: an unreadable history leaves it unknown whether a
+                # task owns this request, and the engine abort would drop that
+                # task's waiter, so the abort is refused instead of forwarded.
                 owned = None
                 logger.warning(
                     "Could not check generation task ownership", exc_info=True
                 )
+        if owned is None:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Could not check whether the request belongs to a generation "
+                    "task; retry the abort"
+                ),
+            )
         if owned:
             raise HTTPException(
                 status_code=409,
@@ -8100,8 +8109,7 @@ class RESTfulAPI(CancelMixin):
                 _rpc_operation_request_id=request_id,
             )
             # Other callers keep the existing API behavior. A failed ownership
-            # probe (None) skips the local cancel rather than risk dropping a
-            # task-owned waiter.
+            # probe never reaches this point: it was refused above.
             if (not aborting_task and owned is False) or (
                 aborting_task and res.get("msg") == "DONE"
             ):

@@ -134,14 +134,95 @@ it('does not reference an option while the listbox has none', async () => {
   assert.equal(trigger.getAttribute('aria-activedescendant'), null);
 });
 
-it('keeps focus on the combobox and closes the portaled listbox when it is lost', async () => {
+it('keeps the portaled listbox open when focus falls to the body inside it', async () => {
   await render(<Select aria-label="precision" options={OPTIONS} />);
   const trigger = host.querySelector<HTMLElement>('[role="combobox"]')!;
   await act(async () => trigger.focus());
   await press(trigger, 'ArrowDown');
   assert.ok(listbox());
+
+  // Clicking the list padding, its scrollbar or a disabled option moves focus to
+  // the body (relatedTarget null) even though the interaction was inside the
+  // portaled listbox, so that signal alone must not close it.
   await act(async () => trigger.blur());
-  assert.equal(listbox(), null);
+  assert.ok(listbox());
+});
+
+it('closes the portaled listbox when focus moves to another control', async () => {
+  const outside = document.body.appendChild(document.createElement('button'));
+  try {
+    await render(<Select aria-label="precision" options={OPTIONS} />);
+    const trigger = host.querySelector<HTMLElement>('[role="combobox"]')!;
+    await act(async () => trigger.focus());
+    await press(trigger, 'ArrowDown');
+    assert.ok(listbox());
+    await act(async () => outside.focus());
+    assert.equal(listbox(), null);
+  } finally {
+    outside.remove();
+  }
+});
+
+it('keeps the typed search term while the interaction stays inside the list', async () => {
+  await render(
+    <Select
+      showSearch
+      aria-label="user"
+      options={[
+        { value: 'alice', label: 'Alice' },
+        { value: 'bob', label: 'Bob' },
+        { value: 'carol', label: 'Carol' },
+      ]}
+    />
+  );
+  const input = host.querySelector<HTMLInputElement>('input')!;
+  await act(async () => input.focus());
+  await type(input, 'car');
+
+  // Clicking the list padding or its scrollbar moves focus to the body with no
+  // related target; the listbox and the typed filter must both survive.
+  await act(async () => input.blur());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  assert.ok(listbox());
+  assert.equal(input.value, 'car');
+});
+
+it('does not commit a stale active option after clearing a searchable select', async () => {
+  const changes: (string | undefined)[] = [];
+  function Searchable() {
+    const [value, setValue] = React.useState<string | undefined>('alice');
+    return (
+      <Select
+        showSearch
+        aria-label="user"
+        value={value}
+        options={[
+          { value: 'alice', label: 'Alice' },
+          { value: 'bob', label: 'Bob' },
+        ]}
+        onChange={(next) => {
+          changes.push(next ?? undefined);
+          setValue(next ?? undefined);
+        }}
+      />
+    );
+  }
+  await render(<Searchable />);
+  const input = host.querySelector<HTMLInputElement>('input')!;
+  await act(async () => input.focus());
+  await press(input, 'ArrowDown');
+  await press(input, 'ArrowDown'); // highlight Bob
+  await act(async () => host.querySelector<HTMLButtonElement>('button')!.click()); // clear
+
+  await act(async () => input.blur());
+  await act(async () => input.focus());
+  await press(input, 'Enter');
+
+  // Clearing reset the active option, so Enter commits the first option instead
+  // of the Bob that was highlighted before the clear.
+  assert.deepEqual(changes, [undefined, 'alice']);
 });
 
 it('gives the searchable input the combobox keyboard and ARIA model', async () => {

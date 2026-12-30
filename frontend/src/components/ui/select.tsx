@@ -76,6 +76,16 @@ export function Select<T extends SelectValue = SelectValue>({
 
   const [searchValue, setSearchValue] = useState('');
 
+  const [activeIndex, setActiveIndex] = useState(-1);
+
+  // Reset everything the listbox owns. Every closing path uses it so a stale
+  // active option can never be committed by a later Enter.
+  const closeList = useCallback(() => {
+    setOpen(false);
+    setActiveIndex(-1);
+    setSearchValue('');
+  }, []);
+
   const listboxId = useId();
   const buttonRef = useRef<HTMLDivElement>(null);
 
@@ -141,8 +151,7 @@ export function Select<T extends SelectValue = SelectValue>({
         !containerRef.current.contains(target) &&
         !dropdownRef.current?.contains(target)
       ) {
-        setOpen(false);
-        setSearchValue('');
+        closeList();
       }
     };
 
@@ -153,7 +162,7 @@ export function Select<T extends SelectValue = SelectValue>({
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [open]);
+  }, [open, closeList]);
 
   // Check if the dropdown menu should expand up or down
   useEffect(() => {
@@ -248,20 +257,12 @@ export function Select<T extends SelectValue = SelectValue>({
     );
   });
 
-  const [activeIndex, setActiveIndex] = useState(-1);
-
   // Disabled options are never keyboard targets: neither the initial active
   // option nor ArrowUp/ArrowDown may land on one.
   const enabledIndexes = filteredOptions.reduce<number[]>((indexes, option, index) => {
     if (!option.disabled) indexes.push(index);
 
     return indexes;
-  }, []);
-
-  const closeList = useCallback(() => {
-    setOpen(false);
-    setActiveIndex(-1);
-    setSearchValue('');
   }, []);
 
   const initialActiveIndex = () => {
@@ -375,8 +376,7 @@ export function Select<T extends SelectValue = SelectValue>({
 
     onChange?.(undefined);
 
-    setSearchValue('');
-    setOpen(false);
+    closeList();
   };
   return (
     <div ref={containerRef} className={cn('relative', className)}>
@@ -396,10 +396,16 @@ export function Select<T extends SelectValue = SelectValue>({
           // an orphan listbox with no focused owner.
           const next = event.relatedTarget as Node | null;
 
-          if (next && (containerRef.current?.contains(next) || dropdownRef.current?.contains(next)))
-            return;
+          // A null relatedTarget means focus fell to the body: clicking the
+          // listbox padding, the empty state, a disabled option or its scrollbar
+          // does that even though the interaction was inside the dropdown. Only
+          // a real move to another element closes here; clicks outside are the
+          // document mousedown handler's job.
+          if (!next) return;
 
-          if (open) closeList();
+          if (containerRef.current?.contains(next) || dropdownRef.current?.contains(next)) return;
+
+          closeList();
         }}
         onClick={() => {
           if (disabled) return;
@@ -450,9 +456,16 @@ export function Select<T extends SelectValue = SelectValue>({
               onFocus={() => {
                 if (disabled) return;
 
-                setOpen(true);
+                openAndActivate();
               }}
-              onBlur={() => {
+              onBlur={(event) => {
+                // Clicking the list padding or its scrollbar, or focus falling to
+                // the body, must not clear what the user typed: those
+                // interactions stay inside the control.
+                const next = event.relatedTarget as Node | null;
+
+                if (!next || dropdownRef.current?.contains(next)) return;
+
                 setTimeout(() => {
                   setSearchValue('');
                 }, 100);

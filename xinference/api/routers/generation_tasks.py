@@ -409,18 +409,20 @@ class GenerationTasks:
                 outcome = asyncio.ensure_future(
                     self._record_outcome(model_request, item, status, started)
                 )
-                # The shielded task outlives an abandoned executor; retrieve its
-                # error so asyncio does not warn and the diagnostic is kept.
-                outcome.add_done_callback(self._log_outcome_error)
                 shielded = asyncio.shield(outcome)
-                # `shield` adds a wrapper future: an abandoned await leaves that
-                # one unread, which asyncio reports as an unhandled exception.
+                # Retrieve the error of both futures without reporting it: the
+                # awaited path logs it once below, and an abandoned await needs
+                # the callback registered in its own branch.
+                outcome.add_done_callback(_consume_future_exception)
                 shielded.add_done_callback(_consume_future_exception)
                 try:
                     # Logging is best effort: cancellation of an abandoned
                     # executor must not skip the terminal write below.
                     await shielded
                 except asyncio.CancelledError:
+                    # The executor was abandoned while the outcome write was still
+                    # pending, so only a done callback can report a later failure.
+                    outcome.add_done_callback(self._log_outcome_error)
                     logger.warning("Outcome logging was interrupted for %s", task_id)
                 except Exception:
                     logger.exception("Failed to log generation outcome")

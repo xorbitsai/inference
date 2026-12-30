@@ -20,10 +20,11 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("running", "cancelling")
-# Artifact directories are removed after the delete commits, so a crash (or a
-# failed rmtree) can leave a directory no row points at. cleanup() sweeps those,
-# but only once they are older than this window, so a directory that belongs to
-# a task being created right now is never removed.
+# create() removes an expired row's directory after the delete commits, so a
+# crash in between leaves a directory no row points at; _remove() leaves one
+# behind when its rmtree fails before the DELETE. cleanup() sweeps those, but
+# only once they are older than this window, so a directory whose commit is
+# still in flight is never removed.
 ORPHAN_DIRECTORY_GRACE_SECONDS = 3600.0
 
 
@@ -252,9 +253,11 @@ class GenerationStore:
     def _sweep_orphan_directories(self) -> None:
         """Remove artifact directories that no row references any more.
 
-        ``create`` and ``_remove`` drop the directory after the transaction
-        commits, so the process can die in between; without this sweep those
-        bytes would stay until someone cleaned them up by hand.
+        ``create`` drops an expired row's directory after its transaction
+        commits, so the process can die in between; ``_remove`` drops the
+        directory before its ``DELETE`` and leaves it behind when the ``rmtree``
+        fails. Without this sweep those bytes would stay until someone cleaned
+        them up by hand.
         """
         with self.connect() as db:
             live = {row[0] for row in db.execute("SELECT task_id FROM tasks")}
