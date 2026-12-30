@@ -717,16 +717,12 @@ class QwenToolParser(ToolParser):
                     # Emit the tool identity once its first argument begins.
                     # The completed event later reuses the same index and call ID.
                     func_name = self._parse_partial_function_name(partial_call)
-                    has_argument_start = bool(
-                        re.search(r"<parameter\s*=", partial_call)
-                        or re.search(r'"arguments"\s*:', partial_call)
-                    )
+                    has_argument_start = self._has_partial_argument_start(partial_call)
                     previous_partial = self._last_function_call(
                         previous_text[-1], previous_blocks, previous_partial_start
                     )
-                    previous_had_argument_start = bool(
-                        re.search(r"<parameter\s*=", previous_partial)
-                        or re.search(r'"arguments"\s*:', previous_partial)
+                    previous_had_argument_start = self._has_partial_argument_start(
+                        previous_partial
                     )
                     if (
                         func_name is not None
@@ -751,6 +747,31 @@ class QwenToolParser(ToolParser):
             logger.error("Error in Qwen streaming tool call extraction: %s", e)
             raise
 
+    def _has_partial_argument_start(self, partial_call: str) -> bool:
+        if _JSON_CALL.match(partial_call):
+            start = json_argument_start(
+                partial_call,
+                len(self.tool_call_start_token),
+                "arguments",
+                allow_control_chars=True,
+            )
+            return start is not None and bool(start.name.strip())
+        return bool(re.search(r"<parameter\s*=", partial_call))
+
+    def _is_valid_block(self, block_text: str) -> bool:
+        if not block_text.strip():
+            return False
+        try:
+            end_index = block_text.find(">")
+            if end_index != -1 and self.parse_qwen35_tool_call(block_text):
+                return True
+            return (
+                self._validate_json_call(json.loads(block_text, strict=False))
+                is not None
+            )
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return False
+
     def extract_tool_calls_with_argument_deltas(
         self,
         previous_text: str,
@@ -772,6 +793,37 @@ class QwenToolParser(ToolParser):
         current = current_text[:current_end]
         events: List[_StreamingEvent] = []
         state = request_tool_state_var.get()
+        wire_indices: Dict[int, int] = (
+            state.setdefault("qwen_wire_indices", {}) if state is not None else {}
+        )
+        next_wire_index: int = (
+            state.get("qwen_next_wire_index", 0) if state is not None else 0
+        )
+
+        def allocate_wire_index() -> int:
+            nonlocal next_wire_index
+            index = next_wire_index
+            next_wire_index += 1
+            if state is not None:
+                state["qwen_next_wire_index"] = next_wire_index
+            return index
+
+        def wire_index_for(source_index: int) -> int:
+            if state is not None:
+                if source_index not in wire_indices:
+                    wire_indices[source_index] = allocate_wire_index()
+                return wire_indices[source_index]
+            all_blocks, _ = self._scan_tool_calls(current)
+            start_len = len(self.tool_call_start_token)
+            end_len = len(self.tool_call_end_token)
+            valid_before = sum(
+                1
+                for idx, (b_start, b_end) in enumerate(all_blocks)
+                if idx < source_index
+                and self._is_valid_block(current[b_start + start_len : b_end - end_len])
+            )
+            return valid_before + sum(i < source_index for i in fallback_calls)
+
         # Keep the full history owned by the caller. Only search the new
         # window once we know that no call has started in the prefix.
         if state is not None and (not previous_text or state.get("qwen_plain")):
@@ -824,7 +876,7 @@ class QwenToolParser(ToolParser):
         ):
             index = state["qwen_active_index"]
             active = sent_arguments[index]
-            wire = index + sum(i < index for i in fallback_calls)
+            wire = wire_index_for(index)
             if isinstance(active, ArgumentReader):
                 part = active.read(current)
                 if part:
@@ -872,10 +924,9 @@ class QwenToolParser(ToolParser):
             if arguments is None:
                 continue
             call_index += base
-            wire_index = call_index + sum(i < call_index for i in fallback_calls)
             sent = sent_arguments.pop(call_index, None)
             if sent is None:
-                completed.append((content, name, arguments, wire_index))
+                completed.append((content, name, arguments, wire_index_for(call_index)))
                 continue
             if isinstance(sent, ArgumentReader):
                 assert name is not None
@@ -891,10 +942,20 @@ class QwenToolParser(ToolParser):
             if fragment is None:
                 logger.debug("Qwen tool call %d could not be reconciled", call_index)
                 fallback_calls.add(call_index)
-                completed.append((content, name, arguments, wire_index + 1))
+                fallback_wire = (
+                    allocate_wire_index()
+                    if state is not None
+                    else wire_index_for(call_index) + 1
+                )
+                completed.append((content, name, arguments, fallback_wire))
             else:
                 completed.append(
-                    (content, name, ToolArgumentsDelta(fragment), wire_index)
+                    (
+                        content,
+                        name,
+                        ToolArgumentsDelta(fragment),
+                        wire_index_for(call_index),
+                    )
                 )
         events = completed
 
@@ -959,8 +1020,9 @@ class QwenToolParser(ToolParser):
             name = candidate.function
             fragment = candidate.serialized[len(prefix) :]
 
-        wire_index = call_index + sum(i < call_index for i in fallback_calls)
-        events.append((None, name, ToolArgumentsDelta(fragment), wire_index))
+        events.append(
+            (None, name, ToolArgumentsDelta(fragment), wire_index_for(call_index))
+        )
         return events
 
     def _xml_argument_prefix(
