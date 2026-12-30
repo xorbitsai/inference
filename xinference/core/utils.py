@@ -1052,6 +1052,65 @@ def assign_replica_gpu(
     return gpu_idx
 
 
+def _check_execution_handle_conflict(
+    actor: Any,
+    request_id: Optional[str],
+    execution_handle: Optional[str],
+) -> None:
+    """Raise when another live owner uses the same internal execution handle."""
+    if not isinstance(execution_handle, str) or not execution_handle:
+        return
+    actor_dict = actor.__dict__
+    for stream_request_id, stream in actor_dict.get("_request_streams", {}).items():
+        if (
+            stream_request_id != request_id
+            and getattr(stream, "execution_handle", None) == execution_handle
+            and not stream.done.is_set()
+        ):
+            raise _ExecutionHandleConflictError("internal execution handle collision")
+    realtime_streams = actor_dict.get("_realtime_file_streams", ())
+    if isinstance(realtime_streams, dict):
+        realtime_streams = realtime_streams.values()
+    for lease in realtime_streams:
+        if (
+            getattr(lease, "request_id", None) != request_id
+            and getattr(lease, "execution_handle", None) == execution_handle
+            and not lease.done.done()
+        ):
+            raise _ExecutionHandleConflictError("internal execution handle collision")
+    bound = actor_dict.get("_execution_handles", {}).get(execution_handle)
+    if bound is not None:
+        bound_request_id, bound_task = bound
+        if bound_request_id != request_id and not bound_task.done():
+            logger.error("internal execution handle collision")
+            raise _ExecutionHandleConflictError("internal execution handle collision")
+    for pending_request in actor_dict.get("_kv_requests", {}).values():
+        if (
+            getattr(pending_request, "request_id", None) != request_id
+            and getattr(pending_request, "execution_handle", None) == execution_handle
+            and not getattr(pending_request, "cancelled", False)
+        ):
+            raise _ExecutionHandleConflictError("internal execution handle collision")
+    for generation_leases in actor_dict.get("_kv_forwarded", {}).values():
+        for forwarded_request in generation_leases.values():
+            if (
+                getattr(forwarded_request, "request_id", None) != request_id
+                and getattr(forwarded_request, "execution_handle", None)
+                == execution_handle
+                and not getattr(forwarded_request, "cancelled", False)
+            ):
+                raise _ExecutionHandleConflictError(
+                    "internal execution handle collision"
+                )
+    for stream_lease in actor_dict.get("_kv_stream_leases", {}).values():
+        if (
+            getattr(stream_lease, "request_id", None) != request_id
+            and getattr(stream_lease, "execution_handle", None) == execution_handle
+            and not getattr(stream_lease, "cancelled", False)
+        ):
+            raise _ExecutionHandleConflictError("internal execution handle collision")
+
+
 class CancelMixin:
     _CANCEL_TASK_NAME = "abort_block"
 
@@ -1086,42 +1145,10 @@ class CancelMixin:
             raise ValueError("invalid internal execution handle")
         else:
             try:
-                for _stream_request_id, _stream in self.__dict__.get(
-                    "_request_streams", {}
-                ).items():
-                    if (
-                        _stream_request_id != request_id
-                        and getattr(_stream, "execution_handle", None)
-                        == execution_handle
-                        and not _stream.done.is_set()
-                    ):
-                        raise _ExecutionHandleConflictError(
-                            "internal execution handle collision"
-                        )
-                _realtime_streams = self.__dict__.get("_realtime_file_streams", ())
-                if isinstance(_realtime_streams, dict):
-                    _realtime_streams = _realtime_streams.values()
-                for _lease in _realtime_streams:
-                    if (
-                        getattr(_lease, "request_id", None) != request_id
-                        and getattr(_lease, "execution_handle", None)
-                        == execution_handle
-                        and not _lease.done.done()
-                    ):
-                        raise _ExecutionHandleConflictError(
-                            "internal execution handle collision"
-                        )
-                bound = self._execution_handles.get(execution_handle)
+                _check_execution_handle_conflict(self, request_id, execution_handle)
             except TypeError as exc:
                 logger.error("invalid internal execution handle")
                 raise ValueError("invalid internal execution handle") from exc
-            if bound is not None:
-                bound_request_id, bound_task = bound
-                if bound_request_id != request_id and not bound_task.done():
-                    logger.error("internal execution handle collision")
-                    raise _ExecutionHandleConflictError(
-                        "internal execution handle collision"
-                    )
         self._invalidate_execution_handle(request_id)
         current_task = asyncio.current_task()
         assert current_task is not None
@@ -1148,6 +1175,13 @@ class CancelMixin:
         record = self._execution_handles.get(current_handle)
         if record is None or record[0] != request_id:
             return
+        request = self.__dict__.get("_kv_requests", {}).get(request_id)
+        if (
+            request is not None
+            and getattr(request, "target", Ellipsis) is None
+            and getattr(request, "execution_handle", None) == current_handle
+        ):
+            request.execution_handle = None
         self._request_handles.pop(request_id, None)
         self._execution_handles.pop(current_handle, None)
 

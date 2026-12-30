@@ -333,9 +333,13 @@ class ModelGenerationMixin:
                 # Reserve before the first await, even with unlimited slots. The
                 # stable actor sees both generations, the admitting actor owns
                 # the native stream and verifies disconnects again on delivery.
-                requests = self.__dict__.setdefault("_kv_requests", {})
+                requests = self.__dict__.get("_kv_requests", {})
                 if request_id in requests:
                     raise RequestIdConflictError(f"Duplicate request id: {request_id}")
+                from .utils import _check_execution_handle_conflict
+
+                _check_execution_handle_conflict(self, request_id, execution_handle)
+                requests = self.__dict__.setdefault("_kv_requests", {})
                 raw = kwargs.get("raw_params")
                 token = raw.get("_pending_stream_id") if isinstance(raw, dict) else None
                 request = requests[request_id] = _KVRequest(
