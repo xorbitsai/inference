@@ -2609,7 +2609,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 raise AssistantModelUnavailableError(issue)
             request_id = kwargs.get("_priority_request_id") or kwargs.get("request_id")
             if request_id is not None:
-                kv_request = self._kv_requests.get(request_id)
+                kv_request = getattr(self, "_kv_requests", {}).get(request_id)
                 if kv_request is not None and kv_request.cancelled:
                     raise RequestIdConflictError(
                         f"The request has been aborted: {request_id}"
@@ -2879,8 +2879,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 )
             )
             request.cancelled = True
-            self._block_kv_request(request_id, block_duration)
             if not has_live_local_state:
+                self._block_kv_request(request_id, block_duration)
                 return AbortRequestMessage.DONE.name
 
         if (

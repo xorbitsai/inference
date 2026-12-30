@@ -1086,32 +1086,31 @@ class CancelMixin:
             raise ValueError("invalid internal execution handle")
         else:
             try:
-                if execution_handle:
-                    for _stream_request_id, _stream in self.__dict__.get(
-                        "_request_streams", {}
-                    ).items():
-                        if (
-                            _stream_request_id != request_id
-                            and getattr(_stream, "execution_handle", None)
-                            == execution_handle
-                            and not _stream.done.is_set()
-                        ):
-                            raise _ExecutionHandleConflictError(
-                                "internal execution handle collision"
-                            )
-                    _realtime_streams = self.__dict__.get("_realtime_file_streams", ())
-                    if isinstance(_realtime_streams, dict):
-                        _realtime_streams = _realtime_streams.values()
-                    for _lease in _realtime_streams:
-                        if (
-                            getattr(_lease, "request_id", None) != request_id
-                            and getattr(_lease, "execution_handle", None)
-                            == execution_handle
-                            and not _lease.done.done()
-                        ):
-                            raise _ExecutionHandleConflictError(
-                                "internal execution handle collision"
-                            )
+                for _stream_request_id, _stream in self.__dict__.get(
+                    "_request_streams", {}
+                ).items():
+                    if (
+                        _stream_request_id != request_id
+                        and getattr(_stream, "execution_handle", None)
+                        == execution_handle
+                        and not _stream.done.is_set()
+                    ):
+                        raise _ExecutionHandleConflictError(
+                            "internal execution handle collision"
+                        )
+                _realtime_streams = self.__dict__.get("_realtime_file_streams", ())
+                if isinstance(_realtime_streams, dict):
+                    _realtime_streams = _realtime_streams.values()
+                for _lease in _realtime_streams:
+                    if (
+                        getattr(_lease, "request_id", None) != request_id
+                        and getattr(_lease, "execution_handle", None)
+                        == execution_handle
+                        and not _lease.done.done()
+                    ):
+                        raise _ExecutionHandleConflictError(
+                            "internal execution handle collision"
+                        )
                 bound = self._execution_handles.get(execution_handle)
             except TypeError as exc:
                 logger.error("invalid internal execution handle")

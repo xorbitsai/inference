@@ -3817,6 +3817,16 @@ async def test_abort_live_target_none_request_cancels_registered_task(engine_res
         assert request.cancelled is True
         await asyncio.sleep(0)
         assert tasks[0].cancelled() or tasks[0].done()
+        if engine_result in ("NO_OP", "NOT_FOUND"):
+            cancel_sentinel = actor._running_tasks[request_id]
+            assert isinstance(cancel_sentinel, asyncio.Task)
+            assert cancel_sentinel.get_name() == actor._CANCEL_TASK_NAME
+            retry = await ModelActor.abort_request(
+                actor, request_id, block_duration=0, execution_handle=handle
+            )
+            assert retry in ("NO_OP", "NOT_FOUND")
+            assert actor._kv_blocked[request_id] is timer
+            assert not timer.cancelled()
     finally:
         for finish in finishes:
             finish.set()
@@ -4066,6 +4076,29 @@ async def test_reload_admission_kv_abort_waits_for_context_length_release_matche
 
 
 @pytest.mark.asyncio
+async def test_native_assistant_nonstream_chat_minimum_context_without_kv_requests():
+    from .test_request_priority import _actor
+
+    actor, model = _actor()
+    model.async_chat = AsyncMock(return_value={"choices": []})
+    actor.get_runtime_context_length = AsyncMock(return_value=4096)
+
+    await actor.__on_receive__(
+        (
+            "chat",
+            0,
+            ("hello", {"stream": False}),
+            {
+                "request_id": "native-assistant-context-window",
+                "_minimum_context_window": 4096,
+            },
+        )
+    )
+
+    model.async_chat.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_finished_registration_task_retains_stream_after_generation_cutover():
     from .test_model_reload import make_actor
 
@@ -4117,3 +4150,78 @@ async def test_finished_registration_task_retains_stream_after_generation_cutove
         if helper is not None and not helper.done():
             helper.cancel()
             await asyncio.gather(helper, return_exceptions=True)
+
+
+@pytest.mark.parametrize("forwarded", (False, True))
+@pytest.mark.asyncio
+async def test_stream_dispatch_does_not_publish_kv_lease_before_first_token(forwarded):
+    from .test_request_tracking import _streaming_actor
+
+    source, _, _ = _streaming_actor("chat", native=True)
+    destination, _, _ = _streaming_actor("chat", native=True)
+    source._model._kv_handoff = False
+    destination._model._kv_handoff = False
+    source._serving_generation = destination if forwarded else None
+    owner = destination if forwarded else source
+
+    stream = None
+    try:
+        stream = await source.__on_receive__(
+            (
+                "chat",
+                0,
+                ("hello", {"stream": True}),
+                {
+                    "request_id": "bound",
+                    "inference_execution_handle": "exec-handle",
+                },
+            )
+        )
+        stream._gc_destroy = False
+        assert not hasattr(stream, "_xinference_kv_anchor")
+        assert not hasattr(stream, "_xinference_kv_lease")
+        for actor in (source, destination):
+            assert not actor.__dict__.get("_kv_requests")
+            assert not actor.__dict__.get("_kv_forwarded")
+            assert not actor.__dict__.get("_kv_stream_leases")
+
+    finally:
+        if stream is not None:
+            stream._actor_ref = owner
+            await stream.destroy()
+    if stream is not None:
+        await _release_model_stream(source, stream)
+    assert owner.generation_serve_count() == 0
+
+    stream = await source.__on_receive__(
+        (
+            "chat",
+            0,
+            ("hello", {"stream": True}),
+            {
+                "request_id": "bound",
+                "inference_execution_handle": "exec-handle-2",
+            },
+        )
+    )
+    stream._gc_destroy = False
+    stream._actor_ref = owner
+    await stream.destroy()
+    await _release_model_stream(source, stream)
+    assert owner.generation_serve_count() == 0
+
+    stream = await source.__on_receive__(
+        (
+            "chat",
+            0,
+            ("hello", {"stream": True}),
+            {
+                "request_id": "bound",
+            },
+        )
+    )
+    stream._gc_destroy = False
+    stream._actor_ref = owner
+    await stream.destroy()
+    await _release_model_stream(source, stream)
+    assert owner.generation_serve_count() == 0

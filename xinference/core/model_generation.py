@@ -433,13 +433,6 @@ class ModelGenerationMixin:
             finally:
                 if request is not None:
                     if isinstance(result, IteratorWrapper):
-                        if target is None:
-                            leases = self.__dict__.setdefault("_kv_stream_leases", {})
-                        else:
-                            slots = self.__dict__.setdefault("_kv_forwarded", {})
-                            leases = slots.setdefault(key, {})
-                        if self.__dict__.get("_kv_slot_owner") is None:
-                            result._xinference_kv_anchor = self.ref()
                         # The iterator already came from a resolved actor. Avoid
                         # resolving the same UID again on the first SSE read.
                         owner = target if target is not None else self.ref()
@@ -448,6 +441,14 @@ class ModelGenerationMixin:
                             owner.uid,
                         ):
                             result._actor_ref = owner
+                    if handoff and isinstance(result, IteratorWrapper):
+                        if target is None:
+                            leases = self.__dict__.setdefault("_kv_stream_leases", {})
+                        else:
+                            slots = self.__dict__.setdefault("_kv_forwarded", {})
+                            leases = slots.setdefault(key, {})
+                        if self.__dict__.get("_kv_slot_owner") is None:
+                            result._xinference_kv_anchor = self.ref()
                         leases[result._uid] = request
                         request.lease = result._uid
                         result._xinference_kv_lease = result._uid
