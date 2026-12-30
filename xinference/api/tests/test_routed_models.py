@@ -1,14 +1,20 @@
 # CI: linux
 """Chat routing through the management and OpenAI-compatible APIs."""
 
+import asyncio
 import json
+import logging
+import sys
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from fastapi import APIRouter, HTTPException, Response
+from aioprometheus import Counter, Histogram, Registry
+from fastapi import APIRouter, FastAPI, HTTPException, Response
 
+from xinference import constants
+from xinference.api import model_request_logging, routing_observability
 from xinference.api.routers import routed_models
 from xinference.api.routers.providers import commit_local_claim
 from xinference.api.tests import test_gateway
@@ -343,8 +349,8 @@ async def test_full_replacement_requires_consent_and_applies_defaults(routing):
 
 @pytest.mark.parametrize("stage", ["is_vllm_backend", "describe_model"])
 @pytest.mark.parametrize("failure", ["missing", "loading", "invalid", "unknown"])
-async def test_metadata_failure_before_dispatch(routing, stage, failure):
-    api, app, supervisor, local = routing
+async def test_metadata_failure_before_dispatch(observed, caplog, stage, failure):
+    api, app, supervisor, local, _ = observed
     supervisor.get_chat_model.return_value = (local, True)
     probe = (
         local.is_vllm_backend
@@ -375,6 +381,10 @@ async def test_metadata_failure_before_dispatch(routing, stage, failure):
         local.chat.assert_not_awaited()
         if failure in ("invalid", "unknown"):
             assert response.status_code == (400 if failure == "invalid" else 500)
+            (event,) = route_events(caplog)
+            assert event["backend"] is None
+            if failure == "invalid":
+                assert event["reason"] == "lookup_failed"
             api._report_error_event.assert_awaited_once()
             api._gateway_client.send.assert_not_awaited()
         else:
@@ -589,8 +599,8 @@ async def test_reject_invalid_ordered_targets(routing, config):
 
 
 @pytest.mark.parametrize("isolation", ["header", "salt", "disabled"])
-async def test_mixed_targets_skip_unavailable_external(routing, isolation):
-    api, app, supervisor, local = routing
+async def test_mixed_targets_skip_unavailable_external(observed, caplog, isolation):
+    api, app, supervisor, local, _ = observed
     busy = AsyncMock()
     busy.can_accept_chat_request.return_value = False
     supervisor.get_chat_model.side_effect = [(busy, False), (local, False)]
@@ -609,6 +619,12 @@ async def test_mixed_targets_skip_unavailable_external(routing, isolation):
             "busy",
             "local",
         ]
+        (event,) = route_events(caplog)
+        if isolation == "disabled":
+            assert event["reason"] == "alias_unavailable"
+        else:
+            assert event["reason"] == "overloaded"
+            assert UID not in str(event) and "tenant" not in str(event)
         busy.chat.assert_not_awaited()
         local.chat.assert_awaited_once()
         api._gateway_client.send.assert_not_awaited()
@@ -702,13 +718,13 @@ async def test_deny_middle_target_stops_chain(routing):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-async def test_partial_provider_response_is_never_replayed(routing, stream):
+async def test_partial_provider_response_is_never_replayed(observed, caplog, stream):
     class BrokenBody(httpx.AsyncByteStream):
         async def __aiter__(self):
             yield b"data: partial\n\n"
             raise httpx.ReadError("disconnected")
 
-    api, app, supervisor, _ = routing
+    api, app, supervisor, _, _ = observed
     upstream = httpx.Response(200, stream=BrokenBody())
     api._gateway_client.send.return_value = upstream
     # A streaming response has already sent the status line when its body fails.
@@ -724,6 +740,9 @@ async def test_partial_provider_response_is_never_replayed(routing, stream):
             assert result.status_code == 200 and "partial" in result.text
         else:
             assert result.status_code == 502 and "partial" not in result.text
+        (event,) = route_events(caplog)
+        assert event["outcome"] == "failed" and event["backend"] == UID
+        assert event["status_code"] == result.status_code
         assert upstream.is_closed
         api._gateway_client.send.assert_awaited_once()
         supervisor.get_chat_model.assert_not_awaited()
@@ -753,3 +772,326 @@ async def test_release_failed_local_before_selecting_next_model(routing):
         departed.chat.assert_not_awaited()
         local.chat.assert_awaited_once()
         api._gateway_client.send.assert_not_awaited()
+
+
+@pytest.fixture
+def observed(routing, monkeypatch, caplog):
+    """Exercise the production response lifecycle with an isolated metrics registry."""
+    from xinference.core import metrics
+
+    api, _, supervisor, local = routing
+    app = FastAPI()
+    app.state.api = api
+    app.include_router(api._router)
+    app.router.route_class = model_request_logging.ModelRequestLoggingRoute
+    app.post(CHAT)(api.create_chat_completion)
+    monkeypatch.setattr(
+        model_request_logging, "XINFERENCE_MODEL_REQUEST_LOG_ENABLED", False
+    )
+    monkeypatch.setenv("XINFERENCE_DISABLE_METRICS", "0")
+    registry = Registry()
+    for name, cls in (
+        ("routed_chat_requests_total", Counter),
+        ("routed_chat_fallbacks_total", Counter),
+        ("routed_chat_duration_seconds", Histogram),
+    ):
+        collector = getattr(metrics, name)
+        monkeypatch.setattr(metrics, name, cls(collector.name, name, registry=registry))
+    caplog.set_level(logging.INFO, logger=routing_observability.__name__)
+    return api, app, supervisor, local, metrics
+
+
+def route_events(caplog):
+    return [
+        json.loads(record.getMessage().removeprefix("routed_chat "))
+        for record in caplog.records
+        if record.name == routing_observability.__name__
+        and record.levelno == logging.INFO
+    ]
+
+
+@pytest.mark.parametrize(
+    "metadata_error, status",
+    [(None, 501), (ModelNotReadyError("loading"), 503), (ValueError("invalid"), 400)],
+)
+async def test_local_selection_survives_preflight_failure(
+    observed, caplog, metadata_error, status
+):
+    api, app, supervisor, local, metrics = observed
+    supervisor.get_chat_model.side_effect = [
+        ModelNotReadyError("loading"),
+        (local, True),
+    ]
+    supervisor.describe_model.side_effect = metadata_error
+    payload = (
+        PAYLOAD if metadata_error is not None else {**PAYLOAD, "logit_bias": {"10": 1}}
+    )
+    async with client_for(app) as client:
+        config = ordered("loading", "local")
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        response = await client.post(CHAT, json=payload)
+
+    assert response.status_code == status
+    assert "x-xinference-router-backend" not in response.headers
+    local.chat.assert_not_awaited()
+    local.release_chat_reservation.assert_awaited_once()
+    api._gateway_client.send.assert_not_awaited()
+    (event,) = route_events(caplog)
+    assert event["backend"] == "local" and event["reason"] == "not_ready"
+    assert [a["result"] for a in event["attempts"]] == ["not_ready", "selected"]
+    assert event["outcome"] == "failed" and event["status_code"] == status
+    labels = {
+        "strategy": "fallback",
+        "target_type": "local",
+        "stream": "false",
+        "outcome": "failed",
+    }
+    assert metrics.routed_chat_requests_total.get_all() == [(labels, 1)]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_ordered_trace_and_metrics(observed, caplog, stream):
+    api, app, supervisor, busy, metrics = observed
+    api._gateway_models["external:next"] = replace(
+        api._gateway_models[UID], provider_name="云 API 100%"
+    )
+    supervisor.get_chat_model.side_effect = [
+        ModelNotReadyError("private"),
+        (busy, False),
+    ]
+    busy.can_accept_chat_request.return_value = False
+    expected = b"data: [DONE]\n\n" if stream else b'{"choices":[]}'
+    api._gateway_client.send.side_effect = [
+        httpx.ConnectError("private"),
+        httpx.Response(200, stream=httpx.ByteStream(expected)),
+    ]
+    async with client_for(app) as client:
+        config = ordered(
+            "loading",
+            "local",
+            UID,
+            "external:next",
+            allow_external=True,
+            fallback_on_overload=True,
+        )
+        assert (await client.post(ROUTES, json=config)).status_code == 201
+        response = await client.post(
+            CHAT,
+            json={**PAYLOAD, "stream": stream, "routing_key": "private"},
+            headers={"X-Request-ID": "req-ordered"},
+        )
+    assert response.content == expected
+    assert response.headers["x-request-id"] == "req-ordered"
+    assert response.headers["x-xinference-router-strategy"] == "fallback"
+    assert response.headers["x-xinference-router-backend"] == "external:next"
+    assert (
+        response.headers["x-xinference-router-provider"] == "%E4%BA%91%20API%20100%25"
+    )
+    assert response.headers["x-xinference-router-reason"] == "connect_failed"
+    assert response.headers["x-xinference-router-attempts"] == "4"
+    (event,) = route_events(caplog)
+    assert event["request_id"] == "req-ordered" and event["route"] == PUBLIC
+    assert event["backend"] == "external:next" and event["provider"] == "云 API 100%"
+    assert event["outcome"] == "success" and event["stream"] is stream
+    assert event["elapsed_ms"] >= 0
+    assert [a["target"] for a in event["attempts"]] == [
+        "loading",
+        "local",
+        UID,
+        "external:next",
+    ]
+    reasons = ["not_ready", "overloaded", "connect_failed"]
+    assert [a["result"] for a in event["attempts"]] == [*reasons, "selected"]
+    for secret in (
+        "hello",
+        "private",
+        "test-provider-key",
+        "vendor/model-1",
+        "provider.example",
+    ):
+        assert secret not in str(event) and secret not in str(response.headers)
+    labels = {
+        "strategy": "fallback",
+        "target_type": "external",
+        "stream": str(stream).lower(),
+    }
+    assert metrics.routed_chat_requests_total.get({**labels, "outcome": "success"}) == 1
+    histogram = metrics.routed_chat_duration_seconds.get(labels)
+    assert histogram["count"] == 1
+    assert round(histogram["sum"] * 1000, 3) == event["elapsed_ms"]
+    for reason in reasons:
+        assert (
+            metrics.routed_chat_fallbacks_total.get(
+                {"strategy": "fallback", "reason": reason}
+            )
+            == 1
+        )
+
+
+@pytest.mark.parametrize("log_body", [False, True])
+async def test_local_stream_failure_counted_once(
+    observed, caplog, monkeypatch, log_body
+):
+    api, app, _, local, metrics = observed
+    monkeypatch.setattr(
+        model_request_logging, "XINFERENCE_MODEL_REQUEST_LOG_ENABLED", log_body
+    )
+    monkeypatch.setattr(model_request_logging, "_write_event", Mock())
+    before_failure = []
+
+    async def partial():
+        yield '{"choices":[{"delta":{"content":"partial"}}]}'
+        before_failure.extend(route_events(caplog))
+        raise RuntimeError("generation failed")
+
+    local.chat.return_value = partial()
+    async with client_for(app) as client:
+        await create(client)
+        response = await client.post(CHAT, json={**PAYLOAD, "stream": True})
+    assert (
+        response.status_code == 200
+        and "partial" in response.text
+        and "error" in response.text
+    )
+    assert not before_failure
+    assert response.headers["x-xinference-router-strategy"] == "local_first"
+    assert response.headers["x-xinference-router-backend"] == "local"
+    assert response.headers["x-xinference-router-reason"] == "primary"
+    assert "x-xinference-router-provider" not in response.headers
+    (event,) = route_events(caplog)
+    assert event["status_code"] == 200 and event["outcome"] == "failed"
+    assert "partial" not in str(event) and "generation failed" not in str(event)
+    assert metrics.routed_chat_requests_total.get_all() == [
+        (
+            {
+                "strategy": "local_first",
+                "target_type": "local",
+                "stream": "true",
+                "outcome": "failed",
+            },
+            1,
+        )
+    ]
+    assert not metrics.routed_chat_fallbacks_total.get_all()
+    api._gateway_client.send.assert_not_awaited()
+
+
+async def test_denial_hides_unauthorized_target(observed, caplog):
+    api, app, supervisor, _, metrics = observed
+    supervisor.get_chat_model.side_effect = ModelNotReadyError("private")
+    async with client_for(app) as client:
+        await create(client)
+        api._advanced_auth_service.validate_model_access.side_effect = (
+            lambda token, uid, kind: uid != UID
+        )
+        response = await client.post(CHAT, json=PAYLOAD)
+    assert response.status_code == 403
+    assert not any(k.startswith("x-xinference-router-") for k in response.headers)
+    (event,) = route_events(caplog)
+    assert event["backend"] is None and event["outcome"] == "failed"
+    assert UID not in str(event) and "private" not in str(event)
+    assert not metrics.routed_chat_fallbacks_total.get_all()
+    api._gateway_client.send.assert_not_awaited()
+
+
+async def test_primary_local_trace_and_direct_call_isolation(
+    observed, caplog, monkeypatch
+):
+    api, app, _, _, metrics = observed
+    span = Mock()
+    monkeypatch.setattr(constants, "XINFERENCE_ENABLE_OTEL", True)
+    monkeypatch.setitem(
+        sys.modules, "opentelemetry.trace", Mock(get_current_span=lambda: span)
+    )
+    monkeypatch.setenv("XINFERENCE_DISABLE_METRICS", "1")
+    async with client_for(app) as client:
+        await create(client)
+        response = await client.post(CHAT, json=PAYLOAD)
+        assert response.status_code == 200
+        span.set_attribute.assert_any_call("xinference.router.backend", "local")
+        span.set_attribute.assert_any_call(
+            "xinference.router.request_id", response.headers["x-request-id"]
+        )
+        span.add_event.assert_called_once_with(
+            "xinference.router.attempt", {"target": "local", "result": "selected"}
+        )
+        api._gateway_client.send.return_value = httpx.Response(
+            200, stream=httpx.ByteStream(b'{"choices":[]}')
+        )
+        direct = await client.post(CHAT, json=BODY)
+        assert direct.status_code == 200
+        assert not any(k.startswith("x-xinference-router-") for k in direct.headers)
+    assert len(route_events(caplog)) == 1
+    assert not metrics.routed_chat_requests_total.get_all()
+
+
+async def test_routed_stream_disconnect_without_body_logging(observed, caplog):
+    api, app, _, local, metrics = observed
+    first = asyncio.Event()
+    body = json.dumps({**PAYLOAD, "stream": True}).encode()
+    sent = False
+
+    async def chunks():
+        yield '{"choices":[]}'
+        await asyncio.Event().wait()
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body}
+        await first.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body" and message.get("body"):
+            first.set()
+
+    local.chat.return_value = chunks()
+    async with client_for(app) as client:
+        await create(client)
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "method": "POST",
+        "path": CHAT,
+        "query_string": b"",
+        "client": ("127.0.0.1", 123),
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"authorization", b"Bearer client-key"),
+        ],
+    }
+    await asyncio.wait_for(app(scope, receive, send), timeout=5)
+    assert first.is_set()
+    (event,) = route_events(caplog)
+    assert event["outcome"] == "client_disconnected"
+    assert (
+        metrics.routed_chat_requests_total.get_all()[0][0]["outcome"]
+        == "client_disconnected"
+    )
+    api._gateway_client.send.assert_not_awaited()
+
+
+async def test_exhausted_chain_and_telemetry_failure(observed, caplog, monkeypatch):
+    api, app, supervisor, _, metrics = observed
+    supervisor.get_chat_model.side_effect = ModelNotReadyError("loading")
+    api._gateway_client.send.side_effect = httpx.ConnectTimeout("private")
+    async with client_for(app) as client:
+        await create(client)
+        result = await client.post(CHAT, json=PAYLOAD)
+        assert result.status_code == 504
+        assert "x-xinference-router-backend" not in result.headers
+        (event,) = route_events(caplog)
+        assert event["outcome"] == "failed" and event["backend"] is None
+        assert event["reason"] == "connect_failed"
+        assert metrics.routed_chat_fallbacks_total.get_all() == [
+            ({"strategy": "local_first", "reason": "not_ready"}, 1)
+        ]
+        monkeypatch.setattr(
+            metrics.routed_chat_requests_total, "inc", Mock(side_effect=RuntimeError)
+        )
+        supervisor.get_chat_model.side_effect = None
+        result = await client.post(CHAT, json=PAYLOAD)
+        assert result.status_code == 200 and result.json()["model"] == "local"
+        api._gateway_client.send.assert_awaited_once()

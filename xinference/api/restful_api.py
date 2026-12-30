@@ -171,6 +171,7 @@ from .replica_drain import ReplicaDrainMiddleware, ReplicaDrainRequests
 from .responses import JSONResponse
 from .routed_model_store import RoutedModel, RoutedModelStore
 from .routers import routed_models
+from .routing_observability import ROUTER_HEADERS, ChatRouteTrace, RouteAttempt
 from .schemas import (
     AutoConfigLLMRequest,
     CreateCompletionRequest,
@@ -2678,15 +2679,22 @@ class RESTfulAPI(CancelMixin):
             if external or uid != route.targets[0]:
                 if await routed_models.lookup(self, route.uid) != route:
                     raise HTTPException(409, "Routed model changed during selection")
+            attempt = request.state.chat_route_trace.start(uid)
             if not external:
                 return uid
 
             provider = (await self._gateway_targets(uid)).get(uid)
             if provider is None:
+                attempt.result = "alias_unavailable"
                 continue
             try:
                 return await self._proxy_gateway_chat(
-                    request, uid, payload, provider, allow_next=bool(remaining)
+                    request,
+                    uid,
+                    payload,
+                    provider,
+                    allow_next=bool(remaining),
+                    attempt=attempt,
                 )
             except _GatewayNotConnected:
                 continue
@@ -2706,6 +2714,7 @@ class RESTfulAPI(CancelMixin):
         provider: GatewayModel,
         *,
         allow_next: bool = False,
+        attempt: Optional[RouteAttempt] = None,
     ) -> Response:
         if "cache_salt" in payload:
             raise InferenceRequestRejected(
@@ -2722,6 +2731,9 @@ class RESTfulAPI(CancelMixin):
                 trust_env=False,
             )
         headers = {"x-request-id": get_model_request_id(request)}
+        if attempt is not None:
+            attempt.provider = provider.provider_name
+            attempt.result = "selected"
         try:
             try:
                 upstream = await self._gateway_client.send(
@@ -2729,6 +2741,8 @@ class RESTfulAPI(CancelMixin):
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
                 # No request bytes were sent. Never replay a write, read or HTTP error.
+                if attempt is not None:
+                    attempt.result = "connect_failed"
                 if allow_next:
                     raise _GatewayNotConnected from exc
                 raise
@@ -2875,7 +2889,12 @@ class RESTfulAPI(CancelMixin):
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=["X-Xinference-Error-Code", "Retry-After"],
+            expose_headers=[
+                "X-Xinference-Error-Code",
+                "Retry-After",
+                "X-Request-ID",
+                *ROUTER_HEADERS,
+            ],
         )
 
         async def ip_restriction_middleware(request: Request, call_next):
@@ -7464,8 +7483,14 @@ class RESTfulAPI(CancelMixin):
         if admission_response is not None:
             return admission_response
         route = None
+        route_trace = None
         if resolve_model is None and model_uid.startswith("routed:"):
             route = await routed_models.lookup(self, model_uid)
+            if route is not None:
+                route_trace = ChatRouteTrace(
+                    route.uid, route.strategy, bool(body.stream)
+                )
+                request.state.chat_route_trace = route_trace
         if provider is not None or route is not None:
             if "stream" in gateway_payload:
                 gateway_payload["stream"] = bool(body.stream)
@@ -7608,6 +7633,7 @@ class RESTfulAPI(CancelMixin):
             """Return None only when it is safe to try another target before dispatch."""
             nonlocal prefix, reservation_id
             prefix = prefix_hint
+            candidate = route_trace.attempts[-1] if route_trace else None
             check_capacity = (
                 allow_fallback and route is not None and route.fallback_on_overload
             )
@@ -7648,12 +7674,17 @@ class RESTfulAPI(CancelMixin):
                 except HTTPException as exc:
                     # Only missing or not-yet-ready models permit fallback.
                     # Never replay a dispatch, even if no output has arrived yet.
-                    if not allow_fallback:
-                        raise
                     missing = (
                         isinstance(exc, InferenceRequestRejected)
                         and exc.reason == "model_not_found"
                     )
+                    if candidate is not None:
+                        if isinstance(exc.__cause__, ModelNotReadyError):
+                            candidate.result = "not_ready"
+                        elif missing:
+                            candidate.result = "lookup_failed"
+                    if not allow_fallback:
+                        raise
                     if missing:
                         # Negative cache hits and other lookup ValueErrors also
                         # map to 404. Confirm absence before sending data off host.
@@ -7664,6 +7695,8 @@ class RESTfulAPI(CancelMixin):
                                     model_uid, str(exc.__cause__)
                                 )
                             raise
+                        if candidate is not None:
+                            candidate.result = "not_found"
                     elif not isinstance(exc.__cause__, ModelNotReadyError):
                         raise
                     return None
@@ -7676,6 +7709,8 @@ class RESTfulAPI(CancelMixin):
                         # Only an explicit capacity refusal permits egress.
                         available = None
                     if available is False:
+                        if candidate is not None:
+                            candidate.result = "overloaded"
                         return None
                 if not owns_prefill:
                     prefix = None
@@ -7717,14 +7752,20 @@ class RESTfulAPI(CancelMixin):
                         routing_request.pop("prefix_hint", None)
                         routing_request.pop("return_prefill_status", None)
                         continue
+                    if candidate is not None:
+                        candidate.result = "not_ready"
                 except ValueError as exc:
                     if model_uid in await supervisor_ref.list_models():
+                        if candidate is not None:
+                            candidate.result = "lookup_failed"
                         logger.error(str(exc), exc_info=True)
                         await self._report_error_event(model_uid, str(exc))
                         raise InferenceRequestRejected(
                             400, str(exc), reason="describe_model"
                         ) from exc
                     await reservations.aclose()
+                    if candidate is not None:
+                        candidate.result = "not_found"
                 except Exception as exc:
                     logger.error(str(exc), exc_info=True)
                     await self._report_error_event(model_uid, str(exc))
@@ -7732,6 +7773,9 @@ class RESTfulAPI(CancelMixin):
                         500, "Cannot read local model metadata"
                     ) from exc
                 return None
+            # Preserve the selected target even if a later preflight check fails.
+            if candidate is not None:
+                candidate.result = "selected"
             return model, reserved, routed_metadata
 
         routed_metadata = None

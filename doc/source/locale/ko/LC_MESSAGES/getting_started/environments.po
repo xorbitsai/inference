@@ -821,3 +821,23 @@ msgstr "요청이 제공업체에 도달했을 가능성이 있으면 Xinference
 #: ../../source/getting_started/environments.rst:650
 msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
 msgstr "``logit_bias`` 가 포함된 요청에도 ``fallback`` 은 설정된 순서를 따릅니다. Xinference는 외부 대상을 선택하면 매개변수를 그대로 전달합니다. 로컬 모델을 선택하면 HTTP 501을 반환하고 처리를 중단합니다."
+
+#: ../../source/getting_started/environments.rst:654
+msgid "Inspect a routed chat request"
+msgstr "채팅 요청의 라우팅 과정 확인"
+
+#: ../../source/getting_started/environments.rst:657
+msgid "For ``local_first`` and ``fallback``, inspect the response headers from ``/v1/chat/completions``. In this example a busy local model caused a switch to an external alias. The provider display name is optional. Decode percent escapes in the backend and provider values."
+msgstr "``local_first`` 또는 ``fallback`` 을 사용하면 ``/v1/chat/completions`` 의 응답 헤더를 확인하세요. 아래 예에서는 로컬 모델이 사용 중이어서 외부 별칭으로 전환했습니다. 제공업체 표시 이름은 선택 사항입니다. 백엔드와 제공업체 값의 퍼센트 인코딩을 디코딩하세요."
+
+#: ../../source/getting_started/environments.rst:671
+msgid "``primary`` means the first eligible target was selected. Otherwise the reason describes the last switch. Targets excluded by local-only or cache isolation rules do not count as attempts."
+msgstr "``primary`` 는 조건을 충족한 첫 번째 대상을 선택했음을 뜻합니다. 그 외의 경우에는 마지막으로 전환한 이유를 표시합니다. 로컬 전용 또는 캐시 격리 규칙으로 제외된 대상은 시도 횟수에 포함되지 않습니다."
+
+#: ../../source/getting_started/environments.rst:675
+msgid "Find ``X-Request-ID`` in the API host's ``routed_chat`` log to see the ordered attempts, outcome and elapsed time in milliseconds. This record excludes message content and credentials. Streaming duration includes generation. A stream can fail after HTTP 200. When OpenTelemetry is enabled, the request span also includes routing attributes and attempt events."
+msgstr "API 호스트의 ``routed_chat`` 로그에서 ``X-Request-ID`` 값을 검색하면 시도 순서, 결과 및 경과 시간(밀리초)을 볼 수 있습니다. 이 기록에는 메시지 내용이나 인증 정보가 포함되지 않습니다. 스트리밍 시간에는 생성 시간이 포함됩니다. HTTP 200 이후에도 스트림이 실패할 수 있습니다. OpenTelemetry를 활성화하면 요청 스팬에도 라우팅 속성과 시도별 이벤트가 포함됩니다."
+
+#: ../../source/getting_started/environments.rst:681
+msgid "With metrics enabled, query ``/metrics`` on the API host. Each request contributes one outcome and one duration. Each switch contributes one fallback. Model names and request IDs stay out of metric labels."
+msgstr "메트릭을 활성화한 경우 API 호스트에서 ``/metrics`` 를 조회하세요. 각 요청은 결과와 소요 시간을 한 번씩 기록하며 각 전환은 대체 한 번으로 계산됩니다. 메트릭 레이블에는 모델 이름과 요청 ID가 포함되지 않습니다."

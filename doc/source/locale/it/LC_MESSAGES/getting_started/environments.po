@@ -899,3 +899,23 @@ msgstr "Non appena la richiesta potrebbe aver raggiunto il fornitore, Xinference
 #: ../../source/getting_started/environments.rst:650
 msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
 msgstr "Per le richieste con ``logit_bias``, ``fallback`` segue l’ordine configurato. Xinference inoltra il parametro senza modifiche alla destinazione esterna selezionata. Se seleziona un modello locale, restituisce HTTP 501 e si ferma."
+
+#: ../../source/getting_started/environments.rst:654
+msgid "Inspect a routed chat request"
+msgstr "Esaminare il routing di una richiesta di chat"
+
+#: ../../source/getting_started/environments.rst:657
+msgid "For ``local_first`` and ``fallback``, inspect the response headers from ``/v1/chat/completions``. In this example a busy local model caused a switch to an external alias. The provider display name is optional. Decode percent escapes in the backend and provider values."
+msgstr "Per ``local_first`` e ``fallback``, controlla le intestazioni di risposta di ``/v1/chat/completions``. In questo esempio, un modello locale occupato ha causato il passaggio a un alias esterno. Il nome visualizzato del fornitore è facoltativo. Decodifica i valori del backend e del fornitore con codifica percentuale."
+
+#: ../../source/getting_started/environments.rst:671
+msgid "``primary`` means the first eligible target was selected. Otherwise the reason describes the last switch. Targets excluded by local-only or cache isolation rules do not count as attempts."
+msgstr "``primary`` indica che è stata scelta la prima destinazione idonea. Altrimenti viene indicato il motivo dell’ultimo passaggio. Le destinazioni escluse dalle regole di elaborazione solo locale o di isolamento della cache non contano come tentativi."
+
+#: ../../source/getting_started/environments.rst:675
+msgid "Find ``X-Request-ID`` in the API host's ``routed_chat`` log to see the ordered attempts, outcome and elapsed time in milliseconds. This record excludes message content and credentials. Streaming duration includes generation. A stream can fail after HTTP 200. When OpenTelemetry is enabled, the request span also includes routing attributes and attempt events."
+msgstr "Cerca il valore di ``X-Request-ID`` nel registro ``routed_chat`` dell’host API per vedere i tentativi in ordine, l’esito e il tempo trascorso in millisecondi. La voce esclude il contenuto dei messaggi e le credenziali. La durata dello streaming include la generazione. Il flusso può interrompersi dopo HTTP 200. Se OpenTelemetry è abilitato, lo span della richiesta include anche gli attributi di routing e gli eventi di ogni tentativo."
+
+#: ../../source/getting_started/environments.rst:681
+msgid "With metrics enabled, query ``/metrics`` on the API host. Each request contributes one outcome and one duration. Each switch contributes one fallback. Model names and request IDs stay out of metric labels."
+msgstr "Con le metriche abilitate, interroga ``/metrics`` sull’host API. Ogni richiesta produce un esito e una durata. Ogni cambio di destinazione conta come un fallback. Le etichette delle metriche escludono nomi dei modelli e ID delle richieste."
