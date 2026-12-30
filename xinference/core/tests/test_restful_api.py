@@ -1867,7 +1867,9 @@ async def test_chat_completion_preflight_omits_tools_disabled_by_none(
     backend = object.__new__(vllm_core.VLLMMultiModel)
     backend._context_length = 512
     backend._explicit_limit_mm_per_prompt = None
-    backend.model_family = SimpleNamespace(model_ability=["vision"])
+    backend.model_family = SimpleNamespace(
+        model_ability=["vision"], has_architecture=lambda *architectures: False
+    )
     backend.lora_requests = []
     rendered_configs = []
 
@@ -1953,7 +1955,9 @@ async def test_chat_completion_preflight_with_required_tool_choice(monkeypatch):
     backend = object.__new__(vllm_core.VLLMMultiModel)
     backend._context_length = 512
     backend._explicit_limit_mm_per_prompt = None
-    backend.model_family = SimpleNamespace(model_ability=["vision"])
+    backend.model_family = SimpleNamespace(
+        model_ability=["vision"], has_architecture=lambda *architectures: False
+    )
     backend.lora_requests = []
     forced = Mock(side_effect=AssertionError("OpenAI requests render tools natively"))
     monkeypatch.setattr(vllm_core, "prepare_forced_tools", forced)
@@ -2994,7 +2998,9 @@ async def test_chat_completion_preflight_rejects_unmatched_forced_tool_choice(
     backend = object.__new__(vllm_core.VLLMMultiModel)
     backend._context_length = 512
     backend._explicit_limit_mm_per_prompt = None
-    backend.model_family = SimpleNamespace(model_ability=["vision"])
+    backend.model_family = SimpleNamespace(
+        model_ability=["vision"], has_architecture=lambda *architectures: False
+    )
     backend.lora_requests = []
     backend._prepare_chat_inputs = AsyncMock(
         side_effect=AssertionError("Invalid tool choices must not be rendered")
