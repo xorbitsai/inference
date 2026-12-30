@@ -402,7 +402,9 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
             model._engine.url + "/set_internal_state",
             headers=headers,
             json={"server_args": {f"{PLUGIN}_{key}": 1}},
-            timeout=min(stage_timeout, budget),
+            # Stage zero can spend the shared snapshot budget in preserve()
+            # before answering HTTP, even with a shorter per-stage watchdog.
+            timeout=budget if scale_in else stage_timeout,
         )
         response.raise_for_status()
         while not all(p.exists() for p in replies):

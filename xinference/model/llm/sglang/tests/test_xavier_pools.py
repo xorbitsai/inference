@@ -1017,9 +1017,11 @@ def scale_in_model(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("pp", [1, 2])
+@pytest.mark.parametrize(
+    "pp,watchdog,budget", [(1, 300, 115), (2, 60, 115), (2, 30, 60)]
+)
 def test_scale_in_requires_all_rank_replies_without_weight_cache(
-    scale_in_model, monkeypatch, pp
+    scale_in_model, monkeypatch, pp, watchdog, budget
 ):
     import requests
 
@@ -1027,12 +1029,14 @@ def test_scale_in_requires_all_rank_replies_without_weight_cache(
     from ..xavier import scale_in
 
     model = scale_in_model
-    model._model_config["pp_size"] = pp
+    model._model_config.update(pp_size=pp, watchdog_timeout=watchdog)
+    start = 100.0
+    monkeypatch.setattr(kv_handoff, "time", SimpleNamespace(monotonic=lambda: start))
     outcomes = ["ok"] * (2 * pp)
     outcomes[-1] = "other"
 
     def post(url, **kwargs):
-        assert kwargs["timeout"] == 115
+        assert kwargs["timeout"] == budget
         req = SimpleNamespace(**kwargs["json"])
         for rank in range(len(outcomes)):
             monkeypatch.setattr(kv_rank, "_rank", lambda: (rank // 2, rank % 2, rank))
@@ -1041,7 +1045,7 @@ def test_scale_in_requires_all_rank_replies_without_weight_cache(
 
     def preserve(rank, lease, deadline, command):
         assert lease == "lease"
-        assert command.exists() and 0 < deadline - time.monotonic() <= 90
+        assert command.exists() and deadline == start + min(90, budget)
         if outcomes[rank] == "fail":
             raise RuntimeError("lost reservation")
         return {"blocks": 1, "digest": outcomes[rank]}
@@ -1056,7 +1060,7 @@ def test_scale_in_requires_all_rank_replies_without_weight_cache(
     outcomes[-1] = "ok"
     assert kv_handoff._send(model, "scale_in", "lease")["blocks"] == 1
     outcomes.pop()
-    ticks = iter([time.monotonic(), time.monotonic() + 116])
+    ticks = iter([start, start + budget + 1])
     monkeypatch.setattr(
         kv_handoff, "time", SimpleNamespace(monotonic=lambda: next(ticks))
     )
