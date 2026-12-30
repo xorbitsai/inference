@@ -209,6 +209,32 @@ def test_custom_model_with_its_own_cache_directory_is_accepted(
         registry.check_cache_identity(twin)
 
 
+def test_custom_llm_cannot_take_a_builtin_name_added_by_a_catalog_update(
+    isolated_cache_home, monkeypatch
+):
+    from ..llm import BUILTIN_LLM_FAMILIES
+
+    _volume_ignores_case(monkeypatch, False)
+    registry, family = _llm("catalog-added-model", isolated_cache_home)
+    # A catalog update publishes a new built-in after the registry was created.
+    template = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "qwen2.5-instruct"
+    )
+    builtin = template.copy(deep=True)
+    builtin.model_name = "catalog-added-model"
+    BUILTIN_LLM_FAMILIES.append(builtin)
+    try:
+        with pytest.raises(
+            ValueError, match="conflicts with existing model catalog-added-model"
+        ):
+            registry.register(family, persist=False)
+        assert family not in registry.get_custom_models()
+    finally:
+        BUILTIN_LLM_FAMILIES.remove(builtin)
+        if family in registry.get_custom_models():
+            registry.unregister("catalog-added-model", remove_file=False)
+
+
 def test_custom_model_cannot_share_a_cache_directory_with_another_model_type(
     isolated_cache_home, monkeypatch
 ):
