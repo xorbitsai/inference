@@ -175,27 +175,26 @@ def _input_to_messages(instructions: Any, raw_input: Any) -> List[Dict[str, Any]
     tool_outputs: List[Dict[str, Any]] = []
     tool_images: List[Dict[str, Any]] = []
     pending_reasoning: Optional[str] = None
-    # Text followed by calls in one turn must stay one assistant message, or
-    # the calls lose the reasoning DeepSeek requires to be sent back with them.
+    # A stream can interleave text and reasoning with calls. Keep them on
+    # the same assistant message until the batch of tool results starts.
     open_assistant: Optional[Dict[str, Any]] = None
 
     def flush() -> None:
         nonlocal pending_reasoning, open_assistant
         if pending_calls:
-            message = open_assistant
-            if message is None:
-                message = {"role": "assistant", "content": None}
-                messages.append(message)
-            message["tool_calls"] = list(pending_calls)
-            if pending_reasoning and "reasoning_content" not in message:
-                message["reasoning_content"] = pending_reasoning
-            pending_reasoning = None
+            if open_assistant is None:
+                open_assistant = {"role": "assistant", "content": None}
+                messages.append(open_assistant)
+            open_assistant["tool_calls"] = list(pending_calls)
             pending_calls.clear()
+        if open_assistant is not None:
+            if pending_reasoning:
+                open_assistant["reasoning_content"] = pending_reasoning
+                pending_reasoning = None
             open_assistant = None
         if tool_outputs:
             messages.extend(tool_outputs)
             tool_outputs.clear()
-            open_assistant = None
         # Chat tool messages carry text only, so images a tool returned follow
         # the whole batch of results as one user message.
         if tool_images:
@@ -206,26 +205,28 @@ def _input_to_messages(instructions: Any, raw_input: Any) -> List[Dict[str, Any]
         if not isinstance(item, dict):
             raise ResponsesProtocolError("input items must be JSON objects")
         item_type = item.get("type") or ("message" if "role" in item else None)
+        in_call_batch = bool(pending_calls and not tool_outputs)
         if item_type == "message":
-            flush()
             role = item.get("role")
             content = item.get("content")
-            open_assistant = None
+            if role != "assistant" or not in_call_batch:
+                flush()
             if role in ("system", "developer"):
                 messages.append({"role": "system", "content": _text(content)})
             elif role == "user":
                 messages.append({"role": "user", "content": _user_content(content)})
             elif role == "assistant":
-                open_assistant = {"role": "assistant", "content": _text(content)}
-                if pending_reasoning:
-                    open_assistant["reasoning_content"] = pending_reasoning
-                messages.append(open_assistant)
+                if open_assistant is None:
+                    open_assistant = {"role": "assistant", "content": ""}
+                    messages.append(open_assistant)
+                open_assistant["content"] += _text(content)
+                continue
             else:
                 raise ResponsesProtocolError(f"Unsupported message role: {role}")
             pending_reasoning = None
         elif item_type == "reasoning":
-            flush()
-            open_assistant = None
+            if not in_call_batch:
+                flush()
             text = _reasoning_text(item)
             if text:
                 pending_reasoning = (

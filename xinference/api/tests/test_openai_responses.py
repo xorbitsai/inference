@@ -922,6 +922,36 @@ async def test_stream_output_item_done_matches_final_output(
 
 
 @pytest.mark.asyncio
+async def test_replay_interleaved_calls_keeps_their_results_in_one_turn() -> None:
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            {"choices": [{"delta": {"reasoning_content": "plan"}}]},
+            _tool_chunk(_call_fragment("a", "{}", "f")),
+            _text_chunk("Checking "),
+            {"choices": [{"delta": {"reasoning_content": "verify"}}]},
+            _tool_chunk(_call_fragment("b", "{}", "g", 1)),
+            _text_chunk("both."),
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ],
+        req,
+    )
+    history = [
+        *events[-1]["response"]["output"],
+        {"type": "function_call_output", "call_id": "a", "output": "1"},
+        {"type": "function_call_output", "call_id": "b", "output": "2"},
+    ]
+    replay = parse_responses_request({"model": "m", "input": history})
+    assistant, first, second = replay.chat_body["messages"]
+    assert assistant["role"] == "assistant"
+    assert assistant["content"] == "Checking both."
+    assert assistant["reasoning_content"] == "plan\nverify"
+    assert [call["id"] for call in assistant["tool_calls"]] == ["a", "b"]
+    assert first == {"role": "tool", "tool_call_id": "a", "content": "1"}
+    assert second == {"role": "tool", "tool_call_id": "b", "content": "2"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("first_id", ["a", None], ids=["explicit-id", "late-id"])
 async def test_stream_resumed_call_keeps_its_place_after_text(first_id):
     req = parse_responses_request(
