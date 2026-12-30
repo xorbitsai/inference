@@ -100,9 +100,9 @@ class LogicalPool:
 class BytePool:
     layout = "layer_first"
 
-    def __init__(self, page_size=4, item_bytes=6, pages=4, dtype=torch.uint8):
+    def __init__(self, page_size=4, item_bytes=6, pages=4, dtype=torch.uint8, layers=2):
         self.page_size = page_size
-        self.layer_num = 2
+        self.layer_num = layers
         self.dtype = dtype
         self.data = torch.zeros(pages, self.layer_num, item_bytes, dtype=torch.uint8)
 
@@ -748,7 +748,9 @@ def test_single_pool_path_accepts_sglang_v2_kv_registration(storage_class):
 
 
 def test_scale_in_requires_dense_srt_layout(tmp_path):
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model_type": "qwen3", "num_hidden_layers": 3})
+    )
     (tmp_path / "model.safetensors").write_bytes(b"weights")
     (tmp_path / "tokenizer.json").write_text("{}")
     cache = dict(address="a", uid="c", scale_in="native", sglang_version="0.5.23")
@@ -763,7 +765,14 @@ def test_scale_in_requires_dense_srt_layout(tmp_path):
     configure_xavier(str(tmp_path), manual, dict(cache, replicas=None))
     assert manual["hicache_ratio"] == 1.5
     assert "hicache_host_memory_fraction" not in manual
-    for options in ({"pp_size": 2}, {"hicache_host_memory_mode": "buffer_only"}):
+    pipeline = {"pp_size": 2}
+    configure_xavier(str(tmp_path), pipeline, dict(cache, replicas=3))
+    assert _storage_config(pipeline)["identity"]["num_hidden_layers"] == 3
+    for options in (
+        {"pp_size": 0},
+        {"pp_size": 4},
+        {"hicache_host_memory_mode": "buffer_only"},
+    ):
         with pytest.raises(ValueError, match="SGLang Xavier scale-in"):
             configure_xavier(str(tmp_path), options, dict(cache))
     with pytest.raises(ValueError, match="0.5.23"):
@@ -785,8 +794,9 @@ def scale_in_command(tmp_path, monkeypatch):
     return command
 
 
+@pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2), (2, 2)])
 def test_scale_in_preserves_device_and_host_pages_per_rank(
-    storage_class, scale_in_command
+    storage_class, scale_in_command, monkeypatch, tp, pp
 ):
     from functools import partial
 
@@ -796,24 +806,38 @@ def test_scale_in_preserves_device_and_host_pages_per_rank(
     preserve = partial(
         scale_in.preserve, deadline=time.monotonic() + 90, command=scale_in_command
     )
-    actor = XavierReplicaCacheActor(4 * 16)
+    spans = [(0, 2)] if pp == 1 else [(0, 1), (1, 3)]
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.distributed.utils",
+        SimpleNamespace(get_pp_indices=lambda count, stage, size: spans[stage]),
+    )
+    actor = XavierReplicaCacheActor(tp * pp * 2 * 16)
     lease = actor.begin_scale_in()
 
     def replica(rank):
+        stage, lane = divmod(rank, tp)
+        start, end = spans[stage]
         storage = storage_class(
             SimpleNamespace(
-                tp_rank=rank,
-                tp_size=2,
+                tp_rank=lane,
+                tp_size=tp,
+                pp_rank=stage,
+                pp_size=pp,
                 is_mla_model=False,
                 extra_config=dict(
-                    pools=True, scale_in="native", identity={"weights": "w"}
+                    pools=True,
+                    scale_in="native",
+                    identity={"weights": "w", "num_hidden_layers": spans[-1][1]},
                 ),
             )
         )
         storage._rpc = lambda method, *args, deadline=None: getattr(actor, method)(
             *args
         )
-        storage.register_mem_pool_host(BytePool(item_bytes=8))
+        pool = BytePool(item_bytes=8, layers=end - start)
+        pool.start_layer = start
+        storage.register_mem_pool_host(pool)
         storage.on_host_pools_registered()
         assert storage.get_stats() is None
         return storage
@@ -840,26 +864,36 @@ def test_scale_in_preserves_device_and_host_pages_per_rank(
         token_to_kv_pool_allocator=SimpleNamespace(get_kvcache=lambda: device),
     )
     results = []
-    for rank in (0, 1):
+    for rank in range(tp * pp):
         storage = tree.cache_controller.storage_backend = replica(rank)
         storage.mem_pool_host.fill(rank)
         # Layer-major SRT CPU copies, each with multiple chunks.
-        expected = torch.arange(16, dtype=torch.uint8).reshape(2, 2, 4) + rank
+        layers = storage.mem_pool_host.layer_num
+        expected = (
+            torch.arange(layers * 8, dtype=torch.uint8).reshape(2, layers, 4) + rank
+        )
         device.get_cpu_copy = lambda indices: [
-            [list(expected[:, layer, i : i + 2]) for i in (0, 2)] for layer in (0, 1)
+            [list(expected[:, layer, i : i + 2]) for i in (0, 2)]
+            for layer in range(layers)
         ]
         if rank == 0:
             assert storage.batch_set_v1(["head"], torch.arange(4)) == [True]
         results.append(preserve(scheduler, lease))
-    assert results[0] == results[1] and results[0]["blocks"] == 2
-    # All four shards must remain pinned even under unrelated writes.
+    assert all(r == results[0] for r in results) and results[0]["blocks"] == 2
+    # All shards must remain pinned even under unrelated writes.
     assert storage.batch_set_v1(["other"], torch.arange(4)) == [False]
-    for rank in (0, 1):
+    for rank in range(tp * pp):
         reader = replica(rank)
         assert reader.batch_get_v1(["head", "tail"], torch.arange(8)) == [True, True]
         for page in reader.mem_pool_host.data[:2]:
-            assert torch.equal(page.flatten(), torch.arange(16) + rank)
+            assert torch.equal(page.flatten(), torch.arange(page.numel()) + rank)
         assert reader.batch_exists(["other-salt"]) == 0
+    if pp > 1:
+        spans[:] = [(0, 2), (2, 3)]
+        with pytest.raises(ValueError, match="namespace differs"):
+            replica(0)
+        with pytest.raises(ValueError, match="pipeline partition"):
+            reader.on_host_pools_registered()
 
     actor.release_scale_in(lease)
     assert storage.batch_set_v1(["other"], torch.arange(4)) == [True]
@@ -983,8 +1017,9 @@ def scale_in_model(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
-def test_scale_in_requires_all_tp_replies_without_weight_cache(
-    scale_in_model, monkeypatch
+@pytest.mark.parametrize("pp", [1, 2])
+def test_scale_in_requires_all_rank_replies_without_weight_cache(
+    scale_in_model, monkeypatch, pp
 ):
     import requests
 
@@ -992,13 +1027,15 @@ def test_scale_in_requires_all_tp_replies_without_weight_cache(
     from ..xavier import scale_in
 
     model = scale_in_model
-    outcomes = ["ok", "other"]
+    model._model_config["pp_size"] = pp
+    outcomes = ["ok"] * (2 * pp)
+    outcomes[-1] = "other"
 
     def post(url, **kwargs):
         assert kwargs["timeout"] == 115
         req = SimpleNamespace(**kwargs["json"])
-        for rank in (0, 1):
-            monkeypatch.setattr(kv_rank, "_rank", lambda: (0, rank, rank))
+        for rank in range(len(outcomes)):
+            monkeypatch.setattr(kv_rank, "_rank", lambda: (rank // 2, rank % 2, rank))
             kv_rank._dispatch(None, rank, req)
         return SimpleNamespace(raise_for_status=lambda: None)
 
@@ -1013,19 +1050,15 @@ def test_scale_in_requires_all_tp_replies_without_weight_cache(
     monkeypatch.setattr(scale_in, "preserve", preserve)
     with pytest.raises(RuntimeError, match="ranks disagree"):
         kv_handoff._send(model, "scale_in", "lease")
-    outcomes[1] = "fail"
-    with pytest.raises(RuntimeError, match="rank 1: lost reservation"):
+    outcomes[-1] = "fail"
+    with pytest.raises(RuntimeError, match=f"rank {2 * pp - 1}: lost reservation"):
         kv_handoff._send(model, "scale_in", "lease")
-    outcomes[1] = "ok"
+    outcomes[-1] = "ok"
     assert kv_handoff._send(model, "scale_in", "lease")["blocks"] == 1
-    ticks = iter([0, 116])
+    outcomes.pop()
+    ticks = iter([time.monotonic(), time.monotonic() + 116])
     monkeypatch.setattr(
         kv_handoff, "time", SimpleNamespace(monotonic=lambda: next(ticks))
-    )
-    monkeypatch.setattr(
-        requests,
-        "post",
-        lambda *a, **kw: SimpleNamespace(raise_for_status=lambda: None),
     )
     with pytest.raises(TimeoutError, match="Missing SGLang KV rank response"):
         kv_handoff._send(model, "scale_in", "lease")

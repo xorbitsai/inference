@@ -66,15 +66,18 @@ def configure_xavier(model_path: str, model_config: dict, cache_config: dict) ->
     config = json.loads((Path(model_path) / "config.json").read_text())
     if cache_config.get("scale_in"):
         # Snapshotting the live Python radix tree depends on this SRT layout.
+        pp = model_config.get("pp_size", 1)
         if (
             cache_config["sglang_version"].split("+")[0] != "0.5.23"
             or config.get("model_type") not in _PAGE_MODEL_TYPES
-            or model_config.get("pp_size", 1) != 1
+            or type(pp) is not int
+            or not 1 <= pp <= config.get("num_hidden_layers", 1)
             or model_config.get("hicache_host_memory_mode", "default") == "buffer_only"
         ):
             raise ValueError(
                 "SGLang Xavier scale-in requires SGLang 0.5.23, full-attention "
-                "Qwen2, Qwen3 or Llama, a persistent host pool and PP=1"
+                "Qwen2, Qwen3 or Llama, a persistent host pool and at least "
+                "one layer per pipeline stage"
             )
     if cache_config.get("scale_in") or not _uses_page_contract(
         model_config, config, cache_config
@@ -391,6 +394,8 @@ def _configure_pools(
         "kv_cache_dtype": model_config.get("kv_cache_dtype"),
         "quantization": model_config.get("quantization"),
     }
+    if cache_config.get("scale_in") and model_config.get("pp_size", 1) > 1:
+        identity["num_hidden_layers"] = config["num_hidden_layers"]
     if model_type not in _SELF_PAGED_MODEL_TYPES:
         model_config.setdefault("page_size", DEFAULT_PAGE_SIZE)
     page_size = model_config.get("page_size") or 256

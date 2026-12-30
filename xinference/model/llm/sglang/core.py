@@ -110,6 +110,7 @@ class SGLANGModelConfig(TypedDict, total=False):
     tokenizer_mode: str
     trust_remote_code: bool
     tp_size: int
+    pp_size: int
     ep_size: int
     mem_fraction_static: float
     log_level: str
@@ -428,15 +429,15 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if (
             self._n_worker != 1
             or config.get("dp_size", 1) != 1
-            or config.get("pp_size", 1) != 1
             or (
-                config.get("_xavier_cache_config")
+                (config.get("_xavier_cache_config") or config.get("pp_size", 1) != 1)
                 and not hasattr(self, "_scale_in_directory")
             )
             or config.get("_nixl_config")
         ):
             raise ValueError(
-                "SGLang replica autoscaling requires ordinary replicas with DP=PP=1"
+                "SGLang replica autoscaling requires one Worker and DP=1. "
+                "PP>1 requires Xavier replica handoff."
             )
         self._replica_load_backlog = BacklogTimer()
         self._replica_load_session: Optional[Any] = None
@@ -453,6 +454,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             "sglang:num_grammar_queue_reqs",
         )
         counts: Dict[str, int] = {}
+        pipeline = (self._model_config or {}).get("pp_size", 1) > 1
         if "_replica_load_session" not in self.__dict__:
             return None
         session = self._replica_load_session
@@ -464,6 +466,13 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             response.raise_for_status()
             for family in text_string_to_metric_families(await response.text()):
                 for sample in family.samples:
+                    # PP stages process the same requests. Count the ingress
+                    # scheduler once, including when SRT exports all TP ranks.
+                    if pipeline and (
+                        sample.labels.get("pp_rank", "0") != "0"
+                        or sample.labels.get("tp_rank", "0") != "0"
+                    ):
+                        continue
                     if sample.name in names:
                         counts[sample.name] = counts.get(sample.name, 0) + int(
                             sample.value

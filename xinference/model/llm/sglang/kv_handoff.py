@@ -373,7 +373,8 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
 
     scale_in = operation == "scale_in"
     path = model._scale_in_directory if scale_in else model._kv_generation
-    ranks = model._model_config["tp_size"] if scale_in else model._device_count
+    stages = int(model._model_config.get("pp_size", 1))
+    ranks = model._model_config["tp_size"] * stages if scale_in else model._device_count
     key = uuid.uuid4().hex
     command = path / key
     api_key = model._model_config.get("admin_api_key") or model._model_config.get(
@@ -384,12 +385,12 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
     # Only stage zero answers HTTP. Each PP stage receives the command
     # serially and may need a full SRT watchdog interval to make progress.
     stage_timeout = float(model._model_config.get("watchdog_timeout") or 300)
+    budget = stages * stage_timeout
     if scale_in:
         # Leave time for cleanup within the supervisor's 125-second drain RPC.
-        stage_timeout = min(stage_timeout, 115)
-    stages = int(model._model_config.get("pp_size", 1))
+        budget = min(budget, 115)
     start = time.monotonic()
-    deadline = start + stages * stage_timeout
+    deadline = start + budget
     if scale_in:
         # All ranks run on this Worker. Queueing in SRT consumes the same
         # monotonic budget as the snapshot and storage calls.
@@ -401,7 +402,7 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
             model._engine.url + "/set_internal_state",
             headers=headers,
             json={"server_args": {f"{PLUGIN}_{key}": 1}},
-            timeout=stage_timeout,
+            timeout=min(stage_timeout, budget),
         )
         response.raise_for_status()
         while not all(p.exists() for p in replies):
@@ -417,7 +418,7 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
                 "digest" not in r or "blocks" not in r or r != results[0]
                 for r in results
             ):
-                raise RuntimeError("SGLang TP ranks disagree on the KV handoff")
+                raise RuntimeError("SGLang TP/PP ranks disagree on the KV handoff")
             return results[0]
         if operation == "reclaim":
             # A failed lend may have reached only some ranks. Already
