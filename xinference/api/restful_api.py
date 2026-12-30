@@ -314,8 +314,8 @@ def _check_image_response_format(response_format: Optional[str]) -> None:
         )
 
 
-def _open_upload_image(fp: Any, field: str) -> Image.Image:
-    """Open and decode an uploaded image, treating bad data as a client error."""
+def _decode_upload_image(fp: Any, field: str) -> Tuple[Image.Image, bool]:
+    """Return upright pixels and whether the original upload was animated."""
     from ..model.llm.media import apply_exif_orientation
 
     try:
@@ -323,15 +323,21 @@ def _open_upload_image(fp: Any, field: str) -> Image.Image:
         # Image.open only reads the header; decode now so that truncated or
         # corrupt pixel data fails here instead of inside the model.
         image.load()
+        # EXIF transposition can return a single-frame copy without this flag.
+        is_animated = getattr(image, "is_animated", False)
     # UnidentifiedImageError is an OSError, and Pillow raises OSError for
     # truncated or otherwise undecodable data.
     except OSError as e:
         raise InvalidModelRequestError(f"{field} must be a valid image file") from e
-    return apply_exif_orientation(image)
+    return apply_exif_orientation(image), is_animated
+
+
+def _open_upload_image(fp: Any, field: str) -> Image.Image:
+    image, _ = _decode_upload_image(fp, field)
+    return image
 
 
 def _check_animated_image_support(description: Dict[str, Any]) -> None:
-    # Check before RGB conversion or RPC serialization drops the extra frames.
     if (
         description.get("model_name", "").lower() == "minimax-h3-image"
         and (description.get("model_engine") or "").lower() == "vllm"
@@ -6135,13 +6141,14 @@ class RESTfulAPI(CancelMixin):
             request_id = parsed_kwargs.get("request_id")
             self._add_running_task(request_id)
 
-            images = [_open_upload_image(img.file, "image") for img in image]
-            if any(getattr(img, "is_animated", False) for img in images):
+            uploads = [_decode_upload_image(img.file, "image") for img in image]
+            if any(animated for _, animated in uploads):
                 description = await (await self._get_supervisor_ref()).describe_model(
                     model_uid, selected_replica_uid=model_ref.uid.decode()
                 )
                 _check_animated_image_support(description)
 
+            images = [img for img, _ in uploads]
             image_list = await model_ref.image_to_image(
                 image=images[0] if len(images) == 1 else images,
                 prompt=prompt,
@@ -6552,9 +6559,10 @@ class RESTfulAPI(CancelMixin):
             pil_images: list[Image.Image] = []
             for img_file in image_files:
                 image_content = await img_file.read()
-                pil_image = _open_upload_image(io.BytesIO(image_content), "image")
-
-                if getattr(pil_image, "is_animated", False):
+                pil_image, is_animated = _decode_upload_image(
+                    io.BytesIO(image_content), "image"
+                )
+                if is_animated:
                     _check_animated_image_support(description)
                 if preserve_alpha:
                     pil_image = pil_image.convert("RGBA")

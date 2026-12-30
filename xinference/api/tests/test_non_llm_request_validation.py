@@ -29,7 +29,7 @@ import httpx
 import pytest
 import xoscar as xo
 from fastapi import FastAPI, Request
-from PIL import Image
+from PIL import Image, features
 
 from ...core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from ...core.model import ModelActor
@@ -1339,9 +1339,11 @@ async def test_minimax_vllm_edit_passes_uploads_in_order(
     api_client, minimax_vllm_generator, operation
 ):
     files = []
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Rotate landscape pixels to portrait.
     for color in ("red", "blue"):
         image = io.BytesIO()
-        Image.new("RGB", (64, 32), color).save(image, format="PNG")
+        Image.new("RGB", (64, 32), color).save(image, format="PNG", exif=exif)
         files.append(("image", (f"{color}.png", image.getvalue(), "image/png")))
     async with api_client.client as client:
         response = await client.post(
@@ -1364,19 +1366,23 @@ async def test_minimax_vllm_edit_passes_uploads_in_order(
     assert payload["prompt"] == "combine the colors"
     assert "negative_prompt" not in payload
     images = payload["multi_modal_data"]["image"]
+    assert [im.size for im in images] == [(32, 64), (32, 64)]
     assert [im.getpixel((0, 0)) for im in images] == [(255, 0, 0), (0, 0, 255)]
     [params] = minimax_vllm_generator.call_args.kwargs["sampling_params_list"]
     assert (params.width, params.height) == (512, 768)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("image_format", ["GIF", "PNG", "WEBP"])
 @pytest.mark.parametrize(
     "operation,animated_index",
     [("edits", 0), ("variations", 0), ("variations", 1)],
 )
 async def test_minimax_vllm_rejects_animated_upload_before_model_rpc(
-    api_client, operation, animated_index
+    api_client, operation, animated_index, image_format
 ):
+    if image_format == "WEBP" and not features.check("webp"):
+        pytest.skip("Pillow was built without WebP support")
     supervisor = api_client.api._get_supervisor_ref.return_value
     supervisor.describe_model.return_value = {
         "model_name": "MiniMax-H3-Image",
@@ -1384,14 +1390,18 @@ async def test_minimax_vllm_rejects_animated_upload_before_model_rpc(
     }
     image = io.BytesIO()
     Image.new("RGB", (32, 32), "red").save(
-        image, format="GIF", save_all=True, append_images=[Image.new("RGB", (32, 32))]
+        image,
+        format=image_format,
+        save_all=True,
+        append_images=[Image.new("RGB", (32, 32))],
     )
     files = []
     if animated_index:
         still = io.BytesIO()
         Image.new("RGB", (32, 32), "blue").save(still, format="PNG")
         files.append(("image", ("still.png", still.getvalue(), "image/png")))
-    files.append(("image", ("animated.gif", image.getvalue(), "image/gif")))
+    ext = image_format.lower()
+    files.append(("image", (f"animated.{ext}", image.getvalue(), f"image/{ext}")))
     async with api_client.client as client:
         response = await client.post(
             f"/v1/images/{operation}",

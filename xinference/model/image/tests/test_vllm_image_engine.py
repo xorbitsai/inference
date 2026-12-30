@@ -1397,7 +1397,7 @@ async def test_minimax_edit_dispatches_ordered_references(
         ({"num_inference_steps": 7}, "num_inference_steps"),
         ({"guidance_scale": 2}, "guidance_scale"),
         ({"seed": True}, "seed"),
-        ({"size": "0x32"}, "dimensions"),
+        ({"size": "0x32"}, "Invalid image size"),
     ],
 )
 async def test_minimax_rejects_invalid_edits_before_inference(options, match):
