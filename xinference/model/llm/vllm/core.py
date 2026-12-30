@@ -39,6 +39,7 @@ from typing import (
     Mapping,
     NoReturn,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Type,
@@ -5137,7 +5138,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
 class VLLMMultiModel(VLLMModel, ChatModelMixin):
     replica_autoscaling = "native"
 
-    def _validate_glm_loop_content(self, messages: List[ChatCompletionMessage]) -> None:
+    def _validate_glm_loop_content(self, messages: Sequence[Mapping[str, Any]]) -> None:
         if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
             for message in messages:
                 content = message.get("content")
