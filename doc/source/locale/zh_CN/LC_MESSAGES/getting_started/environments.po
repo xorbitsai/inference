@@ -879,3 +879,23 @@ msgstr "一旦请求可能已经到达服务提供商，Xinference 就会停止�
 #: ../../source/getting_started/environments.rst:650
 msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
 msgstr "请求包含 ``logit_bias`` 时，``fallback`` 仍按配置的顺序选择目标。选中外部目标时，Xinference 会原样转发该参数。选中本地模型时，Xinference 会返回 HTTP 501，停止尝试后续目标。"
+
+#: ../../source/getting_started/environments.rst:654
+msgid "Inspect a routed chat request"
+msgstr "查看聊天请求的路由过程"
+
+#: ../../source/getting_started/environments.rst:657
+msgid "For ``local_first`` and ``fallback``, inspect the response headers from ``/v1/chat/completions``. In this example a busy local model caused a switch to an external alias. The provider display name is optional. Decode percent escapes in the backend and provider values."
+msgstr "使用 ``local_first`` 或 ``fallback`` 时，可以查看 ``/v1/chat/completions`` 的响应头。下例中，本地模型繁忙，请求转到了外部别名。提供商显示名称为可选项。读取后端和提供商名称时，请对百分号编码进行解码。"
+
+#: ../../source/getting_started/environments.rst:671
+msgid "``primary`` means the first eligible target was selected. Otherwise the reason describes the last switch. Targets excluded by local-only or cache isolation rules do not count as attempts."
+msgstr "``primary`` 表示选中了第一个符合条件的目标。其他情况下，原因字段说明最近一次切换的原因。因仅限本地或缓存隔离规则而被排除的目标不计入尝试次数。"
+
+#: ../../source/getting_started/environments.rst:675
+msgid "Find ``X-Request-ID`` in the API host's ``routed_chat`` log to see the ordered attempts, outcome and elapsed time in milliseconds. This record excludes message content and credentials. Streaming duration includes generation. A stream can fail after HTTP 200. When OpenTelemetry is enabled, the request span also includes routing attributes and attempt events."
+msgstr "在 API 主机的 ``routed_chat`` 日志中搜索 ``X-Request-ID`` 的值，即可查看依次尝试的目标、结果和耗时（毫秒）。这条记录不包含消息内容或凭据。流式请求耗时包括生成时间，返回 HTTP 200 后仍可能发生流式错误。启用 OpenTelemetry 后，请求的追踪跨度还会包含路由属性和每次尝试的事件。"
+
+#: ../../source/getting_started/environments.rst:681
+msgid "With metrics enabled, query ``/metrics`` on the API host. Each request contributes one outcome and one duration. Each switch contributes one fallback. Model names and request IDs stay out of metric labels."
+msgstr "启用指标后，可在 API 主机上查询 ``/metrics``。每个请求记录一次结果和一次耗时，每次切换计为一次回退。指标标签不包含模型名或请求 ID。"

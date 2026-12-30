@@ -233,3 +233,23 @@ msgstr "リクエストがプロバイダーに届いた可能性がある時点
 #: ../../source/getting_started/environments.rst:650
 msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
 msgstr "``logit_bias`` を含むリクエストでも、``fallback`` は設定された順序に従います。外部の対象が選ばれた場合、Xinference はパラメーターをそのまま転送します。ローカルモデルが選ばれた場合は HTTP 501 を返し、処理を終了します。"
+
+#: ../../source/getting_started/environments.rst:654
+msgid "Inspect a routed chat request"
+msgstr "チャットリクエストの経路を確認する"
+
+#: ../../source/getting_started/environments.rst:657
+msgid "For ``local_first`` and ``fallback``, inspect the response headers from ``/v1/chat/completions``. In this example a busy local model caused a switch to an external alias. The provider display name is optional. Decode percent escapes in the backend and provider values."
+msgstr "``local_first`` と ``fallback`` では、``/v1/chat/completions`` のレスポンスヘッダーを確認します。次の例では、ローカルモデルがビジーのため外部エイリアスに切り替わりました。プロバイダーの表示名は任意です。バックエンドとプロバイダーの値はパーセントデコードしてください。"
+
+#: ../../source/getting_started/environments.rst:671
+msgid "``primary`` means the first eligible target was selected. Otherwise the reason describes the last switch. Targets excluded by local-only or cache isolation rules do not count as attempts."
+msgstr "``primary`` は最初の適格な対象が選択されたことを示します。それ以外では最後に切り替えた理由が示されます。ローカル限定またはキャッシュ分離の規則で除外された対象は試行回数に含みません。"
+
+#: ../../source/getting_started/environments.rst:675
+msgid "Find ``X-Request-ID`` in the API host's ``routed_chat`` log to see the ordered attempts, outcome and elapsed time in milliseconds. This record excludes message content and credentials. Streaming duration includes generation. A stream can fail after HTTP 200. When OpenTelemetry is enabled, the request span also includes routing attributes and attempt events."
+msgstr "API ホストの ``routed_chat`` ログで ``X-Request-ID`` の値を検索すると、試行順序、結果、経過時間（ミリ秒）を確認できます。この記録にはメッセージの内容や認証情報は含まれません。ストリーミングの所要時間には生成時間を含みます。HTTP 200 の後にストリームでエラーが発生することもあります。OpenTelemetry を有効にすると、リクエストのスパンにもルーティング属性と各試行のイベントが含まれます。"
+
+#: ../../source/getting_started/environments.rst:681
+msgid "With metrics enabled, query ``/metrics`` on the API host. Each request contributes one outcome and one duration. Each switch contributes one fallback. Model names and request IDs stay out of metric labels."
+msgstr "メトリクスが有効な場合、API ホストの ``/metrics`` を照会できます。リクエストごとに結果と所要時間を 1 回ずつ記録し、切り替えごとにフォールバックを 1 回記録します。ラベルにモデル名やリクエスト ID は含まれません。"

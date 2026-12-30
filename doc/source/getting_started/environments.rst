@@ -650,3 +650,40 @@ This includes HTTP errors, write or read timeouts and interrupted streams.
 For requests with ``logit_bias``, ``fallback`` follows the configured order.
 Xinference forwards the parameter unchanged to a selected external target.
 If it selects a local model, it returns HTTP 501 and stops.
+
+Inspect a routed chat request
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For ``local_first`` and ``fallback``, inspect the response headers from
+``/v1/chat/completions``. In this example a busy local model caused a switch
+to an external alias. The provider display name is optional. Decode percent
+escapes in the backend and provider values.
+
+.. code-block:: text
+
+   X-Request-ID: chat-42
+   X-Xinference-Router-Strategy: fallback
+   X-Xinference-Router-Backend: external:fast
+   X-Xinference-Router-Provider: Example%20Cloud
+   X-Xinference-Router-Reason: overloaded
+   X-Xinference-Router-Attempts: 2
+
+``primary`` means the first eligible target was selected. Otherwise the reason
+describes the last switch. Targets excluded by local-only or cache isolation
+rules do not count as attempts.
+
+Find ``X-Request-ID`` in the API host's ``routed_chat`` log to see the ordered
+attempts, outcome and elapsed time in milliseconds. This record excludes
+message content and credentials. Streaming duration includes generation.
+A stream can fail after HTTP 200. When OpenTelemetry is enabled, the request
+span also includes routing attributes and attempt events.
+
+With metrics enabled, query ``/metrics`` on the API host. Each request
+contributes one outcome and one duration. Each switch contributes one
+fallback. Model names and request IDs stay out of metric labels.
+
+.. code-block:: text
+
+   xinference:routed_chat_requests_total
+   xinference:routed_chat_fallbacks_total
+   xinference:routed_chat_duration_seconds
