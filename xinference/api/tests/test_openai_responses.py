@@ -274,6 +274,21 @@ def test_chat_to_response_maps_reasoning_text_and_calls():
     assert response["usage"]["output_tokens"] == 5
 
 
+def test_chat_refusal_round_trips_as_assistant_history():
+    req = parse_responses_request({"model": "m", "input": "x"})
+    message = {"content": None, "refusal": "I cannot answer."}
+    response = chat_to_response({"choices": [{"message": message}]}, req)
+    (item,) = response["output"]
+    assert item["type"] == "message"
+    assert item["role"] == "assistant"
+    assert item["content"] == [{"type": "refusal", "refusal": "I cannot answer."}]
+
+    history = parse_responses_request({"model": "m", "input": response["output"]})
+    assert history.chat_body["messages"] == [
+        {"role": "assistant", "content": "I cannot answer."}
+    ]
+
+
 def test_truncated_chat_is_incomplete():
     req = parse_responses_request({"model": "m", "input": "x"})
     response = chat_to_response(
@@ -821,6 +836,31 @@ def _assert_output_item_history(
     assert [event["item"] for event in done] == output
     assert [event["sequence_number"] for event in events] == list(range(len(events)))
     return output
+
+
+@pytest.mark.asyncio
+async def test_stream_refusal_after_reasoning():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            {"choices": [{"delta": {"reasoning_content": "why"}}]},
+            {"choices": [{"delta": {"refusal": "I cannot "}}]},
+            {"choices": [{"delta": {"refusal": "answer."}, "finish_reason": "stop"}]},
+        ],
+        req,
+    )
+    _, item = _assert_output_item_history(events, ["reasoning", "message"])
+    part = {"type": "refusal", "refusal": "I cannot answer."}
+    assert item["content"] == [part]
+    added, first, second, done, closed = [
+        event for event in events if event.get("item_id") == item["id"]
+    ]
+    assert added["part"] == {"type": "refusal", "refusal": ""}
+    assert first["type"] == second["type"] == "response.refusal.delta"
+    assert [first["delta"], second["delta"]] == ["I cannot ", "answer."]
+    assert done["type"] == "response.refusal.done"
+    assert done["refusal"] == part["refusal"]
+    assert closed["part"] == part
 
 
 @pytest.mark.asyncio
