@@ -175,6 +175,9 @@ class F5TTSMLXModel(MLXModelThreadMixin):
                 raise ValueError("`prompt_text` cannot be empty")
 
         audio, sr = sf.read(prompt_speech_path)
+        if audio.ndim > 1:
+            # F5-TTS expects mono audio.
+            audio = audio.mean(axis=1)
         audio = ensure_sample_rate(audio, sr, SAMPLE_RATE)
 
         audio = mx.array(audio)
