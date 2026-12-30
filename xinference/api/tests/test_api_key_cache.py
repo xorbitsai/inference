@@ -52,33 +52,33 @@ def test_build_entry_expiry(expires_at, expected, valid):
 )
 def test_build_entry_expiry_accepts_datetime_objects(expires_at, expected, valid):
     cache = object.__new__(ApiKeyCache)
-    entry = cache._build_entry(    
+    entry = cache._build_entry(
         {
             "id": 1,
-            "user_id": 1,   
-            "key_hash": "test-hash",    
-            "key_prefix": "test-prefix", 
-            "expires_at": expires_at,       
-        }    
+            "user_id": 1,
+            "key_hash": "test-hash",
+            "key_prefix": "test-prefix",
+            "expires_at": expires_at,
+        }
     )
     assert entry.expires_at == expected
     assert entry.is_valid() is valid
 
 
-@pytest.mark.parametrize(  
-    "expires_at",  
+@pytest.mark.parametrize(
+    "expires_at",
     ["not-a-date", "2099-13-01T00:00:00Z", " ", 12345, "", 0, False],
 )
 def test_build_entry_unparseable_expiry_fails_closed(expires_at):
     cache = object.__new__(ApiKeyCache)
     entry = cache._build_entry(
-        { 
-            "id": 1,   
-            "user_id": 1, 
+        {
+            "id": 1,
+            "user_id": 1,
             "key_hash": "test-hash",
             "key_prefix": "test-prefix",
-            "expires_at": expires_at,       
-        } 
+            "expires_at": expires_at,
+        }
     )
     assert entry.expires_at == datetime.min
     assert entry.is_valid() is False
