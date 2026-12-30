@@ -99,11 +99,11 @@ Worker 端指标主要反映**单节点上的模型推理质量与服务负载**
 | `xinference:model_request_limit` | Gauge | requests | 模型配置的最大并发请求上限 |
 | `xinference:model_last_load_duration_seconds` | Gauge | seconds | 最近一次模型加载耗时（含权重下载与初始化） |
 
-**标签（与 Supervisor 端统一）：** `model_uid`（base uid，不含副本后缀）、`replica_index`（0 基，单副本=`0`）、`model_type`（`LLM`/`embedding`/`rerank`/`image`/`audio`/`video`）、`worker_address`、`model_name`、`engine`、`format`、`quantization`、`gpu_index`。
+**标签（与 Supervisor 端统一）：** `model_uid`（base uid，不含副本后缀）、`replica_index`（0 基，单副本=`0`）、`model_type`（`LLM`/`embedding`/`rerank`/`image`/`audio`/`video`）、`worker_address`、`model_name`、`engine`、`format`、`quantization`、`gpu_index`。`model_request_total` 还带有 `stream` 标签（`true`/`false`/`unknown`），本表其他指标没有该标签，因此两者相除前需先聚合掉 `stream`。
 
 **用途：**
 - QPS = `rate(model_request_total)`
-- 错误率 = `rate(model_request_errors_total) / rate(model_request_total)`（SLO 核心）
+- 错误率 = `sum without (stream) (rate(xinference:model_request_errors_total[5m])) / sum without (stream) (rate(xinference:model_request_total[5m]))`（SLO 核心）
 - P50 / P95 / P99 延迟 = `histogram_quantile(...)`
 - 当前并发负载率 = `model_serve_count / model_request_limit`（用于弹性扩缩容）
 - 冷启动耗时 = `model_last_load_duration_seconds`
