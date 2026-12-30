@@ -5348,10 +5348,70 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             attached.append((data, metadata))
         return attached
 
+    @staticmethod
+    def _parse_media_limits(
+        raw_limit: Any,
+    ) -> Tuple[Dict[str, VLLMMultimodalLimit], Dict[str, int]]:
+        if isinstance(raw_limit, dict):
+            candidate = raw_limit
+        else:
+            if isinstance(raw_limit, list):
+                # Web UI may split the JSON string into multiple list items.
+                raw_value = ",".join(str(item).strip() for item in raw_limit)
+            else:
+                raw_value = str(raw_limit)
+            candidate = json.loads(raw_value)
+        if not isinstance(candidate, dict):
+            raise ValueError("expected an object")
+        parsed_counts = {}
+        for key, value in candidate.items():
+            if not isinstance(key, str):
+                raise ValueError("expected string modality names")
+            if type(value) is int:
+                count_value: Any = value
+            elif isinstance(value, dict):
+                count_value = value.get("count")
+            else:
+                count_value = None
+            if type(count_value) is not int or count_value < 0:
+                raise ValueError(
+                    "expected non-negative integer limits or objects "
+                    "with a non-negative integer count"
+                )
+            parsed_counts[key] = cast(int, count_value)
+        return copy.deepcopy(candidate), parsed_counts
+
+    @staticmethod
+    def validate_launch_config(
+        llm_family: "LLMFamilyV2", model_config: Dict[str, Any]
+    ) -> None:
+        if not llm_family.has_architecture("GlmLoopForConditionalGeneration"):
+            return
+        # GLM Loop media preprocessing requires vLLM's Rust frontend.
+        raw_limit = model_config.get("limit_mm_per_prompt")
+        counts: Dict[str, int] = {}
+        if raw_limit is not None:
+            try:
+                _, counts = VLLMMultiModel._parse_media_limits(raw_limit)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Invalid GLM-5.4 limit_mm_per_prompt") from exc
+        if any(counts.values()) or model_config.get("enable_mm_embeds"):
+            raise ValueError(
+                "GLM-5.4 on vLLM supports text only. Use SGLang or Transformers for images."
+            )
+
     def _sanitize_model_config(
         self, model_config: Optional[VLLMModelConfig]
     ) -> VLLMModelConfig:
-        glm_loop = self.model_family.has_architecture("GlmLoopForConditionalGeneration")
+        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
+            self.validate_launch_config(
+                self.model_family, cast(dict, model_config or {})
+            )
+            model_config = super()._sanitize_model_config(model_config)
+            self._explicit_limit_mm_per_prompt = {"image": 0, "video": 0}
+            model_config["limit_mm_per_prompt"] = {"image": 0, "video": 0}
+            return model_config
+
         had_explicit_limit = bool(
             isinstance(model_config, dict)
             and "limit_mm_per_prompt" in model_config
@@ -5363,37 +5423,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         if had_explicit_limit:
             raw_limit = model_config.get("limit_mm_per_prompt")
             try:
-                if isinstance(raw_limit, dict):
-                    candidate = raw_limit
-                else:
-                    if isinstance(raw_limit, list):
-                        # Web UI may split the JSON string into multiple list items.
-                        raw_value = ",".join(str(item).strip() for item in raw_limit)
-                    else:
-                        raw_value = str(raw_limit)
-                    candidate = json.loads(raw_value)
-                if not isinstance(candidate, dict):
-                    raise ValueError("expected an object")
-                parsed_counts = {}
-                for key, value in candidate.items():
-                    if not isinstance(key, str):
-                        raise ValueError("expected string modality names")
-                    if type(value) is int:
-                        count_value: Any = value
-                    elif isinstance(value, dict):
-                        count_value = value.get("count")
-                    else:
-                        count_value = None
-                    if type(count_value) is not int or count_value < 0:
-                        raise ValueError(
-                            "expected non-negative integer limits or objects "
-                            "with a non-negative integer count"
-                        )
-                    parsed_counts[key] = cast(int, count_value)
-                parsed_limit = copy.deepcopy(candidate)
+                parsed_limit, parsed_counts = self._parse_media_limits(raw_limit)
             except Exception as e:  # noqa: BLE001
-                if glm_loop:
-                    raise ValueError("Invalid GLM-5.4 limit_mm_per_prompt") from e
                 logger.warning(
                     "Failed to parse limit_mm_per_prompt %r; using compatibility "
                     "fallback for request preflight: %s",
@@ -5401,18 +5432,6 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     e,
                 )
                 had_explicit_limit = False
-
-        if glm_loop:
-            # GLM Loop media preprocessing requires vLLM's Rust frontend.
-            if any((parsed_counts or {}).values()) or model_config.get(
-                "enable_mm_embeds"
-            ):
-                raise ValueError(
-                    "GLM-5.4 on vLLM supports text only. Use SGLang or Transformers for images."
-                )
-            self._explicit_limit_mm_per_prompt = {"image": 0, "video": 0}
-            model_config["limit_mm_per_prompt"] = {"image": 0, "video": 0}
-            return model_config
 
         self._explicit_limit_mm_per_prompt = (
             parsed_counts if had_explicit_limit else None

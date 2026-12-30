@@ -44,6 +44,12 @@ def test_glm54(monkeypatch, hub, fmt, quant, suffix):
         "transformers @ git+https://github.com/huggingface/transformers.git@"
         'c9a275744daae829fea9af9917d3342a50f50fb3 ; #engine# == "Transformers"',
     } <= set(family.virtualenv.packages)
+    assert {
+        'accelerate>=1.1.0 ; #engine# == "Transformers"',
+        '#system_torch# ; #engine# == "Transformers"',
+        '#system_torchvision# ; #engine# == "Transformers"',
+    } <= set(family.virtualenv.packages)
+    assert 'torchvision ; #engine# == "Transformers"' not in family.virtualenv.packages
     # qwen_omni_utils imports audioread even for image-only requests.
     assert 'audioread ; #engine# == "vllm"' in family.virtualenv.packages
     assert set(family.virtualenv.online_only_engines) == {
@@ -538,3 +544,103 @@ def test_glm54_real_processor():
     assert batch["pixel_values"].numel() > 0
     prompt = model._processor.tokenizer.decode(batch["input_ids"][0])
     assert "lookup items" in prompt and "describe" in prompt
+
+
+@pytest.mark.parametrize("virtual_env", [True, False])
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"limit_mm_per_prompt": {"image": 1}},
+        {"limit_mm_per_prompt": '{"video":{"count":1}}'},
+        {"limit_mm_per_prompt": "invalid"},
+        {"enable_mm_embeds": True},
+    ],
+)
+def test_glm54_reject_media_before_download(monkeypatch, virtual_env, config):
+    from .. import llm_family
+    from ..cache_manager import LLMCacheManager
+    from ..core import create_llm_model_instance
+
+    route = "check_engine_by_spec_parameters"
+    if virtual_env:
+        route += "_with_virtual_env"
+    monkeypatch.setattr(llm_family, route, lambda *args, **kwargs: vl.VLLMMultiModel)
+    monkeypatch.setattr(vl, "_glm54_runtime_error", lambda: None)
+    monkeypatch.setattr(
+        LLMCacheManager, "cache", lambda self: pytest.fail("download started")
+    )
+    with pytest.raises(ValueError, match="GLM-5.4"):
+        create_llm_model_instance(
+            "test",
+            "glm-5.4",
+            "vLLM",
+            "pytorch",
+            754,
+            "none",
+            enable_virtual_env=virtual_env,
+            **config,
+        )
+
+
+def test_glm54_offline_processor():
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import (
+        Glm4vImageProcessor,
+        Glm4vProcessor,
+        Glm4vVideoProcessor,
+        PreTrainedTokenizerFast,
+    )
+
+    from ..transformers.multimodal.glm_loop import GlmLoopModel
+
+    # CI's Transformers predates Glm5Next. Exercise real content traversal and
+    # GLM-5.4 Jinja rendering with a local vocabulary and structured text parts.
+    backend = Tokenizer(
+        WordLevel(
+            {
+                "[UNK]": 0,
+                "hello": 1,
+                "lookup": 2,
+                "reply": 3,
+                "<|image|>": 4,
+                "<|video|>": 5,
+            },
+            unk_token="[UNK]",
+        )
+    )
+    backend.pre_tokenizer = Whitespace()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]")
+    model = object.__new__(GlmLoopModel)
+    model.model_family = match_llm("glm-5.4", "pytorch", 754, "none")
+    model._model = SimpleNamespace(device="cpu")
+    model.prepare_parse_reasoning_content(True, True)
+    model._processor = Glm4vProcessor(
+        image_processor=Glm4vImageProcessor(),
+        tokenizer=tokenizer,
+        video_processor=Glm4vVideoProcessor(),
+        chat_template=model.model_family.chat_template,
+    )
+    messages = [
+        {"role": role, "content": [{"type": "text", "text": text}]}
+        for role, text in [("user", "hello"), ("assistant", "reply"), ("user", "hello")]
+    ]
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    for enabled in (False, True):
+        config = {"chat_template_kwargs": {"reasoning_content": None}}
+        if enabled:
+            config["tools"] = tools
+        ids = model.build_inputs_from_messages(messages, config)["input_ids"][
+            0
+        ].tolist()
+        assert ids.count(1) == 2 and 3 in ids
+        assert (2 in ids) == enabled

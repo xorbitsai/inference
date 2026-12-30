@@ -178,8 +178,9 @@
         "audioread ; #engine# == \"vllm\"",
         "transformers @ git+https://github.com/huggingface/transformers.git@c9a275744daae829fea9af9917d3342a50f50fb3 ; #engine# == \"Transformers\"",
         "#system_numpy# ; #engine# == \"Transformers\"",
-        "accelerate ; #engine# == \"Transformers\"",
-        "torchvision ; #engine# == \"Transformers\"",
+        "accelerate>=1.1.0 ; #engine# == \"Transformers\"",
+        "#system_torch# ; #engine# == \"Transformers\"",
+        "#system_torchvision# ; #engine# == \"Transformers\"",
         "pillow ; #engine# == \"Transformers\"",
         "#mlx_dependencies# ; #engine# == \"MLX\"",
         "#llama_cpp_dependencies# ; #engine# == \"llama.cpp\""

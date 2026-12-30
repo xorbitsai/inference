@@ -773,6 +773,9 @@ def create_llm_model_instance(
         token = virtualenv_discovery_var.set(bool(enable_virtual_env))
         try:
             validate_launch(llm_family)
+            validate_config = getattr(llm_cls, "validate_launch_config", None)
+            if callable(validate_config):
+                validate_config(llm_family, kwargs)
         finally:
             virtualenv_discovery_var.reset(token)
 
