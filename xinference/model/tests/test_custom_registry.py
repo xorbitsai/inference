@@ -14,6 +14,7 @@
 
 """Custom models must not reuse the cache directory of another model."""
 
+import json
 import os
 import subprocess
 import sys
@@ -565,3 +566,46 @@ def test_custom_image_rejects_invalid_controlnet_uri(
     with pytest.raises(ValueError, match="(?i)model URI"):
         registry.register(family, persist=False)
     assert registry.get_custom_models() == []
+
+
+def test_migrate_v1_llm_keeps_every_quantization(isolated_cache_home, tmp_path):
+    from ..custom import migrate_from_v1_to_v2
+    from ..llm.llm_family import CustomLLMFamilyV2
+
+    v1 = {
+        "version": 1,
+        "context_length": 2048,
+        "model_name": "registry-v1-llm",
+        "model_family": "my-family",
+        "model_lang": ["en"],
+        "model_ability": ["generate"],
+        "model_specs": [
+            {
+                "model_format": "ggufv2",
+                "model_size_in_billions": 1,
+                "quantizations": ["q4_0", "q8_0"],
+                "model_id": "test/registry-v1-llm",
+                "model_file_name_template": "model-{quantization}.gguf",
+            },
+            {
+                "model_format": "pytorch",
+                "model_size_in_billions": 1,
+                "quantizations": ["none"],
+                "model_id": "test/registry-v1-llm",
+            },
+        ],
+    }
+    directory = tmp_path / "model" / "llm"
+    directory.mkdir(parents=True)
+    (directory / "registry-v1-llm.json").write_text(json.dumps(v1))
+
+    migrate_from_v1_to_v2("llm", CustomLLMFamilyV2)
+
+    migrated = CustomLLMFamilyV2.parse_file(
+        tmp_path / "model" / "v2" / "llm" / "registry-v1-llm.json"
+    )
+    assert [(s.model_format, s.quantization) for s in migrated.model_specs] == [
+        ("ggufv2", "q4_0"),
+        ("ggufv2", "q8_0"),
+        ("pytorch", "none"),
+    ]
