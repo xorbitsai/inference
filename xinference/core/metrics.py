@@ -1337,7 +1337,7 @@ def update_security_gauges(auth_service) -> None:
                         expired += 1
                         continue
                 except ValueError:
-                    # Unparseable expiry: the key is treated as expired
+                    # Invalid expiry: the key is treated as expired
                     # (see ApiKeyCache._build_entry), so count it that way.
                     expired += 1
                     continue
