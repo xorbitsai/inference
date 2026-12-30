@@ -137,6 +137,17 @@ class KimiK3ToolParser(ToolParser):
                 return bool(self._attrs(sibling_arg).get("key"))
             position = sibling.end()
 
+    def _has_pending_tools_close_recovery(self, text: str, position: int) -> bool:
+        """Whether an unclosed argument already ends with a deferred recovery."""
+        call_close = self._CALL_CLOSE.search(text, position)
+        return call_close is not None and self._matches_recovery(
+            self._NEXT_CALL_RE,
+            text,
+            call_close.end(),
+            len(text),
+            allow_tools_close=True,
+        )
+
     def _find_outside_arguments(
         self,
         text: str,
@@ -370,7 +381,7 @@ class KimiK3ToolParser(ToolParser):
             call = self._decode_call(attrs, completed)
             return call[1] if call else {}
 
-        return tagged_string_start(
+        start = tagged_string_start(
             text,
             match.end(),
             name,
@@ -380,6 +391,11 @@ class KimiK3ToolParser(ToolParser):
             explicitly_typed=True,
             close_pattern=self._ARGUMENT_CLOSE,
         )
+        if start is not None and self._has_pending_tools_close_recovery(
+            text, start.position
+        ):
+            return None
+        return start
 
     def _locate_field(
         self, text: str, state: Dict[str, Any], body: int, name: str, attrs: str
@@ -402,6 +418,8 @@ class KimiK3ToolParser(ToolParser):
             end = self._ARGUMENT_CLOSE.search(text, field.end())
             if end is None:
                 if field["type"] not in (None, "string", "true"):
+                    return None
+                if self._has_pending_tools_close_recovery(text, field.end()):
                     return None
                 # Do not serialize pending fields until the reader can emit
                 # a character. A split closing marker may still mean empty.

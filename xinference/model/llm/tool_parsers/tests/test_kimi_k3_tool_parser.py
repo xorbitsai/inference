@@ -316,6 +316,55 @@ def test_literal_zero_arg_call_waits_for_following_boundary(suffix):
             if token is not None:
                 request_tool_state_var.reset(token)
 
+    if suffix:
+        full = (
+            prefix
+            + " end<|close|>argument<|sep|>"
+            + '<|open|>argument key="path" type="string"<|sep|>note.md<|close|>argument<|sep|>'
+            + "<|close|>call<|sep|>"
+            + parser.tools_close
+        )
+        stream = ArgumentStream()
+        previous = [""]
+        state = {"argument_stream": stream}
+        collected: list = []
+        stream_parser = KimiK3ToolParser()
+        tools_token = request_tools_var.set(TOOLS)
+        state_token = request_tool_state_var.set(state)
+        try:
+            first_events = stream.advance(
+                stream_parser,
+                stream_parser.locate_argument_start,
+                previous,
+                prefix,
+                prefix,
+                None,
+            )
+            assert first_events == []
+            previous[-1] = prefix
+            for current, delta, end_reason in (
+                (full, full[len(prefix) :], None),
+                (full, "", "stop"),
+            ):
+                collected.extend(
+                    stream.advance(
+                        stream_parser,
+                        stream_parser.locate_argument_start,
+                        previous,
+                        current,
+                        delta,
+                        end_reason,
+                    )
+                )
+                previous[-1] = current
+        finally:
+            request_tool_state_var.reset(state_token)
+            request_tools_var.reset(tools_token)
+        assert not stream.incomplete
+        assert [(name, args) for _, name, args, *_ in collected if name] == [
+            ("write_file", {"content": literal_end + " end", "path": "note.md"})
+        ]
+
 
 def test_missing_argument_end_does_not_hide_zero_arg_next_call():
     parser = KimiK3ToolParser()
@@ -371,6 +420,58 @@ def test_missing_argument_end_does_not_hide_zero_arg_next_call():
             finally:
                 if token is not None:
                     request_tool_state_var.reset(token)
+
+    assert _collect_argument_stream(trailing, len(trailing)) == expected_trailing
+
+    from ...utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.tool_parser = KimiK3ToolParser()
+    model.reasoning_parser = None
+    model.model_family = None
+    model.model_uid = "test-model"
+    previous = [""]
+    state = {}
+    calls: list = []
+    finish_reason = None
+    trailing_tools = TOOLS + [{"type": "function", "function": {"name": "status"}}]
+
+    def make_chunk(delta: str, end_reason):
+        return {
+            "id": "test",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "test-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": delta},
+                    "finish_reason": end_reason,
+                }
+            ],
+        }
+
+    for delta, end_reason in ((trailing, None), ("", "stop")):
+        for out in model._post_process_completion_chunks(
+            None,
+            "test-model",
+            make_chunk(delta, end_reason),
+            previous_texts=previous,
+            tool_call_state=state,
+            tools=trailing_tools,
+        ):
+            choice = out["choices"][0]
+            calls.extend(choice["delta"].get("tool_calls") or [])
+            finish_reason = choice["finish_reason"] or finish_reason
+    assert finish_reason == "tool_calls"
+    assert [
+        (
+            call["index"],
+            call["function"]["name"],
+            json.loads(call["function"]["arguments"]),
+        )
+        for call in calls
+    ] == [(0, "write_file", {"path": "a.md"}), (1, "status", {})]
 
     chained = (
         parser.tools_open
