@@ -1559,6 +1559,31 @@ async def test_abort_request_routes_execution_handle_across_replicas(monkeypatch
     )
     assert result == {"msg": "NO_OP"}
 
+    class OldActorWithCapability(OldActor):
+        async def supports_execution_handle(self):
+            return True
+
+    old_actor_with_capability = OldActorWithCapability()
+    capability_abort_calls = []
+
+    async def fake_capability_actor_call(actor, method, *args, **kwargs):
+        if method == "get_model_for_abort":
+            return old_actor_with_capability
+        if method == "abort_request":
+            capability_abort_calls.append(kwargs.copy())
+        return await getattr(actor, method)(*args, **kwargs)
+
+    monkeypatch.setattr(supervisor_module, "actor_call", fake_capability_actor_call)
+    result = await abort_request(
+        receiver, "model", "req-capability", execution_handle="live-handle"
+    )
+    assert result == {"msg": "NO_OP"}
+    assert len(capability_abort_calls) == 2
+    assert all(
+        call_kwargs.get("execution_handle") == "live-handle"
+        for call_kwargs in capability_abort_calls
+    )
+
     class InternalActor:
         async def supports_execution_handle(self):
             return True

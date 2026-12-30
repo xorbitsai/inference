@@ -2604,8 +2604,6 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             except Exception:
                 capacity = None
             issue = assistant_context_issue(capacity, minimum_context)
-            if issue:
-                raise AssistantModelUnavailableError(issue)
             request_id = kwargs.get("_priority_request_id") or kwargs.get("request_id")
             if request_id is not None:
                 kv_request = getattr(self, "_kv_requests", {}).get(request_id)
@@ -2613,6 +2611,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     raise RequestIdConflictError(
                         f"The request has been aborted: {request_id}"
                     )
+            if issue:
+                raise AssistantModelUnavailableError(issue)
         self._validate_cache_salt(args, kwargs)
         raw_params = kwargs.get("raw_params")
         args, kwargs = self._prepare_request_priority(

@@ -1628,6 +1628,46 @@ async def test_valid_json_kwargs(api_client, path, handler, payload, required, k
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path,handler,payload,required", JSON_ENDPOINTS)
+async def test_internal_request_fields_are_dropped_before_model(
+    api_client, path, handler, payload, required
+):
+    internal = {
+        "inference_execution_handle": "exec-handle",
+        "_priority_request_id": "priority-request",
+        "_request_priority": 9,
+        "_chat_reservation_id": "reservation",
+    }
+    request_id = "public-request"
+    opts = {"request_id": request_id, **internal}
+    kwargs_json = json.dumps({**opts, "seed": 7})
+    if handler in ("create_embedding", "convert_ids_to_tokens"):
+        body = {**payload, **opts}
+        if handler == "create_embedding":
+            body["dimensions"] = 128
+    else:
+        body = {**payload, "kwargs": kwargs_json}
+    async with api_client.client as client:
+        response = await client.post(path, json=body)
+    assert response.status_code == 200, response.text
+    method = {
+        "create_embedding": "create_embedding",
+        "convert_ids_to_tokens": "convert_ids_to_tokens",
+        "rerank": "rerank",
+        "create_images": "text_to_image",
+        "create_videos": "text_to_video",
+        "create_speech": "speech",
+    }[handler]
+    forwarded = getattr(api_client.model, method).call_args.kwargs
+    assert not set(internal).intersection(forwarded)
+    assert forwarded["request_id"] == request_id
+    if handler == "create_embedding":
+        assert forwarded["dimensions"] == 128
+    elif handler not in ("convert_ids_to_tokens",):
+        assert forwarded["seed"] == 7
+
+
+@pytest.mark.asyncio
 async def test_embedding_top_level_options_are_preserved(api_client):
     async with api_client.client as client:
         response = await client.post(

@@ -316,15 +316,19 @@ unique for each live execution until stream/task cleanup, and invalid or
 colliding handles fail closed rather than being converted to public request-id
 conflicts or retried by bare ID. Conditional abort returns ``DONE`` only for
 the matching owner and ``NO_OP`` for a mismatched owner or unsupported target.
-Mismatched or unsupported conditional ownership is side-effect-free, while a
-matching ``DONE`` may install the configured KV block window.
+Rejection due to a mismatch or unsupported capability does not alter state
+for the mismatched party. A matching ``DONE`` may install the configured KV
+block window. A target or engine may also return ``NOT_FOUND``.
+When a request has a matching forwarding target and no lease, cancellation is
+recorded before the target is called and is not undone if the target returns
+``NO_OP`` or ``NOT_FOUND``.
 Callers and retry logic must preserve the execution handle and must not
 fabricate or reuse it.
 
 The REST helper capability probe may fail or time out, in which case it omits
 the internal ``execution_handle`` from model kwargs, whereas the Supervisor
 conditional-abort capability probe fails closed and returns ``NO_OP`` without
-attempting a bare request-ID fallback. A matching ``DONE`` may also cancel.
+attempting a bare request-ID fallback.
 
 The supervisor verifies matching worker extensions and supplies the live worker inventory to resource filters. Filters may narrow visible GPU indices or raise to reject admission, including CPU launches. Allocation and process creation both check policy, covering preparation and recovery. Named control operations run on the supervisor; extensions must validate their operation names and payloads. The default frontend navigation configuration is empty and can be composed by a distribution build.
 

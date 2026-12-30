@@ -4582,9 +4582,10 @@ async def test_reload_admission_kv_abort_waits_for_record_metrics_release_matche
 
 @pytest.mark.parametrize("handoff", [True, False])
 @pytest.mark.parametrize("request_key", ["request_id", "_priority_request_id"])
+@pytest.mark.parametrize("capacity", [4096, None, 2048])
 @pytest.mark.asyncio
 async def test_reload_admission_kv_abort_waits_for_context_length_release_matches_execution_handle(
-    handoff, request_key
+    handoff, request_key, capacity
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -4607,7 +4608,7 @@ async def test_reload_admission_kv_abort_waits_for_context_length_release_matche
     async def wait_for_context_release(*args, **kwargs):
         context_paused.set()
         await context_release.wait()
-        return 4096
+        return capacity
 
     actor.get_runtime_context_length = AsyncMock(side_effect=wait_for_context_release)
     request_id = "reload-context-bound"

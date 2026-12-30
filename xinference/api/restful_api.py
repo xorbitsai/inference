@@ -335,6 +335,37 @@ def _open_upload_image(fp: Any, field: str) -> Image.Image:
     return image
 
 
+_INTERNAL_RESERVED_KWARGS = frozenset(
+    {
+        "inference_execution_handle",
+        "_priority_request_id",
+        "_request_priority",
+        "_request_priority_capacity",
+        "_chat_reservation_id",
+        "_priority_managed",
+        "_cancel_async_on_abort",
+        "_wait_for_sync_on_cancel",
+        "_minimum_context_window",
+        "_expected_assistant_setup_id",
+        "_embedding_reservation_id",
+        "_embedding_admitted",
+        "_embedding_queue_budget",
+        "_replica_queue_budget",
+        "_batch_queue_budget",
+        "_speech_call_id",
+        "_ocr_call_id",
+    }
+)
+
+
+def _sanitize_public_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        key: value
+        for key, value in kwargs.items()
+        if key not in _INTERNAL_RESERVED_KWARGS
+    }
+
+
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
     if kwargs is None:
         return {}
@@ -347,7 +378,7 @@ def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
         ) from e
     if not isinstance(parsed_kwargs, dict):
         raise HTTPException(status_code=400, detail="kwargs must be a JSON object")
-    return parsed_kwargs
+    return _sanitize_public_kwargs(parsed_kwargs)
 
 
 # One base64-encoded 512 MiB media reference plus bounded JSON/config overhead.
@@ -5355,7 +5386,9 @@ class RESTfulAPI(CancelMixin):
             "_replica_queue_budget",
             "_batch_queue_budget",
         }
-        kwargs = {key: value for key, value in payload.items() if key not in exclude}
+        kwargs = _sanitize_public_kwargs(
+            {key: value for key, value in payload.items() if key not in exclude}
+        )
         if "truncate_prompt_tokens" in kwargs:
             # Forward the integer the schema validated, not the raw JSON value.
             kwargs["truncate_prompt_tokens"] = body.truncate_prompt_tokens
@@ -5448,7 +5481,9 @@ class RESTfulAPI(CancelMixin):
             "input",
             "user",
         }
-        kwargs = {key: value for key, value in payload.items() if key not in exclude}
+        kwargs = _sanitize_public_kwargs(
+            {key: value for key, value in payload.items() if key not in exclude}
+        )
 
         model = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
@@ -5987,8 +6022,9 @@ class RESTfulAPI(CancelMixin):
         )
 
         try:
-            kwargs = body.dict(exclude_none=True)
+            kwargs = body.dict(exclude_none=True, exclude={"kwargs"})
             kwargs.update(extra_kwargs)
+            kwargs = _sanitize_public_kwargs(kwargs)
             image_list = await model.txt2img(
                 **kwargs,
             )
@@ -6024,8 +6060,9 @@ class RESTfulAPI(CancelMixin):
         )
 
         try:
-            kwargs = body.dict(exclude_none=True)
+            kwargs = body.dict(exclude_none=True, exclude={"kwargs"})
             kwargs.update(extra_kwargs)
+            kwargs = _sanitize_public_kwargs(kwargs)
             image_list = await model.img2img(
                 **kwargs,
             )
@@ -6707,7 +6744,9 @@ class RESTfulAPI(CancelMixin):
             args = []
 
         exclude = {"model", "args"}
-        kwargs = {key: value for key, value in payload.items() if key not in exclude}
+        kwargs = _sanitize_public_kwargs(
+            {key: value for key, value in payload.items() if key not in exclude}
+        )
 
         model = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
@@ -8391,6 +8430,7 @@ class RESTfulAPI(CancelMixin):
 
             kwargs = dict(body)
             kwargs.pop("controlnet_images", None)
+            kwargs = _sanitize_public_kwargs(kwargs)
             result = await model.controlnet_detect(**kwargs)
             return Response(content=result, media_type="application/json")
         except ValueError as e:
