@@ -183,9 +183,20 @@ def test_generate_package_lists_from_docker_sources(tmp_path, platform):
         gemma_source
         in next(pin for pin in pins if pin["spec"] == "vllm>=0.32.0")["sources"]
     )
+    by_spec = {pin["spec"]: pin for pin in pins}
+    # DT-OCR needs Paddle's Linux ARM64 wheel for both engines. The mirror
+    # must see the Simple index root, scoped to the PaddlePaddle pin.
+    paddle_index = "https://www.paddlepaddle.org.cn/packages/stable/cpu"
+    paddle = by_spec["paddlepaddle==3.3.0"]
+    assert paddle_index in paddle["extra_index_urls"]
+    for engine in ("transformers", "vllm"):
+        assert (
+            f"image/models/DT-OCR-1.0.json:DT-OCR-1.0 ({engine})" in paddle["sources"]
+        )
+    assert paddle_index not in by_spec["torch"].get("extra_index_urls", [])
+
     # Each group should resolve from one shared vLLM requirement without
     # retaining the old version-specific CUDA indexes.
-    by_spec = {pin["spec"]: pin for pin in pins}
     for spec, models in (
         # Preserve the vLLM stack used by the existing FlashInfer AOT hook.
         ("vllm==0.21.0", {"qwen3.5", "qwen3.6", "Ornith-1.0-35B"}),

@@ -51,6 +51,7 @@ from urllib.parse import unquote, urlsplit
 from packaging.requirements import InvalidRequirement, Requirement
 
 PLATFORM_MACHINE = {"amd64": "x86_64", "arm64": "aarch64"}
+PADDLE_CPU_INDEX = "https://www.paddlepaddle.org.cn/packages/stable/cpu"
 
 SYSTEM_PLACEHOLDER_RE = re.compile(r"^#system_([a-z0-9_-]+)#$")
 ENGINE_MARKER_RE = re.compile(r"#(?:model_)?engine#\s*==\s*['\"]([^'\"]+)['\"]")
@@ -365,6 +366,9 @@ def main() -> None:
             if isinstance(extra_index_url, str)
             else list(extra_index_url or [])
         )
+        find_links = settings.get("find_links") or []
+        if isinstance(find_links, str):
+            find_links = [find_links]
         concrete = [p for p in packages if not is_dependency_macro(p)]
         candidate_engines: Set[Optional[str]] = {None}
         for pkg in concrete:
@@ -419,7 +423,15 @@ def main() -> None:
                 if is_find_links_only_requirement(model_name, spec):
                     find_links_only_pins.setdefault(spec, set()).add(source)
                     continue
-                _add(spec, source, candidate_indexes)
+                # Paddle's ARM64 wheels are on a Simple project page. Use its
+                # parent index for this pin only, not for shared pins like torch.
+                indexes = candidate_indexes
+                if (
+                    spec.startswith("paddlepaddle==")
+                    and f"{PADDLE_CPU_INDEX}/paddlepaddle/" in find_links
+                ):
+                    indexes = [*indexes, PADDLE_CPU_INDEX]
+                _add(spec, source, indexes)
 
     (out / "urls.txt").write_text("".join(f"{u}\n" for u in sorted(urls)))
     (out / "git.txt").write_text(
