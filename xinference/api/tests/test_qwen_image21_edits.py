@@ -241,10 +241,18 @@ def _run_image_edits_with_extra_options(
     return called.call_args.kwargs
 
 
+@pytest.fixture(params=[False, True], ids=["pillow", "pillow-before-10.1"])
+def pillow_version(monkeypatch, request):
+    if request.param:
+        monkeypatch.delattr(Image.Image, "has_transparency_data", raising=False)
+
+
 @pytest.mark.parametrize(
     "mode, fmt", [("RGBA", "PNG"), ("P", "PNG"), ("RGBA", "GIF"), ("LA", "PNG")]
 )
-def test_image_edits_put_transparent_images_on_white(monkeypatch, mode, fmt):
+def test_image_edits_put_transparent_images_on_white(
+    monkeypatch, pillow_version, mode, fmt
+):
     logo = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
     logo.paste((90, 90, 90, 255), (4, 0, 8, 8))
     logo = logo.quantize() if mode == "P" else logo.convert(mode)
@@ -260,6 +268,20 @@ def test_image_edits_put_transparent_images_on_white(monkeypatch, mode, fmt):
     assert image.mode == "RGB"
     assert image.getpixel((0, 0)) == (255, 255, 255)
     assert image.getpixel((7, 0)) == (90, 90, 90)
+
+
+def test_image_edits_accept_opaque_jpeg(monkeypatch, pillow_version):
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), (90, 90, 90)).save(buffer, format="JPEG")
+    buffer.seek(0)
+    upload = UploadFile(buffer, filename="photo.jpg")
+
+    image = _run_image_edits_with_extra_options(monkeypatch, False, None, upload)[
+        "image"
+    ]
+
+    assert image.mode == "RGB"
+    assert image.getpixel((0, 0)) == (90, 90, 90)
 
 
 @pytest.mark.parametrize(

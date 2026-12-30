@@ -326,6 +326,15 @@ def _open_upload_image(fp: Any, field: str) -> Image.Image:
     return image
 
 
+def _has_transparency(image: Image.Image) -> bool:
+    # Pillow before 10.1 has no has_transparency_data.
+    return getattr(
+        image,
+        "has_transparency_data",
+        "A" in image.getbands() or "transparency" in image.info,
+    )
+
+
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
     if kwargs is None:
         return {}
@@ -6530,7 +6539,7 @@ class RESTfulAPI(CancelMixin):
 
                 if preserve_alpha:
                     pil_image = pil_image.convert("RGBA")
-                elif pil_image.has_transparency_data:
+                elif _has_transparency(pil_image):
                     # Palette and grayscale images can be transparent as well.
                     pil_image = pil_image.convert("RGBA")
                     background = Image.new("RGB", pil_image.size, (255, 255, 255))
