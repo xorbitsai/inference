@@ -61,7 +61,7 @@ from ...types import (
 )
 from ...utils import dependency_import_guard
 from .core import chat_context_var
-from .media import load_media_bytes
+from .media import apply_exif_orientation, load_media_bytes
 from .reasoning_parser import MuseReasoningParser, ReasoningParser
 from .tool_controls import is_deepseek_v41_family
 from .tool_parsers.abstract_tool_parser import (
@@ -2388,7 +2388,7 @@ def _decode_image(_url):
 
 
 def _decode_image_without_rgb(_url):
-    return Image.open(BytesIO(load_media_bytes(_url)))
+    return apply_exif_orientation(Image.open(BytesIO(load_media_bytes(_url))))
 
 
 @typing.no_type_check
