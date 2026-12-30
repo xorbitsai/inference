@@ -71,36 +71,7 @@ class KimiK3ToolParser(ToolParser):
         _OPEN + r"\s*call\s+(?P<attrs>" + _TEXT_UNTIL_SEP + r")" + _SEP,
         re.DOTALL,
     )
-    _CALL_WITH_ARG_OR_END = (
-        _OPEN
-        + r"\s*call\s+(?P<call_attrs>"
-        + _TEXT_UNTIL_SEP
-        + r")"
-        + _SEP
-        + r"\s*(?:"
-        + _OPEN
-        + r"\s*argument\s+(?P<arg_attrs>"
-        + _TEXT_UNTIL_SEP
-        + r")"
-        + _SEP
-        + r"|"
-        + _CLOSE
-        + r"\s*call\s*"
-        + _SEP
-        + r")"
-    )
-    _NEXT_CALL_RE = re.compile(r"\s*" + _CALL_WITH_ARG_OR_END, re.DOTALL)
-    _NEXT_TOOLS_RE = re.compile(
-        r"\s*" + _OPEN + r"\s*tools\s*" + _SEP + r"\s*" + _CALL_WITH_ARG_OR_END,
-        re.DOTALL,
-    )
     _TOOLS_CLOSE_PREFIX_RE = re.compile(r"\s*" + _CLOSE + r"\s*tools\s*" + _SEP)
-    _CALL_OPEN_PREFIX = "<|open|>call"
-    _CALL_CLOSE_LITERAL = "<|close|>call<|sep|>"
-    _PARTIAL_CALL_OPEN_RE = re.compile(
-        _OPEN + r"\s*call\s+(?:(?!" + _SEP + r").)*$",
-        re.DOTALL,
-    )
 
     def _find_arg_open(
         self, text: str, start: int, end: int
@@ -112,74 +83,115 @@ class KimiK3ToolParser(ToolParser):
             pos = match.end()
         return None
 
-    def _matches_recovery(
+    @staticmethod
+    def _is_partial_tag(
+        tail: str, kind: str, name: str, *, with_attrs: bool = False
+    ) -> bool:
+        """Whether ``tail`` can still complete into ``<|kind|>name...<|sep|>``."""
+        marker = f"<|{kind}|>"
+        if len(tail) <= len(marker):
+            return marker.startswith(tail)
+        if not tail.startswith(marker):
+            return False
+        rest = tail[len(marker) :].lstrip()
+        if not rest:
+            return True
+        if len(rest) <= len(name):
+            return name.startswith(rest)
+        if not rest.startswith(name):
+            return False
+        after_name = rest[len(name) :]
+        if with_attrs:
+            return after_name[0].isspace() and "<|sep|>" not in after_name
+        if not after_name[0].isspace() and not after_name.startswith("<"):
+            return False
+        return "<|sep|>".startswith(after_name.lstrip())
+
+    def _classify_recovery(
         self,
-        pattern: Pattern[str],
         text: str,
         start: int,
         end: int,
         *,
+        after_tools_open: bool = False,
         allow_tools_close: bool = False,
-    ) -> bool:
-        match = pattern.match(text, start, end)
-        if match is None:
-            return False
-        if not self._attrs(match["call_attrs"]).get("tool"):
-            return False
-        arg_attrs = match["arg_attrs"]
-        if arg_attrs is not None:
-            return bool(self._attrs(arg_attrs).get("key"))
-        # Defer zero-arg recovery until the following boundary confirms a valid
-        # sibling call or the end of the tools section.
-        position = match.end()
+    ) -> str:
+        """Classify text after a candidate close as confirmed, pending, or literal."""
+        pos = start
+        if after_tools_open:
+            while pos < end and text[pos].isspace():
+                pos += 1
+            if pos == end:
+                return "pending"
+            tools_open = self._tools_open_re.match(text, pos, end)
+            if tools_open is None:
+                return (
+                    "pending"
+                    if self._is_partial_tag(text[pos:end], "open", "tools")
+                    else "literal"
+                )
+            pos = tools_open.end()
+
+        seen_zero_arg = False
         while True:
-            if allow_tools_close and self._TOOLS_CLOSE_PREFIX_RE.match(text, position):
-                return True
-            sibling = self._NEXT_CALL_RE.match(text, position, end)
-            if sibling is None or not self._attrs(sibling["call_attrs"]).get("tool"):
-                return False
-            sibling_arg = sibling["arg_attrs"]
-            if sibling_arg is not None:
-                return bool(self._attrs(sibling_arg).get("key"))
-            position = sibling.end()
+            while pos < end and text[pos].isspace():
+                pos += 1
+            if pos == end:
+                return "pending"
+            if seen_zero_arg:
+                if self._TOOLS_CLOSE_PREFIX_RE.match(text, pos):
+                    return "confirmed" if allow_tools_close else "pending"
+                if self._is_partial_tag(text[pos:end], "close", "tools"):
+                    return "pending"
+            call_open = self._CALL_OPEN_TAG_RE.match(text, pos, end)
+            if call_open is None:
+                return (
+                    "pending"
+                    if self._is_partial_tag(
+                        text[pos:end], "open", "call", with_attrs=True
+                    )
+                    else "literal"
+                )
+            if not self._attrs(call_open["attrs"]).get("tool"):
+                return "literal"
+            arg_pos = call_open.end()
+            while arg_pos < end and text[arg_pos].isspace():
+                arg_pos += 1
+            if arg_pos == end:
+                return "pending"
+            arg_open = self._ARG_OPEN_TAG_RE.match(text, arg_pos, end)
+            if arg_open is not None:
+                return (
+                    "confirmed"
+                    if self._attrs(arg_open["attrs"]).get("key")
+                    else "literal"
+                )
+            call_close = self._CALL_CLOSE.match(text, arg_pos, end)
+            if call_close is not None:
+                seen_zero_arg = True
+                pos = call_close.end()
+                continue
+            rest = text[arg_pos:end]
+            if self._is_partial_tag(
+                rest, "open", "argument", with_attrs=True
+            ) or self._is_partial_tag(rest, "close", "call"):
+                return "pending"
+            return "literal"
 
     def _has_pending_tools_close_recovery(self, text: str, position: int) -> bool:
         """Whether an unclosed argument already ends with an ambiguous recovery."""
         call_close = self._CALL_CLOSE.search(text, position)
         if call_close is None:
             return False
-        pos = call_close.end()
-        seen_zero_arg = False
-        while True:
-            while pos < len(text) and text[pos].isspace():
-                pos += 1
-            if pos == len(text):
-                return True
-            tail = text[pos:]
-            if seen_zero_arg and (
-                self.tools_close.startswith(tail)
-                or self._TOOLS_CLOSE_PREFIX_RE.match(text, pos) is not None
-            ):
-                return True
-            sibling = self._NEXT_CALL_RE.match(text, pos)
-            if sibling is not None:
-                if not self._attrs(sibling["call_attrs"]).get("tool"):
-                    return False
-                sibling_arg = sibling["arg_attrs"]
-                if sibling_arg is not None:
-                    return bool(self._attrs(sibling_arg).get("key"))
-                seen_zero_arg = True
-                pos = sibling.end()
-                continue
-            opener = self._CALL_OPEN_TAG_RE.match(text, pos)
-            if opener is not None:
-                if not self._attrs(opener["attrs"]).get("tool"):
-                    return False
-                rest = text[opener.end() :].lstrip()
-                return not rest or self._CALL_CLOSE_LITERAL.startswith(rest)
-            return self._CALL_OPEN_PREFIX.startswith(tail) or (
-                self._PARTIAL_CALL_OPEN_RE.match(text, pos) is not None
+        return (
+            self._classify_recovery(
+                text,
+                call_close.end(),
+                len(text),
+                allow_tools_close=False,
             )
+            != "literal"
+        )
 
     def _find_outside_arguments(
         self,
@@ -188,7 +200,8 @@ class KimiK3ToolParser(ToolParser):
         position: int,
         end: Optional[int] = None,
         *,
-        recovery: Optional[Pattern[str]] = None,
+        recovery: bool = False,
+        after_tools_open: bool = False,
         final: bool = False,
     ) -> Optional[re.Match[str]]:
         """Find ``marker`` outside ``<|open|>argument ...<|close|>argument<|sep|>``."""
@@ -204,12 +217,16 @@ class KimiK3ToolParser(ToolParser):
                 allow_tools_close = (
                     close is None and final and not output_truncated_var.get()
                 )
-                if recovery is not None and self._matches_recovery(
-                    recovery,
-                    text,
-                    found.end(),
-                    recovery_limit,
-                    allow_tools_close=allow_tools_close,
+                if (
+                    recovery
+                    and self._classify_recovery(
+                        text,
+                        found.end(),
+                        recovery_limit,
+                        after_tools_open=after_tools_open,
+                        allow_tools_close=allow_tools_close,
+                    )
+                    == "confirmed"
                 ):
                     return found
                 if close is None:
@@ -241,7 +258,7 @@ class KimiK3ToolParser(ToolParser):
                 self._CALL_CLOSE,
                 opener.end(),
                 limit,
-                recovery=self._NEXT_CALL_RE,
+                recovery=True,
                 final=final,
             )
             if close is None:
@@ -329,7 +346,8 @@ class KimiK3ToolParser(ToolParser):
             model_output,
             self._tools_close_re,
             start,
-            recovery=self._NEXT_TOOLS_RE,
+            recovery=True,
+            after_tools_open=True,
             final=final,
         )
         section_end = close_match.start() if close_match else len(model_output)
@@ -391,7 +409,8 @@ class KimiK3ToolParser(ToolParser):
                     text,
                     self._tools_close_re,
                     wrapper.end(),
-                    recovery=self._NEXT_TOOLS_RE,
+                    recovery=True,
+                    after_tools_open=True,
                 )
                 is not None
             ):
@@ -510,7 +529,8 @@ class KimiK3ToolParser(ToolParser):
             text,
             self._tools_close_re,
             state["kimi_cursor"],
-            recovery=self._NEXT_TOOLS_RE,
+            recovery=True,
+            after_tools_open=True,
         )
         limit = tools_close.start() if tools_close is not None else len(text)
         closed = False
@@ -536,7 +556,8 @@ class KimiK3ToolParser(ToolParser):
             text,
             self._tools_close_re,
             start,
-            recovery=self._NEXT_TOOLS_RE,
+            recovery=True,
+            after_tools_open=True,
             final=final,
         )
         end = close.start() if close is not None else len(text)

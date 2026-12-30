@@ -447,28 +447,8 @@ def test_missing_argument_end_does_not_hide_zero_arg_next_call():
         ] == expected_chained
 
 
-@pytest.mark.parametrize(
-    "split_name",
-    ["after_first_close", "after_status", "inside_tools_close", "single_chunk"],
-)
-def test_trailing_zero_arg_recovery_outgoing_deltas(split_name):
+def _collect_outgoing_chunks(pieces: list[str], tools: list[dict]):
     from ...utils import ChatModelMixin
-
-    parser = KimiK3ToolParser()
-    first = _make_call("write_file", {"path": "a.md", "content": "cut"})
-    first = first.replace("cut<|close|>argument<|sep|>", "cut")
-    trailing = parser.tools_open + first + _make_call("status", {}) + parser.tools_close
-    if split_name == "after_first_close":
-        cut = len(parser.tools_open) + len(first)
-        pieces = [trailing[:cut], trailing[cut:]]
-    elif split_name == "after_status":
-        cut = len(trailing) - len(parser.tools_close)
-        pieces = [trailing[:cut], trailing[cut:]]
-    elif split_name == "inside_tools_close":
-        cut = len(trailing) - 1
-        pieces = [trailing[:cut], trailing[cut:]]
-    else:
-        pieces = [trailing]
 
     model = ChatModelMixin()
     model.tool_parser = KimiK3ToolParser()
@@ -477,9 +457,9 @@ def test_trailing_zero_arg_recovery_outgoing_deltas(split_name):
     model.model_uid = "test-model"
     previous = [""]
     state: dict = {}
-    calls: list = []
+    names: dict[int, str] = {}
+    arguments: dict[int, str] = {}
     finish_reason = None
-    trailing_tools = TOOLS + [{"type": "function", "function": {"name": "status"}}]
 
     def make_chunk(delta: str, end_reason):
         return {
@@ -503,21 +483,65 @@ def test_trailing_zero_arg_recovery_outgoing_deltas(split_name):
             make_chunk(delta, end_reason),
             previous_texts=previous,
             tool_call_state=state,
-            tools=trailing_tools,
+            tools=tools,
         ):
             choice = out["choices"][0]
-            calls.extend(choice["delta"].get("tool_calls") or [])
+            for call in choice["delta"].get("tool_calls") or []:
+                index = call["index"]
+                function = call["function"]
+                if "name" in function:
+                    names[index] = function["name"]
+                arguments[index] = arguments.get(index, "") + function["arguments"]
             finish_reason = choice["finish_reason"] or finish_reason
 
-    assert finish_reason == "tool_calls"
-    assert [
-        (
-            call["index"],
-            call["function"]["name"],
-            json.loads(call["function"]["arguments"]),
+    return names, arguments, finish_reason
+
+
+@pytest.mark.parametrize("case", ["zero_arg", "with_arg", "zero_arg_then_arg"])
+def test_trailing_recovery_outgoing_deltas_all_splits(case):
+    parser = KimiK3ToolParser()
+    first = _make_call("write_file", {"path": "a.md", "content": "cut"})
+    first = first.replace("cut<|close|>argument<|sep|>", "cut")
+    prefix = parser.tools_open + first
+    if case == "zero_arg":
+        siblings = _make_call("status", {})
+        expected = [(0, "write_file", {"path": "a.md"}), (1, "status", {})]
+    elif case == "with_arg":
+        siblings = _make_call("notify", {"message": "ok"})
+        expected = [
+            (0, "write_file", {"path": "a.md"}),
+            (1, "notify", {"message": "ok"}),
+        ]
+    else:
+        siblings = _make_call("status", {}) + _make_call("notify", {"message": "ok"})
+        expected = [
+            (0, "write_file", {"path": "a.md"}),
+            (1, "status", {}),
+            (2, "notify", {"message": "ok"}),
+        ]
+    text = prefix + siblings + parser.tools_close
+    recovery_tools = TOOLS + [{"type": "function", "function": {"name": "status"}}]
+
+    split_cases: list[tuple[str, list[str]]] = [("single", [text])]
+    split_cases.extend(
+        (f"cut={cut}", [text[:cut], text[cut:]])
+        for cut in range(len(prefix), len(text))
+    )
+    failures = []
+    for label, pieces in split_cases:
+        names, arguments, finish_reason = _collect_outgoing_chunks(
+            pieces, recovery_tools
         )
-        for call in calls
-    ] == [(0, "write_file", {"path": "a.md"}), (1, "status", {})]
+        try:
+            got = [
+                (index, names[index], json.loads(arguments[index]))
+                for index in sorted(names)
+            ]
+        except json.JSONDecodeError:
+            got = None
+        if finish_reason != "tool_calls" or got != expected:
+            failures.append((label, finish_reason, names, arguments))
+    assert not failures, f"{len(failures)} failures, first: {failures[:5]}"
 
 
 def test_missing_argument_end_does_not_hide_next_call():
