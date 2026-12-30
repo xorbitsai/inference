@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import copy_context
 from dataclasses import replace
+from types import AsyncGeneratorType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -1042,33 +1043,42 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if finish is not None:
             finish(False, time.monotonic() if end_time is None else end_time)
 
+    async def _advance_async_stream(
+        self,
+        generator_uid: str,
+        generator: AsyncGeneratorType,
+        stream: Optional[_RequestStream],
+    ) -> Any:
+        # Check inside the read task, with no scheduling gap before anext.
+        # An explicit abort may have started aclose while this read was queued.
+        if stream is not None and stream.cancelled and generator.ag_running:
+            await stream.done.wait()
+        try:
+            return await anext(generator)
+        except StopAsyncIteration:
+            await self.__xoscar_destroy_generator__(generator_uid)
+            raise Exception("StopIteration") from None
+        except Exception as exc:
+            if not isinstance(exc, PrefillRedirect):
+                logger.exception("Failed to read generator %s", generator_uid)
+            await self.__xoscar_destroy_generator__(generator_uid)
+            raise
+
     async def __xoscar_next__(self, generator_uid: str):
         stream = self._get_request_stream(generator_uid)
+        generator = self._generators.get(generator_uid)
+        on_cancel = functools.partial(self._stop_stream_metrics, generator_uid)
         if (
             not getattr(self._model, "realtime_native_async", False)
             and self.__dict__.get("_request_priority_scheduler") is None
             and stream is None
         ):
-            generator = self._generators.get(generator_uid)
             if inspect.isasyncgen(generator):
                 # Bind the read before a concurrent destroy can drop the UID.
-                # Match Xoscar's async read task, cleanup and EOF signal.
-                async def advance_async():
-                    return await anext(generator)
-
-                try:
-                    return await _StreamRead(
-                        advance_async(),
-                        functools.partial(self._stop_stream_metrics, generator_uid),
-                    )
-                except StopAsyncIteration:
-                    await self.__xoscar_destroy_generator__(generator_uid)
-                    raise Exception("StopIteration") from None
-                except Exception as exc:
-                    if not isinstance(exc, PrefillRedirect):
-                        logger.exception("Failed to read generator %s", generator_uid)
-                    await self.__xoscar_destroy_generator__(generator_uid)
-                    raise
+                return await _StreamRead(
+                    self._advance_async_stream(generator_uid, generator, stream),
+                    on_cancel,
+                )
             try:
                 return await super().__xoscar_next__(generator_uid)
             except asyncio.CancelledError:
@@ -1078,8 +1088,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             raise RuntimeError("Concurrent reads of one model stream")
 
         sync = stream is not None and inspect.isgenerator(stream.stream)
-        on_cancel = functools.partial(self._stop_stream_metrics, generator_uid)
-        advance = super().__xoscar_next__(generator_uid)
+        if stream is not None and inspect.isasyncgen(generator):
+            advance = self._advance_async_stream(generator_uid, generator, stream)
+        else:
+            advance = super().__xoscar_next__(generator_uid)
         task = asyncio.create_task(advance) if sync else _StreamRead(advance, on_cancel)
         self._native_stream_next[generator_uid] = task
         try:
@@ -1124,7 +1136,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return
             try:
                 if inspect.isasyncgen(generator):
-                    await generator.aclose()
+                    if stream is not None and stream.aborting and generator.ag_running:
+                        await stream.done.wait()
+                    else:
+                        await generator.aclose()
                 elif stream is not None and inspect.isgenerator(generator):
                     await asyncio.to_thread(generator.close)
             finally:
