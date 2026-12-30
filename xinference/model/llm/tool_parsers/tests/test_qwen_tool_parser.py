@@ -250,8 +250,8 @@ def test_tool_parser_extract_calls_streaming_without_thinking_multi():
         None,
         None,
         None,
-        (None, "get_current_weather", None, 0),
         None,
+        (None, "get_current_weather", None, 0),
         None,
         None,
         None,
@@ -270,8 +270,8 @@ def test_tool_parser_extract_calls_streaming_without_thinking_multi():
         None,
         None,
         None,
-        (None, "get_current_weather", None, 1),
         None,
+        (None, "get_current_weather", None, 1),
         None,
         None,
         None,
@@ -393,8 +393,8 @@ def test_tool_parser_extract_calls_streaming_without_thinking():
         None,
         None,
         None,
-        (None, "get_current_weather", None, 0),
         None,
+        (None, "get_current_weather", None, 0),
         None,
         None,
         None,
@@ -566,8 +566,8 @@ def test_tool_parser_extract_calls_streaming_with_thinking():
         None,
         None,
         None,
-        (None, "get_current_weather", None, 0),
         None,
+        (None, "get_current_weather", None, 0),
         None,
         None,
         None,
@@ -697,8 +697,8 @@ def test_tool_parser_extract_calls_streaming_with_parser():
         None,
         None,
         None,
-        (None, "get_current_weather", None, 0),
         None,
+        (None, "get_current_weather", None, 0),
         None,
         None,
         None,
@@ -889,7 +889,7 @@ def test_streaming_tool_calls_keep_inter_call_content_in_generation_order():
     delta = (
         "</tool_call>"
         + inter_call_content
-        + '<tool_call>\n{"name": "web_search", "arguments":'
+        + '<tool_call>\n{"name": "web_search", "arguments": {'
     )
     current = first_partial + delta
 
@@ -1255,3 +1255,163 @@ def test_streaming_prose_after_tool_call_checks_only_new_and_held_text(monkeypat
         content, checked = stream([call, "Resume."] + chunks(run))
         assert content == "Resume." + run
         assert checked <= 3 * size + 64
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "[1, 2]",
+        '"plain"',
+        "42",
+        "null",
+        '{"name": 123, "arguments": {}}',
+        '{"name": true, "arguments": {}}',
+        '{"name": "", "arguments": {}}',
+        '{"name": "   ", "arguments": {}}',
+        '{"name": "f", "arguments": "not-a-dict"}',
+        '{"name": "f", "arguments": [1, 2]}',
+        '{"name": "f", "arguments": null}',
+        '{"name": "f", "arguments": 42}',
+        '{"name": "f", "arguments": true}',
+        '{"name": "f", "arguments": "{\\"a\\": 1}"}',
+    ],
+)
+def test_invalid_json_tool_call_fields_are_rejected(payload):
+    from ...utils import ChatModelMixin
+
+    parser = QwenToolParser()
+    text = f"<tool_call>{payload}</tool_call>"
+    assert parser.extract_tool_calls(text) == [(text, None, None)]
+    assert parser.extract_tool_calls_streaming([""], text, text) is None
+
+    sibling = text + '<tool_call>{"name": "good", "arguments": {"x": 1}}</tool_call>'
+    assert parser.extract_tool_calls(sibling) == [
+        (text, None, None),
+        (None, "good", {"x": 1}),
+    ]
+    assert parser.extract_tool_calls_streaming([""], sibling, sibling) == (
+        None,
+        "good",
+        {"x": 1},
+        1,
+    )
+
+    model = ChatModelMixin()
+    model.tool_parser = QwenToolParser()
+    model.reasoning_parser = None
+    model.model_family = None
+    model.model_uid = "test-model"
+    choice = model._post_process_completion(
+        None,
+        "test-model",
+        {
+            "id": "test",
+            "object": "text_completion",
+            "created": 0,
+            "model": "test-model",
+            "choices": [{"index": 0, "text": text, "finish_reason": "stop"}],
+        },
+    )["choices"][0]
+    assert choice["message"]["tool_calls"] == []
+    assert choice["message"]["content"] == text
+    assert choice["finish_reason"] == "stop"
+
+
+def _stream_qwen_chunks(text: str, *, split: bool, tools):
+    from ...utils import ChatModelMixin
+
+    pieces = list(text) if split else [text]
+    model = ChatModelMixin()
+    model.tool_parser = QwenToolParser()
+    model.reasoning_parser = None
+    model.model_family = None
+    model.model_uid = "test-model"
+    previous = [""]
+    state: dict = {}
+    deltas: list = []
+    reason = None
+
+    def make_chunk(delta: str, finish_reason):
+        return {
+            "id": "test",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "test-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": delta},
+                    "finish_reason": finish_reason,
+                }
+            ],
+        }
+
+    for piece in pieces + [""]:
+        out = model._post_process_completion_chunk(
+            None,
+            "test-model",
+            make_chunk(piece, "stop" if piece == "" else None),
+            previous_texts=previous,
+            tool_call_state=state,
+            tools=tools,
+        )
+        if out is None:
+            continue
+        choice = out["choices"][0]
+        deltas.extend(choice["delta"].get("tool_calls") or [])
+        reason = choice["finish_reason"] or reason
+    return deltas, reason
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_streaming_with_tools_skips_malformed_block_with_consecutive_indices(split):
+    text = (
+        '<tool_call>{"name":"bad","arguments":[1]}</tool_call>'
+        '<tool_call>{"name":"good","arguments":{"x":1}}</tool_call>'
+    )
+    tools = [
+        {"type": "function", "function": {"name": "bad"}},
+        {"type": "function", "function": {"name": "good"}},
+    ]
+    deltas, reason = _stream_qwen_chunks(text, split=split, tools=tools)
+
+    assert deltas
+    assert {delta["index"] for delta in deltas} == {0}
+    assert deltas[0]["function"]["name"] == "good"
+    assert json.loads("".join(delta["function"]["arguments"] for delta in deltas)) == {
+        "x": 1
+    }
+    assert reason == "tool_calls"
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_streaming_with_tools_multiple_valid_calls_after_malformed_block(split):
+    text = (
+        '<tool_call>{"name":"bad","arguments":[1]}</tool_call>'
+        '<tool_call>{"name":"good","arguments":{"x":1}}</tool_call>'
+        '<tool_call>{"name":"good","arguments":{"x":2}}</tool_call>'
+    )
+    tools = [{"type": "function", "function": {"name": "good"}}]
+    deltas, reason = _stream_qwen_chunks(text, split=split, tools=tools)
+
+    grouped: dict[int, str] = {}
+    names: dict[int, str] = {}
+    for delta in deltas:
+        idx = delta["index"]
+        fn = delta["function"]
+        if fn.get("name"):
+            names[idx] = fn["name"]
+        grouped[idx] = grouped.get(idx, "") + (fn.get("arguments") or "")
+    assert list(sorted(grouped)) == [0, 1]
+    assert [names[i] for i in (0, 1)] == ["good", "good"]
+    assert [json.loads(grouped[i]) for i in (0, 1)] == [{"x": 1}, {"x": 2}]
+    assert reason == "tool_calls"
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_streaming_without_tools_defers_json_name_until_argument_object(split):
+    text = '<tool_call>{"name":"bad","arguments":[1]}</tool_call>'
+    deltas, reason = _stream_qwen_chunks(text, split=split, tools=None)
+
+    assert deltas == []
+    assert reason == "stop"
