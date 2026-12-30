@@ -29,9 +29,9 @@ from ..utils import (
 
 
 @pytest.mark.parametrize(
-    "size, expected", 
+    "size, expected",
     [("512x768", (512, 768)), ("1024*1024", (1024, 1024))],
-                )
+)
 def test_parse_image_size_accepts_positive_dimensions(size, expected):
     assert parse_image_size(size) == expected
 
