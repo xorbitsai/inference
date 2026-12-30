@@ -17,7 +17,19 @@ import logging
 import os
 from copy import deepcopy
 from functools import lru_cache
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
+from typing import (
+    Any,
+    AsyncIterator,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 
 import torch
 
@@ -1303,7 +1315,11 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         self,
         messages: List[Dict],
         generate_config: Optional[PytorchGenerateConfig] = None,
-    ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
+    ) -> Union[
+        ChatCompletion,
+        Iterator[ChatCompletionChunk],
+        AsyncIterator[ChatCompletionChunk],
+    ]:
         """Chat method that handles both batching and non-batching"""
         if generate_config and generate_config.get("tool_choice") == "none":
             generate_config = generate_config.copy()
@@ -1347,7 +1363,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 result = await fut
                 # The scheduler returns a string marker for an aborted request.
                 if serial_tools and isinstance(result, dict):
-                    return single_tool_completion(result)
+                    return single_tool_completion(cast(ChatCompletion, result))
                 return result
         else:
             # Use direct path - call the original implementation
