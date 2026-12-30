@@ -98,8 +98,8 @@ def preserve(scheduler, lease: str, deadline: float, command: Path) -> dict:
                 # A synchronous device copy can consume the remaining budget.
                 # Do not start another page after revocation or timeout.
                 check()
-                missing[key] = _read_page(
-                    storage.mem_pool_host, device, pages[logical[start + i]]
+                missing[key] = storage._replica_page(
+                    _read_page(storage.mem_pool_host, device, pages[logical[start + i]])
                 )
         copied += len(missing)
         while missing:

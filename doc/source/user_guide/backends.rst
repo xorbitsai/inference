@@ -304,7 +304,9 @@ for the server and model cache settings.
 
 Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With two
 pipeline stages, generation can stall while the connector waits for a
-pipeline collective. Xavier shared caching also requires ``pp_size=1``.
+pipeline collective. On SGLang 0.5.23, Xavier shared caching supports
+``pp_size>1``. For KV handoff, use the same weights, TP size and PP layer
+partition on every replica.
 
 .. _mlx_backend:
 

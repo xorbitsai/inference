@@ -464,11 +464,36 @@ class XavierHiCacheStorage(HiCacheStorage):
             "hash_format": "sglang-storage-chain-v1",
         }
         if self._config.get("scale_in"):
-            if self._is_mla or self._pp_size != 1 or set(self._layouts) != {_KV}:
+            if self._is_mla or set(self._layouts) != {_KV}:
                 raise ValueError("SGLang scale-in requires a single dense KV pool")
-            size = self._layouts[_KV]["page_bytes"]
+            layout = self._layouts[_KV]
+            size = layout["page_bytes"]
+            if self._pp_size > 1:
+                from sglang.srt.distributed.utils import get_pp_indices
+
+                # Use SRT's partition (including custom splits). The protected
+                # store has one slot size, even when stages have unequal widths.
+                spans = [
+                    get_pp_indices(identity["num_hidden_layers"], i, self._pp_size)
+                    for i in range(self._pp_size)
+                ]
+                start, end = spans[self._pp_rank]
+                if (
+                    any(b <= a for a, b in spans)
+                    or self.mem_pool_host.start_layer != start
+                    or layout["layer_num"] != end - start
+                    or size % (end - start)
+                ):
+                    raise ValueError(
+                        "SGLang KV pool differs from the pipeline partition"
+                    )
+                identity["pipeline_layers"] = spans
+                layers = max(b - a for a, b in spans)
+                size = size // (end - start) * layers
+                layout = dict(layout, layer_num=layers, page_bytes=size)
+            self._slot_bytes = size
             namespace = fingerprint_metadata(
-                {"identity": identity, "pools": self._layouts}
+                {"identity": identity, "pools": {_KV: layout}}
             )
             metadata = self._rpc("configure_pages", namespace, size)
             self._namespace = metadata["namespace"]
@@ -517,7 +542,17 @@ class XavierHiCacheStorage(HiCacheStorage):
     def _page_keys(self, entries):
         # SRT already hashes the salted prefix. Include the shard suffix in
         # each opaque page key, keeping the same identity for reads and export.
+        if self._pp_size > 1:
+            return [
+                hashlib.sha256(f"{pool}:{key}".encode()).hexdigest()
+                for pool, key in entries
+            ]
         return [hashlib.sha256(key.encode()).hexdigest() for _, key in entries]
+
+    def _replica_page(self, page):
+        if len(page) != self._layouts[_KV]["page_bytes"]:
+            raise ValueError("Unexpected SGLang KV page size")
+        return page.ljust(self._slot_bytes, b"\0")
 
     def _get_replica_pages(self, keys):
         pages = self._rpc("get", self._namespace, keys)
@@ -541,9 +576,22 @@ class XavierHiCacheStorage(HiCacheStorage):
             keys = self._page_keys(entries[offset : offset + step])
             if method == "get_pool_pages":
                 batch = self._get_replica_pages(keys)
+                size = self._layouts[_KV]["page_bytes"]
+                if size < self._slot_bytes:
+                    batch = [
+                        (
+                            page[:size]
+                            if page is not None and len(page) == self._slot_bytes
+                            else None
+                        )
+                        for page in batch
+                    ]
             elif pages is not None:
                 batch = self._rpc(
-                    "put", self._namespace, keys, pages[offset : offset + step]
+                    "put",
+                    self._namespace,
+                    keys,
+                    [self._replica_page(p) for p in pages[offset : offset + step]],
                 )
             else:
                 batch = self._rpc("contains", self._namespace, keys)
