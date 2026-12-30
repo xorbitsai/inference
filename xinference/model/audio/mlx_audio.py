@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_guard, make_hashable
 from .batch import AudioRequestBatcher
-from .utils import MLXModelThreadMixin
+from .utils import MLXModelThreadMixin, encode_soundfile_audio
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -347,14 +347,7 @@ class MLXAudioTTSModel(MLXModelThreadMixin):
                     wav_file.writeframes(cls._float_to_pcm16(audio_array).tobytes())
                 return out.getvalue()
 
-        import soundfile
-
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out, "w", sample_rate, 1, format=response_format.upper()
-            ) as audio_file:
-                audio_file.write(audio_array)
-            return out.getvalue()
+        return encode_soundfile_audio(audio_array, sample_rate, response_format)
 
     @classmethod
     def _split_qwen_text(cls, text: str) -> List[str]:
