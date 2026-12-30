@@ -1096,7 +1096,6 @@ def _check_execution_handle_conflict(
         if (
             getattr(pending_request, "request_id", None) != request_id
             and getattr(pending_request, "execution_handle", None) == execution_handle
-            and not getattr(pending_request, "cancelled", False)
         ):
             raise _ExecutionHandleConflictError("internal execution handle collision")
 

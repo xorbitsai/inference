@@ -5091,8 +5091,10 @@ async def test_abort_request_selects_stream_or_parked_owner(
 
 
 @pytest.mark.asyncio
-async def test_forwarded_full_admission_preserves_matching_cancellation():
+@pytest.mark.parametrize("target_result", ["DONE", "NO_OP", "NOT_FOUND"])
+async def test_forwarded_full_admission_preserves_matching_cancellation(target_result):
     from ..exceptions import RequestIdConflictError
+    from ..utils import _ExecutionHandleConflictError
     from .test_request_tracking import _streaming_actor
 
     actor, _closed, _entered = _streaming_actor("chat", native=True)
@@ -5100,7 +5102,7 @@ async def test_forwarded_full_admission_preserves_matching_cancellation():
         uid=b"new",
         address="test",
         supports_execution_handle=AsyncMock(return_value=True),
-        abort_request=AsyncMock(return_value="DONE"),
+        abort_request=AsyncMock(return_value=target_result),
         chat=AsyncMock(),
     )
     actor._model._kv_handoff = True
@@ -5134,12 +5136,24 @@ async def test_forwarded_full_admission_preserves_matching_cancellation():
                 actor.abort_request(rid, block_duration=0, execution_handle=handle),
                 timeout=3,
             )
-            == "DONE"
+            == target_result
         )
-        assert rid not in actor._kv_requests
+        if target_result == "DONE":
+            assert rid not in actor._kv_requests
+        else:
+            assert rid in actor._kv_requests
+            assert actor._kv_requests[rid].cancelled
+
+            async def add_conflicting_task():
+                actor._add_running_task("different", handle)
+
+            conflict_task = asyncio.create_task(add_conflicting_task())
+            with pytest.raises(_ExecutionHandleConflictError):
+                await asyncio.wait_for(conflict_task, timeout=3)
         release.set()
         with pytest.raises(RequestIdConflictError):
             await asyncio.wait_for(task, timeout=3)
+        assert rid not in actor._kv_requests
         target.chat.assert_not_awaited()
     finally:
         release.set()

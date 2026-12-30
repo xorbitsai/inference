@@ -278,6 +278,12 @@ async def test_handle_collision_on_isolated_stream_lease(lease_kind):
         ):
             mixin._add_running_task("other", handle)
         request.cancelled = True
+        with pytest.raises(
+            _ExecutionHandleConflictError,
+            match="internal execution handle collision",
+        ):
+            mixin._add_running_task("other", handle)
+        del mixin._kv_stream_leases["uid"]
 
     assert mixin._add_running_task("other", handle) == handle
 
