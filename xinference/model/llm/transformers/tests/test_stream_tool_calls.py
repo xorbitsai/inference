@@ -14,11 +14,18 @@
 # limitations under the License.
 
 
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from ....scheduler.core import XINFERENCE_NON_STREAMING_ABORT_FLAG
 from ....scheduler.request import InferenceRequest
 from ...tool_parsers.qwen_tool_parser import QwenToolParser
 from ...utils import generate_completion, generate_completion_chunk
 from ..core import PytorchChatModel
-from .test_chunked_prefill import _family
+from ..ling3 import Ling3PytorchChatModel
+from ._prefill_utils import _config, _family, _make_model, _WordTokenizer
 
 TOOLS = [
     {
@@ -40,8 +47,8 @@ PIECES = [
 ]
 
 
-def _model():
-    model = object.__new__(PytorchChatModel)
+def _model(cls=PytorchChatModel):
+    model = object.__new__(cls)
     model.model_family = _family()
     model.model_uid = "test-0"
     model.tool_parser = QwenToolParser()
@@ -107,6 +114,84 @@ def test_streamed_tool_calls_are_parsed():
         {"name": "get_weather", "arguments": '{"city": "Paris"}'}
     ]
     assert finish_reason == "tool_calls"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parallel", [False, True, None])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("batched", [False, True])
+async def test_parallel_tool_calls(monkeypatch, tmp_path, batched, stream, parallel):
+    pieces = PIECES + ["\n"] + [p.replace("Paris", "Rome") for p in PIECES]
+    config = {
+        "tools": TOOLS,
+        "stream": stream,
+        "stream_options": {"include_usage": True},
+    }
+    if parallel is not None:
+        config["parallel_tool_calls"] = parallel
+
+    class ToolTokenizer(_WordTokenizer):
+        def decode(self, tokens, **kwargs):
+            return "".join((pieces + ["<done>"])[: len(tokens)])
+
+    if batched:
+        model = _make_model(
+            monkeypatch,
+            tmp_path,
+            _config(enable_chunked_prefill=False),
+            tokenizer=ToolTokenizer(),
+        )
+        model.tool_parser = QwenToolParser()
+        config.update(
+            max_tokens=len(pieces) + 2,
+            stop=["<done>"],
+            stream_interval=1,
+            ignore_eos=True,
+            temperature=0.0,
+        )
+    else:
+        model = _model(Ling3PytorchChatModel)
+        model._batch_scheduler = None
+        model._tokenizer = None
+        model.build_streaming_iter = lambda *args: (iter(pieces), 3)
+
+    try:
+        result = await model.chat([{"role": "user", "content": "Weather?"}], config)
+        if stream:
+            chunks = [c async for c in result] if batched else list(result)
+            assert chunks[-1]["choices"] == []
+            assert chunks[-1]["usage"]["completion_tokens"] > 0
+            choices = [choice for chunk in chunks for choice in chunk["choices"]]
+            arguments = {}
+            for choice in choices:
+                for call in choice["delta"].get("tool_calls") or []:
+                    arguments.setdefault(call["index"], []).append(
+                        call["function"]["arguments"]
+                    )
+            values = ["".join(parts) for parts in arguments.values()]
+        else:
+            choices = result["choices"]
+            calls = choices[0]["message"]["tool_calls"]
+            values = [call["function"]["arguments"] for call in calls]
+        expected = ["Paris"] if parallel is False else ["Paris", "Rome"]
+        assert [json.loads(value)["city"] for value in values] == expected
+        assert choices[-1]["finish_reason"] == "tool_calls"
+    finally:
+        await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+async def test_serial_tool_request_preserves_batch_abort():
+    async def abort(messages, future, ability, config):
+        future.set_result(XINFERENCE_NON_STREAMING_ABORT_FLAG)
+
+    model = _model()
+    model._batch_scheduler = SimpleNamespace(_running=True, add_request=abort)
+    result = await model.chat(
+        [{"role": "user", "content": "Weather?"}],
+        {"tools": TOOLS, "parallel_tool_calls": False},
+    )
+    assert result == XINFERENCE_NON_STREAMING_ABORT_FLAG
 
 
 def test_inline_thinking_does_not_dispatch_example_call():

@@ -44,6 +44,7 @@ from ...utils import check_dependency_available, select_device
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE
+from ..tool_controls import single_tool_completion, single_tool_stream
 from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     ChatModelMixin,
@@ -1321,6 +1322,11 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
 
             # Check if streaming
             stream = generate_config and generate_config.get("stream", False)
+            serial_tools = (
+                generate_config
+                and generate_config.get("tools")
+                and generate_config.get("parallel_tool_calls") is False
+            )
 
             if stream:
                 queue: Queue = Queue()
@@ -1328,7 +1334,8 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                     messages, queue, "chat", generate_config
                 )
                 # Return async generator for streaming
-                return self._queue_to_async_generator(queue)
+                chunks = self._queue_to_async_generator(queue)
+                return single_tool_stream(chunks) if serial_tools else chunks
             else:
                 future: ConcurrentFuture = ConcurrentFuture()
                 await self._batch_scheduler.add_request(
@@ -1337,7 +1344,11 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 import asyncio
 
                 fut = asyncio.wrap_future(future)
-                return await fut
+                result = await fut
+                # The scheduler returns a string marker for an aborted request.
+                if serial_tools and isinstance(result, dict):
+                    return single_tool_completion(result)
+                return result
         else:
             # Use direct path - call the original implementation
             return await self._direct_chat(messages, generate_config)

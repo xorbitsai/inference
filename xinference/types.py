@@ -373,6 +373,7 @@ class PytorchGenerateConfig(TypedDict, total=False):
     model: Optional[str]
     tools: Optional[List[Dict]]
     tool_choice: Optional[Union[str, Dict[str, Any]]]
+    parallel_tool_calls: bool
     chat_template_kwargs: Optional[Union[str, Dict[str, Any]]]
     lora_name: Optional[str]
     stream_options: Optional[Union[dict, None]]
