@@ -17,6 +17,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Pattern,
     Set,
     Tuple,
 )
@@ -750,6 +751,20 @@ def find_block_start(
     return found
 
 
+def _find_tag(
+    text: str,
+    literal: str,
+    pattern: Optional[Pattern[str]],
+    start: int,
+    end: int,
+) -> Optional[Tuple[int, int]]:
+    if pattern is None:
+        index = text.find(literal, start, end)
+        return (index, index + len(literal)) if index != -1 else None
+    match = pattern.search(text, start, end)
+    return match.span() if match is not None else None
+
+
 def find_outside_tagged_values(
     text: str,
     marker: str,
@@ -758,6 +773,9 @@ def find_outside_tagged_values(
     value_end: str,
     restart: str,
     final: bool = False,
+    *,
+    value_start_pattern: Optional[Pattern[str]] = None,
+    recovery_pattern: Optional[Pattern[str]] = None,
 ) -> int:
     """
     Return the index of the first ``marker`` at or after ``position`` that is
@@ -765,27 +783,38 @@ def find_outside_tagged_values(
     none yet.
 
     A value that is still open hides the marker. When the start of the next call
-    (``restart``) and then another ``value_start`` follow the marker first, the
+    (``restart``) and then another ``value_start`` follow the marker first (or
+    match ``recovery_pattern`` immediately after ``marker`` when provided), the
     open value lost its ``value_end`` and the marker counts. It also counts with
     ``final`` when the value never ends, except when the output was cut off at
     the token limit (``output_truncated_var``).
     """
-    while True:
-        found = text.find(marker, position)
-        if found == -1:
-            return -1
-        opening = text.find(value_start, position, found)
-        if opening == -1:
+    found = text.find(marker, position)
+    while found != -1:
+        opening = _find_tag(text, value_start, value_start_pattern, position, found)
+        if opening is None:
             return found
-        end = text.find(value_end, opening)
+        end = text.find(value_end, opening[1])
         if end == -1 or end > found:
             limit = len(text) if end == -1 else end
-            following = text.find(value_start, found, limit)
-            if following != -1 and text.find(restart, found, following) != -1:
-                return found
+            if recovery_pattern is not None:
+                if recovery_pattern.match(text, found + len(marker), limit) is not None:
+                    return found
+            else:
+                following = _find_tag(
+                    text, value_start, value_start_pattern, found, limit
+                )
+                if (
+                    following is not None
+                    and text.find(restart, found, following[0]) != -1
+                ):
+                    return found
             if end == -1:
                 return found if final and not output_truncated_var.get() else -1
         position = end + len(value_end)
+        if position > found:
+            found = text.find(marker, position)
+    return -1
 
 
 # The available body of a JSON string, including its closing quote if present.
