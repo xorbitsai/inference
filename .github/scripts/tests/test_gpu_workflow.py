@@ -1,5 +1,6 @@
 """Exercise GPU selection and installer commands without installing model stacks."""
 
+import hashlib
 import itertools
 import json
 import os
@@ -8,10 +9,15 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZipFile
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / ".github/scripts"))
+import prepare_gpu_audio  # noqa: E402
+
 JOBS = yaml.safe_load((ROOT / ".github/workflows/python.yaml").read_text())["jobs"]
 GPU_STEP = next(step for step in JOBS["changes"]["steps"] if step.get("id") == "gpu")
 GROUPS = ("llm", "embedding", "image", "audio")
@@ -200,21 +206,90 @@ class TestGPUWorkflow(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
 
-    def test_audio_model_cache_is_not_restored_for_other_groups(self):
-        steps = JOBS["gpu_test_job"]["steps"]
-        cache = next(
+    def test_audio_assets_only_run_for_audio_changes(self):
+        script = ".github/scripts/prepare_gpu_audio.py"
+        self.assertEqual(self.select([script])["groups"], "audio")
+        assets = JOBS["gpu_audio_assets"]
+        gpu = JOBS["gpu_test_job"]
+        self.assertIn("gpu_audio_assets", gpu["needs"])
+        self.assertIn("needs.gpu_audio_assets.result == 'success'", gpu["if"])
+        on_audio = "contains(needs.changes.outputs.groups, 'audio')"
+        self.assertIn(on_audio, assets["if"])
+        self.assertIn("!" + on_audio, gpu["if"])
+        lookup = next(
+            step for step in assets["steps"] if step.get("id") == "audio_cache"
+        )
+        self.assertTrue(lookup["with"]["lookup-only"])
+        self.assertIn(script, lookup["with"]["key"])
+        steps = {step["name"]: step for step in gpu["steps"]}
+        restore = steps["Restore audio test assets"]
+        verify = steps["Verify audio test assets"]
+        for step in (restore, verify):
+            self.assertIn(on_audio, step["if"])
+        for key in ("key", "path"):
+            self.assertEqual(lookup["with"][key], restore["with"][key])
+        self.assertIn(script, verify["run"])
+        self.assertLess(verify["timeout-minutes"], gpu["timeout-minutes"])
+        self.assertIn("XINFERENCE_TEST_AUDIO_ASSETS=", verify["run"])
+        self.assertIn("NLTK_DATA=", verify["run"])
+
+    def test_bad_audio_assets_fail_before_exporting_paths(self):
+        verify = next(
             step
-            for step in steps
-            if step.get("name") == "Restore ModelScope model cache"
+            for step in JOBS["gpu_test_job"]["steps"]
+            if step["name"] == "Verify audio test assets"
         )
-        self.assertEqual(
-            cache["if"], "${{ contains(needs.changes.outputs.groups, 'audio') }}"
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "env"
+            # The GPU login shell does not set errexit by default.
+            result = subprocess.run(
+                ["bash", "-c", "python() { return 1; }\n" + verify["run"]],
+                cwd=directory,
+                env={**os.environ, "GITHUB_ENV": str(env_file)},
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(env_file.exists())
+
+    def test_pip_cache_only_published_by_full_main_runs(self):
+        steps = {step["name"]: step for step in JOBS["gpu_test_job"]["steps"]}
+        restore = steps["Restore pip package cache"]
+        save = steps["Save shared pip package cache"]
+        self.assertEqual(restore["uses"], "actions/cache/restore@v4")
+        self.assertNotIn("needs.changes.outputs.groups", restore["with"]["key"])
+        self.assertIn("github.ref == 'refs/heads/main'", save["if"])
+        self.assertIn(
+            "needs.changes.outputs.groups == 'llm embedding image audio'", save["if"]
         )
-        pip_cache = next(
-            step for step in steps if step.get("name") == "Restore pip package cache"
-        )
-        self.assertIn("needs.changes.outputs.groups", pip_cache["with"]["key"])
-        self.assertNotIn(".github/workflows/python.yaml", pip_cache["with"]["key"])
+        self.assertIn("steps.gpu_pip.outputs.cache-primary-key", save["with"]["key"])
+
+    def test_audio_assets_verified_on_cold_and_warm_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            archive = source / "words.zip"
+            with ZipFile(archive, "w") as data:
+                data.writestr("words/list", b"example")
+            checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+            assets = (("corpora", source.as_uri(), {"words.zip": checksum}),)
+            with patch.object(prepare_gpu_audio, "SOURCES", assets):
+                prepare_gpu_audio.prepare(root)
+                words = root / "corpora/words/list"
+                self.assertEqual(words.read_bytes(), b"example")
+                words.unlink()
+                with patch.object(subprocess, "run", side_effect=AssertionError):
+                    prepare_gpu_audio.prepare(root)
+                self.assertEqual(words.read_bytes(), b"example")
+                cached = root / "corpora/words.zip"
+                cached.write_bytes(b"corrupt cache")
+                prepare_gpu_audio.prepare(root)
+                self.assertEqual(cached.read_bytes(), archive.read_bytes())
+                cached.unlink()
+                archive.write_bytes(b"wrong download")
+                with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+                    prepare_gpu_audio.prepare(root)
+                self.assertFalse(cached.exists())
+                self.assertFalse(cached.with_suffix(".zip.part").exists())
 
 
 if __name__ == "__main__":

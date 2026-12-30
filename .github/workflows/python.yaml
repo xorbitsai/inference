@@ -354,7 +354,7 @@ jobs:
                 xinference/model/image/tests/test_stable_diffusion.py) image=true ;;
                 xinference/model/audio/tests/test_whisper.py|xinference/model/audio/tests/test_funasr.py|xinference/model/audio/tests/test_chattts.py|xinference/model/audio/tests/test_f5tts.py|xinference/model/audio/tests/test_melotts.py|xinference/model/audio/tests/test_kokoro.py|xinference/model/audio/tests/test_fish_speech.py|xinference/model/audio/tests/test_megatts.py) audio=true ;;
                 */tests/test_*.py|*/test/test_*.py) ;;
-                xinference/model/audio/*) audio=true ;;
+                xinference/model/audio/*|.github/scripts/prepare_gpu_audio.py) audio=true ;;
                 xinference/model/image/*) image=true ;;
                 xinference/model/embedding/*|xinference/model/rerank/*) embedding=true ;;
                 xinference/model/llm/*|xinference/model/scheduler/*|xinference/core/tests/test_continuous_batching.py) llm=true ;;
@@ -774,6 +774,9 @@ jobs:
             xinference/model/audio/tests/test_qwen3_asr.py
             xinference/model/audio/tests/test_qwen3_tts.py
             xinference/model/audio/tests/test_chattts_seed.py
+            xinference/model/audio/tests/test_chattts.py::test_voice_seed_hashes_utf8_bytes
+            xinference/model/audio/tests/test_chattts.py::test_chattts_uses_supplied_speaker
+            xinference/model/audio/tests/test_melotts.py::test_melotts_only_downloads_missing_tagger
             xinference/model/embedding/sentence_transformers/tests/test_length_batching.py::test_singular_normalize_embedding_is_honoured
             xinference/model/embedding/flag/tests/test_flag.py::test_flag_rejects_unsupported_request_dimensions
             xinference/model/embedding/llama_cpp/tests/test_llama_cpp.py::test_embedding_model_rejects_unsupported_request_dimensions
@@ -1092,14 +1095,40 @@ jobs:
         module: [ "metal" ]
     steps: *python-test-steps
 
+  # Populate the shared cache on main. On a cold PR the cache also passes
+  # the verified files between runners, scoped to that PR's merge ref.
+  gpu_audio_assets:
+    needs: changes
+    if: ${{ contains(needs.changes.outputs.groups, 'audio') && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check for cached audio test assets
+        id: audio_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/xinference-gpu-audio
+          key: gpu-audio-${{ hashFiles('.github/scripts/prepare_gpu_audio.py') }}
+          lookup-only: true
+      - name: Prepare audio test assets
+        if: ${{ steps.audio_cache.outputs.cache-hit != 'true' }}
+        run: python3 .github/scripts/prepare_gpu_audio.py ~/.cache/xinference-gpu-audio
+
   gpu_test_job:
     name: build_test_job (gpu-t4, gpu, 3.12)
     runs-on: gpu-t4
-    needs: [lint, changes]
+    needs: [lint, changes, gpu_audio_assets]
     # Runners are billed per-minute: skip when no GPU-relevant path changed.
     # PRs and runs on main are eligible, including manual full runs;
     # a push to a PR branch already triggers the pull_request run.
-    if: ${{ needs.changes.outputs.gpu == 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
+    if: >-
+      ${{
+        !cancelled() && needs.lint.result == 'success' && needs.changes.result == 'success' &&
+        needs.changes.outputs.gpu == 'true' &&
+        (!contains(needs.changes.outputs.groups, 'audio') || needs.gpu_audio_assets.result == 'success') &&
+        (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+      }}
     timeout-minutes: 90
     env:
       CONDA_ENV: test
@@ -1122,28 +1151,33 @@ jobs:
           python-version: "3.12"
           activate-environment: ${{ env.CONDA_ENV }}
 
+      # A full pip cache is ~4 GB. Saving one per PR and group can evict
+      # the shared audio weights from the repository's 10 GB cache.
       - name: Restore pip package cache
-        uses: actions/cache@v4
+        id: gpu_pip
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pip
-          key: gpu-pip-v2-${{ runner.os }}-py3.12-${{ needs.changes.outputs.groups }}-${{ hashFiles('.github/scripts/install_gpu_test_dependencies.sh', '.github/requirements/model-ci-constraints.txt', 'pyproject.toml') }}
-          restore-keys: gpu-pip-v2-${{ runner.os }}-py3.12-${{ needs.changes.outputs.groups }}-
+          key: gpu-pip-v3-${{ runner.os }}-py3.12-${{ hashFiles('.github/scripts/install_gpu_test_dependencies.sh', '.github/requirements/model-ci-constraints.txt', 'pyproject.toml') }}
+          restore-keys: gpu-pip-v3-${{ runner.os }}-py3.12-
 
-      # funasr downloads its auxiliary models (fsmn-vad, ct-punc, cam++) from
-      # ModelScope, whose CDN is very slow from GitHub's US runners (~15min
-      # per run). They are only ~1.5GB in total, so cache them. Main models
-      # come from HuggingFace (fast) and are intentionally not cached — all
-      # of them together would blow the 10GB per-repo cache limit.
-      # NOTE: xinference redirects MODELSCOPE_CACHE to ~/.xinference/modelscope
-      # (see get_xinference_home in xinference/constants.py), so that is the
-      # directory to cache — ~/.cache/modelscope is never created.
-      - name: Restore ModelScope model cache
+      - name: Restore audio test assets
         if: ${{ contains(needs.changes.outputs.groups, 'audio') }}
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.xinference/modelscope
-          key: gpu-modelscope-${{ hashFiles('xinference/model/audio/models/*.json') }}
-          restore-keys: gpu-modelscope-
+          path: ~/.cache/xinference-gpu-audio
+          key: gpu-audio-${{ hashFiles('.github/scripts/prepare_gpu_audio.py') }}
+
+      # Recheck digests before loading weights. The cache may have been
+      # evicted during the runner queue, so allow a bounded cold fallback.
+      - name: Verify audio test assets
+        if: ${{ contains(needs.changes.outputs.groups, 'audio') }}
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          python .github/scripts/prepare_gpu_audio.py ~/.cache/xinference-gpu-audio
+          echo "XINFERENCE_TEST_AUDIO_ASSETS=$HOME/.cache/xinference-gpu-audio" >> "$GITHUB_ENV"
+          echo "NLTK_DATA=$HOME/.cache/xinference-gpu-audio/nltk_data" >> "$GITHUB_ENV"
 
       - name: Update pip and setuptools
         run: |
@@ -1153,6 +1187,13 @@ jobs:
         env:
           GPU_TEST_GROUPS: ${{ needs.changes.outputs.groups }}
         run: bash .github/scripts/install_gpu_test_dependencies.sh
+
+      - name: Save shared pip package cache
+        if: ${{ github.ref == 'refs/heads/main' && needs.changes.outputs.groups == 'llm embedding image audio' && steps.gpu_pip.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ steps.gpu_pip.outputs.cache-primary-key }}
 
       - name: Test with pytest
         env:
@@ -1172,11 +1213,7 @@ jobs:
           # the remaining groups, so one run reports every failure.
           #
           # On a failure, retry only the failed tests once via --last-failed.
-          # test_continuous_batching hits an intermittent KV-cache batching
-          # bug (~1 in 4 runs, tracked separately) that is a same-process
-          # race, not environment flakiness; each pytest invocation still
-          # gets fresh model/server subprocesses from the `setup` fixture, so
-          # a rerun is not just re-hitting stale state.
+          # Each pytest invocation gets fresh model/server subprocesses.
           status=0
           run_pytest() {
             local rc=0
