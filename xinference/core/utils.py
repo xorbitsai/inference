@@ -13,6 +13,7 @@
 # limitations under the License.
 import asyncio
 import inspect
+import itertools
 import logging
 import os
 import platform
@@ -1084,29 +1085,18 @@ def _check_execution_handle_conflict(
         if bound_request_id != request_id and not bound_task.done():
             logger.error("internal execution handle collision")
             raise _ExecutionHandleConflictError("internal execution handle collision")
-    for pending_request in actor_dict.get("_kv_requests", {}).values():
+    for pending_request in itertools.chain(
+        actor_dict.get("_kv_requests", {}).values(),
+        itertools.chain.from_iterable(
+            generation_leases.values()
+            for generation_leases in actor_dict.get("_kv_forwarded", {}).values()
+        ),
+        actor_dict.get("_kv_stream_leases", {}).values(),
+    ):
         if (
             getattr(pending_request, "request_id", None) != request_id
             and getattr(pending_request, "execution_handle", None) == execution_handle
             and not getattr(pending_request, "cancelled", False)
-        ):
-            raise _ExecutionHandleConflictError("internal execution handle collision")
-    for generation_leases in actor_dict.get("_kv_forwarded", {}).values():
-        for forwarded_request in generation_leases.values():
-            if (
-                getattr(forwarded_request, "request_id", None) != request_id
-                and getattr(forwarded_request, "execution_handle", None)
-                == execution_handle
-                and not getattr(forwarded_request, "cancelled", False)
-            ):
-                raise _ExecutionHandleConflictError(
-                    "internal execution handle collision"
-                )
-    for stream_lease in actor_dict.get("_kv_stream_leases", {}).values():
-        if (
-            getattr(stream_lease, "request_id", None) != request_id
-            and getattr(stream_lease, "execution_handle", None) == execution_handle
-            and not getattr(stream_lease, "cancelled", False)
         ):
             raise _ExecutionHandleConflictError("internal execution handle collision")
 
@@ -1144,11 +1134,7 @@ class CancelMixin:
             logger.error("invalid internal execution handle")
             raise ValueError("invalid internal execution handle")
         else:
-            try:
-                _check_execution_handle_conflict(self, request_id, execution_handle)
-            except TypeError as exc:
-                logger.error("invalid internal execution handle")
-                raise ValueError("invalid internal execution handle") from exc
+            _check_execution_handle_conflict(self, request_id, execution_handle)
         self._invalidate_execution_handle(request_id)
         current_task = asyncio.current_task()
         assert current_task is not None
@@ -1162,15 +1148,11 @@ class CancelMixin:
         current_task.add_done_callback(_cleanup_callback)
         return execution_handle
 
-    def _invalidate_execution_handle(
-        self, request_id: Optional[str], execution_handle: Optional[str] = None
-    ):
+    def _invalidate_execution_handle(self, request_id: Optional[str]):
         if request_id is None:
             return
         current_handle = self._request_handles.get(request_id)
         if current_handle is None:
-            return
-        if execution_handle is not None and current_handle != execution_handle:
             return
         record = self._execution_handles.get(current_handle)
         if record is None or record[0] != request_id:
@@ -1188,10 +1170,7 @@ class CancelMixin:
     def _cleanup_execution_handle(
         self, request_id: str, execution_handle: str, task: asyncio.Task
     ):
-        try:
-            record = self._execution_handles.get(execution_handle)
-        except TypeError:
-            return False
+        record = self._execution_handles.get(execution_handle)
         if record is not None and record[0] == request_id:
             if record[1] is not task:
                 return
@@ -1223,16 +1202,11 @@ class CancelMixin:
         self,
         request_id: Optional[str],
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
-        execution_handle: Optional[str] = None,
     ):
         """Cancel the running asyncio task.
         :param request_id: The request id to cancel.
         :param block_duration: The duration seconds to ensure the request can't be executed.
         """
-        if execution_handle is not None:
-            return self._cancel_running_task_conditional(
-                request_id, execution_handle, block_duration=block_duration
-            )
         if request_id is None:
             return
         running_task = self._running_tasks.pop(request_id, None)
@@ -1253,17 +1227,6 @@ class CancelMixin:
             self._running_tasks[request_id] = asyncio.create_task(
                 block_task(), name=self._CANCEL_TASK_NAME
             )
-
-    def _cancel_running_task_conditional(
-        self,
-        request_id: Optional[str],
-        execution_handle: Optional[str],
-        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
-    ) -> bool:
-        if not self._is_execution_handle_valid(request_id, execution_handle):
-            return False
-        self._cancel_running_task(request_id, block_duration=block_duration)
-        return True
 
 
 def check_marker(

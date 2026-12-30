@@ -228,11 +228,10 @@ class _RealtimeFileStream:
 
 
 class _RequestStream:
-    execution_handle: Optional[str]
-
     def __init__(self, stream, release: Callable[[], None]):
         self.stream = stream
         self.release = release
+        self.execution_handle: Optional[str] = None
         self.entry_task = asyncio.current_task()
         self.finish: Optional[Callable[[bool, float], None]] = None
         self.task: Optional[asyncio.Task] = None
@@ -2729,11 +2728,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             and request is not None
             and request.target is not None
         ):
-            stored_execution_handle = getattr(request, "execution_handle", None)
-            if stored_execution_handle != execution_handle:
-                generation_fanout_only = True
+            generation_fanout_only = not request_target_matches
             if (
-                not generation_fanout_only
+                request_target_matches
                 and not await self._target_supports_execution_handle(request.target)
             ):
                 return AbortRequestMessage.NO_OP.name
@@ -2817,19 +2814,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 or (
                     request is not None
                     and getattr(request, "target", Ellipsis) is None
-                    and (
-                        (
-                            hasattr(request, "execution_handle")
-                            and getattr(request, "execution_handle", None)
-                            == execution_handle
-                        )
-                        or (
-                            not hasattr(request, "execution_handle")
-                            and isinstance(self.__dict__.get("_request_handles"), dict)
-                            and self.__dict__["_request_handles"].get(request_id)
-                            == execution_handle
-                        )
-                    )
+                    and request.execution_handle is not None
+                    and request.execution_handle == execution_handle
                 )
                 or (
                     not (
@@ -2851,11 +2837,21 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 )
             )
         )
+        foreign_owner_preregistered = (
+            execution_handle is not None
+            and request is not None
+            and request.target is None
+            and getattr(request, "lease", None) is None
+            and getattr(request, "execution_handle", None)
+            not in (None, execution_handle)
+        )
         if (
             local_owner_match
             and request is not None
-            and request.target is not None
-            and not request_target_matches
+            and (
+                (request.target is not None and not request_target_matches)
+                or foreign_owner_preregistered
+            )
         ):
             request = None
             generation_fanout_only = False
@@ -2896,24 +2892,39 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return AbortRequestMessage.NO_OP.name
 
         if (
-            not generation_fanout_only
-            and local_owner_match
+            local_owner_match
+            and stream_uid is None
+            and pending_stream_id is None
             and request is not None
+            and getattr(request, "execution_handle", None) == execution_handle
             and request.target is None
             and request.lease is None
         ):
+            local_stream_live = (
+                local_stream is not None
+                and getattr(local_stream, "done", None) is not None
+                and not local_stream.done.is_set()
+                and getattr(local_stream, "execution_handle", None) == execution_handle
+            )
+            running_task = self.__dict__.get("_running_tasks", {}).get(request_id)
             has_live_local_state = (
-                request_id in (self.__dict__.get("_running_tasks") or {})
-                or request_id in (self.__dict__.get("_request_streams") or {})
-                or any(
-                    lease.request_id == request_id
-                    for lease in (self.__dict__.get("_realtime_file_streams") or ())
+                local_stream_live
+                or local_realtime_stream is not None
+                or (
+                    isinstance(self.__dict__.get("_request_handles"), dict)
+                    and running_task is not None
+                    and not running_task.done()
+                    and running_task.get_name() != self._CANCEL_TASK_NAME
+                    and self._is_execution_handle_valid(request_id, execution_handle)
                 )
             )
-            request.cancelled = True
             if not has_live_local_state:
+                if getattr(request, "cancelled", False):
+                    return AbortRequestMessage.NO_OP.name
+                request.cancelled = True
                 self._block_kv_request(request_id, block_duration)
                 return AbortRequestMessage.DONE.name
+            request.cancelled = True
 
         if (
             not generation_fanout_only
@@ -3053,7 +3064,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             task = self._running_tasks.get(request_id)
             if task is not None and task.get_name() != self._CANCEL_TASK_NAME:
                 self._running_tasks.pop(request_id, None)
-            self._cancel_running_task(request_id, block_duration)
+            self._cancel_running_task(
+                request_id, 0 if foreign_owner_preregistered else block_duration
+            )
             await stream.abort(self._model, request_id)
             if execution_handle is not None:
                 self._block_kv_request(request_id, block_duration)

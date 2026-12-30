@@ -612,7 +612,7 @@ async def test_handles_are_scoped_to_running_and_queued_requests():
         )
         await asyncio.wait_for(wait_for_queue(actor), 1)
 
-        await asyncio.wait_for(
+        abort_result = await asyncio.wait_for(
             actor.abort_request(
                 request_id="running-f9",
                 block_duration=0,
@@ -620,6 +620,7 @@ async def test_handles_are_scoped_to_running_and_queued_requests():
             ),
             1,
         )
+        assert abort_result == "NO_OP"
         assert not running.done()
         assert not actor._model.finish.is_set()
 

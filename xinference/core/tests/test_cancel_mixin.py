@@ -152,19 +152,10 @@ async def test_conditional_cancel_requires_matching_live_handle():
     mixin = CancelMixin()
     task, _finish, handle = await _start_registered(mixin, "request")
     try:
-        assert (
-            mixin._cancel_running_task(
-                "request", block_duration=0, execution_handle="wrong"
-            )
-            is False
-        )
+        assert not mixin._is_execution_handle_valid("request", "wrong")
         assert not task.done()
-        assert (
-            mixin._cancel_running_task(
-                "request", block_duration=0, execution_handle=handle
-            )
-            is True
-        )
+        assert mixin._is_execution_handle_valid("request", handle)
+        mixin._cancel_running_task("request", block_duration=0)
         with pytest.raises(asyncio.CancelledError):
             await task
     finally:
@@ -179,18 +170,8 @@ async def test_invalid_handle_does_not_cancel_another_task():
     task_a, finish_a, handle_a = await _start_registered(mixin, "request-a")
     task_b, finish_b, handle_b = await _start_registered(mixin, "request-b")
     try:
-        assert (
-            mixin._cancel_running_task(
-                "request-a", block_duration=0, execution_handle="unknown"
-            )
-            is False
-        )
-        assert (
-            mixin._cancel_running_task(
-                "request-b", block_duration=0, execution_handle=handle_a
-            )
-            is False
-        )
+        assert not mixin._is_execution_handle_valid("request-a", "unknown")
+        assert not mixin._is_execution_handle_valid("request-b", handle_a)
         assert not task_a.done()
         assert not task_b.done()
         assert mixin._is_execution_handle_valid("request-a", handle_a)
@@ -211,19 +192,11 @@ async def test_same_request_id_reuse_invalidates_old_handle():
     try:
         assert second_handle != first_handle
         assert not mixin._is_execution_handle_valid("request", first_handle)
-        assert (
-            mixin._cancel_running_task(
-                "request", block_duration=0, execution_handle=first_handle
-            )
-            is False
-        )
+        mixin._cleanup_execution_handle("request", first_handle, first)
+        assert not mixin._is_execution_handle_valid("request", first_handle)
         assert not second.done()
-        assert (
-            mixin._cancel_running_task(
-                "request", block_duration=0, execution_handle=second_handle
-            )
-            is True
-        )
+        assert mixin._is_execution_handle_valid("request", second_handle)
+        mixin._cancel_running_task("request", block_duration=0)
         with pytest.raises(asyncio.CancelledError):
             await second
     finally:
@@ -276,6 +249,37 @@ async def test_add_running_task_rejects_live_execution_handle_collision():
     assert "trusted-handle" not in str(exc_info.value)
     assert mixin._request_handles["request-1"] == handle
     assert mixin._execution_handles[handle][0] == "request-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lease_kind", ["realtime", "kv_lease"])
+async def test_handle_collision_on_isolated_stream_lease(lease_kind):
+    from ..model import _RealtimeFileStream
+    from ..model_generation import _KVRequest
+
+    handle = "trusted-handle"
+    mixin = CancelMixin()
+
+    if lease_kind == "realtime":
+        lease = _RealtimeFileStream(None, "first", handle)
+        mixin._realtime_file_streams = [lease]
+        with pytest.raises(
+            _ExecutionHandleConflictError,
+            match="internal execution handle collision",
+        ):
+            mixin._add_running_task("other", handle)
+        lease.done.set_result(None)
+    else:
+        request = _KVRequest("first", None, None, lease="uid", execution_handle=handle)
+        mixin._kv_stream_leases = {"uid": request}
+        with pytest.raises(
+            _ExecutionHandleConflictError,
+            match="internal execution handle collision",
+        ):
+            mixin._add_running_task("other", handle)
+        request.cancelled = True
+
+    assert mixin._add_running_task("other", handle) == handle
 
 
 @pytest.mark.asyncio

@@ -286,10 +286,11 @@ The completion execution handle is trusted internal state. It is copied from
 ``request.state.inference_execution_handle`` only after a bounded capability
 check succeeds. Public request bodies and headers cannot set or override the
 handle. The trusted state is used by the OpenAI-compatible Completions and Chat
-Completions routes; Responses and Anthropic are admission-only for this
-mechanism. Supervisor calls must not expose handle values. Invalid internal
-handles and live internal-handle collisions are not public request-id conflicts;
-public request-id conflicts remain HTTP 409.
+Completions routes; Token Router virtual-model Chat Completions, Responses, and
+Anthropic are admission-only for this mechanism.
+Supervisor calls must not expose handle values. Invalid internal handles and
+live internal-handle collisions are not public request-id conflicts; public
+request-id conflicts remain HTTP 409.
 
 ``configure_api(context)`` registers extension APIs. It may also register
 middleware, but the hook itself does not imply that such middleware runs after
@@ -306,8 +307,9 @@ call ``supervisor.abort_request(..., execution_handle=...)`` with that handle.
 The public ``/v1/abort`` endpoint does not accept this internal execution handle
 as an input value.
 
-Responses and Anthropic routes use only the admission boundary; they do not
-accept or propagate internal execution handles.
+Token Router virtual-model Chat Completions, Responses, and Anthropic routes use
+only the admission boundary; they do not accept or propagate internal execution
+handles.
 
 Execution handles are trusted internal state: one non-empty string handle is
 unique for each live execution until stream/task cleanup, and invalid or
