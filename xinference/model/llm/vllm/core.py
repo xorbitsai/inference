@@ -5129,6 +5129,36 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
 class VLLMMultiModel(VLLMModel, ChatModelMixin):
     replica_autoscaling = "native"
 
+    def _validate_glm_loop_content(self, messages: List[ChatCompletionMessage]) -> None:
+        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
+            for message in messages:
+                content = message.get("content")
+                if isinstance(content, list) and any(
+                    not isinstance(part, dict) or part.get("type") != "text"
+                    for part in content
+                ):
+                    raise InvalidModelRequestError(
+                        "GLM-5.4 on vLLM supports text only. Use SGLang or Transformers for images."
+                    )
+
+    async def async_preflight_multimodal_request(
+        self, messages: List[Dict], config: Optional[Dict] = None
+    ) -> VLLMMultimodalPreflightResult:
+        self._validate_glm_loop_content(messages)
+        return await super().async_preflight_multimodal_request(messages, config)
+
+    def get_anthropic_capabilities(self):
+        from dataclasses import replace
+
+        from ....api.protocols.anthropic_capabilities import SupportLevel
+
+        capabilities = super().get_anthropic_capabilities()
+        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
+            return replace(
+                capabilities, vision=SupportLevel.UNSUPPORTED, max_images_per_prompt=0
+            )
+        return capabilities
+
     @classmethod
     def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
         error = muse_python_error(llm_family)
@@ -5603,16 +5633,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     async def _prepare_chat_inputs(
         self, messages: List[ChatCompletionMessage], generate_config: Optional[Dict]
     ):
-        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
-            for message in messages:
-                content = message.get("content")
-                if isinstance(content, list) and any(
-                    not isinstance(part, dict) or part.get("type") != "text"
-                    for part in content
-                ):
-                    raise InvalidModelRequestError(
-                        "GLM-5.4 on vLLM supports text only. Use SGLang or Transformers for images."
-                    )
+        self._validate_glm_loop_content(messages)
         tools = (
             list(generate_config.pop("tools", None) or []) if generate_config else None
         )

@@ -117,7 +117,7 @@ def test_glm54_runtime_registry(monkeypatch, cls, module):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cls", [vl.VLLMMultiModel, sg.SGLANGVisionModel])
 @pytest.mark.parametrize("effort", ["low", "high", "max"])
-@pytest.mark.parametrize("flag", [True, False, None])
+@pytest.mark.parametrize("flag", [True, False, None, "OUTER"])
 async def test_glm54_request(monkeypatch, cls, effort, flag, tmp_path):
     from PIL import Image
 
@@ -195,6 +195,7 @@ async def test_glm54_request(monkeypatch, cls, effort, flag, tmp_path):
     assert kwargs["reasoning_content"] is flag
     assert chat_context_var.get()["reasoning_content"] is flag
     assert "<think>True</think>" not in prompt and "<think>False</think>" not in prompt
+    assert "OUTER" not in prompt
     assert passed == tools
     assert kwargs["enable_thinking"] is True
     assert f"Reasoning Effort: {effort.title()}" in prompt
@@ -279,7 +280,7 @@ def test_glm54_deferred_engines():
     )
 
 
-@pytest.mark.parametrize("flag", [True, False, None])
+@pytest.mark.parametrize("flag", [True, False, None, "OUTER"])
 def test_glm54_render_preserves_message_reasoning(flag):
     from ..transformers.multimodal.glm_loop import GlmLoopModel
 
@@ -683,3 +684,20 @@ def test_glm54_offline_processor():
         ].tolist()
         assert ids.count(1) == 2 and 3 in ids
         assert (2 in ids) == enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("modality", ["image", "video"])
+async def test_glm54_vllm_media_preflight(modality):
+    from ....api.protocols.anthropic_capabilities import SupportLevel
+
+    family = match_llm("glm-5.4", "pytorch", 754, "none")
+    model = vl.VLLMMultiModel("glm54-test", family, "/models/test", {})
+    model._explicit_limit_mm_per_prompt = {"image": 0, "video": 0}
+    caps = model.get_anthropic_capabilities()
+    assert caps.vision == SupportLevel.UNSUPPORTED
+    assert caps.max_images_per_prompt == 0
+    key = f"{modality}_url"
+    messages = [{"role": "user", "content": [{"type": key, key: {"url": "x"}}]}]
+    with pytest.raises(vl.InvalidModelRequestError, match="Use SGLang or Transformers"):
+        await model.async_preflight_multimodal_request(messages)

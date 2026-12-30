@@ -866,11 +866,11 @@ msgstr ":ref:`glm-5.4 <models_llm_glm-5.4>`"
 
 #: doc/source/models/builtin/llm/index.rst
 msgid "GLM-5.4 is a multimodal Loop Transformer for reasoning, coding and agentic tasks."
-msgstr ""
+msgstr "GLM-5.4 是採用 Loop Transformer 架構的多模態模型，支援推理、程式設計及代理任務。"
 
 #: doc/source/models/builtin/llm/index.rst
 msgid "chat, vision, tools, reasoning"
-msgstr ""
+msgstr "對話、視覺、工具呼叫、推理"
 
 #: models/builtin/llm/index.rst:589
 msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"

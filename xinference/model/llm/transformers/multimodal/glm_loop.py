@@ -99,11 +99,7 @@ class GlmLoopModel(Glm4_1VModel):
     def build_inputs_from_messages(self, messages: List[Dict], generate_config: Dict):
         # AutoProcessor renders directly, bypassing ChatModelMixin.get_full_context.
         kwargs = self._get_chat_template_kwargs_from_generate_config(generate_config)
-        if (
-            kwargs
-            and "reasoning_content" in kwargs
-            and not isinstance(kwargs["reasoning_content"], str)
-        ):
+        if kwargs and "reasoning_content" in kwargs:
             kwargs.pop("reasoning_content")
             generate_config = {**generate_config, "chat_template_kwargs": kwargs}
         return super().build_inputs_from_messages(messages, generate_config)

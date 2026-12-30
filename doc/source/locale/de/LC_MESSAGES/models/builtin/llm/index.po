@@ -882,11 +882,11 @@ msgstr ":ref:`glm-5.4 <models_llm_glm-5.4>`"
 
 #: doc/source/models/builtin/llm/index.rst
 msgid "GLM-5.4 is a multimodal Loop Transformer for reasoning, coding and agentic tasks."
-msgstr ""
+msgstr "GLM-5.4 ist ein multimodaler Loop Transformer für logisches Denken, Programmierung und Agentenaufgaben."
 
 #: doc/source/models/builtin/llm/index.rst
 msgid "chat, vision, tools, reasoning"
-msgstr ""
+msgstr "Chat, Bildverarbeitung, Werkzeugaufrufe, Schlussfolgern"
 
 #: models/builtin/llm/index.rst:589
 msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
