@@ -220,7 +220,6 @@ async def test_chat_scopes_metadata_and_continues_when_hints_are_unavailable(
     monkeypatch, hint_error, routing_key, vllm
 ):
     from ...model.llm.xavier.cache_lifecycle import CACHE_SESSION_ARG, CacheSessionTag
-    from ..restful_api import Response
 
     monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
     api = _new_api()
@@ -240,12 +239,8 @@ async def test_chat_scopes_metadata_and_continues_when_hints_are_unavailable(
     require_model = AsyncMock(return_value=model)
     require_chat_model = AsyncMock(return_value=(model, False, False))
 
-    async def run_request(request, actor, request_id, kind, call):
-        return Response(await call, media_type="application/json")
-
     monkeypatch.setattr(restful_api, "require_model", require_model)
     monkeypatch.setattr(restful_api, "require_chat_model", require_chat_model)
-    monkeypatch.setattr(restful_api, "_run_non_streaming_request", run_request)
     request = _Request(
         {
             "model": "model",
@@ -255,8 +250,10 @@ async def test_chat_scopes_metadata_and_continues_when_hints_are_unavailable(
             CACHE_SESSION_ARG: {"id": "spoofed", "revision": 99},
         }
     )
+    request.receive = asyncio.Event().wait
     response = await api.create_chat_completion(request)
     assert response.status_code == 200
+    assert response.body == b"{}"
     config = model.chat.call_args.args[1]
     raw = model.chat.call_args.kwargs["raw_params"]
     assert "cache_session" not in config and "cache_session" not in raw

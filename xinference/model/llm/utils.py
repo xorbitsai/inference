@@ -66,6 +66,7 @@ from .reasoning_parser import MuseReasoningParser, ReasoningParser
 from .tool_controls import is_deepseek_v41_family
 from .tool_parsers.abstract_tool_parser import (
     ToolArgumentsDelta,
+    output_truncated_var,
     prompt_opens_reasoning_var,
     request_tool_state_var,
     request_tools_var,
@@ -519,8 +520,27 @@ class ChatModelMixin:
         Copied from transformers source code.
         """
         with dependency_import_guard("jinja2"):
+            from jinja2 import nodes
             from jinja2.exceptions import TemplateError
+            from jinja2.ext import Extension
             from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+        class GenerationTag(Extension):
+            """Render ``{% generation %}`` blocks, which mark assistant text for
+            training in Transformers, as their plain content."""
+
+            tags = {"generation"}
+
+            def parse(self, parser):
+                lineno = next(parser.stream).lineno
+                body = parser.parse_statements(["name:endgeneration"], drop_needle=True)
+                # A call block scopes variables the way Transformers does.
+                return nodes.CallBlock(
+                    self.call_method("_render"), [], [], body
+                ).set_lineno(lineno)
+
+            def _render(self, caller):
+                return caller()
 
         def raise_exception(message):
             raise TemplateError(message)
@@ -531,7 +551,7 @@ class ChatModelMixin:
         jinja_env = ImmutableSandboxedEnvironment(
             trim_blocks=True,
             lstrip_blocks=True,
-            extensions=["jinja2.ext.loopcontrols"],
+            extensions=["jinja2.ext.loopcontrols", GenerationTag],
         )
         jinja_env.globals["raise_exception"] = raise_exception
         jinja_env.globals["strftime_now"] = strftime_now
@@ -1994,12 +2014,16 @@ class ChatModelMixin:
             not reasoning_stripped
             and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
         )
+        truncated_token = output_truncated_var.set(
+            choice.get("finish_reason") == "length"
+        )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
                 tool_result = self.tool_parser.extract_tool_calls(c)
             else:
                 tool_result = self.tool_parser.extract_tool_calls(text)
         finally:
+            output_truncated_var.reset(truncated_token)
             prompt_opens_reasoning_var.reset(prompt_reasoning_token)
             request_tools_var.reset(token)
 
@@ -2479,6 +2503,28 @@ def get_stop_token_ids_from_config_file(model_path: str) -> Optional[List[int]]:
             e,
         )
         return None
+
+
+def normalize_stop_sequences(
+    stop: Optional[Union[str, List[str]]],
+) -> List[str]:
+    """Normalize an OpenAI ``stop`` value to non-empty stop strings."""
+    if isinstance(stop, str):
+        return [stop] if stop else []
+    if isinstance(stop, list):
+        return [item for item in stop if isinstance(item, str) and item]
+    return []
+
+
+def strip_empty_stop_strings(
+    stop: Optional[Union[str, List[str]]],
+) -> Optional[Union[str, List[str]]]:
+    """Drop empty stop strings while keeping a non-empty string as a string."""
+    if isinstance(stop, str):
+        return stop if stop else []
+    if isinstance(stop, list):
+        return [item for item in stop if item != ""]
+    return stop
 
 
 def normalize_response_format(

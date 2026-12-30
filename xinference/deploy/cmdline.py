@@ -1954,7 +1954,11 @@ def query_engine_by_model_name(
                 return
             continue
         for param in params:
-            if (model_format is None or model_format == param["model_format"]) and (
+            # LLM formats are matched case-insensitively, as on launch.
+            if (
+                model_format is None
+                or model_format.lower() == param["model_format"].lower()
+            ) and (
                 model_size_in_billions is None
                 or normalize_model_size(model_size_in_billions)
                 == normalize_model_size(param["model_size_in_billions"])

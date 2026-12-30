@@ -925,6 +925,7 @@ def test_list_shows_running_flexible_and_3d_models(monkeypatch, model_type):
     [
         ("--model-size-in-billions", "0.5", "Q4_K_M"),
         ("--quantization", "q4_k_m", "Q4_K_M"),
+        ("--model-format", "GGUFv2", "Q4_K_M"),
     ],
 )
 def test_engine_matches_parameters_like_launch(

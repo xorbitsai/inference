@@ -821,7 +821,13 @@ jobs:
             xinference/model/llm/vllm/xavier/test/test_hybrid_prefix.py
             xinference/model/llm/vllm/xavier/test/test_cache_lifecycle.py
             xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_storage_rejection_exhausts_its_budget
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_declined_promotion_skips_transfer
             xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_batches_only_misses_and_reserves_all_pages
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_sparse_group_boundaries
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_qwen_group_boundaries
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_qwen4_mixed_attention_group
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_tiering_slot_width
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_sparse_pp_staging
             xinference/model/llm/vllm/xavier/test/test_prefix_cache_hot_path.py
             xinference/model/llm/vllm/xavier/test/test_snapshot_export_ipc.py
             xinference/model/llm/vllm/xavier/test/test_snapshot_gc_lifecycle.py

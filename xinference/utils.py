@@ -184,6 +184,23 @@ def _pip_config_value(raw_value: str) -> str:
     return value.strip("'\"")
 
 
+def _hashable_items(items):
+    """Hashable form of dict items / set elements, tolerating mixed types.
+
+    Plain ``sorted`` raises ``TypeError`` for mixed-type keys/elements
+    such as ``{1: "a", "b": 2}`` or ``{1, "a", None}``. Fall back to a
+    ``frozenset`` for those: unlike ordering by ``repr``, it keeps equal
+    inputs equal (``{1, 2, None}`` vs ``{True, 2, None}``), so they still
+    produce the same cache key. Comparable items keep their natural
+    sorted-tuple form, so existing results are unchanged.
+    """
+    items = list(items)
+    try:
+        return tuple(sorted(items))
+    except TypeError:
+        return frozenset(items)
+
+
 def make_hashable(obj):
     """
     Recursively convert an object into a hashable form.
@@ -207,10 +224,10 @@ def make_hashable(obj):
         return tuple(make_hashable(o) for o in obj)
     elif isinstance(obj, dict):
         # Sort by key to ensure consistent ordering
-        return tuple(sorted((k, make_hashable(v)) for k, v in obj.items()))
+        return _hashable_items((k, make_hashable(v)) for k, v in obj.items())
     elif isinstance(obj, set):
         # Sort elements for deterministic output
-        return tuple(sorted(make_hashable(o) for o in obj))
+        return _hashable_items(make_hashable(o) for o in obj)
     else:
         # Assume it's already hashable (int, str, float, bool, None, etc.)
         return obj

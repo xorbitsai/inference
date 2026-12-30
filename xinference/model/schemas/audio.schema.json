@@ -43,6 +43,52 @@
         ]
       }
     },
+    "engine": {
+      "type": "string",
+      "enum": [
+        "PyTorch",
+        "vLLM",
+        "MLX",
+        "transformers",
+        "diffusers",
+        "SGLang-Omni",
+        "GGML",
+        "llama.cpp"
+      ]
+    },
+    "engineSpec": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/engine"
+        },
+        "model_src": {
+          "$ref": "#/$defs/sources",
+          "additionalProperties": {
+            "$ref": "#/$defs/source"
+          }
+        },
+        "cache_name": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
+        "virtualenv": {
+          "$ref": "common.schema.json#/$defs/virtualenv"
+        },
+        "default_model_config": {
+          "type": "object",
+          "description": "Engine-specific parameters; keys are intentionally open."
+        },
+        "default_transcription_config": {
+          "type": "object",
+          "description": "Engine-specific parameters; keys are intentionally open."
+        }
+      },
+      "required": [
+        "engine",
+        "model_src"
+      ],
+      "additionalProperties": false
+    },
     "record": {
       "type": "object",
       "allOf": [
@@ -97,17 +143,7 @@
           "uniqueItems": true
         },
         "engine": {
-          "type": "string",
-          "enum": [
-            "PyTorch",
-            "vLLM",
-            "MLX",
-            "transformers",
-            "diffusers",
-            "SGLang-Omni",
-            "GGML",
-            "llama.cpp"
-          ]
+          "$ref": "#/$defs/engine"
         },
         "model_format": {
           "type": "string",
@@ -145,14 +181,20 @@
         "default_transcription_config": {
           "type": "object",
           "description": "Engine-specific parameters; keys are intentionally open."
+        },
+        "model_specs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/engineSpec"
+          },
+          "minItems": 1
         }
       },
       "required": [
         "model_name",
         "model_family",
         "model_ability",
-        "multilingual",
-        "model_src"
+        "multilingual"
       ],
       "unevaluatedProperties": false,
       "if": {
@@ -184,7 +226,10 @@
               "unevaluatedProperties": false
             }
           }
-        }
+        },
+        "required": [
+          "model_src"
+        ]
       },
       "else": {
         "if": {
@@ -212,7 +257,10 @@
                 "unevaluatedProperties": false
               }
             }
-          }
+          },
+          "required": [
+            "model_src"
+          ]
         },
         "else": {
           "properties": {
@@ -221,6 +269,25 @@
                 "$ref": "#/$defs/source"
               }
             }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "model_src"
+          ]
+        },
+        {
+          "required": [
+            "model_specs"
+          ]
+        }
+      ],
+      "dependentSchemas": {
+        "model_specs": {
+          "properties": {
+            "engine": false
           }
         }
       }

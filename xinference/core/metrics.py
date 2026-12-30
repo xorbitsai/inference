@@ -29,6 +29,7 @@ from ..constants import (
     XINFERENCE_HTTP_TIMEOUT_KEEP_ALIVE,
 )
 from .http_protocol import create_hardened_http_protocol
+from .large_prefill import XL_PREFILL_FIELDS
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,10 @@ vllm_kv_cache_usage_ratio = Gauge(
 PREFILL_GAUGES = {
     field: Gauge(f"xinference:vllm_{field}", description)
     for field, description in {
+        **{
+            f"xl_prefill_{field}": help_text
+            for field, help_text in XL_PREFILL_FIELDS.items()
+        },
         "pending_prefill_tokens": "Estimated uncached input tokens queued or awaiting first output.",
         "active_long_prefill_tokens": "Estimated cold tokens admitted before first output.",
         "prefill_budget_tokens": "Current long prefill budget, -1 when unrestricted.",
@@ -207,6 +212,12 @@ model_gpu_memory_used_bytes = Gauge(
 model_unexpected_termination = Gauge(
     "xinference:model_unexpected_termination",
     "Replica currently down due to worker failure (value=1). Cleared on redeploy.",
+)
+xl_prefill_routing_events = Gauge(
+    "xinference:xl_prefill_routing_events",
+    "Cumulative XL prefill probes and initial routing decisions since model "
+    "registration. Probe errors include unavailable or disabled peers. "
+    "Redirect decisions can precede a failed reservation.",
 )
 
 # Token Router Monitoring V2.1 control-plane metrics.  These are snapshots
@@ -432,6 +443,7 @@ _SUPERVISOR_ONLY_METRICS = {
     "xinference:model_gpu_binding",
     "xinference:model_gpu_memory_used_bytes",
     "xinference:model_unexpected_termination",
+    "xinference:xl_prefill_routing_events",
     "xinference:api_key_requests_total",
     "xinference:api_key_request_duration_seconds",
     "xinference:api_keys_active_total",
@@ -736,6 +748,7 @@ def update_cluster_metrics(
     cur_model_labels: set = set()
 
     model_replica_dist = cluster_data.get("model_replica_distribution", {})
+    xl_events = []
 
     for model_uid, info in models_data.items():
         model_type = info.get("model_type", "unknown")
@@ -743,6 +756,25 @@ def update_cluster_metrics(
         type_counts[model_type] += 1
 
         dist = model_replica_dist.get(model_uid)
+        if (
+            dist
+            and "xl_prefill_events" in dist
+            and str(model_type).lower() == "llm"
+            and str(info.get("model_engine")).lower() == "vllm"
+        ):
+            # Publish a zero baseline before the first XL request.
+            for event in (
+                "initial_redirect",
+                "probe_error",
+                "probe_full",
+                "probe_available",
+            ):
+                labels = {
+                    "model_uid": model_uid,
+                    "model_name": model_name,
+                    "event": event,
+                }
+                xl_events.append((labels, dist["xl_prefill_events"].get(event, 0)))
         if dist and dist.get("worker_distribution"):
             replica_total = str(dist["replica_total"])
             for w_addr, w_count in dist["worker_distribution"].items():
@@ -785,6 +817,8 @@ def update_cluster_metrics(
             )
             cur_model_labels.add(label_key)
             model_info_gauge.set(m_labels, 1)
+
+    _sync_gauge_series(xl_prefill_routing_events, xl_events)
 
     # Clear stale model labels
     for stale in _prev_model_labels - cur_model_labels:

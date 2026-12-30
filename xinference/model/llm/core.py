@@ -554,7 +554,7 @@ class LLM(abc.ABC):
                 getattr(self.model_family, "model_family", None)
                 or self.model_family.model_name
             )
-            not in ("glm-5.3", "glm-5.4"),
+            not in ("glm-5.3", "glm-5.4", "MiniMax-M2.7"),
         )
 
     def prepare_parse_tool_calls(self):

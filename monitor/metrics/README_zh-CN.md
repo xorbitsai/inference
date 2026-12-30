@@ -231,6 +231,33 @@ OTEL 指标与 Supervisor 端 Prometheus 指标语义等价，命名采用 OTLP 
 
 ---
 
+## 观察 vLLM 超长 Prefill
+
+打开 **LLM SLO → vLLM · 超长 Prefill 选路**，同时采集 Worker 和 Supervisor 的指标，按集群和模型 UID 查看。准入时预计未命中量达到 524,288 个 token 即计为超长请求。短时事件可能发生在两次采集之间，在途数为零时也要看开始次数。
+
+- Supervisor 每 15 秒为有两个活跃副本的 vLLM 大语言模型刷新 `xinference:xl_prefill_routing_events`。`initial_redirect` 统计初选顺序改变次数，后续预留仍可能失败。`probe_available`、`probe_full` 分别表示对端有容量和无容量。`probe_error` 包含探测失败、对端不可用或未开启该功能。旧版 Worker 仍可能将功能关闭上报为满载。
+- Worker 每 5 秒按副本上报 `xinference:vllm_xl_prefill_*`。`active` 是瞬时在途数，其他字段是累计值快照。模型热替换时，公共 Actor 保留 `blocked_actor` 计数。用“副本启动以来的累计值”核对首次采集前的事件。15 分钟的 `increase` 无法恢复缺失的基线或重启前后相同的计数。先逐序列计算再汇总，核查重启时段，缺样或分母为零时保留空白。
+- 依次核对尝试 `reselect_attempts`、源端移交 `reselect_redirects`、目标收到 `target_arrivals`、目标准入 `target_admissions` 和目标产出首个 token `target_first_outputs`。一次等待可能多次尝试，只有源端真正退出本地队列才计为移交。目标收到后仍可能在准入前超时。完整请求成功率另查最终响应状态。
+- `blocked_*` 每次容量检查只计第一个触发的保护条件，包含目标预留时的复查。二次选路 RPC 在结束时同时累计次数和耗时，包含失败调用。`handoff_seconds` 从目标端预留计至消费预约，在上报监控之前结束。它与 `reselect_rpc_seconds` 有重叠，不能相加。`target_wait_seconds` 只包含已准入请求在目标端的等待。
+
+下面的查询计算长请求平均准入等待秒数，包含超长请求及改道请求沿用的原始等待预算。
+
+```promql
+sum by (cluster, model_uid) (
+  increase(xinference:vllm_long_prefill_admission_wait_seconds{engine_index="replica"}[15m])
+)
+/
+(sum by (cluster, model_uid) (
+  increase(xinference:vllm_long_prefill_admissions{engine_index="replica"}[15m])
+) > 0)
+```
+
+开启 `XINFERENCE_AGENT_DIAGNOSTICS` 后，`admission_class` 记录准入预估，`prefill_class` 在首字后区分短输入、长热、普通长冷和超长请求（`short`、`long_hot`、`long_cold`、`xl`）。末块上报的有效缓存量可修正分类，首字时间保持不变。用 `prefill_cache_reported` 区分引擎上报与预估，未产出首字的请求单独统计。进入准入阶段后，`engine` 日志的 `outcome` 区分正常结束、取消、超时、拒绝和错误（`completed`、`cancelled`、`timeout`、`rejected`、`error`）。请求成功率以 API 最终状态为准。
+
+通过哈希化的 `inference_id` 关联源端 `prefill_redirect` 和带 `xl_handoff_ms` 的目标端 `engine`。日志可能乱序，两端的 `xl_active_at_entry` 分别反映各自的本地状态。只将两端 `local_admission_ms` 相加得到总准入等待，未获准入时计至退出。缺失或匹配不唯一的样本单列。每进程最多允许 64 条源端日志等待或正在异步写入，入队失败计入 `redirect_log_dropped`。`local_first_output_ms` 已包含本地准入等待，端到端首字延迟使用客户端或网关数据。
+
+上线前后选择到达速率、输入长度、缓存命中量和超长请求重叠程度相近的窗口。报告样本数、普通长冷准入等待和首字延迟、长热及短输入首字 P95/P99、超长请求完成率、错误数和每秒输出 token 数。改道会优先选择健康副本，单独比较移交组与本地组不能证明策略收益。
+
 ## 指标用途矩阵
 
 | 运营场景 | 关键指标 | 对应面板 |

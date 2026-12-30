@@ -478,7 +478,15 @@ async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
     gate = PrefillAdmission(PrefillPolicy(), lambda: EnginePressure(waiting=1))
     gate._window(time.monotonic())
     actor._model.prefill_metrics = gate.snapshot
-    assert set(gate.snapshot()) == set(PREFILL_GAUGES)
+    actor._model._prefill = gate
+    monkeypatch.setattr(model_module.ModelActor, "is_vllm_backend", lambda _: True)
+    assert set(gate.snapshot()) | set(gate.xl_metrics()) == set(PREFILL_GAUGES)
+    async with gate.admit("xl", 589824) as observe:
+        assert "xl_prefill_started" not in actor.get_prefill_metrics()
+        await actor._export_scheduler_metrics()
+        observe(589824, 0)
+    assert ("vllm_xl_prefill_active", "set", "replica", 1) in recorder.calls
+    recorder.calls.clear()
     await _run_once(actor, monkeypatch)
     values = [
         (index, value)
@@ -487,7 +495,52 @@ async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
     ]
     assert values[0] == ("replica", 1)
     assert values[-1] == ("replica", 0)
+    outputs = [
+        (i, v)
+        for name, _, i, v in recorder.calls
+        if name == "vllm_xl_prefill_first_outputs"
+    ]
+    assert outputs[-1] == ("replica", 0)
+    assert set(outputs[:-1]) == {("replica", 1)}
     assert all(index == "replica" for index, _ in values)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_prefill", [True, False])
+async def test_replacement_preserves_public_actor_capacity_rejections(has_prefill):
+    from ..llm.large_prefill import LargePrefillClient
+    from ..llm.prefill import PrefillAdmission, PrefillPolicy
+
+    actor, recorder = _actor([])
+    actor._request_limits = 8
+    gate = actor._model._prefill = PrefillAdmission(PrefillPolicy())
+    gate._large_prefill = LargePrefillClient(AsyncMock())
+
+    async def replacement():
+        samples = [_sample(0, True), _sample(1, True)]
+        if has_prefill:
+            samples.append(
+                {
+                    "engine_index": -1,
+                    "fresh": True,
+                    "xl_prefill_blocked_actor": 0,
+                    "xl_prefill_started": 2,
+                }
+            )
+        return 0, samples
+
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=replacement)
+    for _ in range(3):
+        assert actor.get_large_prefill_capacity() == 0
+    for _ in range(2):
+        await actor._export_scheduler_metrics()
+    assert [
+        (index, value)
+        for name, _, index, value in recorder.calls
+        if name == "vllm_xl_prefill_blocked_actor"
+    ] == [("replica", 3)] * 2
+    if has_prefill:
+        assert ("vllm_xl_prefill_started", "set", "replica", 2) in recorder.calls
 
 
 @pytest.mark.asyncio

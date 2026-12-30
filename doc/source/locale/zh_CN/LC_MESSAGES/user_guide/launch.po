@@ -909,6 +909,22 @@ msgstr "对于文本请求，当 vLLM 版本为 0.34 或更高、数据并行度
 msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` counts requests admitted as long whose uncached input fell below ``long_tokens`` after vLLM reported a cache hit."
 msgstr "每个副本通过 ``xinference:vllm_long_prefill_queue_timeouts`` 记录准入排队超时次数。``xinference:vllm_long_prefill_reclassified_short`` 统计按长请求准入，但根据 vLLM 报告的缓存命中量计算，实际未缓存输入少于 ``long_tokens`` 的请求数。"
 
+#: ../../source/user_guide/launch.rst:569
+msgid "With prefill admission enabled and exactly two routable vLLM replicas, Xinference routes around very large prefills by default. While one replica processes an estimated 524,288 or more uncached tokens, the Supervisor can send unbound requests to the other replica. It respects session affinity, prefix reservations and known cache advantages."
+msgstr "启用预填充准入且恰好有两个可路由的 vLLM 副本时，Xinference 默认会绕开正在处理超长预填充的副本。当一个副本正在处理的未缓存输入估计达到或超过 524,288 个 token 时，Supervisor 可以将未绑定副本的请求转给另一个副本。路由时仍会保留会话亲和性、前缀预留和已知的缓存优势。"
+
+#: ../../source/user_guide/launch.rst:575
+msgid "Overload protection always applies. Each fresh load sample allows at most two extra requests. Stale data, a backlog, high KV cache usage, slow short requests or insufficient capacity stop redirection."
+msgstr "改道始终受过载保护。每次获取最新负载数据后，最多可额外转入两个请求。数据过期、请求积压、KV 缓存占用过高、短请求变慢或容量不足时，系统会暂停改道。"
+
+#: ../../source/user_guide/launch.rst:579
+msgid "An eligible cold, text-only chat waiting for admission can switch replicas once before engine submission. The destination checks capacity again and uses the original admission deadline. If the check fails, the request keeps its place in the local queue. Keep worker clocks synchronized."
+msgstr "符合条件的纯文本冷聊天请求在等待准入期间、提交给引擎之前可以改道一次。目标副本会重新检查容量，并沿用原有的准入截止时间。检查失败时，请求保留在本地队列中的原位置。请保持各 Worker 的时钟同步。"
+
+#: ../../source/user_guide/launch.rst:584
+msgid "Initial redirection and reselection are both on by default. Set ``XINFERENCE_XL_PREFILL_RESELECT=0`` to disable only reselection while waiting for admission. Set ``XINFERENCE_XL_PREFILL_ROUTING=0`` to disable both options. Apply the same settings to the API, Supervisor and workers before startup. Setting ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor also disables both options."
+msgstr "初次选路时的改道和二次选路均默认开启。设置 ``XINFERENCE_XL_PREFILL_RESELECT=0`` 可仅关闭等待准入期间的二次选路。设置 ``XINFERENCE_XL_PREFILL_ROUTING=0`` 可同时关闭两项功能。启动前，请在 API、Supervisor 和各 Worker 上使用相同配置。在 Supervisor 上设置 ``XINFERENCE_PREFILL_ROUTING=0`` 也会同时关闭两项功能。"
+
 #: ../../source/user_guide/launch.rst:533
 msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
 msgstr "对于缓存估算已核实的长多模态提示词，设置 ``XINFERENCE_MM_PREFILL_ADMISSION=1``，并在 ``prefill_admission`` 下用正整数指定预算。以下可选预算默认关闭。每个副本按先进先出顺序从 ``mm_hot_inflight_tokens`` 中为热请求分配额度。冷热请求竞争时，``mm_inflight_tokens`` 为额外放行冷请求设置总工作量软上限，也用作默认的热请求预算。等待较久的冷请求仍可获得执行机会。可用 ``mm_replay_tokens`` 估算每次命中的回放量，最多按实际命中的 token 数计算。"

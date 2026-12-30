@@ -33,12 +33,13 @@ class MiniCPM5ToolParser(ToolParser):
 
     @classmethod
     def _parse_value(cls, value: str, function_name: str, parameter_name: str) -> Any:
-        value = value.strip()
-        if value.startswith("<![CDATA[") and value.endswith("]]>"):
-            value = value[9:-3]
+        stripped = value.strip()
+        if stripped.startswith(cls._CDATA_START) and stripped.endswith(cls._CDATA_END):
+            value = stripped = stripped[len(cls._CDATA_START) : -len(cls._CDATA_END)]
+        # A string value sits inline between the tags, so its whitespace is data.
         if cls._is_string_parameter(function_name, parameter_name):
             return value
-        return cls._decode_argument(function_name, parameter_name, value)
+        return cls._decode_argument(function_name, parameter_name, stripped)
 
     @classmethod
     def _find_closing_tag(cls, text: str, tag: str, start: int) -> Optional[int]:
@@ -159,7 +160,7 @@ class MiniCPM5ToolParser(ToolParser):
             "</param>",
             parse_completed,
             boundaries="<",
-            trim=True,
+            cdata=True,
         )
 
     def extract_tool_calls_streaming(

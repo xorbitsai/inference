@@ -371,11 +371,7 @@ def create_audio_model_instance(
         if not is_dots_tts_python_supported(model_python_executable):
             raise ValueError(DotsTTSEditModel.PYTHON_VERSION_ERROR)
 
-    if (
-        model_spec.model_family == COHERE_TRANSCRIBE_FAMILY
-        and (model_spec.engine or "").lower() == "transformers"
-        and not cache_only
-    ):
+    if model_spec.model_family == COHERE_TRANSCRIBE_FAMILY and not cache_only:
         version = get_model_python_version(
             model_python_executable, model_name=model_spec.model_name
         )
@@ -383,6 +379,11 @@ def create_audio_model_instance(
             raise ValueError(
                 "Cohere Transcribe 2 requires Python 3.11 or newer "
                 f"(found {version[0]}.{version[1]})."
+            )
+
+        if (model_spec.engine or "").lower() == "vllm" and version >= (3, 15):
+            raise ValueError(
+                "Cohere Transcribe 2 vLLM requires Python 3.11 through 3.14."
             )
 
     if (
@@ -434,12 +435,15 @@ def create_audio_model_instance(
             )
 
     if cache_only and (model_engine or model_spec.engine or "").lower() == "vllm":
+        from .engine import VLLMCohereTranscribeAudioModel
         from .vllm import VLLMQwen3ASRAudioModel
 
         # The download worker uses the model's metadata without loading vLLM.
-        if VLLMQwen3ASRAudioModel.is_model_family_supported(model_spec):
-            audio_cls = VLLMQwen3ASRAudioModel
-            model_engine = "vLLM"
+        for asr_cls in (VLLMQwen3ASRAudioModel, VLLMCohereTranscribeAudioModel):
+            if asr_cls.is_model_family_supported(model_spec):
+                audio_cls = asr_cls
+                model_engine = "vLLM"
+                break
 
     if audio_cls is None and (model_spec.engine or "").lower() == "vllm":
         available_engines = AUDIO_ENGINES.get(model_spec.model_name, {})

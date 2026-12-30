@@ -58,6 +58,7 @@ from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
+from ....core.large_prefill import chat_route
 from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_load import EngineLoad
 from ....device_utils import is_npu_available, is_vacc_available
@@ -4266,6 +4267,7 @@ class VLLMModel(WeightCachedModel, LLM):
             )
             return self._track_engine_request(request_id, stream)
 
+        diagnostics = inference_diagnostics.current_chat.get()
         admission = getattr(self, "_prefill", None)
         if admission is None:
             results_generator = submit()
@@ -4386,6 +4388,13 @@ class VLLMModel(WeightCachedModel, LLM):
                     )
                     if shadow.get("active"):
                         schedule = partial(mm_shadow.submit, admission)
+            # The generator can be advanced in a different actor task. Capture
+            # the internal reservation here, not at the first stream read.
+            route = chat_route.get()
+            if route is not None and not prompt_dict.get("multi_modal_data"):
+                schedule = partial(schedule, route=route)
+            if diagnostics is not None:
+                schedule = partial(schedule, diagnostics=diagnostics)
             results_generator = schedule(
                 request_id,
                 count,
@@ -4407,7 +4416,6 @@ class VLLMModel(WeightCachedModel, LLM):
                     else b""
                 ),
             )
-        diagnostics = inference_diagnostics.current_chat.get()
 
         async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
             previous_texts = [""] * sanitized_generate_config["n"]

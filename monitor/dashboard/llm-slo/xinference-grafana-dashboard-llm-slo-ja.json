@@ -1094,6 +1094,331 @@
           "unit": "s"
         }
       }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 181
+      },
+      "id": 403,
+      "title": "vLLM · 超長文 Prefill のルーティング",
+      "type": "row"
+    },
+    {
+      "id": 404,
+      "title": "実行中の超長文 Prefill と直近 15 分の件数",
+      "description": "実行中の件数はレプリカ別、開始と初回出力の件数はモデルごとに直近 15 分間の合計を表示します。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_active{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 実行中 · レプリカ {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 開始 · 15 分",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 初回出力 · 15 分",
+          "refId": "C"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 182
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 405,
+      "title": "初回の振り分けと相手側の負荷確認 · 15 分",
+      "description": "初回の振り分けは経路の変更を決めた回数です。負荷確認では相手側の受け入れ余力を調べます。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"initial_redirect\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 初回の経路変更",
+          "refId": "A"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_available\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 余力あり",
+          "refId": "B"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_full\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 余力なし",
+          "refId": "C"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_error\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 確認エラー",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 182
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 406,
+      "title": "振り分けを見送った負荷確認 · 15 分",
+      "description": "定期確認と予約時の再確認を含みます。1 件のリクエストで複数回確認することがあります。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_actor{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Actor 容量",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_engine_queue{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · エンジン待ち",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_engine_capacity{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · エンジン負荷",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_kv{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · KV キャッシュ",
+          "refId": "D"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_pending{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 未処理の Prefill",
+          "refId": "E"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_slow{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 短いリクエストの遅延",
+          "refId": "F"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_unknown{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · データ不足",
+          "refId": "G"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 190
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 407,
+      "title": "受付待ち中の経路再選択 · 15 分",
+      "description": "待機中のリクエストは複数回試行できますが、引き渡しは 1 回限りです。転送先では到着と初回出力を別々に集計します。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 試行",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_timeouts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · RPC タイムアウト",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_errors{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · RPC エラー",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 転送元の引き渡し",
+          "refId": "D"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_arrivals{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 転送先への到着",
+          "refId": "E"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_admissions{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 転送先の受付",
+          "refId": "F"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 転送先の初回出力",
+          "refId": "G"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 190
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 408,
+      "title": "再選択の試行に対する引き渡し率 · 15 分",
+      "description": "同じ期間内の転送元の引き渡し回数を試行回数で割った値です。応答成功率は別に確認してください。集計期間をまたぐと比率がずれることがあります。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 引き渡し / 試行",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 198
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 409,
+      "title": "再選択と引き渡しの平均時間 · 15 分",
+      "description": "RPC と予約から到着までの時間は一部重複するので別々に確認してください。受付待ち時間は転送先の待ち行列のみを対象とします。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_rpc_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 再選択 RPC",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_handoff_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_arrivals{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 予約から到着まで",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_wait_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_admissions{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 転送先の受付待ち",
+          "refId": "C"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 198
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 410,
+      "title": "レプリカ起動後の累計",
+      "description": "初回収集前のイベントも含みます。レプリカの置き換えで累計はリセットされます。ログの破棄は引き渡しの失敗を意味しません。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 開始 · レプリカ {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 初回出力 · レプリカ {{replica_index}}",
+          "refId": "B"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 送信元での引き渡し · レプリカ {{replica_index}}",
+          "refId": "C"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_redirect_log_dropped{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 破棄した引き渡しログ · レプリカ {{replica_index}}",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 206
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
     }
   ],
   "refresh": "30s",

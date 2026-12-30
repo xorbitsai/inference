@@ -606,6 +606,10 @@ msgstr ""
 "OSS, Hunyuan, EXAONE, Nemotron, SeedOSS, Starcoder2. I modelli adattati e"
 " personalizzati usano la stessa selezione per architettura."
 
+#: ../../source/user_guide/backends.rst:340
+msgid "On ordinary TRT-LLM 1.2.1 replicas, Xinference uses CUDA graph padding for decode batches of 33 to 128 requests with the default attention and sampling backends. This can increase throughput at the cost of extra GPU memory during warmup. Set ``cuda_graph_config={}`` to use TRT's defaults or ``cuda_graph_config=None`` to disable graphs. Explicit graph settings, speculative decoding, KV connectors, and separate prefill and decode replicas keep their existing behavior."
+msgstr "Sulle repliche ordinarie di TRT-LLM 1.2.1 con i backend di attenzione e campionamento predefiniti, Xinference applica il padding ai batch di decodifica da 33 a 128 richieste per utilizzare i grafi CUDA. Il throughput può aumentare, ma il riscaldamento può richiedere più memoria GPU. Impostare ``cuda_graph_config={}`` per usare i valori predefiniti di TRT o ``cuda_graph_config=None`` per disattivare i grafi. Le impostazioni esplicite dei grafi, la decodifica speculativa, i connettori KV e le repliche separate di prefill e decodifica mantengono il comportamento consueto."
+
 #: ../../source/user_guide/backends.rst:344
 msgid ""
 "The example launches two independent replicas with a shared 512 MiB "
