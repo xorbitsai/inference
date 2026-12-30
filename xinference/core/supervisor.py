@@ -2245,10 +2245,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         requested_ips = [item for item in requested_ips if item]
         if not requested_ips:
             return False
-        current_ips = {
-            address.split(":")[0] for address in self._worker_address_to_worker
-        }
-        return not any(item in current_ips for item in requested_ips)
+        # Accept both a bare host and a full worker address, the same as
+        # _resolve_worker_addresses does for regular launches.
+        addresses = set(self._worker_address_to_worker)
+        hosts = {SupervisorActor._get_worker_host(address) for address in addresses}
+        return not any(item in addresses or item in hosts for item in requested_ips)
 
     async def _launch_autostart_model(self, launch: Dict[str, Any]) -> str:
         payload = dict(launch)

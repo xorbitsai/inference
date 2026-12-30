@@ -1139,3 +1139,23 @@ async def test_hung_handoff_status_update_does_not_stop_other_worker_checks(
     owner._status_guard_ref.update_instance_info = AsyncMock()
     await owner._check_abandoned_worker_handoffs()
     assert not worker_registry.WorkerOwnership(registry.path).pending
+
+
+@pytest.mark.parametrize(
+    "worker_ip",
+    ["10.0.0.2", "10.0.0.2:30001", "fd00::2", "[fd00::2]:30002"],
+)
+def test_autostart_finds_worker_by_host_or_full_address(worker_ip):
+    owner = MagicMock()
+    owner._worker_ownership = None
+    owner.is_local_deployment.return_value = False
+    owner._worker_address_to_worker = {
+        "10.0.0.2:30001": object(),
+        "[fd00::2]:30002": object(),
+    }
+
+    launch = {"model_uid": "uid-1", "worker_ip": worker_ip}
+    assert not SupervisorActor._autostart_waiting_for_worker(owner, launch)
+
+    launch["worker_ip"] = "10.0.0.3:30001"
+    assert SupervisorActor._autostart_waiting_for_worker(owner, launch)
