@@ -1365,12 +1365,15 @@ def update_security_gauges(auth_service) -> None:
             if not k.get("enabled", 1):
                 continue
             expires_at = k.get("expires_at")
-            if expires_at:
+            if expires_at is not None:
                 try:
                     if parse_expires_at(expires_at) < now:
                         expired += 1
                         continue
                 except ValueError:
+                    # Invalid expiry: the key is treated as expired
+                    # (see ApiKeyCache._build_entry), so count it that way.
+                    expired += 1
                     continue
             active += 1
         api_keys_active_total.set({}, active)
