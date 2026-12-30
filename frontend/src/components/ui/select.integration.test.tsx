@@ -32,6 +32,14 @@ for (const key of Reflect.ownKeys(dom.window)) {
     Object.defineProperty(globalThis, key, Object.getOwnPropertyDescriptor(dom.window, key)!);
 }
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
+const scrolledIntoView: string[] = [];
+Object.defineProperty(dom.window.Element.prototype, 'scrollIntoView', {
+  configurable: true,
+  writable: true,
+  value: function (this: HTMLElement) {
+    scrolledIntoView.push(this.id);
+  },
+});
 const { I18nProvider } =
   require('@/contexts/i18n-context') as typeof import('@/contexts/i18n-context');
 const { Select } = require('./select') as typeof import('./select');
@@ -106,6 +114,8 @@ it('drives the combobox from the keyboard and skips disabled options', async () 
     />
   );
   const trigger = host.querySelector<HTMLElement>('[role="combobox"]')!;
+  assert.equal(trigger.getAttribute('aria-label'), 'precision');
+  assert.equal(trigger.getAttribute('aria-haspopup'), 'listbox');
   await act(async () => trigger.focus());
 
   assert.equal(trigger.getAttribute('aria-expanded'), 'false');
@@ -259,6 +269,88 @@ it('gives the searchable input the combobox keyboard and ARIA model', async () =
   assert.deepEqual(selected, ['carol']);
   assert.equal(listbox(), null);
   assert.equal(input.getAttribute('aria-expanded'), 'false');
+});
+
+it('scrolls the active option into view while the list is keyboard-navigated', async () => {
+  scrolledIntoView.length = 0;
+  await render(<Select aria-label="precision" options={OPTIONS} />);
+  const trigger = host.querySelector<HTMLElement>('[role="combobox"]')!;
+  await act(async () => trigger.focus());
+  await press(trigger, 'ArrowDown');
+  assert.ok(scrolledIntoView.at(-1)?.endsWith('-option-0'));
+  await press(trigger, 'ArrowDown');
+  assert.ok(scrolledIntoView.at(-1)?.endsWith('-option-1'));
+});
+
+it('labels the clear button', async () => {
+  await render(<Select aria-label="precision" value="fast" options={OPTIONS} />);
+  const clear = host.querySelector<HTMLButtonElement>('button[aria-label="Clear"]');
+  assert.ok(clear);
+});
+
+it('reopens a searchable select with the mouse after a selection', async () => {
+  await render(
+    <Select
+      showSearch
+      aria-label="user"
+      options={[
+        { value: 'alice', label: 'Alice' },
+        { value: 'bob', label: 'Bob' },
+      ]}
+    />
+  );
+  const input = host.querySelector<HTMLInputElement>('input')!;
+  await act(async () => input.focus());
+  assert.ok(listbox());
+  const bob = options().find((option) => option.textContent?.includes('Bob'))!;
+  await act(async () => bob.click());
+  assert.equal(listbox(), null);
+
+  // The option mousedown is prevented, so focus never left the input: clicking
+  // it again fires no focus event and must still reopen the list.
+  await act(async () => input.click());
+  assert.ok(listbox());
+});
+
+it('closes the listbox on Escape when focus sits on the body inside a dialog', async () => {
+  const dialogChanges: boolean[] = [];
+  function Harness() {
+    const [open, setOpen] = React.useState(true);
+    return (
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          dialogChanges.push(next);
+          setOpen(next);
+        }}
+      >
+        <DialogContent>
+          <DialogTitle>Launch model</DialogTitle>
+          <DialogDescription>Choose the quantization.</DialogDescription>
+          <Select aria-label="quantization" options={OPTIONS} />
+        </DialogContent>
+      </Dialog>
+    );
+  }
+  await render(<Harness />);
+  const trigger = document.querySelector<HTMLElement>('[role="combobox"]')!;
+  await act(async () => trigger.focus());
+  await press(trigger, 'ArrowDown');
+  assert.ok(listbox());
+
+  // Clicking the list padding or its scrollbar drops focus on the body while the
+  // listbox stays open (the blur handler ignores a null relatedTarget).
+  await act(async () => trigger.blur());
+  assert.ok(listbox());
+
+  await act(async () => {
+    document.body.dispatchEvent(
+      new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    );
+  });
+  assert.equal(listbox(), null);
+  assert.ok(document.querySelector('[role="dialog"]'));
+  assert.deepEqual(dialogChanges, []);
 });
 
 it('closes only the listbox on Escape while an enclosing dialog stays open', async () => {

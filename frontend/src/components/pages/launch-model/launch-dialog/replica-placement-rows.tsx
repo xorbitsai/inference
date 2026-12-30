@@ -96,6 +96,7 @@ export default function ReplicaPlacementRows({
               <div className="min-w-0 space-y-1 text-xs text-muted-foreground" data-field="role">
                 <span>{t('launchModel.pdRole')}</span>
                 <Select
+                  aria-label={t('launchModel.pdRole')}
                   value={row.role ?? 'hybrid'}
                   disabled={disabled}
                   options={[

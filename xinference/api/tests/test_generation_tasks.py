@@ -911,21 +911,25 @@ async def test_public_abort_of_task_owned_request_is_rejected(tmp_path, monkeypa
         assert len(calls) == 1
 
 
-async def test_public_abort_fails_closed_when_probe_fails(tmp_path, monkeypatch):
+async def test_public_abort_of_other_models_never_reads_the_generation_store(
+    tmp_path, monkeypatch
+):
     async with _client(tmp_path, monkeypatch) as (client, api, *_):
         from xinference.api import restful_api
 
-        await client.get(BASE)  # start the store before probing it
+        await client.get(BASE)  # start the store
         jobs = api._app.state.generation_tasks
         abort = AsyncMock(return_value={"msg": "DONE"})
         monkeypatch.setattr(restful_api, "actor_call", abort)
         api._cancel_running_task = Mock()
         api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
 
-        def broken(request_id):
-            raise routes.sqlite3.OperationalError("database is locked")
+        def broken_connect():
+            raise AssertionError("abort must not query the generation history")
 
-        monkeypatch.setattr(jobs.store, "owns_request", broken)
+        # Ownership is an in-memory lookup, so an LLM/audio/embedding abort cannot
+        # wait on, or fail because of, a broken history database.
+        monkeypatch.setattr(jobs.store, "connect", broken_connect)
 
         async def receive():
             return {"type": "http.request", "body": b"{}", "more_body": False}
@@ -940,14 +944,33 @@ async def test_public_abort_fails_closed_when_probe_fails(tmp_path, monkeypatch)
             },
             receive,
         )
-        # Unknown ownership fails closed: forwarding the engine abort could still
-        # cancel a task-owned text-to-image waiter, so nothing is forwarded and
-        # the caller can retry instead.
-        with pytest.raises(restful_api.HTTPException) as rejected:
-            await api.abort_request(public, "uid", "rid")
-        assert rejected.value.status_code == 503
-        abort.assert_not_awaited()
-        api._cancel_running_task.assert_not_called()
+        response = await api.abort_request(public, "llm-uid", "rid")
+        assert response.status_code == 200
+        abort.assert_awaited_once()
+        api._cancel_running_task.assert_called_once()
+
+
+async def test_stop_before_dispatch_is_not_reported_as_unsupported(
+    tmp_path, monkeypatch
+):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        from xinference.api import restful_api
+
+        # The worker has not registered the request yet, so the engine abort is a
+        # NO_OP even though it installed the cancel tombstone.
+        monkeypatch.setattr(
+            restful_api, "actor_call", AsyncMock(return_value={"msg": "NO_OP"})
+        )
+        api._cancel_running_task = Mock()
+        api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
+        task = (await client.post(BASE, json=_payload("text_to_image"))).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+
+        result = (await client.post(f"{BASE}/{task['task_id']}/cancel")).json()
+        # The tombstone rejects the late dispatch, so the row settles `cancelled`;
+        # reporting `abort_unsupported` here would contradict that terminal state.
+        assert result["status"] == "cancelling"
+        assert result["error"] is None
 
 
 async def test_abandoned_outcome_error_is_retrieved(tmp_path, monkeypatch, caplog):

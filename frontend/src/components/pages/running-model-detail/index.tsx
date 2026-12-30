@@ -342,6 +342,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
         <div className="flex min-w-0 items-center gap-2">
           {abilityOptions.length > 1 && (
             <Select
+              aria-label={t('launchModel.modelAbility')}
               className="min-w-0 flex-1 sm:w-40 sm:flex-none"
               allowClear={false}
               options={abilityOptions}

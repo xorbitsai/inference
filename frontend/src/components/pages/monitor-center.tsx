@@ -222,10 +222,7 @@ const MonitorCenter = () => {
     }
   }, [visibleTabs, activeTab]);
   const currentUid =
-    dashboards[activeTab] ||
-    dashboards['overview'] ||
-    clusterUIConfig.grafana_dashboard_uid ||
-    '';
+    dashboards[activeTab] || dashboards['overview'] || clusterUIConfig.grafana_dashboard_uid || '';
   const dashboardUrl = useMemo(() => {
     const { grafana_url, grafana_datasource, grafana_alert_datasource, cluster_name } =
       clusterUIConfig;
@@ -335,6 +332,7 @@ const MonitorCenter = () => {
                   <RotateCw className="size-4" />
                 </Button>
                 <Select
+                  aria-label={t('common.refreshInterval')}
                   options={REFRESH_OPTIONS}
                   className="w-32"
                   value={grafanaRefresh}
@@ -390,10 +388,7 @@ const MonitorCenter = () => {
           <div className="flex flex-col items-center gap-4">
             <span>{t('monitorCenter.notConfigured')}</span>
             {showSettings && (
-              <Button
-                variant="outline"
-                onClick={() => setConfigOpen(true)}
-              >
+              <Button variant="outline" onClick={() => setConfigOpen(true)}>
                 <Settings className="size-4" />
                 {t('monitorCenter.config.button')}
               </Button>

@@ -365,6 +365,7 @@ const AddReplicaDialog: FC<AddReplicaDialogProps> = ({
               {t('runningModels.addReplicaDeviceLabel')}
             </label>
             <Select
+              aria-label={t('runningModels.addReplicaDeviceLabel')}
               value={device}
               options={deviceOptions}
               onChange={(value) => {

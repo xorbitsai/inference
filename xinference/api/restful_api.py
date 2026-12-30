@@ -25,7 +25,6 @@ import os
 import pprint
 import re
 import socket
-import sqlite3
 import struct
 import time
 import uuid
@@ -8063,26 +8062,12 @@ class RESTfulAPI(CancelMixin):
             "generation_tasks",
             None,
         )
-        owned: Optional[bool] = False
+        owned = False
         if not aborting_task and generations is not None:
-            try:
-                owned = await asyncio.to_thread(generations.owns_request, request_id)
-            except (sqlite3.Error, OSError):
-                # Fail closed: an unreadable history leaves it unknown whether a
-                # task owns this request, and the engine abort would drop that
-                # task's waiter, so the abort is refused instead of forwarded.
-                owned = None
-                logger.warning(
-                    "Could not check generation task ownership", exc_info=True
-                )
-        if owned is None:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "Could not check whether the request belongs to a generation "
-                    "task; retry the abort"
-                ),
-            )
+            # An in-memory lookup: no database connection, so an abort of an
+            # LLM/audio/embedding request can neither wait on nor fail because of
+            # the generation history store.
+            owned = generations.owns_request(request_id)
         if owned:
             raise HTTPException(
                 status_code=409,
@@ -8108,9 +8093,8 @@ class RESTfulAPI(CancelMixin):
                 _rpc_correlation_id=get_model_request_id(request),
                 _rpc_operation_request_id=request_id,
             )
-            # Other callers keep the existing API behavior. A failed ownership
-            # probe never reaches this point: it was refused above.
-            if (not aborting_task and owned is False) or (
+            # Other callers keep the existing API behavior.
+            if (not aborting_task and not owned) or (
                 aborting_task and res.get("msg") == "DONE"
             ):
                 self._cancel_running_task(request_id, block_duration)

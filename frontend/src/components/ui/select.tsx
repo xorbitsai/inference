@@ -40,7 +40,9 @@ interface SelectProps<T extends SelectValue = SelectValue> {
   onCustomAdd?: (value: string) => void;
   dropdownAutoWidth?: boolean;
 
+  id?: string;
   'aria-label'?: string;
+  'aria-labelledby'?: string;
 }
 
 export function Select<T extends SelectValue = SelectValue>({
@@ -60,7 +62,9 @@ export function Select<T extends SelectValue = SelectValue>({
   customButtonText,
   onCustomAdd,
   dropdownAutoWidth = false,
+  id,
   'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
 }: SelectProps<T>) {
   const { t } = useI18n();
 
@@ -240,6 +244,12 @@ export function Select<T extends SelectValue = SelectValue>({
     };
   }, [open, dropdownStyle]);
 
+  // A combobox without a name is unusable with a screen reader. Call sites may
+  // pass aria-label/aria-labelledby; FormField also associates its <label>. The
+  // placeholder is the last resort: most call sites (and every FormField, which
+  // forwards the field label) already set one.
+  const accessibleLabel = ariaLabel ?? (placeholder || undefined);
+
   const selectedOption = options.find((opt) => opt.value === value);
   const hasValue = value !== undefined && value !== null && String(value) !== '';
 
@@ -284,12 +294,18 @@ export function Select<T extends SelectValue = SelectValue>({
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
 
+      // Focus can sit on the body while the listbox is open (clicking the list
+      // padding, its scrollbar or a disabled option). That target is still ours:
+      // returning here would let Radix dismiss an enclosing dialog instead.
       const target = event.target as Node | null;
       const inside =
-        !!target &&
-        (!!containerRef.current?.contains(target) || !!dropdownRef.current?.contains(target));
+        !target ||
+        target === document.body ||
+        target === document.documentElement ||
+        !!containerRef.current?.contains(target) ||
+        !!dropdownRef.current?.contains(target);
 
-      if (target && !inside) return;
+      if (!inside) return;
 
       event.preventDefault();
       event.stopPropagation();
@@ -363,6 +379,18 @@ export function Select<T extends SelectValue = SelectValue>({
     }
   };
 
+  // Keep the active option visible: `max-h-60` lists can hold dozens of entries
+  // and aria-activedescendant alone gives a sighted keyboard user no feedback.
+  useEffect(() => {
+    // Wait for the portal: it only renders once the dropdown position is known.
+    if (!open || activeIndex < 0 || !hasDropdownStyle) return;
+
+    const option = document.getElementById(`${listboxId}-option-${activeIndex}`);
+
+    // jsdom has no scrollIntoView; the guard keeps the tests honest.
+    option?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, activeIndex, hasDropdownStyle, listboxId]);
+
   // Only reference an option id while the portal actually renders that option.
   const activeOptionId =
     open && dropdownStyle && filteredOptions[activeIndex]
@@ -382,9 +410,11 @@ export function Select<T extends SelectValue = SelectValue>({
     <div ref={containerRef} className={cn('relative', className)}>
       <div
         ref={buttonRef}
+        id={showSearch ? undefined : id}
         role={showSearch ? undefined : 'combobox'}
         tabIndex={showSearch || disabled ? -1 : 0}
-        aria-label={showSearch ? undefined : ariaLabel}
+        aria-label={showSearch ? undefined : accessibleLabel}
+        aria-labelledby={showSearch ? undefined : ariaLabelledBy}
         aria-expanded={showSearch ? undefined : open}
         aria-haspopup={showSearch ? undefined : 'listbox'}
         aria-controls={!showSearch && open ? listboxId : undefined}
@@ -434,8 +464,10 @@ export function Select<T extends SelectValue = SelectValue>({
           {showSearch ? (
             <input
               value={open ? searchValue : selectedOption?.label || ''}
+              id={id}
               role="combobox"
-              aria-label={ariaLabel}
+              aria-label={accessibleLabel}
+              aria-labelledby={ariaLabelledBy}
               aria-expanded={open}
               aria-controls={open ? listboxId : undefined}
               aria-activedescendant={activeOptionId}
@@ -475,6 +507,11 @@ export function Select<T extends SelectValue = SelectValue>({
               className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
               onClick={(e) => {
                 e.stopPropagation();
+
+                // Selecting an option keeps focus on the input, so clicking it
+                // again fires no focus event: reopen here or the control can
+                // only be reopened by tabbing away and back.
+                if (!disabled && !open) openAndActivate();
               }}
             />
           ) : selectedOption ? (
@@ -490,6 +527,7 @@ export function Select<T extends SelectValue = SelectValue>({
         {allowClear && hasValue ? (
           <button
             type="button"
+            aria-label={t('common.clear')}
             onClick={handleClear}
             className={cn(
               'flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors',

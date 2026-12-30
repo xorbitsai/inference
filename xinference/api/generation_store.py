@@ -126,16 +126,6 @@ class GenerationStore:
             shutil.rmtree(self.root / expired, ignore_errors=True)
         return self.get(owner, task_id), True
 
-    def owns_request(self, request_id: str) -> bool:
-        """Whether an active task of this store owns the request id."""
-        with self.connect() as db:
-            row = db.execute(
-                "SELECT 1 FROM tasks WHERE request_id=? "
-                "AND status IN ('running','cancelling')",
-                (request_id,),
-            ).fetchone()
-        return row is not None
-
     def get(self, owner: str, task_id: str) -> Dict[str, Any]:
         with self.connect() as db:
             row = db.execute(

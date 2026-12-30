@@ -156,6 +156,10 @@ class GenerationTasks:
         self.invocations: Dict[str, asyncio.Task] = {}
         self.closing = False
         self.running: Dict[str, asyncio.Task] = {}
+        # request id -> task id for every admitted, not-yet-final task. The
+        # public abort path consults this instead of the history database, so an
+        # unrelated model abort never touches (or waits on) the generation store.
+        self.owned_requests: Dict[str, str] = {}
         self.cleaner: Optional[asyncio.Task] = None
         self.control_tasks: set[asyncio.Task] = set()
 
@@ -228,6 +232,7 @@ class GenerationTasks:
                 logger.warning(
                     "Abandoning %d generation task(s) at shutdown", len(abandoned)
                 )
+        self.owned_requests.clear()
         self.cleaner = None
 
     async def reconcile(self):
@@ -250,6 +255,7 @@ class GenerationTasks:
         )
         if created:
             task_id = item["task_id"]
+            self.owned_requests[item["request_id"]] = task_id
             future = asyncio.create_task(
                 self.execute(request, item, owner), name=f"generation-{task_id}"
             )
@@ -444,6 +450,8 @@ class GenerationTasks:
                         break
                     await asyncio.sleep(delay)
                     delay = min(delay * 2, 5.0)
+            # The request id is no longer owned once its terminal state commits.
+            self.owned_requests.pop(item["request_id"], None)
 
     @staticmethod
     def _log_outcome_error(task: asyncio.Task) -> None:
@@ -454,8 +462,7 @@ class GenerationTasks:
             logger.error("Failed to log generation outcome", exc_info=error)
 
     def owns_request(self, request_id: str) -> bool:
-        store = getattr(self, "store", None)
-        return store is not None and store.owns_request(request_id)
+        return request_id in self.owned_requests
 
     async def progress(self, item):
         if item["status"] in ACTIVE:
@@ -566,7 +573,14 @@ def register_routes(api) -> None:
                 raise
             if str(json.loads(response.body).get("msg", "")).upper() != "DONE":
                 # The engine is still working. Let its actual result settle the row.
-                await asyncio.to_thread(jobs.store.abort_unsupported, task_id)
+                # text-to-video has no request abort, so the task really does run to
+                # completion. For text-to-image a NO_OP means the worker has not
+                # registered the request yet; the Stop already installed the 300 s
+                # cancel tombstone, which turns that late dispatch into a rejection
+                # and a `cancelled` outcome, so reporting "abort unsupported" here
+                # would contradict the state the row ends in.
+                if item["type"] == "text_to_video":
+                    await asyncio.to_thread(jobs.store.abort_unsupported, task_id)
                 return JSONResponse(
                     await asyncio.to_thread(jobs.store.get, identity, task_id)
                 )

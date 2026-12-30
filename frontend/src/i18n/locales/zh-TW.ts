@@ -2043,6 +2043,7 @@ const zhTW = {
     from: '開始',
     to: '結束',
     clear: '清除',
+    refreshInterval: '重新整理間隔',
     today: '今天',
     weekDays: {
       sun: '日',
