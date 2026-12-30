@@ -224,7 +224,7 @@ El ajuste fino requiere un entorno de entrenamiento configurado por separado en 
 
 </details>
 
-[Comparación completa de Community y Enterprise](https://inference.readthedocs.io/es/latest/enterprise.html) · [Información sobre Enterprise](https://xinference.co/enterprise.html)
+[Comparación completa de Community y Enterprise](https://inference.readthedocs.io/en/latest/enterprise.html) · [Información sobre Enterprise](https://xinference.co/enterprise.html)
 
 **Consultas comerciales** · [Formulario de consulta Enterprise](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
 

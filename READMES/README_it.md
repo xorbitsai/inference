@@ -224,7 +224,7 @@ Il fine-tuning richiede un ambiente di addestramento configurato separatamente s
 
 </details>
 
-[Confronto completo tra Community ed Enterprise](https://inference.readthedocs.io/it/latest/enterprise.html) · [Panoramica di Enterprise](https://xinference.co/enterprise.html)
+[Confronto completo tra Community ed Enterprise](https://inference.readthedocs.io/en/latest/enterprise.html) · [Panoramica di Enterprise](https://xinference.co/enterprise.html)
 
 **Contatti commerciali** · [Modulo di contatto Enterprise](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
 

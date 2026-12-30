@@ -224,7 +224,7 @@ Xinference 企業版面向正式營運環境，重點提供主備高可用性、
 
 </details>
 
-[查看開源版與企業版完整比較](https://inference.readthedocs.io/zh-tw/latest/enterprise.html) · [企業版總覽](https://xinference.co/enterprise.html)
+[查看開源版與企業版完整比較](https://inference.readthedocs.io/zh-cn/latest/enterprise.html) · [企業版總覽](https://xinference.co/enterprise.html)
 
 **商務洽詢** · [企業版諮詢表單](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
 

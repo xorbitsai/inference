@@ -224,7 +224,7 @@ L’affinage nécessite un environnement d’entraînement configuré séparéme
 
 </details>
 
-[Comparatif détaillé Community et Enterprise](https://inference.readthedocs.io/fr/latest/enterprise.html) · [Présentation de l’offre Enterprise](https://xinference.co/enterprise.html)
+[Comparatif détaillé Community et Enterprise](https://inference.readthedocs.io/en/latest/enterprise.html) · [Présentation de l’offre Enterprise](https://xinference.co/enterprise.html)
 
 **Contact commercial** · [Formulaire de contact Enterprise](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
 
