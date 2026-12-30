@@ -195,6 +195,7 @@ from .streaming_outcome import (
     report_client_disconnect,
     report_stream_failure,
 )
+from .transcription import model_response_format, transcription_response
 from .utils import get_request_route_path, require_chat_model, require_model
 
 try:
@@ -5717,12 +5718,14 @@ class RESTfulAPI(CancelMixin):
                 audio=await file.read(),
                 language=language,
                 prompt=prompt,
-                response_format=response_format,
+                response_format=model_response_format(
+                    response_format, timestamp_granularities
+                ),
                 temperature=temperature,
                 timestamp_granularities=timestamp_granularities,
                 **parsed_kwargs,
             )
-            return Response(content=transcription, media_type="application/json")
+            return transcription_response(transcription, response_format)
         except (InvalidAudioInputError, InvalidModelRequestError) as e:
             logger.warning(
                 "Invalid transcription request for model %s: %s", model_uid, e
@@ -5762,12 +5765,14 @@ class RESTfulAPI(CancelMixin):
                 audio=await file.read(),
                 language=language,
                 prompt=prompt,
-                response_format=response_format,
+                response_format=model_response_format(
+                    response_format, timestamp_granularities
+                ),
                 temperature=temperature,
                 timestamp_granularities=timestamp_granularities,
                 **parsed_kwargs,
             )
-            return Response(content=translation, media_type="application/json")
+            return transcription_response(translation, response_format)
         except (InvalidAudioInputError, InvalidModelRequestError) as e:
             logger.warning("Invalid translation request for model %s: %s", model_uid, e)
             raise HTTPException(status_code=400, detail=e.client_message) from e

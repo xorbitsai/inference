@@ -1311,7 +1311,10 @@ class AsyncRESTfulAudioModelHandle(AsyncRESTfulModelHandle):
                 f"Failed to transcribe the audio, detail: {await _get_error_string(response)}"
             )
 
-        response_data = await response.json()
+        if response_format in ("text", "srt", "vtt"):
+            response_data = await response.text()
+        else:
+            response_data = await response.json()
         await _release_response(response)
         return response_data
 
@@ -1380,7 +1383,10 @@ class AsyncRESTfulAudioModelHandle(AsyncRESTfulModelHandle):
                 f"Failed to translate the audio, detail: {await _get_error_string(response)}"
             )
 
-        response_data = await response.json()
+        if response_format in ("text", "srt", "vtt"):
+            response_data = await response.text()
+        else:
+            response_data = await response.json()
         await _release_response(response)
         return response_data
 
