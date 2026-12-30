@@ -69,7 +69,7 @@ def test_build_entry_expiry_accepts_datetime_objects(expires_at, expected, valid
     "expires_at",
     ["not-a-date", "2099-13-01T00:00:00Z", " ", 12345, "", 0, False],
 )
-def test_build_entry_unparseable_expiry_fails_closed(expires_at):
+def test_build_entry_invalid_expiry_fails_closed(expires_at):
     cache = object.__new__(ApiKeyCache)
     entry = cache._build_entry(
         {
