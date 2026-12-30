@@ -34,9 +34,8 @@ checkpoint that uses the native tokenizer, set it in the launch environment
 or on the worker. For vLLM and SGLang, set it on the worker.
 
 Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI).
-For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the
-vLLM wheel repository. This installation requires network access, Python 3.11
-or newer, and Linux with an NVIDIA GPU and a driver compatible with CUDA 13.2.
+Xinference installs the stable vLLM 0.36.0 release for Qwen4. Use Python 3.11
+or newer on Linux with an NVIDIA GPU and a compatible driver.
 
 For SGLang, Xinference's model virtual environment uses the upstream Qwen4
 source build and requires Python 3.11 or newer.

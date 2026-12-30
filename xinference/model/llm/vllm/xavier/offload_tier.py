@@ -46,6 +46,7 @@ from ...xavier.contract import fingerprint_metadata
 if TYPE_CHECKING:
     from vllm.v1.kv_offload.base import OffloadingSpec
     from vllm.v1.kv_offload.tiering.backpressure import BackpressureDetector
+    from vllm.v1.kv_offload.tiering.base import ParentContext
 
 logger = logging.getLogger(__name__)
 _RPC_TIMEOUT = 5
@@ -91,7 +92,6 @@ class XavierOffloadTier(SecondaryTierManager):
     def __init__(
         self,
         offloading_spec: "OffloadingSpec",
-        primary_kv_view: memoryview,
         tier_type: str,
         address: str,
         uid: bytes,
@@ -101,9 +101,15 @@ class XavierOffloadTier(SecondaryTierManager):
         prefix_hash_algorithm: Optional[str] = None,
         backpressure_detector: Optional["BackpressureDetector"] = None,
         native_scale_in: bool = False,
+        primary_kv_view: Optional[memoryview] = None,
+        parent_ctx: Optional["ParentContext"] = None,
     ) -> None:
+        # vLLM 0.36 passes the primary view inside a shared parent context.
         super().__init__(
-            offloading_spec, primary_kv_view, tier_type, backpressure_detector
+            offloading_spec,
+            parent_ctx if parent_ctx is not None else primary_kv_view,
+            tier_type,
+            backpressure_detector,
         )
         self.locality = Locality.REMOTE
         self._native_scale_in = native_scale_in
@@ -111,7 +117,7 @@ class XavierOffloadTier(SecondaryTierManager):
         self._uid = uid
         # One chunk occupies a row in the primary tier. Keep group IDs in
         # OffloadKey and include the actual host layout in the namespace.
-        self._rows = np.asarray(primary_kv_view)
+        self._rows = np.asarray(self._primary_kv_view)
         self._page_bytes = self._rows.shape[1]
         mapper = FileMapper.from_offloading_spec("", offloading_spec)
         layout = mapper.get_run_config()
@@ -240,9 +246,18 @@ class XavierOffloadTier(SecondaryTierManager):
         with self._gate:
             if self._closed:
                 raise RuntimeError("Xavier offload tier is closed")
-            self._jobs[self._executor.submit(self._transfer, job_metadata)] = (
-                job_metadata
-            )
+            # On vLLM 0.36, claim promotion slots under the manager lock.
+            # A declined allocation is a completed no-op. vLLM tracks the miss.
+            if (
+                job_metadata.is_promotion
+                and hasattr(job_metadata, "materialize")
+                and not job_metadata.materialize()
+            ):
+                future: Future[JobResult] = Future()
+                future.set_result(JobResult(job_id=job_metadata.job_id, success=True))
+            else:
+                future = self._executor.submit(self._transfer, job_metadata)
+            self._jobs[future] = job_metadata
 
     submit_load = submit_store
 
