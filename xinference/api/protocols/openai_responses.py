@@ -361,6 +361,10 @@ def _apply_tool_choice(
     tools: List[Dict[str, Any]], choice: Any
 ) -> tuple[List[Dict[str, Any]], Any]:
     """Convert tool_choice, narrowing tools to the allowed_tools subset."""
+    if choice == "required" and not tools:
+        raise ResponsesProtocolError(
+            "Forced tool_choice requires a declared tool", param="tool_choice"
+        )
     if choice is None or isinstance(choice, str):
         return tools, choice
     if not isinstance(choice, dict):
@@ -492,9 +496,7 @@ def parse_responses_request(raw: Any) -> ResponsesRequest:
                 "reasoning.effort must be a string", param="reasoning.effort"
             )
         body["reasoning_effort"] = effort
-    choice = None
-    if tools:
-        tools, choice = _apply_tool_choice(tools, raw.get("tool_choice"))
+    tools, choice = _apply_tool_choice(tools, raw.get("tool_choice"))
     if tools:
         body["tools"] = tools
         if choice is not None:
