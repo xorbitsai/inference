@@ -10,7 +10,7 @@ import tempfile
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from ..router.gateway import valid_alias
 from .provider_store import valid_model_id
@@ -26,34 +26,70 @@ class RoutedModelUnavailable(RuntimeError):
 class RoutedModel:
     id: str
     strategy: str
-    primary: str
-    fallback: str
-    allow_external: Literal[True]
+    targets: tuple[str, ...]
     revision: str
+    allow_external: bool = False
     fallback_on_overload: bool = False
     enabled: bool = True
+
+    @classmethod
+    def parse(cls, data: dict) -> RoutedModel:
+        """Use one ordered representation without changing local_first on disk or over HTTP."""
+        fields = data.copy()
+        strategy = fields.get("strategy")
+        targets: tuple[str, ...]
+        if strategy == "local_first":
+            primary = fields.pop("primary", None)
+            fallback = fields.pop("fallback", None)
+            if not valid_model_id(primary) or primary.startswith("external:"):
+                raise ValueError("Expected a local primary model UID")
+            if not isinstance(fallback, str) or not fallback.startswith("external:"):
+                raise ValueError("Expected an external fallback alias")
+            targets = (primary, fallback)
+        elif strategy == "fallback":
+            rows = fields.pop("targets", None)
+            if not isinstance(rows, list) or not 2 <= len(rows) <= 8:
+                raise ValueError("Expected 2 to 8 ordered chat targets")
+            if any(
+                not isinstance(row, dict) or row.keys() != {"model"} for row in rows
+            ):
+                raise ValueError("Each target must contain only a model UID")
+            targets = tuple(row["model"] for row in rows)
+        else:
+            raise ValueError("Expected local_first or fallback strategy")
+        return cls(targets=targets, **fields)
 
     def __post_init__(self) -> None:
         if not valid_alias(self.id) or not valid_alias(self.revision):
             raise ValueError("Invalid routed model ID or revision")
-        if self.strategy != "local_first":
-            raise ValueError("Expected local_first strategy")
-        if not valid_model_id(self.primary) or self.primary.startswith(
-            ("external:", "routed:")
-        ):
-            raise ValueError("Expected a local primary model UID")
-        if not (
-            isinstance(self.fallback, str)
-            and self.fallback.startswith("external:")
-            and valid_alias(self.fallback[len("external:") :])
-        ):
-            raise ValueError("Expected an external fallback alias")
-        if self.allow_external is not True:
-            raise ValueError("External fallback requires allow_external=true")
-        if not isinstance(self.fallback_on_overload, bool) or not isinstance(
-            self.enabled, bool
+        if not all(
+            isinstance(flag, bool)
+            for flag in (self.allow_external, self.fallback_on_overload, self.enabled)
         ):
             raise ValueError("Expected boolean flags")
+        for uid in self.targets:
+            if not valid_model_id(uid) or uid.startswith("routed:"):
+                raise ValueError("Expected a local model UID or external alias")
+            if uid.startswith("external:"):
+                if not valid_alias(uid.removeprefix("external:")):
+                    raise ValueError("Invalid external alias")
+                if not self.allow_external:
+                    raise ValueError("External fallback requires allow_external=true")
+        if len(set(self.targets)) != len(self.targets):
+            raise ValueError("Duplicate fallback target")
+
+    def config(self) -> dict[str, Any]:
+        data = asdict(self)
+        if self.strategy == "local_first":
+            data["primary"], data["fallback"] = data.pop("targets")
+        else:
+            data["targets"] = [{"model": uid} for uid in self.targets]
+        return data
+
+    def candidates(self, *, local_only: bool) -> tuple[str, ...]:
+        if local_only:
+            return tuple(uid for uid in self.targets if not uid.startswith("external:"))
+        return self.targets
 
     @property
     def uid(self) -> str:
@@ -101,7 +137,9 @@ class RoutedModelStore:
                         raise RoutedModelUnavailable
                     return cached[1]
                 data = json.loads(path.read_text(encoding="utf-8"))
-                model = RoutedModel(**data)
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid route")
+                model = RoutedModel.parse(data)
                 if self._path(model.uid) != path:
                     raise ValueError("Routed model ID mismatch")
             except FileNotFoundError:
@@ -136,7 +174,7 @@ class RoutedModelStore:
         temp = tempfile.NamedTemporaryFile(dir=self.directory, delete=False)
         try:
             with temp:
-                temp.write(json.dumps(asdict(model)).encode())
+                temp.write(json.dumps(model.config()).encode())
                 temp.flush()
                 os.fsync(temp.fileno())
             os.replace(temp.name, self._path(model.uid))

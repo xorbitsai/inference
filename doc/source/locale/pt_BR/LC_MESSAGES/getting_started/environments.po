@@ -868,3 +868,27 @@ msgstr "Rota inválida, falta de consentimento ou alias de reserva desconhecido"
 #: ../../source/getting_started/environments.rst:622
 msgid "Route storage, ownership check or fallback unavailable"
 msgstr "Armazenamento de rotas, verificação de propriedade ou modelo de reserva indisponível"
+
+#: ../../source/getting_started/environments.rst:625
+msgid "Ordered chat fallback"
+msgstr "Fallback sequencial para chat"
+
+#: ../../source/getting_started/environments.rst:628
+msgid "Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local model UIDs and enabled external aliases. Set ``allow_external`` to ``true`` if any target is external."
+msgstr "Use ``fallback`` para tentar de 2 a 8 destinos de chat distintos em ordem. É possível combinar UIDs de modelos locais e aliases externos habilitados. Se algum destino for externo, defina ``allow_external`` como ``true``."
+
+#: ../../source/getting_started/environments.rst:639
+msgid "Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs access to the route and each attempted target. Both ``X-Xinference-Local-Only: true`` and ``cache_salt`` skip external targets."
+msgstr "Chame ``routed:team-chat`` por meio de ``/v1/chat/completions``. O cliente precisa de acesso à rota e a cada destino que for tentado. Tanto ``X-Xinference-Local-Only: true`` quanto ``cache_salt`` ignoram os destinos externos."
+
+#: ../../source/getting_started/environments.rst:643
+msgid "Local targets follow the same fallback rules as ``local_first``. Xinference skips unavailable aliases and tries the next target if it cannot establish a connection or obtain one from the pool."
+msgstr "Os destinos locais seguem as mesmas regras de fallback de ``local_first``. O Xinference ignora aliases indisponíveis e tenta o próximo destino se não conseguir estabelecer uma conexão ou obter uma do pool."
+
+#: ../../source/getting_started/environments.rst:647
+msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
+msgstr "Assim que houver a possibilidade de a solicitação ter chegado ao provedor, o Xinference para de trocar de destino. Isso inclui erros HTTP, tempos limite de gravação ou leitura e interrupções do fluxo."
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "Em solicitações com ``logit_bias``, ``fallback`` segue a ordem configurada. O Xinference encaminha o parâmetro sem alterações ao destino externo selecionado. Se selecionar um modelo local, retorna HTTP 501 e encerra o processamento."

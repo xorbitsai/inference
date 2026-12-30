@@ -855,3 +855,27 @@ msgstr "路由无效、未明确允许外发或备用模型别名不存在"
 #: ../../source/getting_started/environments.rst:622
 msgid "Route storage, ownership check or fallback unavailable"
 msgstr "路由存储、模型归属检查或备用模型不可用"
+
+#: ../../source/getting_started/environments.rst:625
+msgid "Ordered chat fallback"
+msgstr "按顺序回退聊天模型"
+
+#: ../../source/getting_started/environments.rst:628
+msgid "Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local model UIDs and enabled external aliases. Set ``allow_external`` to ``true`` if any target is external."
+msgstr "使用 ``fallback`` 按顺序尝试 2 到 8 个不同的聊天目标。可以混用本地模型 UID 和已启用的外部别名。只要包含外部目标，就必须将 ``allow_external`` 设为 ``true``。"
+
+#: ../../source/getting_started/environments.rst:639
+msgid "Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs access to the route and each attempted target. Both ``X-Xinference-Local-Only: true`` and ``cache_salt`` skip external targets."
+msgstr "通过 ``/v1/chat/completions`` 调用 ``routed:team-chat``。调用者需要有权访问路由和实际尝试的每个目标。指定 ``X-Xinference-Local-Only: true`` 或 ``cache_salt`` 都会跳过外部目标。"
+
+#: ../../source/getting_started/environments.rst:643
+msgid "Local targets follow the same fallback rules as ``local_first``. Xinference skips unavailable aliases and tries the next target if it cannot establish a connection or obtain one from the pool."
+msgstr "本地目标沿用 ``local_first`` 的回退规则。Xinference 会跳过不可用的别名。如果无法建立连接或从连接池获取连接，Xinference 会尝试下一个目标。"
+
+#: ../../source/getting_started/environments.rst:647
+msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
+msgstr "一旦请求可能已经到达服务提供商，Xinference 就会停止切换目标。这包括 HTTP 错误、写入或读取超时以及流式响应中断。"
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "请求包含 ``logit_bias`` 时，``fallback`` 仍按配置的顺序选择目标。选中外部目标时，Xinference 会原样转发该参数。选中本地模型时，Xinference 会返回 HTTP 501，停止尝试后续目标。"

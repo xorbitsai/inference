@@ -792,3 +792,27 @@ msgstr "ルートが無効、外部送信への同意がない、または代替
 #: ../../source/getting_started/environments.rst:622
 msgid "Route storage, ownership check or fallback unavailable"
 msgstr "ルートの保存先、所有権の確認、または代替モデルが利用不可"
+
+#: ../../source/getting_started/environments.rst:625
+msgid "Ordered chat fallback"
+msgstr "チャットの順次フォールバック"
+
+#: ../../source/getting_started/environments.rst:628
+msgid "Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local model UIDs and enabled external aliases. Set ``allow_external`` to ``true`` if any target is external."
+msgstr "``fallback`` で、異なる 2～8 件のチャット対象を順に試します。ローカルモデルの UID と有効な外部エイリアスを混在させることができます。外部の対象が含まれる場合は ``allow_external`` を ``true`` に設定してください。"
+
+#: ../../source/getting_started/environments.rst:639
+msgid "Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs access to the route and each attempted target. Both ``X-Xinference-Local-Only: true`` and ``cache_salt`` skip external targets."
+msgstr "``/v1/chat/completions`` から ``routed:team-chat`` を呼び出します。呼び出し元にはルートと実際に試す各対象へのアクセス権が必要です。``X-Xinference-Local-Only: true`` または ``cache_salt`` を指定すると、外部の対象をスキップします。"
+
+#: ../../source/getting_started/environments.rst:643
+msgid "Local targets follow the same fallback rules as ``local_first``. Xinference skips unavailable aliases and tries the next target if it cannot establish a connection or obtain one from the pool."
+msgstr "ローカルの対象には ``local_first`` と同じフォールバック規則が適用されます。Xinference は利用できないエイリアスをスキップし、接続を確立できない場合やプールから接続を取得できない場合に次の対象を試します。"
+
+#: ../../source/getting_started/environments.rst:647
+msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
+msgstr "リクエストがプロバイダーに届いた可能性がある時点で、Xinference は対象の切り替えを停止します。HTTP エラー、書き込みや読み取りのタイムアウト、ストリームの中断もこれに含まれます。"
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "``logit_bias`` を含むリクエストでも、``fallback`` は設定された順序に従います。外部の対象が選ばれた場合、Xinference はパラメーターをそのまま転送します。ローカルモデルが選ばれた場合は HTTP 501 を返し、処理を終了します。"

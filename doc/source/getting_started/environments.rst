@@ -621,3 +621,32 @@ HTTP   Cause
 422    Invalid route, missing consent or unknown fallback alias
 503    Route storage, ownership check or fallback unavailable
 =====  ======================================================================
+
+Ordered chat fallback
+^^^^^^^^^^^^^^^^^^^^^
+
+Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local
+model UIDs and enabled external aliases. Set ``allow_external`` to ``true``
+if any target is external.
+
+.. code-block:: text
+
+   POST /v1/routed_models
+   {"id": "team-chat", "strategy": "fallback", "allow_external": true,
+    "targets": [{"model": "qwen3-32b"}, {"model": "qwen3-8b"},
+                {"model": "external:deepseek"}, {"model": "external:fast"}]}
+
+Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs
+access to the route and each attempted target. Both ``X-Xinference-Local-Only: true``
+and ``cache_salt`` skip external targets.
+
+Local targets follow the same fallback rules as ``local_first``. Xinference
+skips unavailable aliases and tries the next target if it cannot establish
+a connection or obtain one from the pool.
+
+Once a request may have reached a provider, Xinference stops switching targets.
+This includes HTTP errors, write or read timeouts and interrupted streams.
+
+For requests with ``logit_bias``, ``fallback`` follows the configured order.
+Xinference forwards the parameter unchanged to a selected external target.
+If it selects a local model, it returns HTTP 501 and stops.

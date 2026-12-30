@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from dataclasses import asdict
 from typing import TYPE_CHECKING, Callable, TypeVar
 
 from fastapi import HTTPException, Request, Security
@@ -63,35 +62,40 @@ async def active_models(api: RESTfulAPI) -> dict[str, dict]:
 
 async def list_routes(request: Request) -> JSONResponse:
     models = await _storage(_store(request.app.state.api).models)
-    return JSONResponse(content={"data": [asdict(model) for model in models]})
+    return JSONResponse(content={"data": [model.config() for model in models]})
 
 
 async def _validate_targets(api: RESTfulAPI, model: RoutedModel) -> None:
-    if model.fallback not in await api._gateway_targets(model.fallback):
-        raise HTTPException(422, "An enabled external fallback is required")
-    await api._check_gateway_alias(model.fallback)
+    for uid in model.targets:
+        if not uid.startswith("external:"):
+            continue
+        if uid not in await api._gateway_targets(uid):
+            raise HTTPException(422, "An enabled external alias is required")
+        await api._check_gateway_alias(uid)
+    local = model.candidates(local_only=True)
     try:
         async with asyncio.timeout(5):
             supervisor = await api._get_supervisor_ref()
-            physical, runtime = await asyncio.gather(
-                supervisor.list_models(),
-                supervisor.resolve_token_router_runtime(model.primary),
+            physical = await supervisor.list_models()
+            runtimes = await asyncio.gather(
+                *(supervisor.resolve_token_router_runtime(uid) for uid in local)
             )
     except Exception:
-        logger.exception("Cannot verify the routed model primary")
-        raise HTTPException(503, "Cannot verify the routed model primary") from None
+        logger.exception("Cannot verify routed model targets")
+        raise HTTPException(503, "Cannot verify routed model targets") from None
     if await api._gateway_conflicts({model.uid}, physical):
         raise HTTPException(409, "Model UID already in use")
-    # The local deployment can be offline when the route is configured.
-    primary = physical.get(model.primary)
-    if runtime is not None or (
-        primary is not None
-        and (
-            primary.get("model_type") != "LLM"
-            or "chat" not in primary.get("model_ability", ["chat"])
-        )
-    ):
-        raise HTTPException(422, "Primary must be a local chat model")
+    # A local deployment may be offline when the route is configured.
+    for uid, runtime in zip(local, runtimes):
+        info = physical.get(uid)
+        if runtime is not None or (
+            info is not None
+            and (
+                info.get("model_type") != "LLM"
+                or "chat" not in info.get("model_ability", ["chat"])
+            )
+        ):
+            raise HTTPException(422, "Expected a local chat model")
 
 
 async def _change(
@@ -108,7 +112,9 @@ async def _change(
             if data.setdefault("id", route_id) != route_id:
                 raise HTTPException(422, "Routed model ID cannot change")
         try:
-            model = RoutedModel(**data, revision=uuid.uuid4().hex)
+            if "revision" in data:
+                raise ValueError("Do not supply a revision on create")
+            model = RoutedModel.parse({**data, "revision": uuid.uuid4().hex})
         except TypeError:
             raise HTTPException(
                 422, "Missing or unexpected routed model fields"
@@ -132,7 +138,7 @@ async def _change(
         if model.enabled:
             await _validate_targets(api, model)
         await _storage(lambda: store.write(model))
-        return JSONResponse(content=asdict(model), status_code=201 if create else 200)
+        return JSONResponse(content=model.config(), status_code=201 if create else 200)
 
     return await commit_gateway_claim(api._provider_store, {uid}, commit)
 
