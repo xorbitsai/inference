@@ -2692,6 +2692,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         from ..model.scheduler.core import AbortRequestMessage
 
         request = self.__dict__.get("_kv_requests", {}).get(request_id)
+        generation_fanout_only = False
         if (
             execution_handle is not None
             and request is not None
@@ -2699,14 +2700,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         ):
             stored_execution_handle = getattr(request, "execution_handle", None)
             if stored_execution_handle != execution_handle:
-                return AbortRequestMessage.NO_OP.name
-            if not await self._target_supports_execution_handle(request.target):
+                generation_fanout_only = True
+            if (
+                not generation_fanout_only
+                and not await self._target_supports_execution_handle(request.target)
+            ):
                 return AbortRequestMessage.NO_OP.name
         if execution_handle is not None and (
             not isinstance(execution_handle, str) or not execution_handle
         ):
             return AbortRequestMessage.NO_OP.name
-        if execution_handle is not None:
+        if execution_handle is not None and not generation_fanout_only:
             realtime_stream = next(
                 (
                     stream
@@ -2717,7 +2721,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             )
             if realtime_stream is not None:
                 if realtime_stream.execution_handle != execution_handle:
-                    return AbortRequestMessage.NO_OP.name
+                    generation_fanout_only = True
             else:
                 stream = self.__dict__.get("_request_streams", {}).get(request_id)
                 if stream is not None:
@@ -2726,7 +2730,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                         and not stream.done.is_set()
                     )
                     if not stream_handle_valid:
-                        return AbortRequestMessage.NO_OP.name
+                        if (
+                            getattr(stream, "execution_handle", None)
+                            != execution_handle
+                        ):
+                            generation_fanout_only = True
+                        else:
+                            return AbortRequestMessage.NO_OP.name
                 elif request is None:
                     has_generation_refs = bool(
                         self.__dict__.get("_serving_generation")
@@ -2739,7 +2749,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                         if not ordinary_handle_valid:
                             return AbortRequestMessage.NO_OP.name
                 elif getattr(request, "execution_handle", None) != execution_handle:
-                    return AbortRequestMessage.NO_OP.name
+                    generation_fanout_only = True
+
+        if generation_fanout_only and stream_uid is not None:
+            return AbortRequestMessage.NO_OP.name
 
         local_stream = (
             self.__dict__.get("_request_streams", {}).get(request_id)
@@ -2808,13 +2821,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if len(aborted) > 65536:
                     aborted.popitem(last=False)
 
-        if pending_stream_id is not None and getattr(self._model, "_kv_handoff", False):
+        if (
+            not generation_fanout_only
+            and pending_stream_id is not None
+            and getattr(self._model, "_kv_handoff", False)
+        ):
             # REST has not bound an iterator yet. A late disconnect must not
             # cancel a newer attempt or start an abort window for its ID.
             if request is None or request.pending_stream_id != pending_stream_id:
                 return AbortRequestMessage.NO_OP.name
             request.cancelled = True
-        if stream_uid is not None:
+        if not generation_fanout_only and stream_uid is not None:
             stream = self.__dict__.get("_request_streams", {}).get(request_id)
             if stream is None or self._get_request_stream(stream_uid) is not stream:
                 # A disconnected SSE response may outlive an explicit abort and
@@ -2822,7 +2839,19 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return AbortRequestMessage.NO_OP.name
 
         if (
-            stream_uid is None
+            not generation_fanout_only
+            and local_owner_match
+            and request is not None
+            and request.target is None
+            and request.lease is None
+        ):
+            request.cancelled = True
+            self._block_kv_request(request_id, block_duration)
+            return AbortRequestMessage.DONE.name
+
+        if (
+            not generation_fanout_only
+            and stream_uid is None
             and execution_handle is None
             and (
                 request_id in self.__dict__.get("_kv_blocked", {})
@@ -2834,7 +2863,20 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         ):
             self._block_kv_request(request_id, block_duration)
 
-        if request is not None and request.target is not None:
+        if (
+            not generation_fanout_only
+            and request is not None
+            and request.target is not None
+            and execution_handle is not None
+            and request.lease is None
+        ):
+            request.cancelled = True
+
+        if (
+            not generation_fanout_only
+            and request is not None
+            and request.target is not None
+        ):
             result = await request.target.abort_request(
                 request_id,
                 block_duration,
@@ -2855,30 +2897,37 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             return result
 
         # Take the time before the engine and other generations clean up.
-        initial = self.__dict__.get("_request_streams", {}).get(request_id)
-        if initial is not None:
-            _queue_stream_stop(initial.finish)
         stream_cancelled = False
-        for stream in self.__dict__.get("_realtime_file_streams", ()):
-            if stream.request_id == request_id:
-                _queue_stream_stop(stream.finish)
-                stream.cancelled.set()
-                stream_cancelled = True
+        initial = None
+        if not generation_fanout_only:
+            initial = self.__dict__.get("_request_streams", {}).get(request_id)
+            if initial is not None:
+                _queue_stream_stop(initial.finish)
+            for stream in self.__dict__.get("_realtime_file_streams", ()):
+                if stream.request_id == request_id:
+                    _queue_stream_stop(stream.finish)
+                    stream.cancelled.set()
+                    stream_cancelled = True
 
         generation_result = AbortRequestMessage.NO_OP.name
         active_error = None
         active = self.__dict__.get("_serving_generation")
         # A UID-scoped disconnect has already matched this actor's iterator.
         # Only a request-ID abort should fan out to other generations.
-        generations = (
-            []
-            if local_owner_match or stream_uid is not None or request is not None
-            else [
+        if generation_fanout_only:
+            generations = [
                 ref
                 for ref in (active, *self.__dict__.get("_retiring_generations", ()))
                 if ref is not None
             ]
-        )
+        elif local_owner_match or stream_uid is not None or request is not None:
+            generations = []
+        else:
+            generations = [
+                ref
+                for ref in (active, *self.__dict__.get("_retiring_generations", ()))
+                if ref is not None
+            ]
         for ref in generations:
             if (
                 execution_handle is not None
@@ -2901,11 +2950,28 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if ref == active:
                     active_error = error
                 logger.debug("Generation could not abort request", exc_info=True)
+        if generation_fanout_only:
+            if (
+                execution_handle is not None
+                and generation_result == AbortRequestMessage.DONE.name
+            ):
+                self._block_kv_request(request_id, block_duration)
+            if (
+                active_error is not None
+                and generation_result == AbortRequestMessage.NO_OP.name
+            ):
+                raise active_error
+            return generation_result
         if (
             not local_owner_match
             and generations
             and (not self._serve_count or execution_handle is not None)
         ):
+            if (
+                execution_handle is not None
+                and generation_result == AbortRequestMessage.DONE.name
+            ):
+                self._block_kv_request(request_id, block_duration)
             if (
                 active_error is not None
                 and generation_result == AbortRequestMessage.NO_OP.name
@@ -2924,6 +2990,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 self._running_tasks.pop(request_id, None)
             self._cancel_running_task(request_id, block_duration)
             await stream.abort(self._model, request_id)
+            if execution_handle is not None:
+                self._block_kv_request(request_id, block_duration)
             self._finish_kv_request(request)
             if request is not None:
                 request.cancelled = True

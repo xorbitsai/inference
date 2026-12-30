@@ -1371,6 +1371,45 @@ async def test_abort_request_execution_handle_is_scoped_to_owning_generation_act
         assert anchor_task3.cancelled()
         assert not active_task3.done()
         assert not retiring_task3.done()
+
+        (
+            anchor4,
+            active4,
+            retiring4,
+            active_handle4,
+            retiring_handle4,
+            active_task4,
+            retiring_task4,
+        ) = await make_anchor()
+        anchor4._request_streams = {}
+        anchor_handle4, anchor_task4 = await start_live_request(anchor4)
+        tracked_tasks.extend((anchor_task4, active_task4, retiring_task4))
+        assert anchor_handle4 != active_handle4
+
+        async def anchor_source4():
+            yield "chunk"
+            yield "next-chunk"
+
+        stream4 = await ModelActor._track_stream(anchor4, anchor_source4(), request_id)
+        assert await stream4.__anext__() == "chunk"
+        assert request_id in anchor4._request_streams
+
+        assert (
+            await actor_call(anchor4, request_id, 0, execution_handle=active_handle4)
+            == "DONE"
+        )
+        active4._model.abort_request.assert_awaited_once()
+        anchor4._model.abort_request.assert_not_awaited()
+        retiring4._model.abort_request.assert_not_awaited()
+        await asyncio.wait({active_task4}, timeout=3)
+        assert active_task4.done()
+        assert active_task4.cancelled()
+        await asyncio.sleep(0)
+        assert not anchor_task4.done()
+        assert not retiring_task4.done()
+        assert request_id in anchor4._request_streams
+        assert await stream4.__anext__() == "next-chunk"
+        await stream4.aclose()
     finally:
         for task in tracked_tasks:
             if not task.done():
@@ -3535,7 +3574,7 @@ async def test_abort_request_noop_preserves_existing_kv_block_timer():
             target.abort_request.await_args.kwargs.get("execution_handle")
             == "trusted-handle"
         )
-        assert request.cancelled is False
+        assert request.cancelled is True
         assert actor._kv_requests.get("kv-f2") is request
         assert "kv-f2" not in actor._kv_blocked
 
@@ -3546,6 +3585,47 @@ async def test_abort_request_noop_preserves_existing_kv_block_timer():
         )
         assert result2 == "NO_OP"
         assert actor._kv_blocked.get("kv-f2") is timer
+
+        trusted_kv_handle = "test-kv-reload-gate-trusted-handle"
+        wrong_kv_handle = "test-kv-reload-gate-wrong-handle"
+
+        kv_gate_request_id = "test-kv-reload-gate-request"
+        kv_gate_request = _KVRequest(
+            request_id=kv_gate_request_id,
+            pending_stream_id=None,
+            target=None,
+            execution_handle=trusted_kv_handle,
+        )
+        actor._kv_requests[kv_gate_request_id] = kv_gate_request
+        actor.__dict__["_kv_reload_gate"] = asyncio.Event()
+
+        assert (
+            await actor.abort_request(
+                kv_gate_request_id,
+                block_duration=0,
+                execution_handle=trusted_kv_handle,
+            )
+            == "DONE"
+        )
+        assert kv_gate_request.cancelled is True
+
+        wrong_kv_request_id = "test-kv-reload-gate-wrong-handle-request"
+        wrong_kv_request = _KVRequest(
+            request_id=wrong_kv_request_id,
+            pending_stream_id=None,
+            target=None,
+            execution_handle=wrong_kv_handle,
+        )
+        actor._kv_requests[wrong_kv_request_id] = wrong_kv_request
+        assert (
+            await actor.abort_request(
+                wrong_kv_request_id,
+                block_duration=0,
+                execution_handle=trusted_kv_handle,
+            )
+            == "NO_OP"
+        )
+        assert wrong_kv_request.cancelled is False
 
         before = target.abort_request.await_count
         mismatch = await actor.abort_request(
@@ -3558,6 +3638,36 @@ async def test_abort_request_noop_preserves_existing_kv_block_timer():
             timer.cancel()
         for pending_timer in list(getattr(actor, "_kv_blocked", {}).values()):
             pending_timer.cancel()
+
+
+@pytest.mark.asyncio
+async def test_abort_local_owner_none_target_done_blocks_before_running_task():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "kv-f3-replica"
+    request = _KVRequest(
+        request_id="kv-f3",
+        pending_stream_id=None,
+        target=None,
+        execution_handle="trusted-handle",
+    )
+    actor._kv_requests = {"kv-f3": request}
+    actor._kv_blocked = {}
+    actor._model_state = "ready"
+    actor._model._kv_handoff = True
+
+    result = await actor.abort_request(
+        "kv-f3", block_duration=30, execution_handle="trusted-handle"
+    )
+
+    assert result == "DONE"
+    assert request.cancelled is True
+    assert "kv-f3" in actor._kv_blocked
+    assert "kv-f3" not in actor._running_tasks
+    for pending_timer in actor._kv_blocked.values():
+        pending_timer.cancel()
 
 
 @pytest.mark.asyncio
