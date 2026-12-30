@@ -150,6 +150,10 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
   const [visible, setVisible] = useState(true);
   useEffect(() => {
     const sync = () => setVisible(!document.hidden);
+    // Sync once after mount: a provider that mounts in a background tab must know
+    // it is hidden, otherwise the later visible transition never flushes the
+    // deferred notices (the state did not change).
+    sync();
     document.addEventListener('visibilitychange', sync);
     return () => document.removeEventListener('visibilitychange', sync);
   }, []);

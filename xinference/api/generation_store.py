@@ -20,6 +20,11 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("running", "cancelling")
+# Artifact directories are removed after the delete commits, so a crash (or a
+# failed rmtree) can leave a directory no row points at. cleanup() sweeps those,
+# but only once they are older than this window, so a directory that belongs to
+# a task being created right now is never removed.
+ORPHAN_DIRECTORY_GRACE_SECONDS = 3600.0
 
 
 class GenerationStore:
@@ -242,6 +247,37 @@ class GenerationStore:
                 except psutil.AccessDenied:
                     continue
                 self.finish(row["task_id"], "interrupted", ttl)
+        self._sweep_orphan_directories()
+
+    def _sweep_orphan_directories(self) -> None:
+        """Remove artifact directories that no row references any more.
+
+        ``create`` and ``_remove`` drop the directory after the transaction
+        commits, so the process can die in between; without this sweep those
+        bytes would stay until someone cleaned them up by hand.
+        """
+        with self.connect() as db:
+            live = {row[0] for row in db.execute("SELECT task_id FROM tasks")}
+        cutoff = time.time() - ORPHAN_DIRECTORY_GRACE_SECONDS
+        try:
+            entries = list(self.root.iterdir())
+        except OSError:
+            logger.warning("Could not scan generation artifacts at %s", self.root)
+            return
+        for directory in entries:
+            if not directory.is_dir() or directory.name in live:
+                continue
+            try:
+                if directory.stat().st_mtime > cutoff:
+                    continue
+            except OSError:
+                continue
+            try:
+                shutil.rmtree(directory)
+            except OSError:
+                logger.warning(
+                    "Could not remove orphan generation artifacts at %s", directory
+                )
 
     def save_media(self, task_id: str, body: bytes, kind: str) -> list:
         directory = self.root / task_id

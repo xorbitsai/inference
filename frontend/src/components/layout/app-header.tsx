@@ -141,8 +141,9 @@ export function AppHeader() {
           type="button"
           className={tool}
           aria-expanded={open}
-          aria-haspopup="true"
-          aria-controls={open ? 'account-menu-panel' : undefined}
+          // Disclosure over a panel of links, not an ARIA menu: advertise the
+          // controlled panel and its expanded state instead of a menu popup.
+          aria-controls="account-menu-panel"
           aria-label={username ? `${settingsLabel} (${username})` : settingsLabel}
           onClick={() => setOpen((current) => !current)}
         >

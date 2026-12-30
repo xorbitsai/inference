@@ -8050,6 +8050,38 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(
                 status_code=400, detail="block_duration must be a number"
             )
+        # A detached generation owns its local invocation until its own Stop, or
+        # the engine, settles it. Probe ownership *before* forwarding the abort:
+        # the engine abort cancels the worker-side RPC task, so a public abort of
+        # a task-owned request id would drop the task's waiter and settle a
+        # running text-to-image task as interrupted with no artifacts.
+        aborting_task = getattr(request.state, "generation_abort", False)
+        # Tests build RESTfulAPI instances with object.__new__, so neither `_app`
+        # nor its state can be assumed to exist here.
+        generations = getattr(
+            getattr(getattr(self, "_app", None), "state", None),
+            "generation_tasks",
+            None,
+        )
+        owned: Optional[bool] = False
+        if not aborting_task and generations is not None:
+            try:
+                owned = await asyncio.to_thread(generations.owns_request, request_id)
+            except (sqlite3.Error, OSError):
+                # Fail safe: an unreadable history must not let a public abort
+                # cancel a waiter that may belong to a generation task.
+                owned = None
+                logger.warning(
+                    "Could not check generation task ownership", exc_info=True
+                )
+        if owned:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The request belongs to a generation task; stop the task "
+                    "instead of aborting its request id"
+                ),
+            )
         try:
             logger.info(
                 "Abort request with model uid: %s, request id: %s, block duration: %s",
@@ -8067,28 +8099,10 @@ class RESTfulAPI(CancelMixin):
                 _rpc_correlation_id=get_model_request_id(request),
                 _rpc_operation_request_id=request_id,
             )
-            # Detached generations own their local invocation until the engine
-            # confirms cancellation. Other callers keep the existing API behavior;
-            # a public abort of a task-owned request id must not drop its waiter.
-            aborting_task = getattr(request.state, "generation_abort", False)
-            owned = False
-            # Tests build RESTfulAPI instances with object.__new__, so neither
-            # `_app` nor its state can be assumed to exist here.
-            generations = getattr(
-                getattr(getattr(self, "_app", None), "state", None),
-                "generation_tasks",
-                None,
-            )
-            if not aborting_task and generations is not None:
-                try:
-                    owned = await asyncio.to_thread(
-                        generations.owns_request, request_id
-                    )
-                except (sqlite3.Error, OSError):
-                    logger.warning(
-                        "Could not check generation task ownership", exc_info=True
-                    )
-            if (not aborting_task and not owned) or (
+            # Other callers keep the existing API behavior. A failed ownership
+            # probe (None) skips the local cancel rather than risk dropping a
+            # task-owned waiter.
+            if (not aborting_task and owned is False) or (
                 aborting_task and res.get("msg") == "DONE"
             ):
                 self._cancel_running_task(request_id, block_duration)

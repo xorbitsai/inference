@@ -154,6 +154,9 @@ jobs:
       - name: Test media generation forms
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:capability-task-panel
+      - name: Test select keyboard and dialog interactions
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:select
       - name: Test benchmark page
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:benchmarks

@@ -250,6 +250,56 @@ export function Select<T extends SelectValue = SelectValue>({
 
   const [activeIndex, setActiveIndex] = useState(-1);
 
+  // Disabled options are never keyboard targets: neither the initial active
+  // option nor ArrowUp/ArrowDown may land on one.
+  const enabledIndexes = filteredOptions.reduce<number[]>((indexes, option, index) => {
+    if (!option.disabled) indexes.push(index);
+
+    return indexes;
+  }, []);
+
+  const closeList = useCallback(() => {
+    setOpen(false);
+    setActiveIndex(-1);
+    setSearchValue('');
+  }, []);
+
+  const initialActiveIndex = () => {
+    const selected = filteredOptions.findIndex(
+      (option) => option.value === value && !option.disabled
+    );
+
+    return selected >= 0 ? selected : (enabledIndexes[0] ?? -1);
+  };
+
+  // Radix dialogs dismiss on Escape from a `document` capture listener, which no
+  // React bubble handler can intercept: an unusable listbox plus a dismissed
+  // dialog (and its lost form state) is what a plain `preventDefault()` here
+  // produced. While the listbox is open, claim the key at the window capture
+  // phase, which runs before any document listener.
+  useEffect(() => {
+    if (!open) return;
+
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+
+      const target = event.target as Node | null;
+      const inside =
+        !!target &&
+        (!!containerRef.current?.contains(target) || !!dropdownRef.current?.contains(target));
+
+      if (target && !inside) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      closeList();
+    };
+
+    window.addEventListener('keydown', onEscape, true);
+
+    return () => window.removeEventListener('keydown', onEscape, true);
+  }, [open, closeList]);
+
   const handleOptionClick = (option: SelectOption<T>) => {
     if (disabled || option.disabled) return;
 
@@ -261,23 +311,63 @@ export function Select<T extends SelectValue = SelectValue>({
   };
 
   const openAndActivate = () => {
-    const selected = filteredOptions.findIndex((option) => option.value === value);
-    setActiveIndex(selected >= 0 ? selected : 0);
+    setActiveIndex(initialActiveIndex());
     setOpen(true);
   };
 
   const moveActive = (delta: number) => {
-    if (filteredOptions.length === 0) return;
     setActiveIndex((current) => {
-      const next = current < 0 ? (delta > 0 ? 0 : filteredOptions.length - 1) : current + delta;
-      return Math.min(filteredOptions.length - 1, Math.max(0, next));
+      if (enabledIndexes.length === 0) return -1;
+
+      const position = enabledIndexes.indexOf(current);
+
+      if (position < 0) {
+        return delta > 0 ? enabledIndexes[0] : enabledIndexes[enabledIndexes.length - 1];
+      }
+
+      return enabledIndexes[Math.min(enabledIndexes.length - 1, Math.max(0, position + delta))];
     });
   };
 
   const activateOption = () => {
-    const option = filteredOptions[activeIndex];
-    if (option) handleOptionClick(option);
+    const index = activeIndex >= 0 ? activeIndex : initialActiveIndex();
+    const option = filteredOptions[index];
+
+    if (option && !option.disabled) handleOptionClick(option);
   };
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    // Keys that bubble from the clear button or from a portaled option belong to
+    // that control: acting on them would cancel its own activation.
+    if (disabled || event.target !== event.currentTarget) return;
+
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+
+      if (open) moveActive(event.key === 'ArrowDown' ? 1 : -1);
+      else openAndActivate();
+    } else if (event.key === 'Enter' || (event.key === ' ' && !showSearch)) {
+      event.preventDefault();
+
+      if (open) activateOption();
+      else openAndActivate();
+    } else if (event.key === 'Escape' && open) {
+      // The window capture listener above handles the dialog case; this keeps a
+      // key that did not originate inside this control from leaving the listbox.
+      event.preventDefault();
+      event.stopPropagation();
+      closeList();
+    } else if (event.key === 'Tab' && open) {
+      closeList();
+    }
+  };
+
+  // Only reference an option id while the portal actually renders that option.
+  const activeOptionId =
+    open && dropdownStyle && filteredOptions[activeIndex]
+      ? `${listboxId}-option-${activeIndex}`
+      : undefined;
+
   const handleClear = (e: React.MouseEvent) => {
     e.stopPropagation();
 
@@ -292,42 +382,31 @@ export function Select<T extends SelectValue = SelectValue>({
     <div ref={containerRef} className={cn('relative', className)}>
       <div
         ref={buttonRef}
-        role="combobox"
-        tabIndex={!showSearch && !disabled ? 0 : -1}
-        aria-label={ariaLabel}
-        aria-expanded={open}
-        aria-haspopup="listbox"
-        aria-controls={open ? listboxId : undefined}
-        aria-activedescendant={
-          open && activeIndex >= 0 ? `${listboxId}-option-${activeIndex}` : undefined
-        }
-        onKeyDown={(event) => {
-          if (disabled || showSearch) return;
-          // Ignore keys that bubble from the nested clear button or input.
-          if (event.target !== event.currentTarget) return;
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault();
-            if (!open) openAndActivate();
-            else moveActive(event.key === 'ArrowDown' ? 1 : -1);
-          } else if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            if (!open) openAndActivate();
-            else activateOption();
-          } else if (event.key === 'Escape' && open) {
-            // Close only this control; do not dismiss an enclosing dialog.
-            event.preventDefault();
-            event.stopPropagation();
-            setActiveIndex(-1);
-            setOpen(false);
-          }
+        role={showSearch ? undefined : 'combobox'}
+        tabIndex={showSearch || disabled ? -1 : 0}
+        aria-label={showSearch ? undefined : ariaLabel}
+        aria-expanded={showSearch ? undefined : open}
+        aria-haspopup={showSearch ? undefined : 'listbox'}
+        aria-controls={!showSearch && open ? listboxId : undefined}
+        aria-activedescendant={showSearch ? undefined : activeOptionId}
+        onKeyDown={showSearch ? undefined : handleKeyDown}
+        onBlur={(event) => {
+          // The listbox is portaled, so leaving the trigger has to close it
+          // explicitly; a browser default focus move (Tab) would otherwise leave
+          // an orphan listbox with no focused owner.
+          const next = event.relatedTarget as Node | null;
+
+          if (next && (containerRef.current?.contains(next) || dropdownRef.current?.contains(next)))
+            return;
+
+          if (open) closeList();
         }}
         onClick={() => {
           if (disabled) return;
 
           if (!showSearch) {
             if (open) {
-              setActiveIndex(-1);
-              setOpen(false);
+              closeList();
             } else {
               openAndActivate();
             }
@@ -349,15 +428,25 @@ export function Select<T extends SelectValue = SelectValue>({
           {showSearch ? (
             <input
               value={open ? searchValue : selectedOption?.label || ''}
+              role="combobox"
+              aria-label={ariaLabel}
+              aria-expanded={open}
+              aria-controls={open ? listboxId : undefined}
+              aria-activedescendant={activeOptionId}
+              aria-autocomplete="list"
               onChange={(e) => {
                 if (disabled) return;
 
+                // A new filter invalidates the active option; the next arrow key
+                // starts from the first (or last) selectable match.
                 setSearchValue(e.target.value);
+                setActiveIndex(-1);
 
                 if (!open) {
                   setOpen(true);
                 }
               }}
+              onKeyDown={handleKeyDown}
               onFocus={() => {
                 if (disabled) return;
 
@@ -435,7 +524,12 @@ export function Select<T extends SelectValue = SelectValue>({
                     role="option"
                     aria-selected={value === option.value}
                     type="button"
+                    // Options are portaled outside an enclosing dialog's focus
+                    // scope: keep focus on the combobox and drive them with
+                    // aria-activedescendant instead of moving focus into them.
+                    tabIndex={-1}
                     disabled={option.disabled}
+                    onMouseDown={(event) => event.preventDefault()}
                     onClick={() => handleOptionClick(option)}
                     className={cn(
                       'w-full rounded-[4px] px-3 py-2 text-left text-sm transition-colors',

@@ -877,17 +877,19 @@ Recent generations
 ==================
 
 The Web UI keeps text-to-image and text-to-video tasks that were started from a
-model page after the page is refreshed, or left and reopened. Only requests
-submitted from the Web UI are recorded; direct calls to
-``/v1/images/generations`` and ``/v1/video/generations`` keep their synchronous
-contract and do not appear in the history.
+model page after the page is refreshed, or left and reopened. Tasks submitted
+through ``/v1/generation-tasks`` are recorded for any client session, including a
+client identified only by ``X-Generation-Session``; only the direct synchronous
+calls to ``/v1/images/generations`` and ``/v1/video/generations`` keep their
+contract and are not recorded.
 
 Records live in ``<XINFERENCE_HOME>/generations``: a SQLite database plus one
 directory per task for the generated media. They are scoped to the signed-in
-user, or to an anonymous browser profile when authentication is disabled.
-Removing that browser profile (the IndexedDB record, or the localStorage
-fallback) loses the link to the history. Finished results expire after 24 hours
-by default; set ``XINFERENCE_GENERATION_TASK_RETENTION_SECONDS`` to change it.
+user, or to an anonymous browser profile when authentication is disabled. The
+browser keeps the owner id in IndexedDB and in a localStorage fallback, and
+either read re-adds it to both stores, so only clearing all site data loses the
+link to the history. Finished results expire after 24 hours by default; set
+``XINFERENCE_GENERATION_TASK_RETENTION_SECONDS`` to change it.
 
 One task per owner, model and type may run at a time. Submitting the same
 ``client_request_id`` with the same parameters replays the existing task instead

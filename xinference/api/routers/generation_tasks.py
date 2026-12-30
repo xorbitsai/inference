@@ -40,6 +40,12 @@ SHUTDOWN_FINALIZE_TIMEOUT = 5.0
 SHUTDOWN_EXECUTOR_TIMEOUT = 10.0
 
 
+def _consume_future_exception(future: asyncio.Future) -> None:
+    """Mark a future's exception as retrieved; the caller logs the real one."""
+    if not future.cancelled():
+        future.exception()
+
+
 def _failure_reason(exc: Exception) -> str:
     """Keep the media API's client-facing reason, not a worker traceback."""
     if not isinstance(exc, HTTPException):
@@ -406,10 +412,14 @@ class GenerationTasks:
                 # The shielded task outlives an abandoned executor; retrieve its
                 # error so asyncio does not warn and the diagnostic is kept.
                 outcome.add_done_callback(self._log_outcome_error)
+                shielded = asyncio.shield(outcome)
+                # `shield` adds a wrapper future: an abandoned await leaves that
+                # one unread, which asyncio reports as an unhandled exception.
+                shielded.add_done_callback(_consume_future_exception)
                 try:
                     # Logging is best effort: cancellation of an abandoned
                     # executor must not skip the terminal write below.
-                    await asyncio.shield(outcome)
+                    await shielded
                 except asyncio.CancelledError:
                     logger.warning("Outcome logging was interrupted for %s", task_id)
                 except Exception:

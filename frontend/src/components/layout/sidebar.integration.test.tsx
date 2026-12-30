@@ -526,6 +526,10 @@ it('keeps generation history and account controls outside the page action bar', 
     '[aria-label^="preferences.accountSettings"]'
   )!;
   assert.equal(account.getAttribute('aria-expanded'), 'false');
+  // A disclosure over the account panel, not an ARIA menu: the panel is a plain
+  // container of links, so no menu popup role is advertised.
+  assert.equal(account.getAttribute('aria-haspopup'), null);
+  assert.equal(account.getAttribute('aria-controls'), 'account-menu-panel');
   await act(async () => account.click());
   assert.equal(account.getAttribute('aria-expanded'), 'true');
   assert.equal(
