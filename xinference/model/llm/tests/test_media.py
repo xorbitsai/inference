@@ -369,7 +369,11 @@ async def test_media_validation_runs_off_event_loop(
             patched += 1
     assert patched, f"{module} no longer handles media"
     model = object.__new__(getattr(mod, cls_name))
-    model.model_family = MagicMock()
+    # Exercise the generic vision path, without opting into any special architecture.
+    model.model_family = MagicMock(
+        model_name="generic-vision", model_family=None, model_ability=["chat", "vision"]
+    )
+    model.model_family.has_architecture.return_value = False
 
     messages = [
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}
