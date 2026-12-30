@@ -519,8 +519,27 @@ class ChatModelMixin:
         Copied from transformers source code.
         """
         with dependency_import_guard("jinja2"):
+            from jinja2 import nodes
             from jinja2.exceptions import TemplateError
+            from jinja2.ext import Extension
             from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+        class GenerationTag(Extension):
+            """Render ``{% generation %}`` blocks, which mark assistant text for
+            training in Transformers, as their plain content."""
+
+            tags = {"generation"}
+
+            def parse(self, parser):
+                lineno = next(parser.stream).lineno
+                body = parser.parse_statements(["name:endgeneration"], drop_needle=True)
+                # A call block scopes variables the way Transformers does.
+                return nodes.CallBlock(
+                    self.call_method("_render"), [], [], body
+                ).set_lineno(lineno)
+
+            def _render(self, caller):
+                return caller()
 
         def raise_exception(message):
             raise TemplateError(message)
@@ -531,7 +550,7 @@ class ChatModelMixin:
         jinja_env = ImmutableSandboxedEnvironment(
             trim_blocks=True,
             lstrip_blocks=True,
-            extensions=["jinja2.ext.loopcontrols"],
+            extensions=["jinja2.ext.loopcontrols", GenerationTag],
         )
         jinja_env.globals["raise_exception"] = raise_exception
         jinja_env.globals["strftime_now"] = strftime_now
