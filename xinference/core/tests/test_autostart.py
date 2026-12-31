@@ -1159,3 +1159,36 @@ def test_autostart_finds_worker_by_host_or_full_address(worker_ip):
 
     launch["worker_ip"] = "10.0.0.3:30001"
     assert SupervisorActor._autostart_waiting_for_worker(owner, launch)
+
+
+@pytest.mark.asyncio
+async def test_autostart_waits_for_every_configured_worker():
+    owner = SupervisorActor()
+    owner._status_guard_ref = None
+    owner._worker_address_to_worker["10.0.0.2:30001"] = object()
+    resolved = []
+
+    async def launch(launch):
+        resolved.append(owner._resolve_worker_addresses(launch["worker_ip"]))
+        return launch["model_uid"]
+
+    owner._launch_autostart_model = launch
+    entry = {
+        "max_retries": 1,
+        "retry_interval_seconds": 30,
+        "launch": {
+            "model_uid": "uid-1",
+            "worker_ip": "10.0.0.2:30001,10.0.0.3:30002",
+        },
+    }
+
+    assert await owner._autostart_one_model(entry) is None
+    state = owner._autostart_model_states["uid-1"]
+    assert state["status"] == "waiting_worker"
+    assert state["attempts"] == 0
+    assert resolved == []
+
+    owner._worker_address_to_worker["10.0.0.3:30002"] = object()
+    assert await owner._autostart_one_model(entry) is None
+    assert state["status"] == "active"
+    assert resolved == [["10.0.0.2:30001", "10.0.0.3:30002"]]
