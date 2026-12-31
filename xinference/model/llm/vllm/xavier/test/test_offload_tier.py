@@ -162,7 +162,7 @@ def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime, monkeyp
 def _scale_in_module(*, legacy_groups=False):
     installed = Version(pytest.importorskip("vllm").__version__)
     if installed.release[:2] != (0, 34) and (
-        legacy_groups or installed.public != "0.36.0"
+        legacy_groups or installed.public not in ("0.35.0", "0.36.0")
     ):
         pytest.skip("requires a compatible vLLM replica handoff API")
     from .. import scale_in
@@ -359,8 +359,9 @@ def test_scale_in_qwen_group_boundaries():
 
 
 def test_scale_in_qwen4_mixed_attention_group():
-    if Version(pytest.importorskip("vllm").__version__).public != "0.36.0":
-        pytest.skip("Qwen4 uses the vLLM 0.36.0 group API")
+    version = Version(pytest.importorskip("vllm").__version__).public
+    if version not in ("0.35.0", "0.36.0"):
+        pytest.skip("requires per-layer cache groups")
     import torch
     from vllm.v1.kv_cache_interface import KVCacheGroup, SparseCacheRole
 
@@ -381,6 +382,10 @@ def test_scale_in_qwen4_mixed_attention_group():
     params = dict(block_size=64, num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
     full = scale_in.FullAttentionManager.layer_config
     kv = full(scale_in.AttentionSpec(**params))
+    qsa = full(scale_in.AttentionSpec(**params, cache_role=SparseCacheRole.SPARSE))
+    scratch = scale_in.CircularBufferManager.layer_config(
+        scale_in.AttentionSpec(**params)
+    )
     index = full(
         scale_in.MLAAttentionSpec(
             **params, tokens_per_state=4, cache_role=SparseCacheRole.INDEXER
@@ -389,11 +394,22 @@ def test_scale_in_qwen4_mixed_attention_group():
     groups = [
         recurrent(backend.GDN_ATTN),
         recurrent(backend.SHORT_CONV, replicated=True),
-        KVCacheGroup.from_layers({"attention": kv, "indexer": index}),
+        KVCacheGroup.from_layers({"scratch": scratch}),
+        KVCacheGroup.from_layers({"attention": qsa, "indexer": index}),
     ]
     cache = SimpleNamespace(kv_cache_groups=groups)
-    arch = "Qwen4MoeForConditionalGeneration"
-    assert scale_in._handoff_groups(arch, cache, 64) == {0: 64, 1: 64, 2: 64}
+    hybrid = SimpleNamespace(
+        kv_cache_groups=[groups[0], KVCacheGroup.from_layers({"attention": kv})]
+    )
+    assert scale_in._handoff_groups("Qwen3_5ForConditionalGeneration", hybrid, 64) == {
+        0: 64,
+        1: 64,
+    }
+    arch = "Qwen4ExpForConditionalGeneration"
+    assert scale_in._handoff_groups(arch, cache, 64) == {0: 64, 1: 64, 3: 64}
+    if version == "0.36.0":
+        arch = "Qwen4MoeForConditionalGeneration"
+        assert scale_in._handoff_groups(arch, cache, 64) == {0: 64, 1: 64, 3: 64}
     groups[-1] = KVCacheGroup.from_layers({"attention": kv})
     with pytest.raises(ValueError, match="Incomplete"):
         scale_in._handoff_groups(arch, cache, 64)
@@ -402,11 +418,72 @@ def test_scale_in_qwen4_mixed_attention_group():
         scale_in._handoff_groups(arch, cache, 64)
 
 
-def test_scale_in_sparse_group_boundaries(monkeypatch):
+def test_scale_in_per_layer_attention_groups():
+    version = Version(pytest.importorskip("vllm").__version__).public
+    if version not in ("0.35.0", "0.36.0"):
+        pytest.skip("requires per-layer cache groups")
+    import torch
+    from vllm.v1.kv_cache_interface import KVCacheGroup, SparseCacheRole
+
+    from .. import scale_in
+
+    def handoff(arch, *groups, size=64):
+        return scale_in._handoff_groups(
+            arch, SimpleNamespace(kv_cache_groups=groups), size
+        )
+
+    common = dict(num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
+    group = KVCacheGroup.from_layers
+    full = scale_in.FullAttentionManager.layer_config
+    mla = scale_in.MLAAttentionSpec
+    kv = full(scale_in.AttentionSpec(block_size=64, **common))
+    dense = group({"kv": kv})
+    arch = "Qwen3ForCausalLM"
+    assert handoff(arch, dense) == {0: 64}
+    with pytest.raises(ValueError, match="full-attention"):
+        handoff(arch, dense, size=32)
+    with pytest.raises(ValueError, match="full-attention"):
+        handoff(arch, group({"kv": kv}, enable_kv_transfer=False))
+
+    glm = "GlmMoeDsaForCausalLM"
+    index = full(mla(block_size=64, cache_role=SparseCacheRole.INDEXER, **common))
+    sparse = full(mla(block_size=64, cache_role=SparseCacheRole.SPARSE, **common))
+    combined = group({"mla": sparse, "index": index})
+    assert handoff(glm, combined) == {0: 64}
+    if version == "0.35.0":
+        # 0.35 can project the scheduler's groups onto the first PP stage.
+        projected = group({"index": index}, unprojected_specs=combined.distinct_specs)
+        assert handoff(glm, projected) == {0: 64}
+    with pytest.raises(ValueError, match="Missing MLA"):
+        handoff(glm, group({"index": index}))
+    with pytest.raises(ValueError, match="Unsupported sparse"):
+        handoff(glm, group({"mla": sparse, "kv": kv}))
+    with pytest.raises(ValueError, match="Unsupported sparse"):
+        handoff(glm, group({"mla": sparse}, host_resident=True))
+
+    v41 = "DeepseekV41ForCausalLM"
+    scratch = group(
+        {
+            "scratch": scale_in.CircularBufferManager.layer_config(
+                scale_in.AttentionSpec(block_size=8, **common)
+            )
+        }
+    )
+    compressed = group({"mla": full(mla(block_size=64, tokens_per_state=2, **common))})
+    for replay, expected in [(True, {2: 64}), (False, {1: 32, 2: 64})]:
+        layer = scale_in.SlidingWindowManager.layer_config(
+            mla(block_size=32, **common), sliding_window=128, bounded_replay=replay
+        )
+        assert (
+            handoff(v41, scratch, group({"window": layer}), compressed, size=32)
+            == expected
+        )
+
+
+def test_scale_in_sparse_group_boundaries():
     scale_in = _scale_in_module(legacy_groups=True)
     import torch
     from vllm.v1.kv_cache_interface import KVCacheGroupSpec, SparseCacheRole
-    from vllm.v1.kv_offload.base import make_offload_key
 
     common = dict(num_kv_heads=1, head_size=128, dtype=torch.uint8)
     window = scale_in.SlidingWindowMLASpec(block_size=32, sliding_window=128, **common)
@@ -450,6 +527,12 @@ def test_scale_in_sparse_group_boundaries(monkeypatch):
     with pytest.raises(ValueError, match="Unsupported sparse"):
         scale_in._handoff_groups("GlmMoeDsaForCausalLM", glm, 32)
 
+
+def test_scale_in_sparse_block_selection(monkeypatch):
+    scale_in = _scale_in_module()
+    from vllm.v1.kv_offload.base import make_offload_key
+
+    sizes = {1: 32, 2: 64}
     # The same prefix has two different group keys. A partial compressed
     # page also ends on a hash boundary, but cannot back a 64-token hit.
     keys = [make_offload_key(b"prefix", i) for i in sizes]
@@ -559,20 +642,24 @@ def test_scale_in_tiering_slot_width(slot_bytes):
     ],
 )
 def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
-    scale_in = _scale_in_module(legacy_groups=True)
+    scale_in = _scale_in_module()
     from vllm.v1.kv_offload.factory import OffloadingSpecFactory
+
+    native_padding = hasattr(scale_in.KVCacheConfig, "max_stage_bytes_per_block")
 
     def rank():
         extra = dict(
             secondary_tiers=[dict(model_hash="same")], cpu_bytes_to_use=1 << 20
         )
+        if native_padding:
+            # XavierEngine registers the spec before vLLM 0.36 validates the keys.
+            extra.update(
+                spec_name="PaddedTieringSpec", spec_module_path=scale_in.__name__
+            )
         return SimpleNamespace(
             kv_transfer_config=SimpleNamespace(kv_connector_extra_config=extra),
             model_config=SimpleNamespace(architecture=architecture),
         )
-
-    def config(v, stage):
-        return _staging_config(v.kv_transfer_config.kv_connector_extra_config, *stage)
 
     executor = scale_in.ScaleInMultiprocExecutor.__new__(
         scale_in.ScaleInMultiprocExecutor
@@ -583,22 +670,38 @@ def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
         # Workers build their connector during parent initialization.
         width = max(size for size, _ in stages)
         for worker, stage in zip([executor, *workers], [stages[0], *stages]):
-            original = config(worker.vllm_config, stage)
+            original = scale_in.build_offloading_config(worker.vllm_config, stage)
             assert original.extra_config["spec_name"] == "PaddedTieringSpec"
-            assert original.extra_config["xavier_slot_bytes"] == width
+            if native_padding:
+                assert original.worker_kv_bytes_per_block == width
+                assert "xavier_slot_bytes" not in original.extra_config
+            else:
+                assert original.worker_kv_bytes_per_block == stage[0]
+                assert original.extra_config["xavier_slot_bytes"] == width
             spec = OffloadingSpecFactory.create_spec(original)
             assert spec.cpu_page_size_per_worker == width
             assert spec.num_chunks == 5
-            assert original.worker_kv_bytes_per_block == stage[0]
 
     parent = Mock(side_effect=initialize)
     monkeypatch.setattr(scale_in.MultiprocExecutor, "initialize_from_config", parent)
-    monkeypatch.setattr(scale_in, "build_offloading_config", config)
+    set_slot_width = Mock(wraps=scale_in._set_slot_width)
+    monkeypatch.setattr(scale_in, "_set_slot_width", set_slot_width)
     executor.collective_rpc = Mock(
         side_effect=lambda fn, args: [fn(worker, *args) for worker in workers]
     )
 
     def layout_hash(stages):
+        # 0.36 advertises the maximum width on every rank, while earlier
+        # releases report each stage's own allocation.
+        def config(v, stage):
+            size, layers = stage
+            if native_padding:
+                size = max(width for width, _ in stages)
+            return _staging_config(
+                v.kv_transfer_config.kv_connector_extra_config, size, layers
+            )
+
+        monkeypatch.setattr(scale_in, "build_offloading_config", config)
         for worker in [executor, *workers]:
             worker.vllm_config = rank()
         executor.initialize_from_config(stages)
@@ -614,9 +717,17 @@ def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
 
     identity = layout_hash([first, second])
     parent.assert_called_once_with([first, second])
+    if not native_padding:
+        executor.collective_rpc.assert_called_once_with(
+            set_slot_width, args=(second[0],)
+        )
     assert layout_hash([first, second]) == identity
     assert layout_hash([first, (second[0] - 256, second[1])]) != identity
     assert layout_hash([first, (second[0], ("mla.1", "index.2"))]) != identity
+    assert layout_hash([second, first]) != identity
+    if native_padding:
+        executor.collective_rpc.assert_not_called()
+        set_slot_width.assert_not_called()
 
 
 def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):
@@ -641,6 +752,18 @@ def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):
     initialize.assert_not_called()
     executor.initialize_from_config([12, 12])
     initialize.assert_called_once_with([12, 12])
+
+    # 0.36 advertises the maximum width to both offload workers.
+    stages = [SimpleNamespace(bytes_per_block=n * 256) for n in (11, 13)]
+    cache = SimpleNamespace(pipeline_stages=stages)
+    monkeypatch.setattr(
+        scale_in,
+        "build_offloading_config",
+        lambda *_: SimpleNamespace(worker_kv_bytes_per_block=13 * 256),
+    )
+    with pytest.raises(ValueError, match="equal KV bytes"):
+        executor.initialize_from_config([cache, cache])
+    initialize.assert_called_once()
 
 
 def test_scale_in_unlinks_native_region_before_forced_exit(monkeypatch):
