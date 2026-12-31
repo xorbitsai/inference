@@ -109,6 +109,7 @@ from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
     is_vllm_forced_tool_choice,
+    omit_hy4_json_tools,
     prepare_forced_tools,
     single_tool_completion,
     single_tool_stream,
@@ -699,7 +700,7 @@ class VLLMModel(WeightCachedModel, LLM):
     def _prepare_openai_json_thinking(self, config: Dict, anthropic: bool) -> None:
         if anthropic:
             return
-        context = ChatModelMixin.get_deepseek_v41_json_thinking_context(
+        context = ChatModelMixin.get_json_schema_thinking_context(
             config, self._model_family_name()
         )
         parser = getattr(self, "reasoning_parser", None)
@@ -844,6 +845,11 @@ class VLLMModel(WeightCachedModel, LLM):
         enabled = self._model_family_name() in ("glm-5.3", "glm-5.4") or (
             thinking is True and effort != "none"
         )
+        if self._model_family_name() == "Hy4":
+            enabled = context.get(
+                "enable_thinking",
+                context.get("thinking", getattr(parser, "enable_thinking", False)),
+            ) and effort not in ("none", "no_think")
         # The tool-call schema is applied after reasoning ends. Reject missing
         # markers before opening a stream instead of silently dropping thinking.
         if enabled and (
@@ -3413,6 +3419,9 @@ class VLLMModel(WeightCachedModel, LLM):
                 "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
             )
         model_config.setdefault("max_model_len", None)
+        if "HYV4VLForConditionalGeneration" in architectures:
+            model_config.setdefault("enable_thinking", True)
+            model_config.setdefault("reasoning_content", True)
         model_config.setdefault("reasoning_content", False)
         if (
             QWEN4_MOE_ARCHITECTURE in architectures
@@ -5287,6 +5296,10 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     return False, error
             _append_unique(supported_architectures, QWEN4_MOE_ARCHITECTURE)
         effective_version = _get_effective_vllm_version_for_family(llm_family)
+        if llm_family.has_architecture("HYV4VLForConditionalGeneration"):
+            if effective_version < version.parse("0.35.0"):
+                return False, "Hy4 requires vLLM >= 0.35.0"
+            supported_architectures.append("HYV4VLForConditionalGeneration")
         if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
             if effective_version < MUSE_MIN_VLLM_VERSION:
                 return (
@@ -5714,7 +5727,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                         )
                         or {}
                     )
-                    if model_family == "glm-5.4":
+                    if model_family in ("glm-5.4", "Hy4"):
                         generate_config["chat_template_kwargs"] = chat_template_kwargs
                     # V4.1 lets effort="none" override both thinking flags.
                     if (
@@ -5868,14 +5881,18 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         anthropic = generate_config.pop("_anthropic_request", False)
         muse = is_muse_family(getattr(self, "model_family", None))
         muse_json = muse and validate_muse_response_format(generate_config)
+        response_format = generate_config.get("response_format") or {}
+        hy4_json = self._model_family_name() == "Hy4" and response_format.get(
+            "type"
+        ) in {"json_schema", "json_object"}
+        # Explicit null/false defaults must not mask response_format in
+        # _sanitize_generate_config, including schemas built for forced tools.
+        if muse_json or hy4_json:
+            if generate_config.get("guided_json") is None:
+                generate_config.pop("guided_json", None)
+            if not generate_config.get("guided_json_object"):
+                generate_config.pop("guided_json_object", None)
         if muse:
-            # Explicit null/false defaults must not mask response_format in
-            # _sanitize_generate_config.
-            if muse_json:
-                if generate_config.get("guided_json") is None:
-                    generate_config.pop("guided_json", None)
-                if not generate_config.get("guided_json_object"):
-                    generate_config.pop("guided_json_object", None)
             validate_muse_tools(generate_config, anthropic=anthropic)
             if anthropic:
                 generate_config = cast(
@@ -5886,6 +5903,13 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         ):
             return await self._forced_tool_chat(
                 messages, generate_config, request_id, anthropic=anthropic
+            )
+        if not anthropic:
+            omit_hy4_json_tools(
+                generate_config,
+                getattr(self, "model_family", None),
+                native_json=generate_config.get("guided_json") is not None
+                or bool(generate_config.get("guided_json_object")),
             )
         self._prepare_openai_json_thinking(generate_config, anthropic)
         plain_json = self._use_legacy_constraints(generate_config, anthropic)

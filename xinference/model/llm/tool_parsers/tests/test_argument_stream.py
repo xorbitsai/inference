@@ -65,6 +65,11 @@ CALLS = {
         ',"line":7}}</tool_call>',
         ENCODED,
     ),
+    "hy4": (
+        "<tool_calls:opensource><tool_call:opensource>write<arg_key:opensource>code</arg_key:opensource><arg_value:opensource>",
+        "</arg_value:opensource><arg_key:opensource>line</arg_key:opensource><arg_value:opensource>7</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+        CODE,
+    ),
     "glm5": (
         "<tool_call>write<arg_key>code</arg_key><arg_value>",
         "</arg_value><arg_key>line</arg_key><arg_value>7</arg_value></tool_call>",

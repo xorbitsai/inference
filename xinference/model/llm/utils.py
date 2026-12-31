@@ -73,6 +73,7 @@ from .tool_parsers.abstract_tool_parser import (
 )
 from .tool_parsers.argument_stream import ArgumentStream
 from .tool_parsers.glm4_tool_parser import Glm4ToolParser
+from .tool_parsers.hy4_tool_parser import Hy4ToolParser
 from .tool_parsers.llama3_tool_parser import Llama3StreamState, Llama3ToolParser
 from .tool_parsers.qwen_tool_parser import QwenToolParser
 
@@ -266,6 +267,7 @@ GLM4_TOOL_CALL_FAMILY: Set[str] = set()
 LLAMA3_TOOL_CALL_FAMILY: Set[str] = set()
 QWEN_TOOL_CALL_FAMILY: Set[str] = set()
 GLM5_TOOL_CALL_FAMILY: Set[str] = set()
+HY4_TOOL_CALL_FAMILY: Set[str] = set()
 KIMI_K3_TOOL_CALL_FAMILY: Set[str] = set()
 MINICPM5_TOOL_CALL_FAMILY: Set[str] = set()
 MUSE_TOOL_CALL_FAMILY: Set[str] = set()
@@ -275,6 +277,7 @@ TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "gemma": GEMMA_TOOL_CALL_FAMILY,
     "glm4": GLM4_TOOL_CALL_FAMILY,
     "glm5": GLM5_TOOL_CALL_FAMILY,
+    "hy4": HY4_TOOL_CALL_FAMILY,
     "kimi-k3": KIMI_K3_TOOL_CALL_FAMILY,
     "llama3": LLAMA3_TOOL_CALL_FAMILY,
     "minicpm5": MINICPM5_TOOL_CALL_FAMILY,
@@ -282,7 +285,7 @@ TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "qwen": QWEN_TOOL_CALL_FAMILY,
 }
 CHAT_TEMPLATE_TOOL_PARSER_GROUPS = frozenset(
-    {"deepseek", "gemma", "glm5", "llama3", "minicpm5", "muse", "qwen"}
+    {"deepseek", "gemma", "glm5", "hy4", "llama3", "minicpm5", "muse", "qwen"}
 )
 MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS = CHAT_TEMPLATE_TOOL_PARSER_GROUPS - {
     "deepseek",
@@ -588,6 +591,10 @@ class ChatModelMixin:
         compact = re.sub(r"\s*([|=])\s*", r"\1", chat_template)
         return (
             "tool_call.arguments|items" in compact
+            or (
+                "arguments=func['arguments']" in compact
+                and "arguments.items()" in compact
+            )
             or ("args=tc.function.arguments" in compact and "args.items()" in compact)
             or (
                 (
@@ -921,11 +928,11 @@ class ChatModelMixin:
             return self._build_from_raw_template(messages, chat_template, **kwargs)
 
     @staticmethod
-    def get_deepseek_v41_json_thinking_context(
+    def get_json_schema_thinking_context(
         config: Dict[str, Any], family: Optional[str]
     ) -> Optional[dict]:
         if (
-            not is_deepseek_v41_family(family)
+            not (is_deepseek_v41_family(family) or family == "Hy4")
             or (config.get("response_format") or {}).get("type") != "json_schema"
         ):
             return None
@@ -935,7 +942,7 @@ class ChatModelMixin:
         )
         thinking = context.get("enable_thinking", context.get("thinking"))
         effort = context.get("reasoning_effort")
-        if thinking is False or effort == "none":
+        if thinking is False or effort in ("none", "no_think"):
             return None
         return context if thinking is True or effort is not None else None
 
@@ -963,6 +970,18 @@ class ChatModelMixin:
                         thinking
                         if isinstance(thinking, bool)
                         else reasoning_parser.enable_thinking
+                    )
+                if (
+                    reasoning_parser
+                    and getattr(reasoning_parser, "reasoning_start_tag", None)
+                    == "<think:opensource>"
+                ):
+                    enabled = kwargs["enable_thinking"] and kwargs.get(
+                        "reasoning_effort"
+                    ) not in ("none", "no_think")
+                    kwargs.update(
+                        enable_thinking=enabled,
+                        reasoning_effort="high" if enabled else "no_think",
                     )
                 if reasoning_parser and not reasoning_parser.allow_disable_thinking:
                     kwargs["enable_thinking"] = True
@@ -1598,6 +1617,17 @@ class ChatModelMixin:
             "usage": completion["usage"],
         }
 
+    def _tool_prompt_opens_reasoning(self) -> bool:
+        # Hy4 opens reasoning in the template even when the caller hides
+        # reasoning_content. Direct Transformers chat has no prompt metadata.
+        return bool(
+            chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY)
+        ) or (
+            isinstance(self.tool_parser, Hy4ToolParser)
+            and self.reasoning_parser is not None
+            and self.reasoning_parser.is_enable_thinking()
+        )
+
     def _post_process_completion_chunk(self, *args, **kwargs):
         """Keep the single-result contract for one-shot callers such as ChatGLM."""
         chunks = self._post_process_completion_chunks(
@@ -1636,8 +1666,7 @@ class ChatModelMixin:
             self.reasoning_parser and self.reasoning_parser.check_content_parser()
         )
         prompt_reasoning_token = prompt_opens_reasoning_var.set(
-            not reasoning_stripped
-            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+            not reasoning_stripped and self._tool_prompt_opens_reasoning()
         )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
@@ -2011,8 +2040,7 @@ class ChatModelMixin:
         failed_contents = []
         token = request_tools_var.set(tools)
         prompt_reasoning_token = prompt_opens_reasoning_var.set(
-            not reasoning_stripped
-            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+            not reasoning_stripped and self._tool_prompt_opens_reasoning()
         )
         truncated_token = output_truncated_var.set(
             choice.get("finish_reason") == "length"

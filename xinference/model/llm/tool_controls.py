@@ -38,6 +38,22 @@ class StrictToolArgumentsError(RuntimeError):
     client_message = "Generated tool arguments failed strict schema validation."
 
 
+def omit_hy4_json_tools(
+    config: Dict[str, Any], model_family: Any, *, native_json: bool
+) -> None:
+    """After forced tool dispatch, treat XML tags in Hy4 JSON as literal data."""
+    if (
+        config.get("tools")
+        and getattr(model_family, "tool_parser", None) == "hy4"
+        and (
+            native_json
+            or (config.get("response_format") or {}).get("type")
+            in ("json_object", "json_schema")
+        )
+    ):
+        config.pop("tools")
+
+
 def is_forced_tool_choice(config: Mapping[str, Any]) -> bool:
     choice = config.get("tool_choice")
     return choice == "required" or isinstance(choice, dict)
@@ -49,7 +65,7 @@ def is_deepseek_v41_family(family: Any) -> bool:
 
 def is_vllm_forced_tool_choice(config: Mapping[str, Any], family: Any) -> bool:
     return is_forced_tool_choice(config) and (
-        is_deepseek_v41_family(family) or family in ("glm-5.3", "glm-5.4")
+        is_deepseek_v41_family(family) or family in ("glm-5.3", "glm-5.4", "Hy4")
     )
 
 

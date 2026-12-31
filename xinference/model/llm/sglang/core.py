@@ -68,6 +68,7 @@ from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
+    omit_hy4_json_tools,
     prepare_forced_tools,
     single_tool_completion,
     single_tool_stream,
@@ -222,6 +223,7 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     MINICPM5_MOE_ARCHITECTURE,
 ]
 SGLANG_SUPPORTED_VISION_MODEL_LIST = [
+    "HYV4VLForConditionalGeneration",
     "GlmLoopForConditionalGeneration",
     "KimiK31ForConditionalGeneration",
     QWEN4_MOE_ARCHITECTURE,
@@ -269,6 +271,19 @@ def _image_data_url(path: str) -> str:
     mime = mimetypes.guess_type(path)[0] or "image/png"
     with open(path, "rb") as stream:
         return f"data:{mime};base64," + base64.b64encode(stream.read()).decode()
+
+
+def _hy4_runtime_error() -> Optional[str]:
+    # The 1.0.1 package contains the vision processor but only registers
+    # the text-only Hy4 and the separate Flash architecture.
+    try:
+        from sglang.srt.models.registry import ModelRegistry
+
+        if "HYV4VLForConditionalGeneration" in ModelRegistry.get_supported_archs():
+            return None
+    except (ImportError, OSError, AttributeError, RuntimeError):
+        pass
+    return "Hy4 requires a SGLang build with HYV4VLForConditionalGeneration"
 
 
 def _glm54_runtime_error() -> Optional[str]:
@@ -984,6 +999,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             raise ValueError(
                 "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
             )
+        if self.model_family.has_architecture("HYV4VLForConditionalGeneration"):
+            model_config.setdefault("reasoning_content", True)
+            model_config.setdefault("enable_thinking", True)
         model_config.setdefault("reasoning_content", False)
         if self.model_family.has_architecture(
             "BailingMoeV3ForCausalLM", QWEN4_MOE_ARCHITECTURE
@@ -1823,17 +1841,34 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             if anthropic:
                 config = muse_anthropic_config(config)
         self._apply_thinking_budget(config)
-        if anthropic and is_forced_tool_choice(config):
+        hy4 = getattr(getattr(self, "model_family", None), "tool_parser", None) == "hy4"
+        if hy4 and config.get("json_schema") is None:
+            # A null native field must not mask the generated tool schema.
+            config.pop("json_schema", None)
+        if is_forced_tool_choice(config) and (anthropic or hy4):
+            if hy4 and "json_schema" in config:
+                raise InvalidModelRequestError(
+                    "Forced tool choice cannot be combined with json_schema"
+                )
+            if not anthropic and config.get("response_format"):
+                raise ValueError(
+                    "Forced tool choice cannot be combined with response_format"
+                )
             return await self._forced_tool_chat(messages, config, request_id)
-        if muse:
+        if muse or hy4:
             native_schema = config.get("json_schema")
             if native_schema is not None and not (
                 isinstance(native_schema, dict)
                 or (isinstance(native_schema, str) and native_schema.strip())
             ):
                 raise InvalidModelRequestError(
-                    "Muse-Spark-Open requires a JSON schema object"
+                    "Hy4 requires a JSON schema object"
+                    if hy4
+                    else "Muse-Spark-Open requires a JSON schema object"
                 )
+            if hy4 and isinstance(native_schema, dict):
+                config["json_schema"] = json.dumps(native_schema)
+        if muse:
             plain_json = not anthropic and (muse_json or native_schema is not None)
         else:
             plain_json = not anthropic and (config.get("response_format") or {}).get(
@@ -1847,6 +1882,14 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         )
         parallel = config.pop("parallel_tool_calls", True)
         choice = config.pop("tool_choice", None)
+        if not anthropic:
+            omit_hy4_json_tools(
+                config,
+                getattr(self, "model_family", None),
+                native_json=config.get("json_schema") is not None,
+            )
+            if hy4 and "json_schema" in config:
+                plain_json = True
         if choice == "none":
             config.pop("tools", None)
         prompt, images, tools, context, config = await self._prepare_chat_inputs(
@@ -2542,6 +2585,13 @@ class SGLANGVisionModel(SGLANGModel):
             raise ValueError(error)
         super().validate_launch(llm_family)
         if (
+            llm_family.has_architecture("HYV4VLForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            error = _hy4_runtime_error()
+            if error:
+                raise ValueError(error)
+        if (
             llm_family.has_architecture("GlmLoopForConditionalGeneration")
             and not _virtual_env_allows_missing_sglang()
         ):
@@ -2560,6 +2610,10 @@ class SGLANGVisionModel(SGLANGModel):
                 )
 
     def load(self):
+        if self.model_family.has_architecture("HYV4VLForConditionalGeneration"):
+            error = _hy4_runtime_error()
+            if error:
+                raise ValueError(error)
         if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
             error = _glm54_runtime_error()
             if error:
@@ -2657,6 +2711,13 @@ class SGLANGVisionModel(SGLANGModel):
             return False, "SGLang vision engine requires CUDA GPUs"
         if not cls._is_linux():
             return False, "SGLang vision engine is only supported on Linux"
+        if (
+            llm_family.has_architecture("HYV4VLForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            error = _hy4_runtime_error()
+            if error:
+                return False, error
         if llm_family.has_architecture("GlmLoopForConditionalGeneration"):
             if not _virtual_env_allows_missing_sglang():
                 error = _glm54_runtime_error()

@@ -53,7 +53,10 @@ def _runtime_version_error(
     model_family: LLMFamilyV2, *, allow_virtual_env: bool = False
 ) -> Optional[str]:
     architectures = getattr(model_family, "architectures", None) or []
-    if QWEN4_MOE_ARCHITECTURE in architectures:
+    if "HYV4VLForConditionalGeneration" in architectures:
+        model_name = "Hy4"
+        minimum_version = "2026.12.13499"
+    elif QWEN4_MOE_ARCHITECTURE in architectures:
         model_name = "Qwen4"
         minimum_version = QWEN4_MIN_XLLAMACPP_VERSION
     elif "MiniCPMV4_7ForConditionalGeneration" in architectures:
@@ -515,7 +518,9 @@ class XllamaCppModel(LLM, ChatModelMixin):
             llamacpp_model_config.setdefault("n_gpu_layers", -1)
         elif self._is_linux():
             llamacpp_model_config.setdefault("n_gpu_layers", -1)
-        llamacpp_model_config.setdefault("reasoning_content", False)
+        llamacpp_model_config.setdefault(
+            "reasoning_content", self.model_family.model_name == "Hy4"
+        )
 
         return llamacpp_model_config
 

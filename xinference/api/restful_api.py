@@ -7673,7 +7673,7 @@ class RESTfulAPI(CancelMixin):
             )
             or (
                 self._is_vllm_reasoning_backend(desc, is_vllm_backend)
-                and ChatModelMixin.get_deepseek_v41_json_thinking_context(
+                and ChatModelMixin.get_json_schema_thinking_context(
                     kwargs, model_family
                 )
                 is not None
