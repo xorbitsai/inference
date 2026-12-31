@@ -1,5 +1,9 @@
 import { SHELL_ROUTE_PARAM } from './route-params';
 
+export function modelServiceHref(modelUid: string) {
+  return `/model-services?model_uid=${encodeURIComponent(modelUid)}`;
+}
+
 export function runningModelDetailHref(modelUid: string) {
   const uid = encodeURIComponent(modelUid);
   return modelUid.includes('/')

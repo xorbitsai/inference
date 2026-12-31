@@ -20,19 +20,21 @@ import random
 import threading
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
+
+from PIL import Image
 
 from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....types import LoRA
 from ....utils import dependency_import_guard
 from ...lightning import resolve_request_lightning
-from ..utils import (
-    MAX_IMAGE_SEED,
-    handle_image_result,
-    parse_image_size,
-    resolve_image_seed_list,
+from ..minimax_h3 import (
+    MINIMAX_H3_IMAGE_NAME,
+    prepare_native_edit,
+    prepare_native_sampling,
 )
+from ..utils import handle_image_result, parse_image_size, resolve_image_seed_list
 
 if TYPE_CHECKING:
     from ..core import ImageModelFamilyV2
@@ -42,7 +44,7 @@ logger = logging.getLogger(__name__)
 # Image models verified against the vllm-omni supported diffusion models:
 # https://github.com/vllm-project/vllm-omni/tree/main/examples/offline_inference/text_to_image
 VLLM_SUPPORTED_IMAGE_MODELS = (
-    "MiniMax-H3-Image",
+    MINIMAX_H3_IMAGE_NAME,
     "Qwen-Image",
     "Qwen-Image-2512",
     "Qwen-Image-2.1",
@@ -53,9 +55,7 @@ VLLM_SUPPORTED_IMAGE_MODELS = (
     "sd3.5-medium",
 )
 
-# Abilities this engine actually implements; the builtin specs of the models
-# above also advertise image2image/inpainting, which only the diffusers
-# engine provides
+# Only MiniMax-H3-Image also implements editing in this adapter.
 VLLM_SUPPORTED_ABILITIES = ("text2image",)
 
 
@@ -129,6 +129,8 @@ class VLLMDiffusionModel:
         # family first to keep the caller's (possibly shared builtin) spec
         # untouched
         if model_spec is not None:
+            if model_spec.model_name == MINIMAX_H3_IMAGE_NAME:
+                self.supported_abilities = (*VLLM_SUPPORTED_ABILITIES, "image2image")
             restricted_spec = model_spec.copy()
             restricted_spec.model_ability = [
                 ability
@@ -218,7 +220,7 @@ class VLLMDiffusionModel:
 
         minimum_version = (
             "0.34.0"
-            if self._model_spec.model_name == "MiniMax-H3-Image"
+            if self._model_spec.model_name == MINIMAX_H3_IMAGE_NAME
             else (
                 "0.32.0"
                 if self._model_spec.model_name
@@ -242,7 +244,7 @@ class VLLMDiffusionModel:
         options.pop("low_cpu_mem_usage", None)
         if dtype is not None:
             options.setdefault("dtype", dtype)
-        if self._model_spec.model_name == "MiniMax-H3-Image":
+        if self._model_spec.model_name == MINIMAX_H3_IMAGE_NAME:
             cpu_offload = options.pop("cpu_offload", None)
             if cpu_offload is not None:
                 options.setdefault("enable_cpu_offload", cpu_offload)
@@ -552,8 +554,6 @@ class VLLMDiffusionModel:
 
     @staticmethod
     def _extract_images(outputs: Any) -> List[Any]:
-        from PIL import Image
-
         if not outputs:
             raise RuntimeError(
                 "vLLM-Omni image generation failed, see server logs for details"
@@ -594,21 +594,73 @@ class VLLMDiffusionModel:
         response_format: str = "url",
         **kwargs,
     ):
+        width, height = parse_image_size(size)
+        return await self._generate_images(
+            prompt, n, width, height, response_format, kwargs
+        )
+
+    async def image_to_image(
+        self,
+        image: Union[Image.Image, List[Image.Image]],
+        prompt: Union[str, List[str]] = "",
+        n: int = 1,
+        size: Optional[str] = None,
+        response_format: str = "url",
+        **kwargs,
+    ):
+        if "image2image" not in self.model_ability:
+            raise InvalidModelRequestError(
+                "This vLLM model does not support image editing"
+            )
+        prompt, images = prepare_native_edit(image, prompt, kwargs)
+        # Match the reference limits in MiniMaxH3ImagePipeline before dispatch.
+        for reference in images:
+            if getattr(reference, "n_frames", 1) != 1:
+                raise InvalidModelRequestError("Image references must not be animated")
+            if min(reference.size) < 32:
+                raise InvalidModelRequestError(
+                    "Image references must be at least 32 pixels on each axis"
+                )
+            if max(reference.size) > 8 * min(reference.size):
+                raise InvalidModelRequestError(
+                    "Image reference aspect ratio must be at most 8:1"
+                )
+        width, height = parse_image_size(size) if size else images[0].size
+        return await self._generate_images(
+            prompt, n, width, height, response_format, kwargs, images
+        )
+
+    async def _generate_images(
+        self,
+        prompt: str,
+        n: int,
+        width: int,
+        height: int,
+        response_format: str,
+        kwargs: Dict[str, Any],
+        references: Optional[List[Image.Image]] = None,
+    ):
         self._raise_if_unavailable()
         assert self._model is not None
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             raise InvalidModelRequestError("n must be a positive integer")
-        width, height = parse_image_size(size)
         generate_config: Dict[str, Any] = (
             self._model_spec.default_generate_config or {}  # type: ignore
         ).copy()
         generate_config.update({k: v for k, v in kwargs.items() if v is not None})
-        single_output = self._model_spec.model_name == "MiniMax-H3-Image"
-        if single_output:
+        if self._model_spec.model_name == MINIMAX_H3_IMAGE_NAME:
+            seeds = prepare_native_sampling(
+                prompt, n, width, height, response_format, generate_config
+            )
             generate_config.setdefault("num_inference_steps", 6)
             generate_config.setdefault("guidance_scale", 1.0)
-        seeds = resolve_image_seed_list(generate_config.get("seed"), n)
-        prompt_payload = self._build_prompt(prompt, width, height)
+            # Omni 0.34 selects editing from the ordered images in the prompt.
+            prompt_payload: Dict[str, Any] = {"prompt": prompt}
+            if references:
+                prompt_payload["multi_modal_data"] = {"image": references}
+        else:
+            seeds = resolve_image_seed_list(generate_config.get("seed"), n)
+            prompt_payload = self._build_prompt(prompt, width, height)
         images = []
         configs = (
             [{**generate_config, "seed": seed} for seed in seeds]
@@ -616,13 +668,6 @@ class VLLMDiffusionModel:
             else [generate_config]
         )
         outputs_per_config = 1 if seeds is not None else n
-        if single_output and seeds is None and n > 1:
-            seed = generate_config.get("seed")
-            configs = [generate_config.copy() for _ in range(n)]
-            if isinstance(seed, int) and seed >= 0:
-                for index, config in enumerate(configs):
-                    config["seed"] = (seed + index) % (MAX_IMAGE_SEED + 1)
-            outputs_per_config = 1
         for config in configs:
             sampling_params = self._build_sampling_params(
                 outputs_per_config, width, height, config

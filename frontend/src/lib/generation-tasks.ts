@@ -189,6 +189,7 @@ export const generationApi = {
   url: async (artifact: GenerationArtifact, signal?: AbortSignal) =>
     request.get<Blob>(artifact.url, {
       ...(await options()),
+      suppressGlobalError: true,
       noTimeout: true,
       signal,
       responseType: 'blob',
